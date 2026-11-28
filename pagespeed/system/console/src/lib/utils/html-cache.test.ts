@@ -10,6 +10,8 @@ import {
   CONFIG_RETRY_MAX_MS,
   configRetryDelayMs,
   htmlCacheMode,
+  htmlCacheSettings,
+  htmlCacheVariantsOnly,
   htmlCacheView,
 } from "./html-cache";
 
@@ -184,15 +186,22 @@ describe("serve-variants", () => {
     expect(htmlCacheView({ daemon_html_stored: 1 }).modeInferred).toBe(true);
     expect(htmlCacheView({}, "serve-variants").modeInferred).toBe(false);
     expect(htmlCacheView({}).modeInferred).toBe(false);
-    expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html\n" })).toBeNull();
+    expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html-v9\n" })).toBeNull();
   });
 
-  it("shows exactly the five warning counters, only when they moved and the cache is on", () => {
+  it("shows exactly the twelve warning counters, only when they moved and the cache is on", () => {
     expect(HTML_CACHE_WARNINGS.map(([n]) => n)).toEqual([
       "daemon_html_sidecar_unpaired_stale",
       "daemon_html_epoch_write_failed",
       "daemon_html_purge_remove_failed",
       "daemon_html_refused_url_disagree",
+      "daemon_html_hit_recorded",
+      "daemon_html_hit_forbidden_header",
+      "daemon_html_unexpected_validate",
+      "daemon_html_served_credentialed_refused",
+      "daemon_html_would_serve_body_differs",
+      "daemon_html_invalidate_failed",
+      "daemon_html_serve_cached_html_unavailable",
       "daemon_markdown_transport_conflict",
     ]);
     const stats = { daemon_html_epoch_write_failed: 2, daemon_markdown_transport_conflict: 1 };
@@ -214,6 +223,16 @@ describe("serve-variants", () => {
       "stored", "refused_budget", "refused_url_disagree", "refused_request_header", "sidecar_write_failed", "sidecar_unpaired_stale",
       "purge_race_refused", "removed", "removed_on_refusal", "restore_skipped", "epoch_write_failed",
       "purge_remove_failed", "serve_unavailable", "notify_sent", "notify_limited",
+      "refused_auth", "upgrade_restores", "served_credentialed_refused", "serve_cached_html_unavailable",
+      "agent_class_c1", "agent_class_c3", "agent_class_c4", "agent_class_c1_not_ready", "agent_class_signature_failed",
+      "served_html", "served_html_c1", "served_html_c3", "served_html_markdown_preference", "served_html_unclassed",
+      "agent_html_requests", "shadow_sampled", "would_serve_html", "would_serve_body_differs", "fresh_body_changed",
+      "hit_recorded", "hit_forbidden_header", "unexpected_validate", "invalidated_unsafe", "invalidate_failed",
+      "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
+      "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
+      ...["fresh", "scope", "capped", "conditional", "credentialed", "legacy_entry", "policy_mismatch", "request_header", "path", "other"].map(
+        (r) => `would_fallthrough_${r}`,
+      ),
     ].map((n) => `daemon_html_${n}`);
     const markdown = [
       "served", "not_modified", "served_without_preference", "transport_conflict", "served_br", "served_gzip",
@@ -230,6 +249,170 @@ describe("serve-variants", () => {
     for (const name of [...engine, ...markdown, ...reasons]) {
       expect(statDescriptionSource(name), name).toBe("exact");
       expect(STAT_DESCRIPTIONS[name]!.length, name).toBeGreaterThan(10);
+    }
+  });
+});
+
+const cfg = (lines: string) => ({ effective_config: `Version: 15: on\n\nOptions\n${lines}` });
+
+describe("serve-cached-html", () => {
+  it("reads the mode serve-cached-html, not as unknown and not as serve-variants", () => {
+    expect(htmlCacheMode(cfg("  DaemonHtmlCache (dhc)   serve-cached-html\n"))).toBe("serve-cached-html");
+    expect(htmlCacheView({ daemon_html_stored: 1 }, "serve-cached-html").mode).toBe("serve-cached-html");
+    expect(htmlCacheView({ daemon_html_stored: 1 }, "serve-cached-html").state).toBe("reporting");
+    expect(htmlCacheView({ daemon_html_stored: 1, daemon_html_serve_unavailable: 5 }, "serve-cached-html", 2).servingBlocked).toBe(true);
+    expect(htmlCacheView({}, "serve-cached-html").state).toBe("waiting");
+  });
+
+  it("infers serve-cached-html from its own counters when the mode is unreadable", () => {
+    expect(htmlCacheView({ daemon_html_served_html: 1 }).mode).toBe("serve-cached-html");
+    expect(htmlCacheView({ daemon_html_shadow_sampled: 1 }).mode).toBe("serve-cached-html");
+  });
+
+  it("reads the settings, with the defaults for what is not listed", () => {
+    expect(htmlCacheSettings(cfg("  DaemonHtmlCache (dhc)   serve-cached-html\n"))).toEqual({
+      scope: "agents",
+      maxAgeS: 3600,
+      credentialed: "anonymous-only",
+      ignoreList: true,
+      additions: [],
+    });
+    expect(
+      htmlCacheSettings(
+        cfg(
+          [
+            "  DaemonHtmlCache (dhc)   serve-cached-html",
+            "  DaemonHtmlCacheServeScope (dhcss)   all",
+            "  DaemonHtmlCacheMaxAge (dhcma)   0",
+            "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
+            "  DaemonHtmlCacheIgnoreCookies (dhcics)   off",
+            "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_*",
+            "",
+          ].join("\n"),
+        ),
+      ),
+    ).toEqual({ scope: "all", maxAgeS: 0, credentialed: "explicit-public", ignoreList: false, additions: ["cc_consent", "trk_*"] });
+    expect(htmlCacheSettings(null)).toBeNull();
+  });
+
+  it("does not take a value it cannot read as a setting", () => {
+    const s = htmlCacheSettings(cfg("  DaemonHtmlCacheMaxAge (dhcma)   soon\n  DaemonHtmlCacheServeScope (dhcss)   <b>x</b>\n"));
+    expect(s?.maxAgeS).toBeNull();
+    expect(s?.scope).toBe("?");
+  });
+
+  it("shows the served counts by class, the agent request count and the hit share", () => {
+    const v = htmlCacheView(
+      {
+        daemon_html_served_html: 30,
+        daemon_html_served_html_c1: 5,
+        daemon_html_served_html_c3: 20,
+        daemon_html_served_html_markdown_preference: 3,
+        daemon_html_served_html_unclassed: 2,
+        daemon_html_agent_html_requests: 40,
+      },
+      "serve-cached-html",
+    );
+    expect([v.servedHtml, v.servedHtmlC1, v.servedHtmlC3, v.servedHtmlMarkdownPreference, v.servedHtmlUnclassed]).toEqual([30, 5, 20, 3, 2]);
+    expect(v.agentHtmlRequests).toBe(40);
+    expect(v.hitSharePercent).toBe(75);
+    expect(htmlCacheView({}, "serve-cached-html").hitSharePercent).toBeNull();
+  });
+
+  it("shows the shadow share with its sample size, the differing bodies and the would-fall-through reasons", () => {
+    const v = htmlCacheView(
+      {
+        daemon_html_shadow_sampled: 200,
+        daemon_html_would_serve_html: 50,
+        daemon_html_would_serve_body_differs: 2,
+        daemon_html_would_fallthrough_scope: 100,
+        daemon_html_would_fallthrough_credentialed: 7,
+      },
+      "serve-cached-html",
+    );
+    expect(v.shadowSampled).toBe(200);
+    expect(v.wouldServeHtml).toBe(50);
+    expect(v.wouldServePercent).toBe(25);
+    expect(v.wouldServeBodyDiffers).toBe(2);
+    expect(v.wouldFallthroughs).toEqual([
+      { name: "scope", count: 100 },
+      { name: "credentialed", count: 7 },
+    ]);
+    expect(v.warnings.map((w) => w.name)).toContain("daemon_html_would_serve_body_differs");
+    expect(htmlCacheView({}, "serve-cached-html").wouldServePercent).toBeNull();
+  });
+
+  it("lists the new fall-through and refusal reasons", () => {
+    const v = htmlCacheView(
+      {
+        daemon_html_stored: 1,
+        daemon_html_fallthrough_scope: 4,
+        daemon_html_fallthrough_capped: 3,
+        daemon_html_fallthrough_conditional: 2,
+        daemon_html_fallthrough_legacy_entry: 1,
+        daemon_html_fallthrough_policy_mismatch: 5,
+        daemon_html_fallthrough_credentialed: 6,
+        daemon_html_fallthrough_path: 1,
+        daemon_html_refused: 9,
+        daemon_html_refused_cookie_request: 3,
+        daemon_html_refused_cookie_echo: 2,
+        daemon_html_refused_path: 1,
+        daemon_html_refused_auth: 4,
+        daemon_html_refused_request_header: 2,
+      },
+      "serve-cached-html",
+    );
+    expect(v.htmlFallthroughs.map((r) => r.name)).toEqual([
+      "credentialed", "policy_mismatch", "scope", "capped", "conditional", "legacy_entry", "path",
+    ]);
+    expect(v.reasons.map((r) => r.name)).toEqual(["cookie_request", "cookie_echo", "path"]);
+    expect(v.storeRefusals).toEqual(
+      expect.arrayContaining([
+        { name: "auth", count: 4 },
+        { name: "request_header", count: 2 },
+      ]),
+    );
+  });
+
+  it("counts unsafe invalidations and shows a changed body as information, not a warning", () => {
+    const v = htmlCacheView({ daemon_html_invalidated_unsafe: 3, daemon_html_fresh_body_changed: 8 }, "serve-cached-html");
+    expect(v.invalidatedUnsafe).toBe(3);
+    expect(v.freshBodyChanged).toBe(8);
+    expect(v.warnings).toEqual([]);
+  });
+
+  it("warns on each counter that must stay at zero", () => {
+    const names = [
+      "daemon_html_hit_recorded",
+      "daemon_html_hit_forbidden_header",
+      "daemon_html_unexpected_validate",
+      "daemon_html_served_credentialed_refused",
+      "daemon_html_serve_cached_html_unavailable",
+      "daemon_html_invalidate_failed",
+    ];
+    const v = htmlCacheView(Object.fromEntries(names.map((n) => [n, 1])), "serve-cached-html");
+    expect(v.warnings.map((w) => w.name)).toEqual(expect.arrayContaining(names));
+    expect(htmlCacheView(Object.fromEntries(names.map((n) => [n, 1])), "off").warnings).toEqual([]);
+  });
+
+  it("names the degraded state of a library below 1.15 while the counter rises, then as history", () => {
+    const stats = { daemon_html_serve_cached_html_unavailable: 4 };
+    expect(htmlCacheVariantsOnly(stats)).toBe(4);
+    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: serving variants only");
+    const rising = htmlCacheView(stats, "serve-cached-html", null, 1);
+    expect(rising.variantsOnlyNow).toBe(true);
+    const first = htmlCacheView(stats, "serve-cached-html", null, null);
+    expect(first.variantsOnlyNow).toBe(false);
+    expect(first.variantsOnlyTotal).toBe(4);
+    expect(htmlCacheView(stats, "serve-cached-html", null, 4).variantsOnlyNow).toBe(false);
+    expect(htmlCacheView(stats, "serve-variants", null, 1).variantsOnlyNow).toBe(false);
+  });
+
+  it("holds no body, cookie value, client address or user agent in the view", () => {
+    const v = htmlCacheView({ daemon_html_served_html: 1 }, "serve-cached-html", null, null, htmlCacheSettings(cfg("")));
+    const keys = Object.keys(v).join(" ").toLowerCase();
+    for (const word of ["body", "cookievalue", "address", "useragent", "clientip"]) {
+      expect(keys.replace("bodychanged", "").replace("bodydiffers", "")).not.toContain(word);
     }
   });
 });
