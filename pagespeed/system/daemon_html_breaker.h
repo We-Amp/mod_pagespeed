@@ -307,8 +307,10 @@ class DaemonHtmlBreaker {
   // (nginx), run before a serve decision when a tick is due.  It can only
   // raise the state: a stronger trip in the record, or an unreadable one,
   // applies at once; nothing is ever lowered, adopted or written here.
-  // False when it told nothing (the lock is held, the file is empty): the
-  // caller must then not answer this request from the cache.  No wait.
+  // False when it told nothing (the lock is held, the file is empty, or the
+  // record is of another generation than the one adopted: a re-arm whose
+  // adoption needs the purge epoch read, which is the tick's): the caller
+  // must then not answer this request from the cache.  No wait.
   bool PeekRaise();
 
   // Compare-and-clear (see GENERATIONS).  A record that cannot be read is
@@ -346,6 +348,9 @@ class DaemonHtmlBreaker {
   // into a generation this process has not adopted yet: only raised there,
   // dropped when OnTick adopts.
   DaemonHtmlBreakerState floor_ = DaemonHtmlBreakerState::kArmed;
+  // Moves with every raise of the floor, so OnTick drops only a floor that
+  // was there before its read.
+  uint64 floor_seq_ = 0;
   // This process's trip not yet in the record; `pending_seq_` changes with
   // every new one, so a write of an older one does not clear a newer.
   bool has_pending_ = false;

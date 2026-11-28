@@ -926,12 +926,13 @@ TEST(DaemonHtmlBreakerTest, PeekRaiseOnlyRaises) {
   faults.try_busy = false;
   EXPECT_TRUE(b->PeekRaise());
   EXPECT_EQ(State::kHitPath, b->state());
-  // A re-arm is never adopted by a peek.
+  // A re-arm is never adopted by a peek, and a record of another
+  // generation tells nothing: that request is not answered from the cache.
   const DaemonHtmlTripRecord shown = a->Status().record;
   ASSERT_EQ(
       DaemonHtmlRearmOutcome::kRearmed,
       a->Rearm(shown.generation, shown.trip_time_s, AlwaysPurged).outcome);
-  EXPECT_TRUE(b->PeekRaise());
+  EXPECT_FALSE(b->PeekRaise());
   EXPECT_EQ(State::kHitPath, b->state());
   b->OnTick([] { return true; });
   EXPECT_EQ(State::kArmed, b->state());
@@ -945,6 +946,50 @@ TEST(DaemonHtmlBreakerTest, PeekRaiseOnlyRaises) {
   std::unique_ptr<DaemonHtmlBreaker> c = h2.Make(empty);
   EXPECT_FALSE(c->PeekRaise());
   EXPECT_EQ(State::kArmed, c->state());
+}
+
+// When the epoch read fails nothing is adopted, but a stronger record of a
+// new generation still applies at once: a raise never waits on the fence.
+TEST(DaemonHtmlBreakerTest, AFailedFenceReadStillRaises) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> p = h.Make(path);
+  std::unique_ptr<DaemonHtmlBreaker> r = h.Make(path);
+  p->OnTick();
+  r->OnTick();
+  ASSERT_TRUE(p->NoteInvariant(Inv::kHitRecorded));
+  p->FlushPending();
+  const DaemonHtmlTripRecord shown = p->Status().record;
+  ASSERT_EQ(
+      DaemonHtmlRearmOutcome::kRearmed,
+      p->Rearm(shown.generation, shown.trip_time_s, AlwaysPurged).outcome);
+  ASSERT_TRUE(p->NoteInvariant(Inv::kHitForbiddenHeader));
+  p->FlushPending();  // a content trip in generation 1
+  r->OnTick([] { return false; });
+  EXPECT_EQ(State::kContent, r->state());
+  EXPECT_EQ(0u, r->Status().record.generation);  // not adopted
+  r->OnTick([] { return true; });
+  EXPECT_EQ(State::kContent, r->state());
+  EXPECT_EQ(1u, r->Status().record.generation);
+}
+
+// A flush that finds the record weaker than the one adopted in the same
+// generation (the file was removed) does not lower the state.
+TEST(DaemonHtmlBreakerTest, AFlushOverARemovedRecordNeverLowersTheState) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> p = h.Make(path);
+  std::unique_ptr<DaemonHtmlBreaker> q = h.Make(path);
+  p->OnTick();
+  q->OnTick();
+  ASSERT_TRUE(p->NoteInvariant(Inv::kHitForbiddenHeader));
+  p->FlushPending();
+  q->OnTick();
+  ASSERT_EQ(State::kContent, q->state());
+  ASSERT_EQ(0, std::remove(path.c_str()));
+  ASSERT_TRUE(q->NoteInvariant(Inv::kHitRecorded));
+  q->FlushPending();  // writes hit-path into generation 0 over no file
+  EXPECT_EQ(State::kContent, q->state());
 }
 
 // N instances learning of one trip give one error line.
@@ -1161,8 +1206,31 @@ class EpochAbi : public InjectedVerdictDaemonAbi {
     if (rc == kPsOk && out != nullptr) *out = stored_epoch_;
     return rc;
   }
+  // Every store classification answers "store" (both views), so a
+  // recording really stores unless the engine itself refuses.
+  int HtmlStoreClassify(int, const char*, const char*, uint32_t, int,
+                        const char* const*, const char* const*, size_t,
+                        uint64_t, int, const char*, size_t, uint64_t, uint32_t,
+                        int* out_reason, uint32_t* out_lifetime_s,
+                        uint32_t* out_flags, uint16_t* out_cc_flags,
+                        int* out_sidecar, char* detail, size_t capacity,
+                        size_t* out_detail_len) const override {
+    ++store_classifications;
+    *out_reason = 0;
+    *out_lifetime_s = 300;
+    *out_flags = 0;
+    *out_cc_flags = 0;
+    *out_sidecar = 0;
+    *out_detail_len = 0;
+    if (capacity > 0) detail[0] = '\0';
+    return kPsHtmlStoreActionStore;
+  }
+  const char* HtmlStoreReasonName(int reason) const override {
+    return reason == 0 ? "none" : nullptr;
+  }
   mutable uint64_t stored_epoch_ = 0;
   mutable int epoch_writes = 0;
+  mutable int store_classifications = 0;
 };
 
 class DaemonHtmlBreakerEngineTest : public testing::Test {
@@ -1345,22 +1413,91 @@ TEST_F(DaemonHtmlBreakerEngineTest, CredentialedRefusedTripsToReportOnly) {
   CheckTripsTo(Inv::kServedCredentialedRefused, DaemonHtmlMode::kReportOnly);
 }
 
-// A content trip stops storing too: report-only records only to report.
+// One captured 200, as a port records it: true when it was recorded at all.
+bool CaptureOne(DaemonHtmlEngine* engine, DaemonHtmlPort* port,
+                const DaemonHtmlRequestFacts& facts,
+                const std::function<void()>& before_finish) {
+  std::unique_ptr<DaemonHtmlRecording> rec =
+      engine->StartRecording(facts, port);
+  if (rec == nullptr) return false;
+  const DaemonHtmlHeaderLines origin = {{"Content-Type", "text/html"},
+                                        {"Cache-Control", "max-age=300"}};
+  rec->set_status(200);
+  rec->SetOriginHeaders(origin);
+  rec->NoteStoreHeaders(origin);
+  rec->AddBody("<html><body>hello</body></html>", 31);
+  rec->set_body_ended();
+  if (before_finish) before_finish();
+  rec->Finish(false);
+  return true;
+}
+
+// The control: with the breaker armed, the same recording stores.
+TEST_F(DaemonHtmlBreakerEngineTest, WithNoTripTheRecordingStores) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  ASSERT_TRUE(CaptureOne(engine.get(), &port, Request(false), nullptr));
+  EXPECT_GT(abi_.store_classifications, 0);
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_stored")->Get());
+}
+
+// A content trip stops storing: a recording started after it only reports.
 TEST_F(DaemonHtmlBreakerEngineTest, AContentTripStopsStoring) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   MoveInvariant(engine.get(), Inv::kServedCredentialedRefused);
   InlinePort port;
-  std::unique_ptr<DaemonHtmlRecording> rec =
-      engine->StartRecording(Request(false), &port);
-  ASSERT_NE(nullptr, rec);
-  rec->set_status(200);
-  rec->SetOriginHeaders({{"Content-Type", "text/html"}});
-  rec->AddBody("<html></html>", 13);
-  rec->Finish(false);
+  ASSERT_TRUE(CaptureOne(engine.get(), &port, Request(false), nullptr));
+  EXPECT_GT(abi_.store_classifications, 0);  // classified, for the report
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
+}
+
+// nginx, a worker idle through a content trip and its re-arm: its next
+// request reads a record of another generation, which tells nothing, so it
+// answers nothing from the cache; only its tick adopts the re-arm, after the
+// purge epoch is read again, and then the entries from before the re-arm
+// are fenced.
+TEST_F(DaemonHtmlBreakerEngineTest,
+       AnIdleWorkerServesNothingBeforeTheReArmFence) {
+  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+  std::unique_ptr<DaemonHtmlEngine> idle = NewEngine();
+  idle->set_breaker_peek_before_serve(0);
+  MoveInvariant(a.get(), Inv::kServedCredentialedRefused);
+  const DaemonHtmlBreakerStatus shown = a->BreakerStatus();
+  DaemonHtmlRearmResult result;
+  a->RearmBreaker(shown.record.generation, shown.record.trip_time_s,
+                  [&](const DaemonHtmlRearmResult& r) { result = r; });
+  ASSERT_EQ(DaemonHtmlRearmOutcome::kRearmed, result.outcome);
+  timer_.AdvanceMs(1000);
+  InlinePort port;
+  abi_.mutable_injection()->wants_markdown = 1;
+  Verdict(kPsHtmlServeActionServeMarkdown);
+  abi_.ResetHtmlCalls();
+  for (int i = 0; i < 3; ++i) {
+    const DaemonHtmlServeResult r = idle->Serve(Request(true), &port);
+    EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, r.kind);
+  }
+  EXPECT_TRUE(abi_.serve_requests().empty());  // nothing read or judged
+  EXPECT_EQ(0, port.emits);
+  idle->OnBreakerTick();
+  Verdict(kPsHtmlServeActionFallThrough);
+  abi_.ResetHtmlCalls();
+  idle->Serve(Request(true), &port);
+  ASSERT_FALSE(abi_.serve_facts().empty());
+  EXPECT_NE(0u, abi_.serve_facts()[0].flags & kPsHtmlFactsPurged);
+}
+
+// A recording started before a content trip stores nothing when it
+// finishes after it.
+TEST_F(DaemonHtmlBreakerEngineTest, AStoreInFlightAcrossAContentTripIsRefused) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  ASSERT_TRUE(CaptureOne(engine.get(), &port, Request(false), [&] {
+    MoveInvariant(engine.get(), Inv::kServedCredentialedRefused);
+  }));
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
   for (const InjectedHtmlCall& call : abi_.html_calls()) {
     EXPECT_NE("ps_cache_write_headers_sidecar_site", call.fn);
   }
-  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
 }
 
 // A second engine sees a trip within one breaker tick, at most 5 s,
@@ -1604,27 +1741,6 @@ TEST_F(DaemonHtmlBreakerEngineTest, APeekBeforeTheServeDecisionRaisesTheTrip) {
   EXPECT_FALSE(abi_.serve_requests().empty());
 }
 
-// A recording started before a content trip stores nothing when it
-// finishes.
-TEST_F(DaemonHtmlBreakerEngineTest, AStoreInFlightAcrossAContentTripIsRefused) {
-  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
-  InlinePort port;
-  std::unique_ptr<DaemonHtmlRecording> rec =
-      engine->StartRecording(Request(false), &port);
-  ASSERT_NE(nullptr, rec);
-  rec->set_status(200);
-  rec->SetOriginHeaders(
-      {{"Content-Type", "text/html"}, {"Cache-Control", "max-age=300"}});
-  rec->AddBody("<html></html>", 13);
-  MoveInvariant(engine.get(), Inv::kServedCredentialedRefused);
-  abi_.ResetHtmlCalls();
-  rec->Finish(false);
-  for (const InjectedHtmlCall& call : abi_.html_calls()) {
-    EXPECT_NE("ps_cache_write_headers_sidecar_site", call.fn);
-  }
-  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
-}
-
 #ifndef _WIN32
 
 // The poll-interval rows across two real processes: the second process
@@ -1645,10 +1761,17 @@ TEST_F(DaemonHtmlBreakerEngineTest, ASecondProcessSeesATripWithinFiveSeconds) {
       if (b->effective_mode() != DaemonHtmlMode::kServeCachedHtml) ::_exit(11);
       const int64 interval = DaemonHtmlEngine::BreakerTickIntervalMs(poll_s);
       if (interval > 5000) ::_exit(12);
-      timer_.AdvanceMs(interval);
+      timer_.AdvanceMs(interval - 1);
+      if (b->BreakerTickDue(poll_s)) ::_exit(15);  // not due 1 ms early
+      timer_.AdvanceMs(1);
       if (!b->BreakerTickDue(poll_s)) ::_exit(13);
       b->OnBreakerTick();
-      ::_exit(b->effective_mode() == DaemonHtmlMode::kServeVariants ? 0 : 14);
+      // Capped to serve-variants: below serve-cached-html, still serving.
+      const DaemonHtmlMode m = b->effective_mode();
+      ::_exit(m >= DaemonHtmlMode::kServeVariants &&
+                      m < DaemonHtmlMode::kServeCachedHtml
+                  ? 0
+                  : 14);
     }
     ASSERT_GT(child, 0);
     std::unique_ptr<DaemonHtmlEngine> a = NewEngine();

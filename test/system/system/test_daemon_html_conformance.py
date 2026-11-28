@@ -23,6 +23,7 @@ run on any skip; another lane may skip only a row whose `ports` leave it
 out.
 """
 
+import glob
 import os
 
 import pytest
@@ -62,10 +63,32 @@ BREAKER_COUNTERS = (
 )
 
 
+def _volume_path(provider):
+    path = getattr(provider, "volume_path", None)
+    if isinstance(path, str):
+        return path
+    path = getattr(provider, "volume", None)
+    return path if isinstance(path, str) else None
+
+
 def breaker_failures(provider):
     counters = provider.counters()
-    return [f"{name} = {counters[name]} (the circuit breaker must stay armed)"
-            for name in BREAKER_COUNTERS if counters.get(name, 0) != 0]
+    failures = [f"{name} = {counters[name]} (the circuit breaker must stay armed)"
+                for name in BREAKER_COUNTERS if counters.get(name, 0) != 0]
+    # A process that only adopts a trip counts nothing, so the record beside
+    # the volume is read too: none, or an armed one ("pshb1 <generation> 0 ...").
+    volume = _volume_path(provider)
+    if volume is not None:
+        for record in glob.glob(glob.escape(volume) + ".html-trip.*"):
+            try:
+                with open(record, "rb") as f:
+                    fields = f.read(128).decode("ascii", "replace").split(" ")
+            except OSError as e:
+                failures.append(f"{record}: unreadable ({e}); the breaker runs tripped")
+                continue
+            if len(fields) < 3 or fields[0] != "pshb1" or fields[2] != "0":
+                failures.append(f"{record}: {' '.join(fields[:4])!r} (the circuit breaker tripped)")
+    return failures
 
 
 @pytest.fixture(scope="module")

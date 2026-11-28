@@ -386,7 +386,7 @@ class FileTripStore : public DaemonHtmlTripStore {
     TripFile file(path_, kind == DaemonHtmlTripUpdate::kTrip
                              ? OpenMode::kCreate
                              : OpenMode::kExisting);
-    if (file.missing()) {
+    if (kind == DaemonHtmlTripUpdate::kRearm && file.missing()) {
       // A re-arm never creates the file: there is nothing to clear.
       DaemonHtmlTripRecord next;
       (void)decide(DaemonHtmlTripRead::kMissing, DaemonHtmlTripRecord(), &next);
@@ -730,10 +730,12 @@ void DaemonHtmlBreaker::FlushPendingLocked() {
       // adopting it is OnTick's, after the purge epoch is read again; here
       // it only raises the floor.  Nor does a write clear an unreadable
       // state: only a read does.
-      if (!unreadable_ && after.generation == adopted_.generation) {
+      if (!unreadable_ && after.generation == adopted_.generation &&
+          after.state >= adopted_.state) {
         adopted_ = after;
       } else if (after.state > floor_) {
         floor_ = after.state;
+        ++floor_seq_;
       }
       write_failure_logged_ = false;
       if (pending_seq_ == seq) has_pending_ = false;
@@ -780,9 +782,13 @@ void DaemonHtmlBreaker::OnTick(const std::function<bool()>& refresh_fence) {
   std::lock_guard<std::mutex> io(io_mutex_);
   FlushPendingLocked();
   bool was_unreadable = false;
+  uint64 floor_seq = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     was_unreadable = unreadable_;
+    // A floor raised after this read (a peek while the tick waits) is newer
+    // than the record read here, so adopting this record must keep it.
+    floor_seq = floor_seq_;
   }
   // An empty file is waited on once, on the way into unreadable; while it
   // stays unreadable a tick does not wait again.
@@ -822,7 +828,17 @@ void DaemonHtmlBreaker::OnTick(const std::function<bool()>& refresh_fence) {
       (readable && read_record.generation != adopted_generation) ||
       (current == DaemonHtmlBreakerState::kContent &&
        next < DaemonHtmlBreakerState::kContent);
-  if (fence_needed && !(refresh_fence && refresh_fence())) return;
+  if (fence_needed && !(refresh_fence && refresh_fence())) {
+    // Nothing is adopted without the fence, but a raise never waits on it:
+    // a stronger record (or an unreadable one) applies now.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (next > floor_) {
+      floor_ = next;
+      ++floor_seq_;
+      PublishLocked();
+    }
+    return;
+  }
   bool log_unreadable = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -836,7 +852,7 @@ void DaemonHtmlBreaker::OnTick(const std::function<bool()>& refresh_fence) {
       // record just read.
       adopted_ = read_record;
       unreadable_ = false;
-      floor_ = DaemonHtmlBreakerState::kArmed;
+      if (floor_seq_ == floor_seq) floor_ = DaemonHtmlBreakerState::kArmed;
     }
     PublishLocked();
   }
@@ -862,7 +878,9 @@ bool DaemonHtmlBreaker::PeekRaise() {
     case DaemonHtmlTripRead::kEmpty:
       return false;
     case DaemonHtmlTripRead::kMissing:
-      return true;
+      record = DaemonHtmlTripRecord();
+      raise = DaemonHtmlBreakerState::kArmed;
+      break;
     case DaemonHtmlTripRead::kUnreadable:
       raise = DaemonHtmlBreakerState::kContent;
       break;
@@ -873,9 +891,15 @@ bool DaemonHtmlBreaker::PeekRaise() {
   std::lock_guard<std::mutex> lock(mutex_);
   if (raise > floor_) {
     floor_ = raise;
+    ++floor_seq_;
     PublishLocked();
   }
-  return true;
+  // A record of another generation than the adopted one means a re-arm (or
+  // a file removed) since this process last read: adopting it needs the
+  // purge epoch read again first, which is the tick's.  Until then this
+  // read tells nothing, so the request is not answered from the cache.
+  return read == DaemonHtmlTripRead::kUnreadable ||
+         record.generation == adopted_.generation;
 }
 
 DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(

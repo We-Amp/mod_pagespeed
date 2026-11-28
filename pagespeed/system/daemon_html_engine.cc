@@ -2158,8 +2158,10 @@ bool DaemonHtmlEngine::BreakerTickDue(int64 cache_flush_poll_interval_sec) {
 }
 
 void DaemonHtmlEngine::OnBreakerTick() {
+  // Fresh as of the read, not of the tick's end (a tick may wait).
+  const int64 read_ms = deps_.timer != nullptr ? deps_.timer->NowMs() : 0;
   breaker_->OnTick([this] { return ReadSiteEpoch(); });
-  if (deps_.timer != nullptr) breaker_fresh_ms_.store(deps_.timer->NowMs());
+  if (deps_.timer != nullptr) breaker_fresh_ms_.store(read_ms);
 }
 
 void DaemonHtmlEngine::set_breaker_peek_before_serve(
