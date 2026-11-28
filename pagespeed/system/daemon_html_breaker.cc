@@ -509,7 +509,7 @@ bool ParseDaemonHtmlTripRecord(StringPiece bytes, DaemonHtmlTripRecord* out) {
     if (c >= '0' && c <= '9') {
       d = static_cast<uint64>(c - '0');
     } else if (c >= 'a' && c <= 'f') {
-      d = static_cast<uint64>(c - 'a' + 10);
+      d = static_cast<uint64>(c - 'a') + 10;
     } else {
       return false;
     }
