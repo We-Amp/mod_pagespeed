@@ -298,10 +298,9 @@ void CurlUrlAsyncFetcher::PollLoop() {
       }
     }
     if (cancel_requested_.exchange(false)) {
-      int cancelled = AbortActiveFetches();
-      if (cancel_count_ != nullptr) {
-        cancel_count_->Add(cancelled);
-      }
+      // Each cancelled fetch is counted as it completes
+      // (ReportFetchSuccessStats).
+      AbortActiveFetches();
     }
     // Drive transfers
     int still_running = 0;
@@ -495,6 +494,11 @@ void CurlUrlAsyncFetcher::ReportFetchSuccessStats(
     CurlFetchCompletionResult result, const ResponseHeaders* headers,
     const CurlFetch* fetch) {
   if (result == CurlFetchCompletionResult::kClientCancel) {
+    // Cancelled by CancelActiveFetches(), or by ShutDown() while queued or
+    // in flight: neither a success nor a failure.
+    if (cancel_count_ != nullptr) {
+      cancel_count_->Add(1);
+    }
     return;
   }
   if (result == CurlFetchCompletionResult::kSuccess) {

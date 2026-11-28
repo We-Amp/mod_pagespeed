@@ -325,8 +325,15 @@ void CurlFetch::Done(CURLcode result) {
       headers_complete_ = true;
       async_fetch_->HeadersComplete();
     }
-    message_handler_->Message(kWarning, "Fetch failed (%s): %s",
-                              curl_easy_strerror(result), url_.c_str());
+    if (fetcher_->shutdown()) {
+      // The fetcher completes what is still queued or in flight this way
+      // when it shuts down: a cancellation, not a failure of the fetch.
+      message_handler_->Message(
+          kInfo, "Fetch cancelled: fetcher shutting down: %s", url_.c_str());
+    } else {
+      message_handler_->Message(kWarning, "Fetch failed (%s): %s",
+                                curl_easy_strerror(result), url_.c_str());
+    }
   } else if (result == CURLE_OPERATION_TIMEDOUT) {
     completion_result = CurlFetchCompletionResult::kTimeout;
     if (timed_out_flag_ != nullptr) {

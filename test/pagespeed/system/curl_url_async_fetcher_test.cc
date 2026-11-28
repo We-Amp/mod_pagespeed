@@ -1062,6 +1062,33 @@ TEST_F(CurlUrlAsyncFetcherTest, TestShutdownWithActiveFetches) {
   delete fetch;
 }
 
+// A fetch the shutdown cancels is counted as a cancellation and logged at
+// info as one, not as a failed fetch.
+TEST_F(CurlUrlAsyncFetcherTest, ShutDownCancelsAtInfoAndCounts) {
+  Variable* cancels =
+      statistics_->GetVariable(CurlStats::kCurlFetchCancelCount);
+  const int64 cancels_before = cancels->Get();
+  const int64 failures_before =
+      statistics_->GetVariable(CurlStats::kCurlFetchFailureCount)->Get();
+  const int serious_before = message_handler_.SeriousMessages();
+  StartFetches(kCgiSlowJs, kCgiSlowJs);
+  curl_fetcher_->ShutDown();
+  ASSERT_TRUE(fetches_[kCgiSlowJs]->IsDone());
+  EXPECT_FALSE(fetches_[kCgiSlowJs]->success());
+  EXPECT_EQ(cancels_before + 1, cancels->Get());
+  EXPECT_EQ(failures_before,
+            statistics_->GetVariable(CurlStats::kCurlFetchFailureCount)->Get());
+  EXPECT_EQ(serious_before, message_handler_.SeriousMessages());
+  GoogleString text;
+  StringWriter text_writer(&text);
+  message_handler_.Dump(&text_writer);
+  EXPECT_NE(GoogleString::npos,
+            text.find(StrCat("Fetch cancelled: fetcher shutting down: ",
+                             urls_[kCgiSlowJs])))
+      << text;
+  EXPECT_EQ(GoogleString::npos, text.find("aborted by")) << text;
+}
+
 // Finished fetches must be released as they complete, not kept until the
 // fetcher is destroyed: every one holds a curl easy handle and its buffers.
 TEST_F(CurlUrlAsyncFetcherTest, FinishedFetchesAreReleased) {
@@ -1124,10 +1151,9 @@ TEST_F(CurlUrlAsyncFetcherTest, CancelActiveFetchesCompletesEachFetchOnce) {
   ASSERT_TRUE(fetches_[second_slow]->IsDone());
   EXPECT_FALSE(fetches_[kCgiSlowJs]->success());
   EXPECT_FALSE(fetches_[second_slow]->success());
-  // AbortActiveFetches() counts the cancellations only after it has run
-  // every Done() callback (curl_url_async_fetcher.cc), so the counter can
-  // trail the completions the wait above observed; wait for it rather than
-  // reading it at one instant.
+  // Each cancellation is counted on the poll thread as its fetch completes,
+  // so the counter can trail the completions the wait above observed; wait
+  // for it rather than reading it at one instant.
   Variable* cancels =
       statistics_->GetVariable(CurlStats::kCurlFetchCancelCount);
   deadline_ms = timer_->NowMs() + fetcher_timeout_ms_ / 2;
