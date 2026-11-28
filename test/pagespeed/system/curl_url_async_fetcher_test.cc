@@ -1151,9 +1151,9 @@ TEST_F(CurlUrlAsyncFetcherTest, CancelActiveFetchesCompletesEachFetchOnce) {
   ASSERT_TRUE(fetches_[second_slow]->IsDone());
   EXPECT_FALSE(fetches_[kCgiSlowJs]->success());
   EXPECT_FALSE(fetches_[second_slow]->success());
-  // Each cancellation is counted on the poll thread as its fetch completes,
-  // so the counter can trail the completions the wait above observed; wait
-  // for it rather than reading it at one instant.
+  // Each cancellation is counted just before its fetch's callback runs
+  // (ReportFetchSuccessStats), so both are counted once both fetches are
+  // done; the bounded wait only guards against a slow poll thread.
   Variable* cancels =
       statistics_->GetVariable(CurlStats::kCurlFetchCancelCount);
   deadline_ms = timer_->NowMs() + fetcher_timeout_ms_ / 2;
