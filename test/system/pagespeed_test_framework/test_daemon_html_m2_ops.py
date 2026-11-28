@@ -124,8 +124,56 @@ class TestBoundedMask:
         ref = misses[0]
         start, end = m2.credential_fields(ref)[0]
         covering = [m2.Span(0, len(ref), 8)]
-        failures = m2.body_failures(ref, misses[1], covering, max_span_bytes=10 ** 6)
+        failures = m2.body_failures(ref, misses[1], covering)
         assert any("credential-hash field" in f for f in failures), failures
+
+    def test_a_wider_bound_is_refused_by_the_ops_themselves(self):
+        misses = [page(tok(), ANON) for _ in range(2)]
+        with pytest.raises(ValueError, match="at most 8 spans of 64 bytes"):
+            m2.learn_mask(misses, max_spans=9)
+        with pytest.raises(ValueError):
+            m2.learn_mask(misses, max_span_bytes=65)
+        with pytest.raises(ValueError):
+            m2.body_failures(misses[0], misses[1], [], max_span_bytes=10 ** 6)
+        with pytest.raises(ValueError):
+            m2.hit_vs_miss(None, "GET", "/fresh", None, [], 3, max_spans=10 ** 6)
+
+    def test_a_credential_field_only_in_a_later_body_is_protected(self):
+        # The reference has no field (an error page, say); a later miss or
+        # the hit does: nothing about it may be masked.
+        bare = b"<html><body><p>tok ABCDEF0123</p></body></html>"
+        with_field = page(tok(), OTHER)
+        with pytest.raises(m2.MaskBoundExceeded, match="credential-hash field"):
+            m2.learn_mask([bare, with_field])
+        mask = [m2.Span(0, len(bare), 8)]
+        failures = m2.body_failures(bare, with_field, mask)
+        assert any("credential-hash field" in f for f in failures), failures
+
+    def test_two_credential_fields_fail_closed(self):
+        two = page(tok(), ANON, f"<p>cred:{OTHER}:cred</p>\n")
+        with pytest.raises(m2.MaskBoundExceeded, match="2 credential-hash fields"):
+            m2.learn_mask([two, two])
+
+    def test_an_insertion_on_the_edge_of_a_span_fails(self):
+        misses = [page(tok(), ANON) for _ in range(3)]
+        mask = m2.learn_mask(misses)
+        token_span = mask[0]
+        ref = misses[0]
+        for at in (token_span.start, token_span.end):
+            hit = ref[:at] + b" Hello, session." + ref[at:]
+            assert m2.body_failures(ref, hit, mask), at
+
+    def test_a_masked_span_may_not_grow_on_the_hit(self):
+        misses = [page(tok(), ANON) for _ in range(3)]
+        mask = m2.learn_mask(misses)
+        token_span = mask[0]
+        ref = misses[0]
+        # Bytes run into the masked token: still the one span, but wider
+        # than any miss had it.
+        hit = ref[:token_span.end] + b"Hello" + ref[token_span.end:]
+        assert m2.body_failures(ref, hit, mask)
+        same_width = ref[:token_span.start] + b"F" * 32 + ref[token_span.end:]
+        assert m2.body_failures(ref, same_width, mask) == []
 
     def test_a_random_token_differs_as_one_span(self):
         a, b = page("0" * 32, ANON), page("0F" * 16, ANON)
@@ -277,13 +325,23 @@ class CachingFakeProvider(Provider):
         kept = [(n, v) for n, v in r.headers
                 if n.lower() not in ("content-length", "date", "server", "connection")]
         cc = ", ".join(v for n, v in r.headers if n.lower() == "cache-control")
+        # As the store does: never a URL with a query, never a response that
+        # sets a cookie or says no-store.
         storable = (method == "GET" and r.status == 200 and "no-store" not in cc
+                    and "?" not in path
                     and not any(n.lower() == "set-cookie" for n, _ in r.headers))
         public_opt_in = self.vhost["credentialed"] == "explicit-public" and "public" in cc
-        if storable and (anonymous or (public_opt_in and not any(
-                n.lower() == "authorization" for n, _ in headers))):
+        authorization = any(n.lower() == "authorization" for n, _ in headers)
+        if storable and (anonymous or (public_opt_in and (
+                not authorization or "stores_authorization" in self.defects))):
+            stored = r.body
+            if "hit_replays_other" in self.defects:
+                # The entry another client's request stored: the same page,
+                # minted for that client's cookie.
+                stored = self._from_origin(method, path, list(headers) + [
+                    ("Cookie", "session=c3c3c3c3c3c3c3c3")]).body
             self.store[path] = {
-                "body": r.body,
+                "body": stored,
                 "anonymous": anonymous,
                 "headers": [(n, v) for n, v in kept
                             if n.lower() not in ("etag", "last-modified", "set-cookie")],
@@ -298,6 +356,8 @@ class CachingFakeProvider(Provider):
         return dict(self.stats)
 
     def origin_requests(self) -> List[HeaderLines]:
+        if "stuck_origin_log" in self.defects:
+            return []
         return self.origin.requests() + list(self.static_requests)
 
     def markdown_ready(self, path, host) -> bool:
@@ -441,6 +501,23 @@ class TestHitVsMissOp:
         assert any("credential-hash field" in f for f in failures), failures
         assert any("session=a1a1" in f for f in failures), failures
 
+    def test_a_hit_minted_for_another_cookie_fails_the_op(self, make_provider):
+        # The cookie-greeting leak end to end through the op: the entry was
+        # stored from another client's cookie-bearing response, so each hit
+        # greets that client and carries its credential hash.
+        row = {"id": "leak", "runners": ["live"], "why": "t", "live": {
+            "mode": "serve-variants", "agent_optimize": True,
+            "origin": {"app": "adversarial", "kind": "proxy"},
+            "steps": [{"request": {"method": "GET", "path": "/me",
+                                   "headers": [["User-Agent", GPTBOT]]},
+                       "expect": {"hit_vs_miss": {"pairs": 3, "max_spans": 8,
+                                                  "max_span_bytes": 64}}}]}}
+        assert run(row, make_provider()).failures == []
+        failures = run(row, make_provider({"hit_replays_other"})).failures
+        assert any("credential-hash field" in f for f in failures), failures
+        assert any("outside the learned mask" in f and "session=c3c3" in f
+                   for f in failures), failures
+
     def test_the_wait_crosses_into_the_next_second(self):
         slept = []
         m2.wait_past_second(slept.append, lambda: 100.75)
@@ -478,11 +555,53 @@ class TestTokenBindingOp:
         bad = [f for f in runner.failures if "another identity's credential hash" in f]
         assert bad, runner.failures
         assert any("/me: cookie_a stores, cookie_b requests" in f for f in bad), bad
-        assert any("anonymous-only /me: cookie_a stores, anonymous requests" in f for f in bad)
+        assert any("anonymous-only /me: cookie_a stores, anonymous requests" in f
+                   and "stored for cookie_a" in f for f in bad), bad
 
     def test_a_matrix_that_never_shares_fails(self, make_provider):
         runner = run(runnable(self.ROW), make_provider({"never_hits"}))
         assert any("exercised nothing" in f for f in runner.failures), runner.failures
+
+    def test_a_stuck_origin_log_is_no_evidence_of_a_hit(self, make_provider):
+        runner = run(runnable(self.ROW), make_provider({"never_hits", "stuck_origin_log"}))
+        assert sum("exercised nothing" in f for f in runner.failures) == 2, runner.failures
+        # Replay evidence is the origin token, so a provider without a
+        # request log still runs the matrix.
+        assert run(runnable(self.ROW), make_provider({"stuck_origin_log"})).failures == []
+
+    def test_each_cell_requests_the_page_itself_after_a_purge(self, make_provider):
+        # A URL with a query is never stored, so the cells use the page's
+        # own URL and a purge between storing identities.
+        p = make_provider()
+        assert run(runnable(self.ROW), p).failures == []
+        requests = [c for c in p.calls if c.startswith("request")]
+        assert not any("?" in c for c in requests)
+        purges = [c for c in p.calls if c.startswith("purge_url")]
+        assert len(purges) == 2 * 5 * 6
+
+    def test_an_authorization_request_stored_under_the_opt_in_fails(self, make_provider):
+        runner = run(runnable(self.ROW), make_provider({"stores_authorization"}))
+        assert any("explicit-public /public-me: authorization_a stores, anonymous requests"
+                   in f for f in runner.failures), runner.failures
+        # /bearer is public too: the same defect stores it.
+        assert all(("explicit-public /public-me:" in f or "explicit-public /bearer:" in f)
+                   and "stored for authorization_a" in f for f in runner.failures), runner.failures
+
+    def test_a_page_that_must_share_and_never_does_fails(self, make_provider):
+        spec_row = runnable(self.ROW)
+        spec = spec_row["live"]["steps"][0]["expect"]["token_binding"]
+        p = make_provider()
+        real = p.request
+
+        def no_ga_hits(method, path, host, headers, process=None):
+            if path == "/ga-page":
+                p.store.pop(path, None)
+            return real(method, path, host, headers, process)
+        p.request = no_ga_hits
+        failures = run(spec_row, p).failures
+        assert sorted(failures) == sorted(
+            f"live-m2-token-binding-matrix step 0: {c} /ga-page: no request was answered "
+            "from the cache" for c in spec["credentialed"])
 
     def test_the_expected_hash_matches_the_origins(self):
         o = adv.AdversarialOrigin()
@@ -572,6 +691,33 @@ class TestOriginRequestsDelta:
         assert failures == ["s step 0: the origin received 1 requests, expected 0"]
 
 
+CASES_TEST_CC = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
+        __file__))))), "test", "pagespeed", "system", "daemon_html_conformance_cases_test.cc")
+
+
+def _cc_set(text: str, name: str) -> set:
+    import re
+    m = re.search(r"const StringSet " + name + r" = \{(.*?)\};", text, re.S)
+    return set(re.findall(r'"([^"]+)"', m.group(1)))
+
+
+class TestSchemaParity:
+    """The C++ schema check and this runner agree on what a row that runs
+    today may name."""
+
+    def test_the_sets_match(self):
+        if not os.path.exists(CASES_TEST_CC):
+            pytest.skip("the C++ schema test source is not in this tree")
+        with open(CASES_TEST_CC, encoding="utf-8") as f:
+            text = f.read()
+        assert _cc_set(text, "kVhostKnobs") == set(conf.VHOST_KNOBS)
+        assert _cc_set(text, "kLiveOps") == set(conf.OPS)
+        assert _cc_set(text, "kLiveExpectKeys") == set(conf.EXPECT_KEYS)
+        assert _cc_set(text, "kOriginKeys") == set(conf.ORIGIN_KEYS)
+        assert _cc_set(text, "kOriginAppKinds") == set(conf.ORIGIN_KINDS)
+
+
 class TestValidation:
     def op_row(self, expect, **step):
         s = {"request": {"method": "GET", "path": "/fresh", "headers": []}, "expect": expect}
@@ -630,6 +776,13 @@ class TestValidation:
         assert p.vhost["credentialed"] == "explicit-public"
         assert p.origin.state.open_paths == {"/slow"}
 
+    def test_an_op_the_provider_cannot_run_fails_the_row(self, make_provider):
+        p = make_provider()
+        p.origin_fail = conf.Provider.origin_fail.__get__(p)
+        row = self.op_row({"status": 200}, pre=[{"origin_fail": {"path": "/x", "status": 500}}])
+        assert run(row, p).failures == [
+            "v step 0: provider cannot run the step: no adversarial origin"]
+
     def test_a_provider_without_the_knobs_fails_the_row(self):
         row = self.op_row({"status": 200}, pre=[{"origin_fail": {"path": "/x", "status": 500}}])
         failures = conf.run_row(ClassFake(), row, BODIES)
@@ -682,6 +835,7 @@ class TestAdversarialOrigin:
         client = adv.AdversarialOriginClient(origin.address, origin.port)
         conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", [])
         assert client.request_total() == 1
+        assert len(client.origin_requests()) == 1
         client.fail("/fresh", 503)
         assert conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", []).status == 503
         client.release_slow(sticky=True)
@@ -704,6 +858,16 @@ class TestApacheOriginKinds:
         assert sorted(os.listdir(k.root)) == sorted(os.listdir(adv.STATIC_DIR))
         assert k.directives[0] == f'DocumentRoot "{k.root}"'
         assert "    Options +Includes" in k.directives
+
+    def test_static_logs_what_the_document_root_answered(self, tmp_path):
+        k = adv.apache_origin("static", "127.0.0.1", 8099, str(tmp_path))
+        assert k.request_log and os.path.exists(k.request_log)
+        assert f'CustomLog "{k.request_log}" {adv.STATIC_LOG_FORMAT}' in k.directives
+        with open(k.request_log, "w") as f:
+            f.write("GET /static.html -\nPURGE /static.html -\n"
+                    "GET /pagespeed_admin/cache -\nGET /static.html?x=1 default-handler\n")
+        assert adv.read_static_requests(k.request_log) == [
+            ("GET", "/static.html", "-"), ("GET", "/static.html?x=1", "default-handler")]
 
     def test_cgi_leaves_the_servers_paths_alone(self, tmp_path):
         k = adv.apache_origin("cgi", "127.0.0.1", 8099, str(tmp_path))

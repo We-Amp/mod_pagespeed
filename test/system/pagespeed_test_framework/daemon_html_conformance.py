@@ -1163,7 +1163,8 @@ class RowRunner:
             cells: List[m2.BindingCell] = []
             self.token_binding[index] = cells
             failures = m2.token_binding(self.provider, request["method"], request.get("host"),
-                                        headers, expect["token_binding"], record=cells)
+                                        headers, expect["token_binding"], record=cells,
+                                        sleep=self.sleep, wall=self.wall)
         for f in failures:
             self._fail(index, f)
 

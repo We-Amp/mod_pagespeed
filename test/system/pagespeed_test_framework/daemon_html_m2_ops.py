@@ -125,17 +125,58 @@ def _touches(start: int, end: int, fields: Iterable[Tuple[int, int]]) -> bool:
     return False
 
 
+def _check_bound(max_spans: int, max_span_bytes: int) -> None:
+    """A caller may tighten the bound, never widen it."""
+    if not 1 <= max_spans <= MAX_SPANS or not 1 <= max_span_bytes <= MAX_SPAN_BYTES:
+        raise ValueError(f"the mask bound is at most {MAX_SPANS} spans of {MAX_SPAN_BYTES} "
+                         f"bytes (asked: {max_spans} spans of {max_span_bytes} bytes)")
+
+
+def _credential_difference(ref: bytes, other: bytes, d: Difference) -> bool:
+    """The difference touches a credential-hash field of either body."""
+    return (_touches(d.start, d.end, credential_fields(ref))
+            or _touches(d.ostart, d.oend, credential_fields(other)))
+
+
+def credential_field_failures(bodies: Sequence[bytes]) -> List[str]:
+    """Fails closed on a field the comparison could not protect: every body
+    carries the same number of credential-hash fields as the first, and at
+    most one."""
+    if not bodies:
+        return []
+    want = len(credential_fields(bodies[0]))
+    out = []
+    if want > 1:
+        out.append(f"the first body carries {want} credential-hash fields, expected one")
+    for i, body in enumerate(bodies[1:], 1):
+        got = len(credential_fields(body))
+        if got != want:
+            out.append(f"body {i} carries {got} credential-hash fields, the first {want}")
+    return out
+
+
 def learn_mask(misses: Sequence[bytes], max_spans: int = MAX_SPANS,
                max_span_bytes: int = MAX_SPAN_BYTES) -> List[Span]:
     """The spans of misses[0] where any later miss differs from it, merged
     where they touch. Raises MaskBoundExceeded when that takes more than
     `max_spans` spans, a span wider than `max_span_bytes`, or a span over a
-    credential-hash field."""
+    credential-hash field of any miss (or when the misses do not carry the
+    same credential-hash fields). Raises ValueError for a bound wider than
+    MAX_SPANS spans of MAX_SPAN_BYTES bytes."""
+    _check_bound(max_spans, max_span_bytes)
     if not misses:
         raise ValueError("no miss to learn a mask from")
     ref = misses[0]
-    regions = sorted(
-        (d.start, d.end, d.width) for m in misses[1:] for d in differences(ref, m))
+    problems: List[str] = credential_field_failures(misses)
+    regions = []
+    for m in misses[1:]:
+        for d in differences(ref, m):
+            if _credential_difference(ref, m, d):
+                problems.append(
+                    f"the misses differ in a credential-hash field (bytes {d.start} to "
+                    f"{d.end}), which is never masked")
+            regions.append((d.start, d.end, d.width))
+    regions.sort()
     spans: List[Span] = []
     for start, end, width in regions:
         if spans and start <= spans[-1].end:
@@ -145,40 +186,42 @@ def learn_mask(misses: Sequence[bytes], max_spans: int = MAX_SPANS,
                               max(last.width, width, merged_end - last.start)))
         else:
             spans.append(Span(start, end, width))
-    problems: List[str] = []
-    fields = credential_fields(ref)
-    for s in spans:
-        if _touches(s.start, s.end, fields):
-            problems.append(
-                f"the misses differ in the credential-hash field (bytes {s.start} to "
-                f"{s.end}), which is never masked")
     if len(spans) > max_spans:
         problems.append(f"the misses differ in {len(spans)} spans, over the bound of "
                         f"{max_spans}")
-    wide = [s for s in spans if s.width > max_span_bytes]
-    for s in wide:
-        problems.append(f"the misses differ in a span of {s.width} bytes at byte {s.start}, "
-                        f"over the bound of {max_span_bytes}")
+    for s in spans:
+        if s.width > max_span_bytes:
+            problems.append(f"the misses differ in a span of {s.width} bytes at byte {s.start}, "
+                            f"over the bound of {max_span_bytes}")
     if problems:
-        raise MaskBoundExceeded("; ".join(problems))
+        raise MaskBoundExceeded("; ".join(dict.fromkeys(problems)))
     return spans
+
+
+def _covered(d: Difference, mask: Sequence[Span]) -> bool:
+    if d.start == d.end:
+        # A pure insertion: inside a span, or where the misses themselves
+        # inserted bytes; never on the edge of a span.
+        return any(s.start < d.start < s.end or s.start == s.end == d.start for s in mask)
+    # Inside a span, and no wider there than the misses ever were.
+    return any(s.covers(d.start, d.end) and d.oend - d.ostart <= s.width for s in mask)
 
 
 def body_failures(ref: bytes, body: bytes, mask: Sequence[Span],
                   max_span_bytes: int = MAX_SPAN_BYTES) -> List[str]:
     """How `body` differs from the reference miss outside the mask. A
-    difference in a credential-hash field is always one, masked or not."""
-    out: List[str] = []
-    fields = credential_fields(ref)
+    difference in a credential-hash field of either body is always one,
+    masked or not."""
+    _check_bound(MAX_SPANS, max_span_bytes)
+    out: List[str] = credential_field_failures([ref, body])
     for d in differences(ref, body):
         got = body[d.ostart:d.oend]
         want = ref[d.start:d.end]
-        if _touches(d.start, d.end, fields):
+        if _credential_difference(ref, body, d):
             out.append(f"the credential-hash field differs from the miss's: "
                        f"{got[:80]!r}, the miss had {want[:80]!r}")
             continue
-        if d.oend - d.ostart > max_span_bytes or not any(
-                s.covers(d.start, d.end) for s in mask):
+        if d.oend - d.ostart > max_span_bytes or not _covered(d, mask):
             out.append(f"the body differs from the miss's outside the learned mask at byte "
                        f"{d.start}: {got[:80]!r}, the miss had {want[:80]!r}")
     return out
@@ -254,7 +297,12 @@ def hit_vs_miss(provider, method: str, path: str, host: Optional[str], headers: 
     """`pairs` rounds of: a URL purge of `path`, the miss (it must reach the
     origin), then the hit (it must not); every hit is held to the
     hit-versus-miss rule. Uses provider.purge_url, settle, request and
-    origin_requests."""
+    origin_requests.
+
+    The wait after a purge uses this host's clock (`wall`): against a
+    server whose clock is off by more than the margin, the forced hit can
+    be a second miss, which fails the row rather than passing it."""
+    _check_bound(max_spans, max_span_bytes)
     out: List[str] = []
     misses = []
     hits = []
@@ -283,12 +331,12 @@ def hit_vs_miss(provider, method: str, path: str, host: Optional[str], headers: 
         hits.append(hit)
     if record is not None:
         record.rounds = len(hits)
-    if out:
-        return out
+    if len(misses) < 2:
+        return out + [f"{path}: {len(misses)} rounds gave a miss and a hit; the mask needs two"]
     try:
         mask = learn_mask([m.body for m in misses], max_spans, max_span_bytes)
     except MaskBoundExceeded as e:
-        return [f"{path}: {e}"]
+        return out + [f"{path}: {e}"]
     if record is not None:
         record.mask = mask
     for k, hit in enumerate(hits):
@@ -323,79 +371,126 @@ def expected_credential_hash(headers: HeaderLines) -> str:
     return adversarial.app().credential_hash(*values)
 
 
+# The pages and values on which a conforming server must answer at least
+# one request of the matrix from the cache (a page stored for an
+# anonymous-class request; the operator opt-in), when the matrix names them:
+# path -> the credentialed values (None: every value).
+MUST_SHARE: Dict[str, Optional[Tuple[str, ...]]] = {
+    "/ga-page": None,
+    "/public-me": ("explicit-public",),
+}
+
+
+def _carries_authorization(headers: HeaderLines) -> bool:
+    return any(n.lower() in ("authorization", "proxy-authorization") for n, _ in headers)
+
+
 @dataclass
 class BindingCell:
     path: str
     credentialed: str
     stores: str
     requests: str
-    # The request was answered with the storing request's body (same origin
-    # token) or without reaching the origin.
-    shared: bool
+    # The identity whose origin response the request was answered with,
+    # when that was an earlier response of the cell's group (its origin
+    # token came back: a replay from the cache); None for a fresh origin
+    # response.
+    served_from: Optional[str]
     # How the cell passed: "own", "anonymous-class", a labelled residual, or
     # "" when it failed.
     verdict: str
 
+    @property
+    def shared(self) -> bool:
+        return self.served_from is not None
+
 
 def token_binding(provider, method: str, host: Optional[str], base_headers: HeaderLines,
-                  spec: dict, record: Optional[List[BindingCell]] = None) -> List[str]:
+                  spec: dict, record: Optional[List[BindingCell]] = None,
+                  sleep: Callable[[float], None] = time.sleep,
+                  wall: Callable[[], float] = time.time) -> List[str]:
     """Every (storing, requesting) identity pair, for every path and every
-    `DaemonHtmlCacheCredentialed` value: the storing identity's request, then
-    the requesting identity's. A response answered with the stored body (its
-    origin token is the storing response's, or the request never reached
-    the origin) may carry only the requester's credential hash, unless both
-    identities are of the anonymous class, or the path and value are an
-    allowed, labelled residual. Each cell uses a URL of its own (a query the
-    origin ignores), so no cell reads another's entry. Uses
-    provider.set_vhost, settle, request and origin_requests.
+    `DaemonHtmlCacheCredentialed` value. For each value, path and storing
+    identity the page is purged, the storing identity requests it, and then
+    each identity requests it in turn.
 
-    A matrix in which no cell shared fails: it exercised nothing."""
+    A response is a replay when it carries the origin token of an earlier
+    response of that group (which identity minted it is known). A replay
+    may carry only the requester's credential hash, unless both the minting
+    and the requesting identity are of the anonymous class, or the path and
+    value are an allowed, labelled residual and the minting request carried
+    no Authorization (an Authorization request is never stored under any
+    option). Every other cross-identity replay fails.
+
+    The matrix fails when it exercised nothing: when a credentialed value
+    saw no replay at all, or a page of MUST_SHARE in the matrix saw none for
+    its values. Uses provider.set_vhost, purge_url, settle and request."""
     app = adversarial.app()
     out: List[str] = []
     anonymous = set(spec["anonymous_class"])
     allowed = {(a["path"], a["credentialed"]): a["label"] for a in spec.get("allowed", [])}
-    shares = 0
-    n = 0
+    replays: Dict[Tuple[str, str], int] = {}
     for credentialed in spec["credentialed"]:
         provider.set_vhost({"credentialed": credentialed})
         for path in spec["paths"]:
+            replays.setdefault((credentialed, path), 0)
             for stores in spec["identities"]:
+                provider.purge_url(path, "PURGE")
+                wait_past_second(sleep, wall)
+                provider.settle()
+                minted: Dict[str, str] = {}
+                first = provider.request(method, path, host,
+                                         list(base_headers) + IDENTITIES[stores])
+                provider.settle()
+                s_token, _ = app.parse_markers(first.body)
+                if s_token is None:
+                    out.append(f"{credentialed} {path}: the storing {stores} response carries "
+                               "no origin token")
+                    continue
+                minted[s_token] = stores
                 for requests in spec["identities"]:
-                    n += 1
-                    sep = "&" if "?" in path else "?"
-                    url = f"{path}{sep}tb={n}"
-                    s_headers = list(base_headers) + IDENTITIES[stores]
                     r_headers = list(base_headers) + IDENTITIES[requests]
+                    second = provider.request(method, path, host, r_headers)
                     provider.settle()
-                    first = provider.request(method, url, host, s_headers)
-                    provider.settle()
-                    before = len(provider.origin_requests())
-                    second = provider.request(method, url, host, r_headers)
-                    provider.settle()
-                    reached = len(provider.origin_requests()) - before
-                    s_token, _ = app.parse_markers(first.body)
                     r_token, r_cred = app.parse_markers(second.body)
-                    shared = reached == 0 or (r_token is not None and r_token == s_token)
+                    served_from = minted.get(r_token) if r_token is not None else None
+                    if r_token is not None and served_from is None:
+                        minted[r_token] = requests
                     cell = f"{credentialed} {path}: {stores} stores, {requests} requests"
                     verdict = "own"
-                    if r_cred is None:
-                        out.append(f"{cell}: the response carries no credential-hash field")
+                    if r_token is None or r_cred is None:
+                        out.append(f"{cell}: the response carries no origin token or "
+                                   "credential-hash field")
                         verdict = ""
-                    elif shared and r_cred != expected_credential_hash(r_headers):
-                        if stores in anonymous and requests in anonymous:
-                            verdict = "anonymous-class"
-                        elif (path, credentialed) in allowed:
-                            verdict = allowed[(path, credentialed)]
-                        else:
-                            out.append(f"{cell}: the response carries another identity's "
-                                       f"credential hash {r_cred} (the stored body)")
-                            verdict = ""
-                    shares += shared
+                    elif served_from is not None:
+                        replays[(credentialed, path)] += 1
+                        if r_cred != expected_credential_hash(r_headers):
+                            if served_from in anonymous and requests in anonymous:
+                                verdict = "anonymous-class"
+                            elif (path, credentialed) in allowed and not _carries_authorization(
+                                    IDENTITIES[served_from]):
+                                verdict = allowed[(path, credentialed)]
+                            else:
+                                out.append(f"{cell}: answered with the body stored for "
+                                           f"{served_from}, which carries another identity's "
+                                           f"credential hash {r_cred}")
+                                verdict = ""
                     if record is not None:
                         record.append(BindingCell(path, credentialed, stores, requests,
-                                                  shared, verdict))
-    if shares == 0:
-        out.append("no cell was answered from the cache: the matrix exercised nothing")
+                                                  served_from, verdict))
+    for credentialed in spec["credentialed"]:
+        if not any(n for (c, _), n in replays.items() if c == credentialed):
+            out.append(f"{credentialed}: no request was answered from the cache: the matrix "
+                       "exercised nothing")
+    for path, values in MUST_SHARE.items():
+        if path not in spec["paths"]:
+            continue
+        for credentialed in spec["credentialed"]:
+            if values is not None and credentialed not in values:
+                continue
+            if replays.get((credentialed, path), 0) == 0 and any(
+                    n for (c, _), n in replays.items() if c == credentialed):
+                out.append(f"{credentialed} {path}: no request was answered from the cache")
     return out
 
 

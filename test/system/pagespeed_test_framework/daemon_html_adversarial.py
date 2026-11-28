@@ -172,6 +172,13 @@ class AdversarialOriginClient:
         """Every request the app answered since the last reset."""
         return sum(self.counts().values())
 
+    def origin_requests(self) -> List[HeaderLines]:
+        """One entry per request the app answered since the last reset, as
+        a provider's origin_requests() returns them; the app does not report
+        header lines over its control endpoints, so each entry is empty.
+        The ops count these entries and never read their lines."""
+        return [[] for _ in range(self.request_total())]
+
     def waiting(self, path: str = "/slow") -> int:
         return int(self._call("GET", "/_control/waiting", {"path": path})["waiting"])
 
@@ -204,6 +211,9 @@ class ApacheOrigin:
     root: Optional[str] = None
     # Apache modules the kind needs loaded.
     modules: Tuple[str, ...] = ()
+    # The static kind never reaches the app: the virtual host logs each
+    # request it serves from the document root here (read_static_requests).
+    request_log: Optional[str] = None
 
 
 CGI_SHIM = '''#!{python}
@@ -262,6 +272,33 @@ def write_cgi_shim(path: str, host: str, port: int, python: str = sys.executable
     return path
 
 
+STATIC_LOG_FORMAT = "dhc_static_origin"
+
+
+def read_static_requests(log_path: str, exclude: Sequence[str] = SERVER_PATHS
+                         ) -> List[Tuple[str, str, str]]:
+    """(method, target, handler) of each request the static kind's virtual
+    host answered, in order, the server's own paths and purges left out.
+    The handler is Apache's (%R). A provider's origin_requests() for the
+    static kind counts the lines whose handler is the one that reads the
+    document root; it must show that a page served from the HTML cache is
+    told apart there before a differential row can run on this kind."""
+    out = []
+    try:
+        with open(log_path, encoding="latin-1") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) < 2 or parts[0] == "PURGE":
+                    continue
+                if any(parts[1] == p or parts[1].startswith(p + "/") or
+                       parts[1].startswith(p + "?") for p in exclude):
+                    continue
+                out.append((parts[0], parts[1], parts[2] if len(parts) > 2 else "-"))
+    except OSError:
+        pass
+    return out
+
+
 def _server_path_lookahead(exclude: Sequence[str]) -> str:
     return "".join(f"(?!{p[1:]})" for p in exclude)
 
@@ -293,15 +330,23 @@ def apache_origin(kind: str, origin_host: str, origin_port: int, work_dir: str,
         ]
         return ApacheOrigin(kind, lines, root, ("alias", "cgid"))
     if kind == "static":
+        # SSI processing (the INCLUDES filter) is the row's own knob; the
+        # kind only allows it.
         root = os.path.join(work_dir, "static")
         shutil.rmtree(root, ignore_errors=True)
         shutil.copytree(STATIC_DIR, root)
+        log = os.path.join(work_dir, "static-requests.log")
+        open(log, "w").close()
         lines = [
             f'DocumentRoot "{root}"',
             f'<Directory "{root}">',
             "    Options +Includes",
             "    Require all granted",
             "</Directory>",
+            # One line per request the virtual host answered, with the
+            # handler that produced it: the static origin's request log.
+            f'LogFormat "%m %U%q %R" {STATIC_LOG_FORMAT}',
+            f'CustomLog "{log}" {STATIC_LOG_FORMAT}',
         ]
-        return ApacheOrigin(kind, lines, root, ("include",))
+        return ApacheOrigin(kind, lines, root, ("include",), log)
     raise ValueError(f"origin kind {kind!r} (one of {', '.join(ORIGIN_KINDS)})")
