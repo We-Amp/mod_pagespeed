@@ -905,9 +905,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
-          # The option sources are read by the console's option-list drift test.
+          # The option sources are read by the console's option-list drift test,
+          # and the statistics source by its counter-coverage test.
           sparse-checkout: |
             pagespeed/system/console
+            net/instaweb/rewriter/rewrite_stats.cc
             net/instaweb/rewriter/rewrite_options.cc
             pagespeed/apache/apache_config.cc
             pagespeed/envoy/envoy_rewrite_options.cc
