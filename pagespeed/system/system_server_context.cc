@@ -209,13 +209,13 @@ void SystemServerContext::CheckLegacyGlobalCacheFlushFile() {
         // discover a fresh cache.flush and update the options. However,
         // as shown in
         //     http://github.com/apache/incubator-pagespeed-mod/issues/568
-        // we should only bump the flush-count and print a warning to
-        // the log once per new timestamp.
+        // we should only bump the flush-count and log it once per new
+        // timestamp.  Info, not a warning: an operator asked for the flush.
         if (flushed && (timestamp_ms !=
                         cache_flush_timestamp_ms_->SetReturningPreviousValue(
                             timestamp_ms))) {
           int count = cache_flush_count_->Add(1);
-          message_handler()->Message(kWarning, "Cache Flush %d", count);
+          message_handler()->Message(kInfo, "Cache Flush %d", count);
         }
       }
     }
