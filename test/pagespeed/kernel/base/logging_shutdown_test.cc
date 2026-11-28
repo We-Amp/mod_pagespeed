@@ -29,6 +29,9 @@ TEST(LoggingShutdownTest, LogAfterShutdownDoesNotCrash) {
   LOG(WARNING) << "This should not crash (WARNING after shutdown)";
   LOG(ERROR) << "This should not crash (ERROR after shutdown)";
 
+  // Turn logging back on so later tests in this binary log normally.
+  pagespeed_logging::RestoreLogging();
+
   // If we get here without crashing, the test passes.
   SUCCEED();
 }

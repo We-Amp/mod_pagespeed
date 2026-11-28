@@ -117,6 +117,8 @@ void Install(apr_pool_t* pool) {
   // for its teardown; the sink now points at a live pool, so route LOG()
   // through it again. Without this, every child forked after a start or
   // graceful restart wrote its LOG() output raw to stderr.
+  // Keep this the last statement, after the sink swap above: restoring
+  // earlier would let a LOG() reach the previous pass's stale sink.
   pagespeed_logging::RestoreLogging();
 }
 
