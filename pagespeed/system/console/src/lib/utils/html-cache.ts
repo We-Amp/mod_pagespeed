@@ -145,7 +145,7 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_served_credentialed_refused", "A serve the credentialed policy forbids was refused at the last step. Must stay at zero."],
   ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body while still fresh. Expected near zero on pages that do not vary within their lifetime; read it, next to the would-serve count, before widening the scope to all."],
   ["daemon_html_invalidate_failed", "A stored page could not be removed after an unsafe request."],
-  ["daemon_html_serve_cached_html_unavailable", "HTML responses in the serve-cached-html mode while the optimizer library is below 1.15; the mode ran as serve-variants."],
+  ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests in the serve-cached-html mode while the optimizer library is below 1.15; the mode runs as serve-variants at most."],
   ["daemon_markdown_transport_conflict", "A Markdown answer still carried a Content-Encoding or Content-Range header (a compression or range filter ignored the module's no-compress mark). Must stay at zero. On Apache a stage that applies the compressed copy's own coding a second time is not detected."],
 ];
 
