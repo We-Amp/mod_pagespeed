@@ -1487,6 +1487,53 @@ TEST_F(RewriteContextTest, FetchWhoseInputFetchFailedStillWarns) {
       << logged;
 }
 
+// A 4xx other than 404 or 410 (here 403, as a firewall or an auth layer
+// might answer) is not a missing original: it warns, with the status.
+TEST_F(RewriteContextTest, FetchWhoseOriginalIsForbiddenWarnsWithStatus) {
+  InitTrimFilters(kRewrittenResource);
+  ResponseHeaders forbidden;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &forbidden);
+  forbidden.SetStatusAndReason(HttpStatus::kForbidden);
+  SetFetchResponse(AbsolutifyUrl("403.css"), forbidden, "denied");
+  const int warnings_before = message_handler()->MessagesOfType(kWarning);
+  GoogleString content;
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "403.css", "css", &content));
+  EXPECT_LT(warnings_before, message_handler()->MessagesOfType(kWarning));
+  GoogleString logged;
+  StringWriter writer(&logged);
+  message_handler()->Dump(&writer);
+  EXPECT_NE(GoogleString::npos,
+            logged.find("origin answered 403 for the original of "))
+      << logged;
+  EXPECT_EQ(GoogleString::npos, logged.find("no longer exists")) << logged;
+}
+
+// A combination cannot fall back to an original. When one of its inputs
+// fails with a 5xx, the fetch still warns, naming that input.
+TEST_F(RewriteContextTest, CombinationFetchWithFailingInputWarns) {
+  InitCombiningFilter(0);
+  ResponseHeaders ok_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &ok_headers);
+  SetFetchResponse(AbsolutifyUrl("a.css"), ok_headers, " a ");
+  ResponseHeaders error_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &error_headers);
+  error_headers.SetStatusAndReason(HttpStatus::kInternalServerError);
+  SetFetchResponse(AbsolutifyUrl("b.css"), error_headers, "oops");
+  const int warnings_before = message_handler()->MessagesOfType(kWarning);
+  GoogleString combined_url = Encode(kTestDomain, CombiningFilter::kFilterId,
+                                     "0", MultiUrl("a.css", "b.css"), "css");
+  EXPECT_FALSE(TryFetchResource(combined_url));
+  EXPECT_LT(warnings_before, message_handler()->MessagesOfType(kWarning));
+  GoogleString logged;
+  StringWriter writer(&logged);
+  message_handler()->Dump(&writer);
+  EXPECT_NE(GoogleString::npos,
+            logged.find(StrCat("Resource based on ", AbsolutifyUrl("b.css"),
+                               " but cannot access the original")))
+      << logged;
+}
+
 // A reconstruction whose input fetch did not complete must not be remembered
 // as if the input were missing. The curl fetcher fills in a 404 when it gives
 // up before it has headers, so before this a five-second origin stall was
