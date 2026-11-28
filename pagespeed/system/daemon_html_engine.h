@@ -832,6 +832,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // the trip; when that read tells nothing, the request is not answered
   // from the cache.  Off by default (the port ticks inline).
   void set_breaker_peek_before_serve(int64 cache_flush_poll_interval_sec);
+  // With set_breaker_peek_before_serve: reads the record without waiting
+  // when the last read is a tick old, and says whether the state is recent
+  // enough to decide a request on.  The port calls it on its tick path
+  // before it posts OnBreakerTick (so the two never contend for the
+  // record), and the serve decision calls it again only if still stale.
+  // True when the peek is off.
+  bool RefreshBreakerBeforeServe();
   // DaemonHtmlBreakerControl.  A content-class re-arm purges the site
   // first (its purge epoch, as a global purge writes it).
   DaemonHtmlBreakerStatus BreakerStatus() const override;
@@ -1006,9 +1013,6 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // An invariant counter moved here: trips the breaker (and writes the
   // trip through the blocking runner).
   void NoteInvariant(DaemonHtmlInvariant counter);
-  // set_breaker_peek_before_serve: true when the state is recent enough to
-  // decide on.
-  bool BreakerFreshForServe();
   // The mode without the breaker's cap (effective_mode is this, capped).
   DaemonHtmlMode UncappedMode() const;
   // The content re-arm's purge: the site's epoch, written as a global purge

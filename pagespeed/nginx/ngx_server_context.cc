@@ -175,6 +175,10 @@ void NgxServerContext::MaybeTickDaemonHtmlEngine(
       engine->config().mode < DaemonHtmlMode::kServeVariants) {
     return;
   }
+  // The breaker record, read without waiting on this thread when the last
+  // read is a tick old, before any tick below is posted to the runner: the
+  // serve decision then finds it fresh, and the two never contend for it.
+  engine->RefreshBreakerBeforeServe();
   const int64 now_ms = timer()->NowMs();
   const int64 poll_ms =
       std::max<int64>(

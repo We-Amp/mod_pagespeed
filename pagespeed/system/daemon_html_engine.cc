@@ -2160,7 +2160,7 @@ void DaemonHtmlEngine::set_breaker_peek_before_serve(
       BreakerTickIntervalMs(cache_flush_poll_interval_sec));
 }
 
-bool DaemonHtmlEngine::BreakerFreshForServe() {
+bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
   const int64 interval_ms = breaker_peek_interval_ms_.load();
   if (interval_ms <= 0 || deps_.timer == nullptr ||
       config_.mode < DaemonHtmlMode::kServeVariants) {
@@ -3060,7 +3060,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   // first when the last tick or peek is older than one breaker tick, so no
   // request is decided on an older state; a read that told nothing (the
   // lock is held, the file is empty) answers nothing from the cache.
-  if (!BreakerFreshForServe()) return pending;
+  if (!RefreshBreakerBeforeServe()) return pending;
   // The serve gate: nothing is read before every part of it holds.  The
   // mode is read once, with the breaker's cap: a content trip serves
   // nothing, a hit-path trip only the Markdown copies.

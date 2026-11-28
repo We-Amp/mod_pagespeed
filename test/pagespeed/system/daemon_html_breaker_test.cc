@@ -1584,6 +1584,17 @@ TEST_F(DaemonHtmlBreakerEngineTest, APeekBeforeTheServeDecisionRaisesTheTrip) {
   abi_.ResetHtmlCalls();
   c->Serve(Request(true), &port);
   EXPECT_FALSE(abi_.serve_requests().empty());
+  // The port's tick path read it first (as nginx does before it posts the
+  // tick to its runner): the serve decision finds it fresh, so a record the
+  // runner holds at that moment does not turn the request away.
+  timer_.AdvanceMs(5000);
+  busy.try_busy = false;
+  EXPECT_TRUE(c->RefreshBreakerBeforeServe());
+  busy.try_busy = true;
+  abi_.ResetHtmlCalls();
+  c->Serve(Request(true), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  busy.try_busy = false;
   // Off (the default): never read before a serve.
   std::unique_ptr<DaemonHtmlEngine> d = NewEngine(&busy);
   busy.try_busy = true;
