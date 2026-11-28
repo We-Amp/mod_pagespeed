@@ -1,0 +1,749 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+
+"""Unit tests for the live ops of serving cached HTML (daemon_html_m2_ops)
+and the adversarial origin harness (daemon_html_adversarial).
+
+No web server runs. CachingFakeProvider stands in for a server port that
+serves stored HTML: misses go to the real adversarial origin app (in this
+process, over loopback), a fake rewriter stamps a fresh nonce into every
+response it sends, hits replay the stored page with Age, and the
+credentialed policy decides what is stored and read. Its `defects` make it
+misbehave in one named way, which is how these tests prove the ops notice.
+
+Run with: python -m pytest -v test_daemon_html_m2_ops.py
+"""
+
+import copy
+import os
+import secrets
+import subprocess
+import sys
+import threading
+import time
+from typing import Dict, List, Optional
+
+import pytest
+
+from pagespeed_test_framework import daemon_html_adversarial as adv
+from pagespeed_test_framework import daemon_html_conformance as conf
+from pagespeed_test_framework import daemon_html_m2_ops as m2
+from pagespeed_test_framework.daemon_html_conformance import (
+    HeaderLines,
+    Provider,
+    ProviderUnsupported,
+    Response,
+    StoredEntry,
+)
+
+CASES = conf.load_cases()
+BODIES = CASES["bodies"]
+ALL_ROWS = {r["id"]: r for r in CASES["rows"]}
+APP = adv.app()
+GPTBOT = "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+
+
+def page(token: str, cred: str, extra: str = "") -> bytes:
+    """A body shaped like the origin's: its token and credential-hash
+    fields, and room for whatever differs."""
+    return ("<!DOCTYPE html>\n<html><head><title>t</title></head><body>\n"
+            f"<p id=\"origin-token\">origin-token:{token}:origin-token</p>\n"
+            f"<p id=\"cred\">cred:{cred}:cred</p>\n{extra}"
+            "<p>Some stable text of the page.</p>\n</body></html>\n").encode()
+
+
+def tok() -> str:
+    return secrets.token_hex(16).upper()
+
+
+def nonce_script(n: str) -> str:
+    return f'<script nonce="{n}">document.title += "";</script>\n'
+
+
+ANON = APP.ANONYMOUS_CRED_HASH
+OTHER = APP.credential_hash("session=a1a1a1a1a1a1a1a1", None, None)
+
+
+# ---------------------------------------------------------------------------
+# The bounded mask (the four acceptance rows first)
+
+
+class TestBoundedMask:
+    def test_a_rewriter_nonce_is_masked(self):
+        misses = [page(tok(), ANON, nonce_script(secrets.token_hex(12))) for _ in range(3)]
+        mask = m2.learn_mask(misses)
+        # The origin token and the nonce, one span each.
+        assert len(mask) == 2, mask
+        hit = page(tok(), ANON, nonce_script(secrets.token_hex(12)))
+        assert m2.body_failures(misses[0], hit, mask) == []
+
+    def test_a_cookie_greeting_leak_is_detected(self):
+        greet = '<p id="greeting">Hello, {}.</p>\n'
+        misses = [page(tok(), ANON, greet.format("guest")) for _ in range(3)]
+        mask = m2.learn_mask(misses)
+        # The hit was minted for a cookie-bearing request and served to an
+        # anonymous one: its greeting and its credential hash are another's.
+        hit = page(tok(), OTHER, greet.format("session=a1a1a1a1a1a1a1a1"))
+        failures = m2.body_failures(misses[0], hit, mask)
+        assert any("credential-hash field" in f for f in failures), failures
+        assert any("outside the learned mask" in f and "session" in f for f in failures), failures
+
+    def test_more_than_eight_spans_fails_rather_than_widening(self):
+        def body() -> bytes:
+            return page(tok(), ANON, "".join(
+                f"<p>v{i}={secrets.token_hex(4)}</p><p>stable {i}</p>\n" for i in range(8)))
+        misses = [body() for _ in range(3)]
+        with pytest.raises(m2.MaskBoundExceeded, match="9 spans, over the bound of 8"):
+            m2.learn_mask(misses)
+        # Exactly at the bound is fine: drop one varying field.
+        at_bound = [page(tok(), ANON, "".join(
+            f"<p>v{i}={secrets.token_hex(4)}</p><p>stable {i}</p>\n" for i in range(7)))
+            for _ in range(3)]
+        assert len(m2.learn_mask(at_bound)) == 8
+
+    def test_a_span_over_64_bytes_fails_rather_than_widening(self):
+        wide = [page(tok(), ANON, f"<p>{secrets.token_hex(33)}</p>\n") for _ in range(3)]
+        with pytest.raises(m2.MaskBoundExceeded, match="span of 66 bytes"):
+            m2.learn_mask(wide)
+        fits = [page(tok(), ANON, f"<p>{secrets.token_hex(32)}</p>\n") for _ in range(3)]
+        assert max(s.width for s in m2.learn_mask(fits)) == 64
+
+    def test_a_row_may_tighten_the_bound(self):
+        misses = [page(tok(), ANON) for _ in range(3)]
+        with pytest.raises(m2.MaskBoundExceeded, match="over the bound of 16"):
+            m2.learn_mask(misses, max_span_bytes=16)
+
+    def test_a_span_over_the_credential_hash_field_is_never_masked(self):
+        # Misses whose credential hashes differ (the server sent each miss
+        # with other credentials): the mask would have to cover the field.
+        misses = [page(tok(), APP.credential_hash(f"lane={i}", None, None)) for i in range(3)]
+        with pytest.raises(m2.MaskBoundExceeded, match="credential-hash field"):
+            m2.learn_mask(misses)
+        # And a mask that did cover it still does not hide a difference there.
+        ref = misses[0]
+        start, end = m2.credential_fields(ref)[0]
+        covering = [m2.Span(0, len(ref), 8)]
+        failures = m2.body_failures(ref, misses[1], covering, max_span_bytes=10 ** 6)
+        assert any("credential-hash field" in f for f in failures), failures
+
+    def test_a_random_token_differs_as_one_span(self):
+        a, b = page("0" * 32, ANON), page("0F" * 16, ANON)
+        diffs = m2.differences(a, b)
+        assert len(diffs) == 1 and diffs[0].width == 32
+
+    def test_identical_misses_need_an_identical_hit(self):
+        body = b"<html><body>static</body></html>"
+        mask = m2.learn_mask([body, body])
+        assert mask == []
+        assert m2.body_failures(body, body, mask) == []
+        assert m2.body_failures(body, b"<html><body>Static</body></html>", mask)
+
+    def test_an_insertion_must_land_in_a_span(self):
+        misses = [page(tok(), ANON) for _ in range(2)]
+        mask = m2.learn_mask(misses)
+        hit = misses[1].replace(b"Some stable", b"Some <b>extra</b> stable")
+        assert m2.body_failures(misses[0], hit, mask)
+
+
+class TestHeaderRule:
+    MISS = [("Date", "a"), ("Server", "s"), ("Content-Type", "text/html"),
+            ("Cache-Control", "max-age=30"), ("Expires", "Thu, 01 Jan 2026 00:00:30 GMT"),
+            ("ETag", '"x"'), ("X-T", "1"), ("Content-Length", "10")]
+
+    def hit(self, **change) -> HeaderLines:
+        h = [(n, v) for n, v in self.MISS if n not in ("ETag", "Date", "Server")]
+        h += [("Date", "b"), ("Server", "s2"), ("Age", "3")]
+        for name, value in change.items():
+            name = name.replace("_", "-")
+            h = [(n, v) for n, v in h if n.lower() != name.lower()]
+            if value is not None:
+                h += value if isinstance(value, list) else [(name, value)]
+        return h
+
+    def test_the_rule_holds(self):
+        assert m2.header_failures(self.MISS, self.hit()) == []
+
+    @pytest.mark.parametrize("change, error", [
+        ({"Age": None}, "0 Age lines"),
+        ({"ETag": '"x"'}, "carries etag"),
+        ({"Set_Cookie": "a=b"}, "carries set-cookie"),
+        ({"Server": None}, "compared by presence"),
+        ({"Expires": "Thu, 01 Jan 2026 00:01:00 GMT"}, "not the storing miss"),
+        ({"X_T": [("X-T", "1"), ("X-T", "1")]}, "only on the hit [('x-t', '1')]"),
+        ({"Cache_Control": "max-age=60"}, "header lines differ"),
+    ])
+    def test_a_difference_fails(self, change, error):
+        failures = m2.header_failures(self.MISS, self.hit(**change))
+        assert any(error in f for f in failures), failures
+
+
+# ---------------------------------------------------------------------------
+# The provider fake
+
+
+def _classify(headers: HeaderLines) -> str:
+    ua = " ".join(v for n, v in headers if n.lower() == "user-agent")
+    return "c3" if APP.token_matches(ua, "GPTBot") else "c4"
+
+
+def _anonymous(headers: HeaderLines) -> bool:
+    if any(n.lower() in ("authorization", "proxy-authorization") for n, _ in headers):
+        return False
+    for n, v in headers:
+        if n.lower() == "cookie":
+            for part in v.split(";"):
+                if part.strip().partition("=")[0] not in ("_ga", "_gid"):
+                    return False
+    return True
+
+
+class CachingFakeProvider(Provider):
+    """A server port that serves stored HTML, in front of the real app."""
+
+    port = "apache"
+
+    def __init__(self, defects=()) -> None:
+        self.defects = set(defects)
+        self.origin = adv.AdversarialOrigin()
+        self.calls: List[str] = []
+
+    def close(self) -> None:
+        self.origin.stop()
+
+    # ---- Provider
+
+    def setup(self, row_id: str, live: dict, bodies: Dict[str, str]):
+        self.calls.append("setup")
+        self.origin.reset()
+        self.kind = live["origin"]["kind"]
+        self.vhost = dict(live.get("vhost", {}))
+        self.vhost.setdefault("credentialed", "anonymous-only")
+        self.store: Dict[str, dict] = {}
+        self.stats: Dict[str, int] = {}
+        self.static_requests: List[HeaderLines] = []
+        return {"mode", "agent_optimize", "origin.app", "origin.kind"} | set(
+            live.get("vhost", {}))
+
+    def teardown(self) -> None:
+        self.calls.append("teardown")
+
+    def settle(self) -> None:
+        pass
+
+    def _count(self, name: str, n: int = 1) -> None:
+        self.stats[name] = self.stats.get(name, 0) + n
+
+    def _rewrite(self, body: bytes) -> bytes:
+        if "wide_rewrite" in self.defects:
+            stamp = "".join(f"<i>{secrets.token_hex(3)}</i><b>{i}</b>" for i in range(9))
+        else:
+            stamp = f'<meta name="lane-nonce" content="{secrets.token_hex(8)}">'
+        at = body.find(b"<head>")
+        at = at + len(b"<head>") if at >= 0 else 0
+        return body[:at] + stamp.encode() + body[at:]
+
+    def _from_origin(self, method: str, path: str, headers: HeaderLines) -> Response:
+        if self.kind == "static":
+            self.static_requests.append(list(headers))
+            name = path.split("?")[0].lstrip("/")
+            with open(os.path.join(adv.STATIC_DIR, name), "rb") as f:
+                body = f.read()
+            return Response(200, [("Content-Type", "text/html"), ("ETag", '"s1"'),
+                                  ("Last-Modified", "Mon, 02 Mar 2026 10:00:00 GMT"),
+                                  ("Content-Length", str(len(body)))], body)
+        if "cred_varies" in self.defects:
+            headers = list(headers) + [("X-Test-User", secrets.token_hex(4))]
+        return conf.send_raw(self.origin.address, self.origin.port, method, path,
+                             "www.example.test", headers)
+
+    def request(self, method, path, host, headers, process=None) -> Response:
+        self.calls.append(f"request {method} {path}")
+        self._count(f"daemon_html_agent_class_{_classify(headers)}",
+                    2 if "class_twice" in self.defects else 1)
+        anonymous = _anonymous(headers) or "leak_cookie" in self.defects
+        entry = self.store.get(path)
+        if (entry is not None and anonymous and "never_hits" not in self.defects
+                and (entry["anonymous"] or self.vhost["credentialed"] == "explicit-public")):
+            body = self._rewrite(entry["body"])
+            lines = [(n, v) for n, v in entry["headers"]]
+            lines += [("Content-Length", str(len(body))), ("Age", "1"),
+                      ("Date", "now"), ("Server", "fake")]
+            if "hit_keeps_etag" in self.defects:
+                lines.append(("ETag", '"s1"'))
+            return Response(200, lines, b"" if method == "HEAD" else body)
+        r = self._from_origin(method, path, headers)
+        body = self._rewrite(r.body)
+        kept = [(n, v) for n, v in r.headers
+                if n.lower() not in ("content-length", "date", "server", "connection")]
+        cc = ", ".join(v for n, v in r.headers if n.lower() == "cache-control")
+        storable = (method == "GET" and r.status == 200 and "no-store" not in cc
+                    and not any(n.lower() == "set-cookie" for n, _ in r.headers))
+        public_opt_in = self.vhost["credentialed"] == "explicit-public" and "public" in cc
+        if storable and (anonymous or (public_opt_in and not any(
+                n.lower() == "authorization" for n, _ in headers))):
+            self.store[path] = {
+                "body": r.body,
+                "anonymous": anonymous,
+                "headers": [(n, v) for n, v in kept
+                            if n.lower() not in ("etag", "last-modified", "set-cookie")],
+            }
+        lines = kept + [("Content-Length", str(len(body))), ("Date", "now"), ("Server", "fake")]
+        return Response(r.status, lines, b"" if method == "HEAD" else body)
+
+    def stored_entry(self, path, host) -> Optional[StoredEntry]:
+        return StoredEntry(60) if path in self.store else None
+
+    def counters(self) -> Dict[str, int]:
+        return dict(self.stats)
+
+    def origin_requests(self) -> List[HeaderLines]:
+        return self.origin.requests() + list(self.static_requests)
+
+    def markdown_ready(self, path, host) -> bool:
+        return False
+
+    def purge_url(self, url, form) -> None:
+        self.calls.append(f"purge_url {url}")
+        self.store.pop(url, None)
+
+    def purge_global(self, via) -> None:
+        self.store.clear()
+
+    def set_origin_body(self, body):
+        raise ProviderUnsupported("the adversarial origin has no row body")
+
+    def hold_origin(self):
+        raise ProviderUnsupported("use release_slow")
+
+    def release_origin(self):
+        raise ProviderUnsupported("use release_slow")
+
+    def set_mode(self, mode):
+        self.calls.append(f"set_mode {mode}")
+
+    def held_requests(self):
+        return []
+
+    def process_ids(self):
+        return {}
+
+    def origin_fail(self, path, status):
+        self.origin.fail(path, status)
+
+    def release_slow(self, sticky):
+        self.origin.release_slow(sticky)
+
+    def set_vhost(self, knobs):
+        self.calls.append(f"set_vhost {sorted(knobs.items())}")
+        self.vhost.update(knobs)
+
+
+@pytest.fixture
+def make_provider():
+    made = []
+
+    def make(defects=()):
+        p = CachingFakeProvider(defects)
+        made.append(p)
+        return p
+    yield make
+    for p in made:
+        p.close()
+
+
+def runnable(row_id: str) -> dict:
+    """A pending row of the file as the core would run it once its ports
+    serve cached HTML: the mode a row may name today stands in, which the
+    fake does not read."""
+    row = copy.deepcopy(ALL_ROWS[row_id])
+    row.pop("pending", None)
+    row["live"]["mode"] = "serve-variants"
+    return row
+
+
+def run(row: dict, provider: Provider) -> conf.RowRunner:
+    runner = conf.RowRunner(provider, row, BODIES, sleep=lambda s: None)
+    runner.run()
+    return runner
+
+
+# ---------------------------------------------------------------------------
+# The ops through the runner core
+
+
+class TestHitVsMissOp:
+    @pytest.mark.parametrize("row_id", [
+        "live-m2-differential-hit-vs-miss-proxy",
+        "live-m2-differential-hit-vs-miss-cgi",
+        "live-m2-differential-hit-vs-miss-static",
+    ])
+    def test_the_files_rows_pass_on_a_well_behaved_provider(self, make_provider, row_id):
+        row = runnable(row_id)
+        assert conf.validate_row(row, BODIES) == []
+        runner = run(row, make_provider())
+        assert runner.failures == []
+        records = [r for rs in runner.hit_vs_miss.values() for r in rs]
+        assert len(records) == len(row["live"]["steps"])
+        assert all(r.rounds == 3 for r in records)
+        # Every adversarial page carries a fresh token, and the rewriter a
+        # nonce: the mask learned them (and /fresh's request counter); the
+        # static page has only the nonce.
+        for r in records:
+            want = 1 if r.path == "/static.html" else 3 if r.path == "/fresh" else 2
+            assert len(r.mask) == want, (r.path, r.mask)
+
+    def test_each_round_purges_misses_then_hits(self, make_provider):
+        p = make_provider()
+        runner = run(runnable("live-m2-differential-hit-vs-miss-proxy"), p)
+        assert runner.failures == []
+        first = p.calls[1:7]
+        assert first == ["purge_url /fresh", "request GET /fresh", "request GET /fresh",
+                         "purge_url /fresh", "request GET /fresh", "request GET /fresh"]
+
+    def test_a_provider_that_never_hits_fails(self, make_provider):
+        runner = run(runnable("live-m2-differential-hit-vs-miss-proxy"),
+                     make_provider({"never_hits"}))
+        assert any("no hit to compare" in f for f in runner.failures), runner.failures
+
+    def test_an_over_wide_rewrite_fails_rather_than_widening(self, make_provider):
+        runner = run(runnable("live-m2-differential-hit-vs-miss-proxy"),
+                     make_provider({"wide_rewrite"}))
+        assert runner.failures
+        assert all("over the bound of 8" in f for f in runner.failures), runner.failures
+
+    def test_misses_minted_for_other_credentials_fail(self, make_provider):
+        runner = run(runnable("live-m2-differential-hit-vs-miss-proxy"),
+                     make_provider({"cred_varies"}))
+        assert runner.failures
+        assert all("credential-hash field" in f for f in runner.failures), runner.failures
+
+    def test_a_hit_that_keeps_the_validator_fails(self, make_provider):
+        runner = run(runnable("live-m2-differential-hit-vs-miss-static"),
+                     make_provider({"hit_keeps_etag"}))
+        assert any("carries etag" in f for f in runner.failures), runner.failures
+
+    def test_a_cookie_greeting_leak_fails_the_differential(self, make_provider):
+        # /me stored from a cookie-bearing request and handed to anonymous
+        # ones: every miss greets the guest, a hit greets the session.
+        p = make_provider({"leak_cookie"})
+        p.setup("x", {"origin": {"app": "adversarial", "kind": "proxy"}}, BODIES)
+        headers = [("User-Agent", GPTBOT)]
+        misses = []
+        for _ in range(3):
+            p.purge_url("/me", "PURGE")
+            misses.append(p.request("GET", "/me", None, headers).body)
+        mask = m2.learn_mask(misses)
+        p.purge_url("/me", "PURGE")
+        p.request("GET", "/me", None, headers + [("Cookie", "session=a1a1a1a1a1a1a1a1")])
+        hit = p.request("GET", "/me", None, headers)
+        failures = m2.body_failures(misses[0], hit.body, mask)
+        assert any("credential-hash field" in f for f in failures), failures
+        assert any("session=a1a1" in f for f in failures), failures
+
+    def test_the_wait_crosses_into_the_next_second(self):
+        slept = []
+        m2.wait_past_second(slept.append, lambda: 100.75)
+        assert slept == [pytest.approx(0.35)]
+
+
+class TestTokenBindingOp:
+    ROW = "live-m2-token-binding-matrix"
+
+    def test_the_files_row_passes_and_labels_the_residuals(self, make_provider):
+        row = runnable(self.ROW)
+        assert conf.validate_row(row, BODIES) == []
+        p = make_provider()
+        runner = run(row, p)
+        assert runner.failures == []
+        cells = runner.token_binding[0]
+        spec = row["live"]["steps"][0]["expect"]["token_binding"]
+        assert len(cells) == (len(spec["paths"]) * len(spec["identities"]) ** 2
+                              * len(spec["credentialed"]))
+        verdicts = {c.verdict for c in cells}
+        assert "anonymous-class" in verdicts
+        assert spec["allowed"][0]["label"] in verdicts
+        labelled = [c for c in cells if c.verdict == spec["allowed"][0]["label"]]
+        assert {(c.path, c.credentialed) for c in labelled} == {("/public-me", "explicit-public")}
+        assert any(c.shared for c in cells)
+        assert [c for c in p.calls if c.startswith("set_vhost")] == [
+            "set_vhost [('credentialed', 'anonymous-only')]",
+            "set_vhost [('credentialed', 'explicit-public')]"]
+
+    def test_a_planted_cross_identity_body_fails(self, make_provider):
+        # Cookies ignored by the store and the lookup: a body minted for
+        # cookie A is handed to cookie B, to Authorization A and to the
+        # anonymous request.
+        runner = run(runnable(self.ROW), make_provider({"leak_cookie"}))
+        bad = [f for f in runner.failures if "another identity's credential hash" in f]
+        assert bad, runner.failures
+        assert any("/me: cookie_a stores, cookie_b requests" in f for f in bad), bad
+        assert any("anonymous-only /me: cookie_a stores, anonymous requests" in f for f in bad)
+
+    def test_a_matrix_that_never_shares_fails(self, make_provider):
+        runner = run(runnable(self.ROW), make_provider({"never_hits"}))
+        assert any("exercised nothing" in f for f in runner.failures), runner.failures
+
+    def test_the_expected_hash_matches_the_origins(self):
+        o = adv.AdversarialOrigin()
+        try:
+            for name, lines in m2.IDENTITIES.items():
+                r = conf.send_raw(o.address, o.port, "GET", "/ga-page", "h", lines)
+                _, cred = APP.parse_markers(r.body)
+                assert cred == m2.expected_credential_hash(lines), name
+        finally:
+            o.stop()
+
+
+class ClassFake(conf.Provider):
+    """Only what the class op reads: a counter per class, one request."""
+
+    port = "nginx"
+
+    def __init__(self, twice=False):
+        self.twice = twice
+        self.stats: Dict[str, int] = {}
+        self.seen: List[HeaderLines] = []
+
+    def setup(self, row_id, live, bodies):
+        return {"mode", "agent_optimize", "origin.status", "origin.headers", "origin.body_ref",
+                "error_page"}
+
+    def request(self, method, path, host, headers, process=None):
+        self.seen.append(list(headers))
+        name = f"daemon_html_agent_class_{_classify(headers)}"
+        self.stats[name] = self.stats.get(name, 0) + (2 if self.twice else 1)
+        return Response(200, [("Content-Type", "text/html"),
+                              ("X-Lane-Rerouted", "error_page")], b"<html></html>")
+
+    def counters(self):
+        return dict(self.stats)
+
+    def origin_requests(self):
+        return list(self.seen)
+
+    def settle(self): pass
+    def teardown(self): pass
+    def stored_entry(self, path, host): return None
+    def markdown_ready(self, path, host): return False
+    def purge_url(self, url, form): pass
+    def purge_global(self, via): pass
+    def set_origin_body(self, body): pass
+    def hold_origin(self): pass
+    def release_origin(self): pass
+    def set_mode(self, mode): pass
+    def held_requests(self): return []
+    def process_ids(self): return {}
+
+
+class TestAgentClassOnce:
+    ROW = "live-m2-class-once-error-page"
+
+    def test_the_files_row_runs_on_nginx_only(self):
+        row = ALL_ROWS[self.ROW]
+        assert "pending" not in row and row["ports"] == ["nginx"]
+        assert conf.validate_row(row, BODIES) == []
+
+    def test_once_passes(self):
+        assert conf.run_row(ClassFake(), ALL_ROWS[self.ROW], BODIES) == []
+
+    def test_a_request_classified_twice_fails(self):
+        failures = conf.run_row(ClassFake(twice=True), ALL_ROWS[self.ROW], BODIES)
+        assert any("daemon_html_agent_class_c3 moved by 2, expected 1" in f for f in failures)
+        assert any("daemon_html_agent_class_c4 moved by 2, expected 1" in f for f in failures)
+
+    def test_another_class_fails(self):
+        assert m2.agent_class_once_failures({"c3": 0}, {"c4": 1}, "c3") == [
+            "daemon_html_agent_class_c3 moved by 0, expected 1 (classified once, as c3)",
+            "daemon_html_agent_class_c4 moved by 1, expected 0 (classified once, as c3)"]
+
+
+class TestOriginRequestsDelta:
+    def row(self, delta):
+        return {"id": "s", "runners": ["live"], "why": "t", "live": {
+            "mode": "serve-variants", "agent_optimize": True,
+            "origin": {"app": "adversarial", "kind": "proxy"},
+            "steps": [{"request": {"method": "GET", "path": "/fresh", "headers": []},
+                       "expect": {"origin_requests_delta": delta}}]}}
+
+    def test_counts_what_the_origin_received(self, make_provider):
+        assert run(self.row(1), make_provider()).failures == []
+        failures = run(self.row(0), make_provider()).failures
+        assert failures == ["s step 0: the origin received 1 requests, expected 0"]
+
+
+class TestValidation:
+    def op_row(self, expect, **step):
+        s = {"request": {"method": "GET", "path": "/fresh", "headers": []}, "expect": expect}
+        s.update(step)
+        return {"id": "v", "runners": ["live"], "why": "t", "live": {
+            "mode": "serve-variants", "agent_optimize": True,
+            "origin": {"app": "adversarial", "kind": "proxy"}, "steps": [s]}}
+
+    HVM = {"pairs": 3, "max_spans": 8, "max_span_bytes": 64}
+
+    @pytest.mark.parametrize("change, error", [
+        ({"max_spans": 9}, "max_spans is 1 to 8"),
+        ({"max_span_bytes": 65}, "max_span_bytes is 1 to 64"),
+        ({"pairs": 1}, "at least 2 pairs"),
+    ])
+    def test_the_bound_cannot_be_widened(self, change, error):
+        spec = dict(self.HVM, **change)
+        errors = conf.validate_row(self.op_row({"hit_vs_miss": spec}), BODIES)
+        assert any(error in e for e in errors), errors
+
+    def test_an_op_step_names_nothing_else(self):
+        errors = conf.validate_row(self.op_row({"hit_vs_miss": self.HVM, "status": 200}), BODIES)
+        assert any("the step names nothing else" in e for e in errors), errors
+        errors = conf.validate_row(
+            self.op_row({"hit_vs_miss": self.HVM}, pre=[{"sleep_s": {"s": 1}}]), BODIES)
+        assert any("the step names nothing else" in e for e in errors), errors
+
+    def test_the_origin_kind_is_checked(self):
+        row = self.op_row({"origin_requests_delta": 0})
+        row["live"]["origin"]["kind"] = "fastcgi"
+        assert any("a kind of cgi, proxy, static" in e for e in conf.validate_row(row, BODIES))
+
+    def test_token_binding_names_known_identities(self):
+        spec = copy.deepcopy(
+            ALL_ROWS["live-m2-token-binding-matrix"]["live"]["steps"][0]["expect"]["token_binding"])
+        spec["identities"].append("root")
+        errors = conf.validate_row(self.op_row({"token_binding": spec}), BODIES)
+        assert any("identities are of" in e for e in errors), errors
+
+    @pytest.mark.parametrize("op, error", [
+        ({"origin_fail": {"path": "/swr"}}, "origin_fail names path and status"),
+        ({"release_slow": {"sticky": True, "x": 1}}, "release_slow takes only sticky"),
+        ({"set_vhost": {"colour": "red"}}, "unknown step 0 set_vhost key colour"),
+    ])
+    def test_the_origin_ops_are_checked(self, op, error):
+        row = self.op_row({"origin_requests_delta": 0}, pre=[op])
+        assert any(error in e for e in conf.validate_row(row, BODIES))
+
+    def test_the_origin_ops_reach_the_provider(self, make_provider):
+        p = make_provider()
+        row = self.op_row({"status": 503, "origin_requests_delta": 1},
+                          pre=[{"origin_fail": {"path": "/fresh", "status": 503}},
+                               {"release_slow": {"sticky": True}},
+                               {"set_vhost": {"credentialed": "explicit-public"}}])
+        assert run(row, p).failures == []
+        assert p.vhost["credentialed"] == "explicit-public"
+        assert p.origin.state.open_paths == {"/slow"}
+
+    def test_a_provider_without_the_knobs_fails_the_row(self):
+        row = self.op_row({"status": 200}, pre=[{"origin_fail": {"path": "/x", "status": 500}}])
+        failures = conf.run_row(ClassFake(), row, BODIES)
+        assert failures == ["v: the provider did not apply origin.app, origin.kind"]
+
+
+# ---------------------------------------------------------------------------
+# The adversarial origin harness
+
+
+@pytest.fixture
+def origin():
+    o = adv.AdversarialOrigin(slow_timeout=10)
+    yield o
+    o.stop()
+
+
+class TestAdversarialOrigin:
+    def test_records_every_request_but_the_control_ones(self, origin):
+        conf.send_raw(origin.address, origin.port, "GET", "/fresh?x=1", "h", [("X-A", "1")])
+        conf.send_raw(origin.address, origin.port, "GET", "/_control/requests", "h", [])
+        assert origin.request_lines() == [("GET", "/fresh?x=1")]
+        assert ("X-A", "1") in origin.requests()[0]
+        assert origin.counts() == {"/fresh": 1}
+        origin.reset()
+        assert origin.requests() == [] and origin.counts() == {}
+
+    def test_fail_forces_a_status(self, origin):
+        origin.fail("/fresh", 500)
+        assert conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", []).status == 500
+        origin.fail("/fresh", 0)
+        assert conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", []).status == 200
+        with pytest.raises(ValueError):
+            origin.fail("fresh", 500)
+
+    def test_release_slow_lets_a_held_request_go(self, origin):
+        got = {}
+        t = threading.Thread(target=lambda: got.update(r=conf.send_raw(
+            origin.address, origin.port, "GET", "/slow", "h", [])))
+        t.start()
+        deadline = time.monotonic() + 5
+        while origin.waiting() == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert origin.waiting() == 1
+        origin.release_slow()
+        t.join(5)
+        assert got["r"].status == 200 and got["r"].lines("X-Origin-Slow") == ["released"]
+
+    def test_the_client_drives_a_running_app(self, origin):
+        client = adv.AdversarialOriginClient(origin.address, origin.port)
+        conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", [])
+        assert client.request_total() == 1
+        client.fail("/fresh", 503)
+        assert conf.send_raw(origin.address, origin.port, "GET", "/fresh", "h", []).status == 503
+        client.release_slow(sticky=True)
+        assert origin.state.open_paths == {"/slow"}
+        assert client.waiting() == 0
+        client.reset()
+        assert client.counts() == {}
+
+
+class TestApacheOriginKinds:
+    def test_proxy(self, tmp_path):
+        k = adv.apache_origin("proxy", "127.0.0.1", 8099, str(tmp_path))
+        assert k.directives[-2:] == ['ProxyPass "/" "http://127.0.0.1:8099/"',
+                                     'ProxyPassReverse "/" "http://127.0.0.1:8099/"']
+        assert 'ProxyPass "/pagespeed_admin" "!"' in k.directives
+        assert set(k.modules) == {"proxy", "proxy_http"}
+
+    def test_static_copies_the_pages(self, tmp_path):
+        k = adv.apache_origin("static", "127.0.0.1", 8099, str(tmp_path))
+        assert sorted(os.listdir(k.root)) == sorted(os.listdir(adv.STATIC_DIR))
+        assert k.directives[0] == f'DocumentRoot "{k.root}"'
+        assert "    Options +Includes" in k.directives
+
+    def test_cgi_leaves_the_servers_paths_alone(self, tmp_path):
+        k = adv.apache_origin("cgi", "127.0.0.1", 8099, str(tmp_path))
+        alias = k.directives[0]
+        assert alias.startswith('ScriptAliasMatch "^(/(?!pagespeed_admin)')
+        assert "CGIPassAuth On" in "\n".join(k.directives)
+
+    def test_unknown_kind(self, tmp_path):
+        with pytest.raises(ValueError):
+            adv.apache_origin("fastcgi", "127.0.0.1", 1, str(tmp_path))
+
+    def _cgi(self, shim, method, path, query="", headers=(), body=b""):
+        env = {"PATH": os.environ.get("PATH", ""), "REQUEST_METHOD": method,
+               "PATH_INFO": path, "QUERY_STRING": query, "HTTP_HOST": "www.example.test",
+               "GATEWAY_INTERFACE": "CGI/1.1"}
+        for n, v in headers:
+            env["HTTP_" + n.upper().replace("-", "_")] = v
+        if body:
+            env["CONTENT_LENGTH"] = str(len(body))
+        out = subprocess.run([sys.executable, shim], input=body, env=env,
+                             capture_output=True, timeout=30, check=True).stdout
+        head, _, rest = out.partition(b"\r\n\r\n")
+        lines = head.decode("latin-1").split("\r\n")
+        return lines[0], [tuple(x.split(": ", 1)) for x in lines[1:]], rest
+
+    def test_the_cgi_shim_forwards_to_the_app(self, origin, tmp_path):
+        k = adv.apache_origin("cgi", origin.address, origin.port, str(tmp_path))
+        shim = os.path.join(k.root, "origin.cgi")
+        assert os.access(shim, os.X_OK)
+        status, headers, body = self._cgi(shim, "GET", "/fresh", "a=1",
+                                          [("Authorization", "Bearer x")])
+        assert status == "Status: 200 OK"
+        assert ("Cache-Control", "max-age=30") in headers
+        _, cred = APP.parse_markers(body)
+        assert cred == APP.credential_hash(None, "Bearer x", None)
+        assert origin.request_lines() == [("GET", "/fresh?a=1")]
+        status, headers, _ = self._cgi(shim, "POST", "/item", body=b"x=1")
+        assert status == "Status: 303 See Other"
+        assert ("Location", "/fresh") in headers
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

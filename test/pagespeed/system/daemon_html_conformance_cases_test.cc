@@ -87,7 +87,8 @@ const StringSet kVhostKnobs = {"header_add",
                                "named_location",
                                "proxy_hide",
                                "trailer",
-                               "gunzip"};
+                               "gunzip",
+                               "error_page"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",
@@ -116,7 +117,9 @@ const StringSet kLiveExpectKeys = {"status",
                                    "differential",
                                    "headers_only",
                                    "decoded_equals_step",
-                                   "header_equals_step"};
+                                   "header_equals_step",
+                                   "origin_requests_delta",
+                                   "agent_class_once"};
 
 // The one pending value, and what a pending row may add to the sets above.
 const char kPendingSupport[] = "serve-cached-html";
@@ -158,8 +161,7 @@ const StringSet kVhostKnobsM2 = {"serve_scope",
 const StringSet kLiveOpsM2 = {"set_vhost", "protect", "origin_fail",
                               "fill_read_queue", "release_slow"};
 const StringSet kLiveStepKeysM2 = {"abort_after_ms"};
-const StringSet kLiveExpectKeysM2 = {"origin_requests_delta",
-                                     "hit",
+const StringSet kLiveExpectKeysM2 = {"hit",
                                      "status_in",
                                      "age_at_least",
                                      "rewriter_visible",
@@ -707,7 +709,7 @@ TEST(DaemonHtmlConformanceCasesTest, OnlyPendingRowsUseTheServeCachedHtmlKeys) {
   step["request"]["method"] = "GET";
   step["request"]["path"] = "/fresh";
   step["request"]["headers"] = Json::Value(Json::arrayValue);
-  step["expect"]["origin_requests_delta"] = 0;
+  step["expect"]["hit"] = true;
   live["steps"].append(step);
   Checker today(bodies);
   CheckLive(today, "row", live, /*pending=*/false);
