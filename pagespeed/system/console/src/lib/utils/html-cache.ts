@@ -414,6 +414,17 @@ export function htmlCacheBreakerView(answer: unknown): HtmlCacheBreakerView | nu
   };
 }
 
+/**
+ * Whether the panel asks for the breaker: from the CONFIGURED mode alone, so
+ * a site that restarted tripped (report-only, nothing evaluated yet) still
+ * shows its trip. Off and report-only have no breaker; a mode this console
+ * does not know, or a configuration it could not read, is asked (a server
+ * without the leaf answers 404, which shows nothing).
+ */
+export function breakerWanted(mode: HtmlCacheMode): boolean {
+  return mode !== "off" && mode !== "report-only";
+}
+
 /** The one line the panel shows after a re-arm. */
 export function rearmMessage(answer: unknown): string {
   if (answer === null || typeof answer !== "object") return HTML_CACHE_BREAKER_TEXT.rearmFailed;

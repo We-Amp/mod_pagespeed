@@ -11,6 +11,7 @@ import {
   configRetryDelayMs,
   HTML_CACHE_BREAKER_TEXT,
   breakerTime,
+  breakerWanted,
   htmlCacheBreakerView,
   htmlCacheMode,
   htmlCacheView,
@@ -361,5 +362,16 @@ describe("the breaker warnings", () => {
     expect(view.warnings.map((w) => w.name)).toEqual(
       expect.arrayContaining(["daemon_html_breaker_file_unreadable", "daemon_html_trip_write_failed"]),
     );
+  });
+});
+
+describe("breakerWanted", () => {
+  it("asks for the breaker by the configured mode alone", () => {
+    expect(breakerWanted("serve-variants")).toBe(true);
+    // A mode this console does not know (serve-cached-html), or an unread
+    // configuration: asked; a server without the leaf shows nothing.
+    expect(breakerWanted(null)).toBe(true);
+    expect(breakerWanted("off")).toBe(false);
+    expect(breakerWanted("report-only")).toBe(false);
   });
 });

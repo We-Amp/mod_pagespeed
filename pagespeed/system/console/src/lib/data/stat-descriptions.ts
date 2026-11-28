@@ -138,10 +138,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_purge_remove_failed:
     "A purged stored copy could not be removed. Expected to stay at zero; shown as a warning.",
   daemon_html_breaker_tripped_hit_path:
-    "Sites this process tripped to serve-variants: the path that answers with stored pages misbehaved. Expected to stay at zero; re-arm from the HTML cache panel.",
+    "Circuit breaker trips to serve-variants (the path that answers with stored pages misbehaved), each server process counting the trips it made. Expected to stay at zero; re-arm from the HTML cache panel.",
   daemon_html_breaker_tripped_content:
-    "Sites this process tripped to report-only: a stored page could have been answered to another client. Expected to stay at zero; re-arm from the HTML cache panel.",
-  daemon_html_breaker_rearmed: "Circuit breaker re-arms this process made.",
+    "Circuit breaker trips to report-only (a stored page could have been answered to another client), each server process counting the trips it made. Expected to stay at zero; re-arm from the HTML cache panel.",
+  daemon_html_breaker_rearmed: "Circuit breaker re-arms made from this server.",
   daemon_html_breaker_rearm_refused:
     "Re-arms refused because the record held a newer trip than the one named.",
   daemon_html_breaker_file_unreadable:
