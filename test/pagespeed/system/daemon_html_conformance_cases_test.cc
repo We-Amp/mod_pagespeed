@@ -87,7 +87,9 @@ const StringSet kVhostKnobs = {"header_add",
                                "named_location",
                                "proxy_hide",
                                "trailer",
-                               "gunzip"};
+                               "gunzip",
+                               "error_page",
+                               "credentialed"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",
@@ -98,7 +100,8 @@ const StringSet kLiveRequestKeys = {"method", "path", "host", "headers"};
 const StringSet kLiveOps = {
     "purge_url",        "purge_global", "wait_markdown",  "sleep_s",
     "origin_set",       "hold_origin",  "release_origin", "set_mode",
-    "wait_origin_held", "wait_coded",   "restart_worker"};
+    "wait_origin_held", "wait_coded",   "restart_worker", "origin_fail",
+    "release_slow",     "set_vhost"};
 const StringSet kLiveExpectKeys = {"status",
                                    "content_type",
                                    "headers_exact",
@@ -116,8 +119,16 @@ const StringSet kLiveExpectKeys = {"status",
                                    "differential",
                                    "headers_only",
                                    "decoded_equals_step",
-                                   "header_equals_step"};
+                                   "header_equals_step",
+                                   "origin_requests_delta",
+                                   "agent_class_once",
+                                   "hit_vs_miss",
+                                   "token_binding"};
 
+// The sets above are what the live runner (pagespeed_test_framework/
+// daemon_html_conformance.py) acts on for a row it runs today; they must match
+// its VHOST_KNOBS, OPS, EXPECT_KEYS and origin forms.
+//
 // The one pending value, and what a pending row may add to the sets above.
 const char kPendingSupport[] = "serve-cached-html";
 const StringSet kConfigKeysM2 = {"serve_scope",   "max_age_s",
@@ -140,26 +151,17 @@ const StringSet kServeKindsM2 = {"as_origin"};
 const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
 const StringSet kModesM2 = {"serve-cached-html"};
-const StringSet kVhostKnobsM2 = {"serve_scope",
-                                 "max_age_s",
-                                 "credentialed",
-                                 "ignore_cookies",
-                                 "expires_by_type",
-                                 "deflate",
-                                 "ssi",
-                                 "substitute",
-                                 "proxy_html",
-                                 "sub_filter",
-                                 "rewriter_off_for_type",
-                                 "rewriter_declines",
-                                 "disable_rewrite_on_no_transform",
-                                 "tls_front",
-                                 "redirect"};
-const StringSet kLiveOpsM2 = {"set_vhost", "protect", "origin_fail",
-                              "fill_read_queue", "release_slow"};
+const StringSet kVhostKnobsM2 = {
+    "serve_scope",       "max_age_s",
+    "ignore_cookies",    "expires_by_type",
+    "deflate",           "ssi",
+    "substitute",        "proxy_html",
+    "sub_filter",        "rewriter_off_for_type",
+    "rewriter_declines", "disable_rewrite_on_no_transform",
+    "tls_front",         "redirect"};
+const StringSet kLiveOpsM2 = {"protect", "fill_read_queue"};
 const StringSet kLiveStepKeysM2 = {"abort_after_ms"};
-const StringSet kLiveExpectKeysM2 = {"origin_requests_delta",
-                                     "hit",
+const StringSet kLiveExpectKeysM2 = {"hit",
                                      "status_in",
                                      "age_at_least",
                                      "rewriter_visible",
@@ -169,8 +171,6 @@ const StringSet kLiveExpectKeysM2 = {"origin_requests_delta",
                                      "expires_equals_storing_miss",
                                      "log_contains",
                                      "client_aborted",
-                                     "hit_vs_miss",
-                                     "token_binding",
                                      "hit_stops_within_s",
                                      "body_cred_identity",
                                      "log_count"};
@@ -501,7 +501,7 @@ void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
     c.Keys(w + " worker", l["worker"], {"html_mode", "agent_optimize"}, {});
   }
   const Json::Value& origin = l["origin"];
-  if (pending && origin.isMember("app")) {
+  if (origin.isMember("app")) {
     // The adversarial origin app: request paths name its endpoints.
     c.Keys(w + " origin", origin, {"app", "kind"}, {"app", "kind"});
     c.OneOf(w + " origin", origin, "app", {"adversarial"});
@@ -707,13 +707,13 @@ TEST(DaemonHtmlConformanceCasesTest, OnlyPendingRowsUseTheServeCachedHtmlKeys) {
   step["request"]["method"] = "GET";
   step["request"]["path"] = "/fresh";
   step["request"]["headers"] = Json::Value(Json::arrayValue);
-  step["expect"]["origin_requests_delta"] = 0;
+  step["expect"]["hit"] = true;
   live["steps"].append(step);
   Checker today(bodies);
   CheckLive(today, "row", live, /*pending=*/false);
-  // The mode, the knob, the origin form (two keys missing, two unknown) and
-  // the expect key.
-  EXPECT_LE(4u, today.errors().size()) << JoinCollection(today.errors(), "\n");
+  // The mode, the knob and the expect key (the adversarial origin form is
+  // accepted on any row: the live runner acts on it).
+  EXPECT_LE(3u, today.errors().size()) << JoinCollection(today.errors(), "\n");
   Checker pending(bodies);
   CheckLive(pending, "row", live, /*pending=*/true);
   EXPECT_TRUE(pending.errors().empty())

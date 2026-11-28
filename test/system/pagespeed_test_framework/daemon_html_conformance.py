@@ -18,6 +18,13 @@ row. The Apache lane is the reference lane and allows no skip at all: the
 rows for other ports are not collected there (`lane_rows`), and a lane that
 skips a row it should run fails the run (`skip_violations`).
 
+The rows for serving cached HTML add an origin, the adversarial origin app
+(`origin: {"app": "adversarial", "kind": ...}`; daemon_html_adversarial),
+and ops of their own (daemon_html_m2_ops): the origin's request count around
+a step (`origin_requests_delta`), the hit-versus-miss differential with its
+bounded mask (`hit_vs_miss`), the token-binding matrix (`token_binding`) and
+the agent class of one request (`agent_class_once`).
+
 Retries: a provider may retry what is transport or setup (a reload that has
 not taken effect yet, a statistics read a closing worker dropped), never a
 request a row asserts on. A row that waits (`wait_markdown`, a `window`)
@@ -37,6 +44,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+
+from pagespeed_test_framework import daemon_html_m2_ops as m2
 
 HeaderLines = List[Tuple[str, str]]
 
@@ -105,11 +114,23 @@ VHOST_KNOBS = frozenset(
         # nginx: `gunzip on` (a gzip response is inflated for a client that
         # does not accept gzip).
         "gunzip",
+        # nginx: the page reaches the origin only through `error_page`: the
+        # static handler answers 404 and `error_page 404 = @app` re-routes
+        # the request to the proxy (the response says so with
+        # X-Lane-Rerouted: error_page).
+        "error_page",
+        # DaemonHtmlCacheCredentialed (the token-binding op sets it).
+        "credentialed",
     ]
 )
 ORIGIN_KEYS = frozenset(
     ["status", "headers", "body_ref", "echo_conditionals", "truncate_body"]
 )
+# The adversarial origin (test/system/daemon_html/adversarial_origin.py)
+# instead of a fixed response: {"app": "adversarial", "kind": one of
+# ORIGIN_KINDS}; the request paths name its endpoints.
+ADVERSARIAL_ORIGIN_KEYS = frozenset(["app", "kind"])
+ORIGIN_KINDS = frozenset(["static", "cgi", "proxy"])
 STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "window"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
@@ -140,6 +161,12 @@ OPS = frozenset(
         # other compression levels ({gzip_level, brotli_level}).
         "wait_coded",
         "restart_worker",
+        # The adversarial origin's knobs: GET {path} answers {status} (0
+        # clears it); held /slow requests go ({sticky}: later ones too).
+        "origin_fail",
+        "release_slow",
+        # Vhost knobs changed for the rest of the row ({knob: value}).
+        "set_vhost",
     ]
 )
 # The codings wait_coded names.
@@ -167,8 +194,27 @@ EXPECT_KEYS = frozenset(
         # the same line of an earlier step ({name: index}).
         "decoded_equals_step",
         "header_equals_step",
+        # How many requests the origin received for the step
+        # (origin_requests()).
+        "origin_requests_delta",
+        # The step's request was classified once, as "c1", "c3" or "c4": that
+        # class counter moved by one around the request, the others by
+        # nothing (daemon_html_m2_ops.agent_class_once_failures).
+        "agent_class_once",
+        # The step's request, forced to a miss and then a hit {pairs} times,
+        # held to the hit-versus-miss rule with a mask bounded by {max_spans,
+        # max_span_bytes} (daemon_html_m2_ops.hit_vs_miss).
+        "hit_vs_miss",
+        # The token-binding matrix (daemon_html_m2_ops.token_binding).
+        "token_binding",
     ]
 )
+# The expect keys that run an op of their own instead of the step's one
+# request; a step that names one names nothing else.
+OP_EXPECT_KEYS = frozenset(["hit_vs_miss", "token_binding"])
+HIT_VS_MISS_KEYS = frozenset(["pairs", "max_spans", "max_span_bytes"])
+TOKEN_BINDING_KEYS = frozenset(
+    ["paths", "identities", "credentialed", "anonymous_class", "allowed"])
 # `tokens`: the line is that comma-separated list, in order, names compared
 # case-insensitively and whitespace around a comma ignored (a server may join
 # list tokens with "," alone: RFC 9110 5.6.1).
@@ -317,6 +363,28 @@ class Provider(abc.ABC):
         counter delta does not restart the worker in its own pre ops."""
         raise ProviderUnsupported("cannot restart the worker")
 
+    # ---- the adversarial origin (rows whose origin is {"app": "adversarial"})
+    #
+    # setup() starts the app behind the row's virtual host, in the row's
+    # origin kind (static, cgi or proxy; daemon_html_adversarial has the
+    # app, its knobs and the Apache kinds), and origin_requests() returns
+    # what the app received. These knobs reach the running app.
+
+    def origin_fail(self, path: str, status: int) -> None:
+        """The app answers GET `path` with `status` from now on (0 clears
+        it)."""
+        raise ProviderUnsupported("no adversarial origin")
+
+    def release_slow(self, sticky: bool) -> None:
+        """The app lets every held /slow request go; `sticky` answers later
+        ones at once."""
+        raise ProviderUnsupported("no adversarial origin")
+
+    def set_vhost(self, knobs: Dict[str, object]) -> None:
+        """Change these vhost knobs (the row's others unchanged) for the rest
+        of the row, and return once every server process serves them."""
+        raise ProviderUnsupported("cannot change vhost knobs within a row")
+
     @abc.abstractmethod
     def purge_url(self, url: str, form: str) -> None:
         """Purge one URL: form PURGE (the method) or query (?purge=)."""
@@ -421,7 +489,7 @@ def live_rows(cases: dict) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 145
+LIVE_ROWS_THAT_RUN = 146
 LIVE_ROWS_PENDING = 100
 
 
@@ -531,9 +599,16 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
         if port not in PORTS:
             errors.append(f"{rid}: port {port}")
     unknown("vhost", live.get("vhost", {}), VHOST_KNOBS)
-    unknown("origin", live.get("origin", {}), ORIGIN_KEYS)
-    if live.get("origin", {}).get("body_ref") not in bodies:
-        errors.append(f"{rid}: origin body_ref")
+    origin = live.get("origin", {})
+    if isinstance(origin, dict) and "app" in origin:
+        unknown("origin", origin, ADVERSARIAL_ORIGIN_KEYS)
+        if origin.get("app") != "adversarial" or origin.get("kind") not in ORIGIN_KINDS:
+            errors.append(f"{rid}: origin names app adversarial and a kind of "
+                          f"{', '.join(sorted(ORIGIN_KINDS))}")
+    else:
+        unknown("origin", origin, ORIGIN_KEYS)
+        if origin.get("body_ref") not in bodies:
+            errors.append(f"{rid}: origin body_ref")
     steps = live.get("steps", [])
     if not steps:
         errors.append(f"{rid}: no steps")
@@ -552,6 +627,19 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                 errors.append(f"{rid}: {where} origin_set body_ref")
             if name == "set_mode" and op[name].get("mode") not in MODES:
                 errors.append(f"{rid}: {where} set_mode mode")
+            if name == "origin_fail" and (
+                not isinstance(op[name], dict) or set(op[name]) != {"path", "status"}
+            ):
+                errors.append(f"{rid}: {where} origin_fail names path and status")
+            if name == "release_slow" and (
+                not isinstance(op[name], dict) or not set(op[name]) <= {"sticky"}
+            ):
+                errors.append(f"{rid}: {where} release_slow takes only sticky")
+            if name == "set_vhost":
+                if not isinstance(op[name], dict) or not op[name]:
+                    errors.append(f"{rid}: {where} set_vhost names the knobs it sets")
+                else:
+                    unknown(f"{where} set_vhost", op[name], VHOST_KNOBS)
             if name == "wait_origin_held" and (
                 not isinstance(op[name], dict)
                 or set(op[name]) != {"method", "path", "timeout_s"}
@@ -612,12 +700,72 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
             if name == "restart_worker" and (
                     not isinstance(arg, dict) or set(arg) != {"gzip_level", "brotli_level"}):
                 errors.append(f"{rid}: {where} restart_worker names gzip_level and brotli_level")
+        errors += _validate_m2_expect(rid, where, step)
         diff = expect.get("differential")
         if diff is not None:
             unknown(f"{where} differential", diff, {"against", "allow_vary_accept"})
             for mode in diff.get("against", []):
                 if mode not in MODES:
                     errors.append(f"{rid}: {where} differential mode {mode}")
+    return errors
+
+
+def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
+    errors: List[str] = []
+    expect = step.get("expect", {})
+    ops = OP_EXPECT_KEYS & set(expect)
+    if ops and (len(expect) != 1 or step.get("pre") or step.get("background")
+                or "window" in step or step.get("process")):
+        errors.append(f"{rid}: {where} {', '.join(sorted(ops))} runs requests of its own: "
+                      "the step names nothing else")
+    if "origin_requests_delta" in expect:
+        v = expect["origin_requests_delta"]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            errors.append(f"{rid}: {where} origin_requests_delta is a count")
+    if "agent_class_once" in expect and expect["agent_class_once"] not in m2.AGENT_CLASS_COUNTERS:
+        errors.append(f"{rid}: {where} agent_class_once is one of "
+                      f"{', '.join(sorted(m2.AGENT_CLASS_COUNTERS))}")
+    hvm = expect.get("hit_vs_miss")
+    if hvm is not None:
+        if not isinstance(hvm, dict) or set(hvm) != HIT_VS_MISS_KEYS:
+            errors.append(f"{rid}: {where} hit_vs_miss names {', '.join(sorted(HIT_VS_MISS_KEYS))}")
+        else:
+            def count(v) -> bool:
+                return isinstance(v, int) and not isinstance(v, bool) and v >= 1
+            if not count(hvm["pairs"]) or hvm["pairs"] < 2:
+                errors.append(f"{rid}: {where} hit_vs_miss needs at least 2 pairs to learn a mask")
+            # The bound may be asked tighter, never wider.
+            if not count(hvm["max_spans"]) or hvm["max_spans"] > m2.MAX_SPANS:
+                errors.append(f"{rid}: {where} hit_vs_miss max_spans is 1 to {m2.MAX_SPANS}")
+            if not count(hvm["max_span_bytes"]) or hvm["max_span_bytes"] > m2.MAX_SPAN_BYTES:
+                errors.append(
+                    f"{rid}: {where} hit_vs_miss max_span_bytes is 1 to {m2.MAX_SPAN_BYTES}")
+    tb = expect.get("token_binding")
+    if tb is not None:
+        if not isinstance(tb, dict) or not set(tb) <= TOKEN_BINDING_KEYS or not (
+                TOKEN_BINDING_KEYS - {"allowed"} <= set(tb)):
+            errors.append(f"{rid}: {where} token_binding names paths, identities, "
+                          "credentialed, anonymous_class (and allowed)")
+        else:
+            idents = tb["identities"]
+            if not idents or not set(idents) <= set(m2.IDENTITIES):
+                errors.append(f"{rid}: {where} token_binding identities are of "
+                              f"{', '.join(m2.IDENTITIES)}")
+            if not set(tb["anonymous_class"]) <= set(idents):
+                errors.append(f"{rid}: {where} token_binding anonymous_class names "
+                              "identities of the matrix")
+            if not tb["credentialed"] or not set(tb["credentialed"]) <= set(m2.CREDENTIALED):
+                errors.append(f"{rid}: {where} token_binding credentialed values are of "
+                              f"{', '.join(m2.CREDENTIALED)}")
+            paths = tb["paths"]
+            if not paths or not all(isinstance(p, str) and p.startswith("/") for p in paths):
+                errors.append(f"{rid}: {where} token_binding paths are request paths")
+            for a in tb.get("allowed", []):
+                if (not isinstance(a, dict) or set(a) != {"path", "credentialed", "label"}
+                        or a["path"] not in paths or a["credentialed"] not in tb["credentialed"]
+                        or not a["label"]):
+                    errors.append(f"{rid}: {where} token_binding allowed names a path and a "
+                                  "credentialed value of the matrix, with a label")
     return errors
 
 
@@ -771,8 +919,10 @@ class RowRunner:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         poll_s: float = 0.25,
+        wall: Callable[[], float] = time.time,
     ) -> None:
         self.provider = provider
+        self.wall = wall
         self.row = row
         self.live = row["live"]
         self.bodies = bodies
@@ -789,6 +939,9 @@ class RowRunner:
         # The response of each step run, by index (decoded_equals_step,
         # header_equals_step).
         self.responses: Dict[int, Response] = {}
+        # What the hit_vs_miss and token_binding ops saw, per step index.
+        self.hit_vs_miss: Dict[int, List[m2.HitVsMissRecord]] = {}
+        self.token_binding: Dict[int, List[m2.BindingCell]] = {}
 
     # ---- entry
 
@@ -886,6 +1039,12 @@ class RowRunner:
                 self._wait_coded(index, request, arg)
             elif name == "restart_worker":
                 self.provider.restart_worker(int(arg["gzip_level"]), int(arg["brotli_level"]))
+            elif name == "origin_fail":
+                self.provider.origin_fail(arg["path"], int(arg["status"]))
+            elif name == "release_slow":
+                self.provider.release_slow(bool(arg.get("sticky", False)))
+            elif name == "set_vhost":
+                self.provider.set_vhost(dict(arg))
 
     def _wait_coded(self, index: int, request: dict, arg: dict) -> None:
         timeout = float(arg.get("timeout_s", 30))
@@ -978,14 +1137,50 @@ class RowRunner:
         if "window" in step:
             self._run_window(index, step)
             return
+        if OP_EXPECT_KEYS & set(expect):
+            self._run_op(index, step)
+            return
         self.provider.settle()
         counters_before = self.provider.counters() if "counter_delta" in expect else None
         self._run_pre(index, step)
         self.provider.settle()
         origin_before = len(self.provider.origin_requests())
+        # The class counters around the one request, after the pre ops.
+        class_before = (m2.agent_class_counters(self.provider)
+                        if "agent_class_once" in expect else None)
         response = self._send(step)
         self.responses[index] = response
         self._check(index, step, response, counters_before, origin_before)
+        if class_before is not None:
+            self.provider.settle()
+            after = m2.agent_class_counters(self.provider)
+            for f in m2.agent_class_once_failures(class_before, after,
+                                                  expect["agent_class_once"]):
+                self._fail(index, f)
+
+    def _run_op(self, index: int, step: dict) -> None:
+        """A step whose expect is one op that sends requests of its own,
+        from the step's request."""
+        expect = step["expect"]
+        request = step["request"]
+        headers = self._request_headers(request)
+        if "hit_vs_miss" in expect:
+            spec = expect["hit_vs_miss"]
+            record = m2.HitVsMissRecord(request["path"])
+            self.hit_vs_miss.setdefault(index, []).append(record)
+            failures = m2.hit_vs_miss(
+                self.provider, request["method"], request["path"], request.get("host"),
+                headers, int(spec["pairs"]), int(spec["max_spans"]),
+                int(spec["max_span_bytes"]), sleep=self.sleep, wall=self.wall,
+                record=record)
+        else:
+            cells: List[m2.BindingCell] = []
+            self.token_binding[index] = cells
+            failures = m2.token_binding(self.provider, request["method"], request.get("host"),
+                                        headers, expect["token_binding"], record=cells,
+                                        sleep=self.sleep, wall=self.wall)
+        for f in failures:
+            self._fail(index, f)
 
     def _run_window(self, index: int, step: dict) -> None:
         """Watches one process across a purge: the pre-purge entry (a
@@ -1179,6 +1374,11 @@ class RowRunner:
                     for name in expect["sidecar_absent"]:
                         if name.lower() in names:
                             fail(f"the stored header block carries {name}")
+        if "origin_requests_delta" in expect:
+            got = len(self.provider.origin_requests()) - origin_before
+            if got != expect["origin_requests_delta"]:
+                fail(f"the origin received {got} requests, expected "
+                     f"{expect['origin_requests_delta']}")
         if "origin_saw" in expect or "origin_saw_absent" in expect:
             seen = self.provider.origin_requests()[origin_before:]
             for name, value in expect.get("origin_saw", {}).items():
@@ -1257,7 +1457,9 @@ def run_row(
     bodies: Dict[str, str],
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    wall: Optional[Callable[[], float]] = None,
 ) -> List[str]:
     """Runs one live row; returns its failures (empty when it passed).
     The caller skips first when skip_reason gives a reason."""
-    return RowRunner(provider, row, bodies, sleep=sleep, clock=clock).run()
+    return RowRunner(provider, row, bodies, sleep=sleep, clock=clock,
+                     wall=wall or time.time).run()
