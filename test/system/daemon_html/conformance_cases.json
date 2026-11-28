@@ -29750,6 +29750,7 @@
               "agent_class": 3
             },
             "expect": {
+              "counters": {"daemon_html_served_html": 1, "daemon_html_served_credentialed_refused": 0},
               "calls": [
                 {
                   "fn": "ps_html_serve_classify",

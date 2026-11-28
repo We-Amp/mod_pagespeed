@@ -1429,7 +1429,10 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   if (config_.mode >= DaemonHtmlMode::kServeVariants) {
     breaker_->OnTick([this] { return ReadSiteEpoch(); });
   }
-  if (deps_.timer != nullptr) breaker_tick_ms_.store(deps_.timer->NowMs());
+  if (deps_.timer != nullptr) {
+    breaker_tick_ms_.store(deps_.timer->NowMs());
+    breaker_fresh_ms_.store(deps_.timer->NowMs());
+  }
 }
 
 DaemonHtmlEngine::~DaemonHtmlEngine() = default;
@@ -1907,9 +1910,10 @@ void DaemonHtmlEngine::NoteRewrittenUrlRefused() {
 }
 
 const char* DaemonHtmlEngine::ServeModeName() const {
-  return effective_mode() == DaemonHtmlMode::kServeCachedHtml
-             ? "serve-cached-html"
-             : "serve-variants";
+  const DaemonHtmlMode mode = effective_mode();
+  return mode == DaemonHtmlMode::kServeCachedHtml ? "serve-cached-html"
+         : mode >= DaemonHtmlMode::kServeVariants ? "serve-variants"
+                                                  : "report-only";
 }
 
 void DaemonHtmlEngine::NoteUnavailable() {
@@ -2147,6 +2151,28 @@ bool DaemonHtmlEngine::BreakerTickDue(int64 cache_flush_poll_interval_sec) {
 
 void DaemonHtmlEngine::OnBreakerTick() {
   breaker_->OnTick([this] { return ReadSiteEpoch(); });
+  if (deps_.timer != nullptr) breaker_fresh_ms_.store(deps_.timer->NowMs());
+}
+
+void DaemonHtmlEngine::set_breaker_peek_before_serve(
+    int64 cache_flush_poll_interval_sec) {
+  breaker_peek_interval_ms_.store(
+      BreakerTickIntervalMs(cache_flush_poll_interval_sec));
+}
+
+bool DaemonHtmlEngine::BreakerFreshForServe() {
+  const int64 interval_ms = breaker_peek_interval_ms_.load();
+  if (interval_ms <= 0 || deps_.timer == nullptr ||
+      config_.mode < DaemonHtmlMode::kServeVariants) {
+    return true;
+  }
+  const int64 now_ms = deps_.timer->NowMs();
+  if (now_ms - breaker_fresh_ms_.load() < interval_ms) return true;
+  // Raise-only and never waiting; lowering, writes and the epoch read stay
+  // with the tick on the blocking runner.
+  if (!breaker_->PeekRaise()) return false;
+  breaker_fresh_ms_.store(now_ms);
+  return true;
 }
 
 bool DaemonHtmlEngine::PurgeSiteForRearm() {
@@ -2527,6 +2553,13 @@ void DaemonHtmlEngine::LogServeSide(
 void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
   const DaemonAbi* abi = deps_.substrate.abi;
   if (abi == nullptr) return;
+  // The breaker read again as the recording finishes: a content trip since
+  // the recording started stores nothing, and the response is only
+  // reported, as in report-only.
+  if (r->may_store_ && DaemonHtmlBreakerModeRankCap(breaker_->state()) <
+                           static_cast<int>(DaemonHtmlMode::kServeVariants)) {
+    r->may_store_ = false;
+  }
   if (r->may_store_) {
     if (aborted) return;
     if (r->budget_refused_) {
@@ -3023,6 +3056,11 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   s.port = port;
   DaemonHtmlServeResult& result = s.result;
   result.reason = "mode";
+  // A server that ticks off its event thread (nginx) reads the record here
+  // first when the last tick or peek is older than one breaker tick, so no
+  // request is decided on an older state; a read that told nothing (the
+  // lock is held, the file is empty) answers nothing from the cache.
+  if (!BreakerFreshForServe()) return pending;
   // The serve gate: nothing is read before every part of it holds.  The
   // mode is read once, with the breaker's cap: a content trip serves
   // nothing, a hit-path trip only the Markdown copies.

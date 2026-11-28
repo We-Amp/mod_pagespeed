@@ -1748,6 +1748,8 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     static std::atomic<int> row_seq{0};
     volume_path_ = StrCat(GTestTempDir(), "/breaker-row-",
                           IntegerToString(row_seq.fetch_add(1)), "-volume");
+    // A temporary directory a local run reuses may hold an earlier run's.
+    std::remove(DaemonHtmlTripPath(volume_path_, default_site_).c_str());
     FillVolume();
     ConfigureEngine();
   }
@@ -1793,7 +1795,6 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
           DaemonHtmlBreakerState::kContent},
          {"daemon_html_hit_recorded", DaemonHtmlBreakerState::kHitPath},
          {"daemon_html_unexpected_validate", DaemonHtmlBreakerState::kHitPath}};
-    if (engine_ == nullptr) return;
     DaemonHtmlBreakerState want = DaemonHtmlBreakerState::kArmed;
     for (const Json::Value& step : engine_body_["steps"]) {
       const Json::Value& counters = step["expect"]["counters"];
@@ -1804,15 +1805,8 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         }
       }
     }
-    const DaemonHtmlBreakerStatus status = engine_->BreakerStatus();
-    EXPECT_EQ(static_cast<int>(want), static_cast<int>(status.state))
-        << "circuit breaker state after the row: "
-        << DaemonHtmlBreakerStateName(status.state) << " (tripped by "
-        << DaemonHtmlInvariantName(status.write_pending ? status.pending.counter
-                                                        : status.record.counter)
-        << "), expected " << DaemonHtmlBreakerStateName(want);
-    EXPECT_FALSE(status.write_pending) << "a trip was not written";
-    EXPECT_FALSE(status.unreadable);
+    // The shared counters first: they hold for every engine of the row, a
+    // reload's included, and need none of them alive.
     EXPECT_EQ(0,
               stats_.GetVariable("daemon_html_breaker_file_unreadable")->Get());
     EXPECT_EQ(0, stats_.GetVariable("daemon_html_trip_write_failed")->Get());
@@ -1822,6 +1816,16 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       EXPECT_EQ(
           0, stats_.GetVariable("daemon_html_breaker_tripped_content")->Get());
     }
+    if (engine_ == nullptr) return;
+    const DaemonHtmlBreakerStatus status = engine_->BreakerStatus();
+    EXPECT_EQ(static_cast<int>(want), static_cast<int>(status.state))
+        << "circuit breaker state after the row: "
+        << DaemonHtmlBreakerStateName(status.state) << " (tripped by "
+        << DaemonHtmlInvariantName(status.write_pending ? status.pending.counter
+                                                        : status.record.counter)
+        << "), expected " << DaemonHtmlBreakerStateName(want);
+    EXPECT_FALSE(status.write_pending) << "a trip was not written";
+    EXPECT_FALSE(status.unreadable);
   }
 
   void AtPoint(const char* point) override { RunDuring(point); }

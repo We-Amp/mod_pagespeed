@@ -155,21 +155,38 @@ enum class DaemonHtmlTripRead {
   kOk,          // *record is the record
   kMissing,     // ENOENT: never tripped
   kUnreadable,  // any other outcome: fail closed
+  // TryRead only: inconclusive, nothing learnt.
+  kBusy,   // the lock (or this process's use of the file) is held now
+  kEmpty,  // the file exists and holds nothing yet
 };
+
+// What an update is for.  kTrip may create the file, and reads an empty
+// file as "nothing recorded yet".  kRearm never creates it (a missing file
+// is "not tripped"), and reads an existing empty file as unreadable, as
+// every reader does, so naming generation 0 and trip time 0 clears it.
+enum class DaemonHtmlTripUpdate { kTrip, kRearm };
 
 // Where the record lives.  The file store is the product's; tests wrap it
 // to inject faults.
 class DaemonHtmlTripStore {
  public:
   virtual ~DaemonHtmlTripStore() = default;
-  // Under a shared lock.
-  virtual DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record) = 0;
+  // Under a shared lock, waited for.  An empty file is waited on (for the
+  // lock's bound, the process's use of record files released in between)
+  // only when `wait_for_empty`; otherwise, and after the wait, it is
+  // unreadable.
+  virtual DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
+                                  bool wait_for_empty) = 0;
+  // Never waits: one attempt at the shared lock and one read.  kBusy or
+  // kEmpty when that tells nothing.
+  virtual DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) = 0;
   // Under an exclusive lock: reads the current record (`current_read` and
-  // `current`, where a file that does not exist yet or is still empty reads
-  // kMissing), asks `decide` for the record to write, and writes and
-  // flushes it when `decide` returns true.  False, with nothing decided or
-  // with the decided write not made, on any I/O or lock failure.
+  // `current`, see DaemonHtmlTripUpdate for an empty or missing file), asks
+  // `decide` for the record to write, and writes and flushes it when
+  // `decide` returns true.  False, with nothing decided or with the decided
+  // write not made, on any I/O or lock failure.
   virtual bool Update(
+      DaemonHtmlTripUpdate kind,
       const std::function<bool(DaemonHtmlTripRead current_read,
                                const DaemonHtmlTripRecord& current,
                                DaemonHtmlTripRecord* next)>& decide) = 0;
@@ -276,14 +293,23 @@ class DaemonHtmlBreaker {
   void FlushPending();
 
   // The tick: writes a waiting trip (as FlushPending), then reads the
-  // record and adopts it.  When adopting would lower the state from
-  // kContent, `before_lowering_from_content` runs first: the owner re-reads
-  // the site's purge epoch, so entries a content re-arm purged are fenced
-  // before anything serves again, and returns whether that read succeeded.
-  // When it did not (or no hook is given), nothing is adopted this tick and
-  // the process stays at kContent.  Blocking.
-  void OnTick(const std::function<bool()>& before_lowering_from_content =
-                  std::function<bool()>());
+  // record and adopts it.  When the record's generation is not the one
+  // adopted (a re-arm happened, whether or not this process ever saw the
+  // trip), or adopting would lower the state from kContent, `refresh_fence`
+  // runs first: the owner re-reads the site's purge epoch, so entries a
+  // content re-arm purged are fenced before anything serves again, and
+  // returns whether that read succeeded.  When it did not (or no hook is
+  // given), nothing is adopted this tick.  Blocking.
+  void OnTick(
+      const std::function<bool()>& refresh_fence = std::function<bool()>());
+
+  // A read that never waits, for a server that decides on its event thread
+  // (nginx), run before a serve decision when a tick is due.  It can only
+  // raise the state: a stronger trip in the record, or an unreadable one,
+  // applies at once; nothing is ever lowered, adopted or written here.
+  // False when it told nothing (the lock is held, the file is empty): the
+  // caller must then not answer this request from the cache.  No wait.
+  bool PeekRaise();
 
   // Compare-and-clear (see GENERATIONS).  A record that cannot be read is
   // cleared only for generation 0 and trip time 0, and counts as a content
@@ -316,6 +342,10 @@ class DaemonHtmlBreaker {
   // The record as last read or written by this process.
   DaemonHtmlTripRecord adopted_;
   bool unreadable_ = false;
+  // A floor under the state, from what PeekRaise read or what a flush wrote
+  // into a generation this process has not adopted yet: only raised there,
+  // dropped when OnTick adopts.
+  DaemonHtmlBreakerState floor_ = DaemonHtmlBreakerState::kArmed;
   // This process's trip not yet in the record; `pending_seq_` changes with
   // every new one, so a write of an older one does not clear a newer.
   bool has_pending_ = false;

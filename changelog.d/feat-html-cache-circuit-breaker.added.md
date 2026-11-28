@@ -5,8 +5,9 @@
   stored page could have reached another client, or to `serve-variants`
   (Markdown copies still served) when the path that answers with stored pages
   misbehaved. The trip applies at once in the server process that saw it, and
-  in every other process serving the site at its first request after at most
-  five seconds, whatever `CacheFlushPollIntervalSec` is set to. It is kept in
+  every other process serving the site reads it again before it decides its
+  first request more than five seconds (or `CacheFlushPollIntervalSec`, when
+  shorter) after its last read. It is kept in
   a small file beside the optimizer's volume, so restarts, configuration
   reloads and package upgrades do not clear it; a file that cannot be read
   counts as tripped. One error line is logged per trip, and the HTML cache

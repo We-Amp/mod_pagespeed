@@ -93,7 +93,15 @@ bool ParseDecimal(StringPiece digits, uint64* out) {
   return true;
 }
 
-enum class OpenMode : uint8_t { kRead, kWrite };
+// kRead: a shared lock, waited for.  kTryRead: a shared lock, one attempt
+// (busy() when another holds it).  kCreate: create the file if absent,
+// exclusive lock (created() says whether this call made it).  kExisting:
+// open only an existing file (missing() when there is none), exclusive lock.
+enum class OpenMode : uint8_t { kRead, kTryRead, kCreate, kExisting };
+
+bool Writes(OpenMode mode) {
+  return mode == OpenMode::kCreate || mode == OpenMode::kExisting;
+}
 
 #ifdef _WIN32
 
@@ -110,30 +118,26 @@ std::wstring Wide(const GoogleString& s) {
 
 class TripFile {
  public:
-  // On success the file is open and locked (shared for kRead, exclusive for
-  // kWrite); `missing` says a read found no file.
+  // On success the file is open and locked (shared for the reads, exclusive
+  // for the writes).
   TripFile(const GoogleString& path, OpenMode mode) {
     const std::wstring wpath = Wide(path);
     if (wpath.empty()) return;
     const DWORD access =
-        mode == OpenMode::kWrite ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
+        Writes(mode) ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     const DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
-    if (mode == OpenMode::kWrite) {
-      h_ = CreateFileW(wpath.c_str(), access, share, nullptr, OPEN_ALWAYS,
-                       flags, nullptr);
-    } else {
-      h_ = CreateFileW(wpath.c_str(), access, share, nullptr, OPEN_EXISTING,
-                       flags, nullptr);
-      if (h_ == INVALID_HANDLE_VALUE) {
-        const DWORD err = GetLastError();
-        missing_ = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
-      }
+    h_ = CreateFileW(wpath.c_str(), access, share, nullptr,
+                     mode == OpenMode::kCreate ? OPEN_ALWAYS : OPEN_EXISTING,
+                     flags, nullptr);
+    const DWORD err = GetLastError();
+    if (h_ == INVALID_HANDLE_VALUE) {
+      missing_ = err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND;
+      return;
     }
-    if (h_ == INVALID_HANDLE_VALUE) return;
-    const DWORD lock_flags =
-        LOCKFILE_FAIL_IMMEDIATELY |
-        (mode == OpenMode::kWrite ? LOCKFILE_EXCLUSIVE_LOCK : 0);
+    created_ = mode == OpenMode::kCreate && err != ERROR_ALREADY_EXISTS;
+    const DWORD lock_flags = LOCKFILE_FAIL_IMMEDIATELY |
+                             (Writes(mode) ? LOCKFILE_EXCLUSIVE_LOCK : 0);
     const auto deadline = std::chrono::steady_clock::now() + kLockWait;
     for (;;) {
       OVERLAPPED ov{};
@@ -141,6 +145,10 @@ class TripFile {
       ov.OffsetHigh = static_cast<DWORD>(kLockOffset >> 32);
       if (LockFileEx(h_, lock_flags, 0, 1, 0, &ov)) {
         locked_ = true;
+        return;
+      }
+      if (mode == OpenMode::kTryRead) {
+        busy_ = GetLastError() == ERROR_LOCK_VIOLATION;
         return;
       }
       if (std::chrono::steady_clock::now() >= deadline) return;
@@ -161,6 +169,8 @@ class TripFile {
   TripFile& operator=(const TripFile&) = delete;
 
   bool missing() const { return missing_; }
+  bool created() const { return created_; }
+  bool busy() const { return busy_; }
   bool ready() const { return locked_; }
 
   // The file's first bytes (one more than a record, to see a longer file),
@@ -195,6 +205,8 @@ class TripFile {
  private:
   HANDLE h_ = INVALID_HANDLE_VALUE;
   bool missing_ = false;
+  bool created_ = false;
+  bool busy_ = false;
   bool locked_ = false;
 };
 
@@ -203,10 +215,11 @@ class TripFile {
 class TripFile {
  public:
   TripFile(const GoogleString& path, OpenMode mode) {
-    if (mode == OpenMode::kWrite) {
+    if (mode == OpenMode::kCreate) {
       fd_ = ::open(path.c_str(),
                    O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0660);
       if (fd_ >= 0) {
+        created_ = true;
         // Exact mode, whatever the umask: the cache group shares the file.
         (void)::fchmod(fd_, 0660);
         // Make the new directory entry durable once, so a power loss right
@@ -225,12 +238,13 @@ class TripFile {
         fd_ = ::open(path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
       }
     } else {
-      fd_ = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+      fd_ = ::open(path.c_str(),
+                   (Writes(mode) ? O_RDWR : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC);
       if (fd_ < 0) missing_ = errno == ENOENT;
     }
     if (fd_ < 0) return;
     struct flock fl{};
-    fl.l_type = mode == OpenMode::kWrite ? F_WRLCK : F_RDLCK;
+    fl.l_type = Writes(mode) ? F_WRLCK : F_RDLCK;
     fl.l_whence = SEEK_SET;
     fl.l_start = static_cast<off_t>(kLockOffset);
     fl.l_len = 1;
@@ -240,7 +254,12 @@ class TripFile {
         locked_ = true;
         return;
       }
-      if (errno != EAGAIN && errno != EACCES && errno != EINTR) return;
+      const bool contended = errno == EAGAIN || errno == EACCES;
+      if (mode == OpenMode::kTryRead) {
+        busy_ = contended || errno == EINTR;
+        return;
+      }
+      if (!contended && errno != EINTR) return;
       if (std::chrono::steady_clock::now() >= deadline) return;
       std::this_thread::sleep_for(kLockRetry);
     }
@@ -261,6 +280,8 @@ class TripFile {
   TripFile& operator=(const TripFile&) = delete;
 
   bool missing() const { return missing_; }
+  bool created() const { return created_; }
+  bool busy() const { return busy_; }
   bool ready() const { return locked_; }
 
   std::optional<GoogleString> ReadRecord() {
@@ -297,47 +318,80 @@ class TripFile {
  private:
   int fd_ = -1;
   bool missing_ = false;
+  bool created_ = false;
+  bool busy_ = false;
   bool locked_ = false;
 };
 
 #endif  // _WIN32
 
+// The record bytes as a read outcome.
+DaemonHtmlTripRead ParseRead(const GoogleString& bytes,
+                             DaemonHtmlTripRecord* record) {
+  return ParseDaemonHtmlTripRecord(bytes, record)
+             ? DaemonHtmlTripRead::kOk
+             : DaemonHtmlTripRead::kUnreadable;
+}
+
 class FileTripStore : public DaemonHtmlTripStore {
  public:
   explicit FileTripStore(GoogleString path) : path_(std::move(path)) {}
 
-  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record) override {
-    std::lock_guard<std::mutex> in_process(ProcessTripFileMutex());
+  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
+                          bool wait_for_empty) override {
     // An empty file is one whose creator has not written its first record
-    // yet (it creates the file, then takes the lock): wait for it as long as
-    // a lock is waited for, then read it as unreadable (its creator died
-    // before writing).
+    // yet (it creates the file, then takes the lock), or one whose creator
+    // died first.  When asked, wait for it as long as a lock is waited for,
+    // with this process's other uses of record files free to run between
+    // attempts; then, or at once when not asked, it is unreadable.
     const auto deadline = std::chrono::steady_clock::now() + kLockWait;
     for (;;) {
       {
+        std::lock_guard<std::mutex> in_process(ProcessTripFileMutex());
         TripFile file(path_, OpenMode::kRead);
         if (file.missing()) return DaemonHtmlTripRead::kMissing;
         if (!file.ready()) return DaemonHtmlTripRead::kUnreadable;
         std::optional<GoogleString> bytes = file.ReadRecord();
         if (!bytes.has_value()) return DaemonHtmlTripRead::kUnreadable;
-        if (!bytes->empty()) {
-          return ParseDaemonHtmlTripRecord(*bytes, record)
-                     ? DaemonHtmlTripRead::kOk
-                     : DaemonHtmlTripRead::kUnreadable;
-        }
+        if (!bytes->empty()) return ParseRead(*bytes, record);
       }
-      if (std::chrono::steady_clock::now() >= deadline) {
+      if (!wait_for_empty || std::chrono::steady_clock::now() >= deadline) {
         return DaemonHtmlTripRead::kUnreadable;
       }
       std::this_thread::sleep_for(kLockRetry);
     }
   }
 
+  DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) override {
+    // Never waits: not for this process's own use of the file, not for the
+    // OS lock, not for an empty file.
+    std::unique_lock<std::mutex> in_process(ProcessTripFileMutex(),
+                                            std::try_to_lock);
+    if (!in_process.owns_lock()) return DaemonHtmlTripRead::kBusy;
+    TripFile file(path_, OpenMode::kTryRead);
+    if (file.missing()) return DaemonHtmlTripRead::kMissing;
+    if (file.busy()) return DaemonHtmlTripRead::kBusy;
+    if (!file.ready()) return DaemonHtmlTripRead::kUnreadable;
+    std::optional<GoogleString> bytes = file.ReadRecord();
+    if (!bytes.has_value()) return DaemonHtmlTripRead::kUnreadable;
+    if (bytes->empty()) return DaemonHtmlTripRead::kEmpty;
+    return ParseRead(*bytes, record);
+  }
+
   bool Update(
+      DaemonHtmlTripUpdate kind,
       const std::function<bool(DaemonHtmlTripRead, const DaemonHtmlTripRecord&,
                                DaemonHtmlTripRecord*)>& decide) override {
     std::lock_guard<std::mutex> in_process(ProcessTripFileMutex());
-    TripFile file(path_, OpenMode::kWrite);
+    TripFile file(path_, kind == DaemonHtmlTripUpdate::kTrip
+                             ? OpenMode::kCreate
+                             : OpenMode::kExisting);
+    if (file.missing()) {
+      // A re-arm never creates the file: there is nothing to clear.
+      DaemonHtmlTripRecord next;
+      (void)decide(DaemonHtmlTripRead::kMissing, DaemonHtmlTripRecord(), &next);
+      return true;
+    }
     if (!file.ready()) return false;
     // Always read under the lock, even when this call created the file: a
     // writer that opened it a moment later may have locked and written
@@ -347,10 +401,14 @@ class FileTripStore : public DaemonHtmlTripStore {
     DaemonHtmlTripRecord current;
     DaemonHtmlTripRead read = DaemonHtmlTripRead::kMissing;
     if (!bytes->empty()) {
-      read = ParseDaemonHtmlTripRecord(*bytes, &current)
-                 ? DaemonHtmlTripRead::kOk
-                 : DaemonHtmlTripRead::kUnreadable;
+      read = ParseRead(*bytes, &current);
       if (read != DaemonHtmlTripRead::kOk) current = DaemonHtmlTripRecord();
+    } else if (!file.created() && kind == DaemonHtmlTripUpdate::kRearm) {
+      // An existing empty file: its creator died before its first write
+      // (or the write failed).  Every reader runs it as unreadable, so a
+      // re-arm sees it so too and can clear it.  A trip write takes it as
+      // "nothing recorded yet" and writes its trip over it.
+      read = DaemonHtmlTripRead::kUnreadable;
     }
     DaemonHtmlTripRecord next;
     if (!decide(read, current, &next)) return true;
@@ -363,13 +421,17 @@ class FileTripStore : public DaemonHtmlTripStore {
 
 class MemoryTripStore : public DaemonHtmlTripStore {
  public:
-  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record) override {
+  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record, bool) override {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!exists_) return DaemonHtmlTripRead::kMissing;
     *record = record_;
     return DaemonHtmlTripRead::kOk;
   }
+  DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) override {
+    return Read(record, false);
+  }
   bool Update(
+      DaemonHtmlTripUpdate kind,
       const std::function<bool(DaemonHtmlTripRead, const DaemonHtmlTripRecord&,
                                DaemonHtmlTripRecord*)>& decide) override {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -379,6 +441,7 @@ class MemoryTripStore : public DaemonHtmlTripStore {
             exists_ ? record_ : DaemonHtmlTripRecord(), &next)) {
       return true;
     }
+    if (!exists_ && kind == DaemonHtmlTripUpdate::kRearm) return true;
     record_ = next;
     exists_ = true;
     return true;
@@ -526,9 +589,12 @@ bool ParseDaemonHtmlTripRecord(StringPiece bytes, DaemonHtmlTripRecord* out) {
       !ParseDecimal(bytes.substr(time_at, kTimeDigits), &time_s)) {
     return false;
   }
+  // A generation or trip time at its type's maximum is refused too, so that
+  // the next generation and a moved-forward trip time never overflow: such
+  // a record is not one this build writes.
   if (state > static_cast<uint64>(DaemonHtmlBreakerState::kContent) ||
       counter > static_cast<uint64>(kDaemonHtmlInvariantMax) ||
-      time_s > static_cast<uint64>(INT64_MAX)) {
+      generation == UINT64_MAX || time_s >= static_cast<uint64>(INT64_MAX)) {
     return false;
   }
   DaemonHtmlTripRecord r;
@@ -578,6 +644,7 @@ void DaemonHtmlBreaker::PublishLocked() {
   DaemonHtmlBreakerState s = adopted_.state;
   if (unreadable_) s = DaemonHtmlBreakerState::kContent;
   if (has_pending_ && pending_.state > s) s = pending_.state;
+  if (floor_ > s) s = floor_;
   state_.store(s, std::memory_order_release);
 }
 
@@ -625,30 +692,31 @@ void DaemonHtmlBreaker::FlushPendingLocked() {
   bool changed = false;
   DaemonHtmlTripRecord before;
   DaemonHtmlTripRecord after;
-  const bool ok = deps_.store->Update([&](DaemonHtmlTripRead read,
-                                          const DaemonHtmlTripRecord& current,
-                                          DaemonHtmlTripRecord* next) {
-    if (read == DaemonHtmlTripRead::kUnreadable) {
-      record_unreadable = true;
-      return false;
-    }
-    before = current;
-    after = current;
-    if (pending.state <= current.state) return false;
-    after.state = pending.state;
-    after.counter = pending.counter;
-    // Over an earlier trip of this generation the trip time always moves
-    // forward, so every change of the record changes the (generation, trip
-    // time) a re-arm names: a stronger trip in the same second as the one
-    // an operator saw still makes that operator's re-arm refuse.
-    after.trip_time_s =
-        current.state == DaemonHtmlBreakerState::kArmed
-            ? pending.trip_time_s
-            : std::max(pending.trip_time_s, current.trip_time_s + 1);
-    *next = after;
-    changed = true;
-    return true;
-  });
+  const bool ok = deps_.store->Update(
+      DaemonHtmlTripUpdate::kTrip,
+      [&](DaemonHtmlTripRead read, const DaemonHtmlTripRecord& current,
+          DaemonHtmlTripRecord* next) {
+        if (read == DaemonHtmlTripRead::kUnreadable) {
+          record_unreadable = true;
+          return false;
+        }
+        before = current;
+        after = current;
+        if (pending.state <= current.state) return false;
+        after.state = pending.state;
+        after.counter = pending.counter;
+        // Over an earlier trip of this generation the trip time always moves
+        // forward, so every change of the record changes the (generation, trip
+        // time) a re-arm names: a stronger trip in the same second as the one
+        // an operator saw still makes that operator's re-arm refuse.
+        after.trip_time_s =
+            current.state == DaemonHtmlBreakerState::kArmed
+                ? pending.trip_time_s
+                : std::max(pending.trip_time_s, current.trip_time_s + 1);
+        *next = after;
+        changed = true;
+        return true;
+      });
   bool log_failure = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -656,8 +724,17 @@ void DaemonHtmlBreaker::FlushPendingLocked() {
       // The trip keeps waiting; the reading path (OnTick) counts and logs
       // the unreadable record and runs this process at kContent.
     } else if (ok) {
-      adopted_ = after;
-      unreadable_ = false;
+      // Never lowers the published state.  In the generation this process
+      // adopted, the record only rises, so it is adopted.  A record of
+      // another generation (a re-arm since this process last read) is not:
+      // adopting it is OnTick's, after the purge epoch is read again; here
+      // it only raises the floor.  Nor does a write clear an unreadable
+      // state: only a read does.
+      if (!unreadable_ && after.generation == adopted_.generation) {
+        adopted_ = after;
+      } else if (after.state > floor_) {
+        floor_ = after.state;
+      }
       write_failure_logged_ = false;
       if (pending_seq_ == seq) has_pending_ = false;
     } else {
@@ -699,23 +776,34 @@ void DaemonHtmlBreaker::LogTransition(const DaemonHtmlTripRecord& before,
                                                       : "serve-variants");
 }
 
-void DaemonHtmlBreaker::OnTick(
-    const std::function<bool()>& before_lowering_from_content) {
+void DaemonHtmlBreaker::OnTick(const std::function<bool()>& refresh_fence) {
   std::lock_guard<std::mutex> io(io_mutex_);
   FlushPendingLocked();
+  bool was_unreadable = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    was_unreadable = unreadable_;
+  }
+  // An empty file is waited on once, on the way into unreadable; while it
+  // stays unreadable a tick does not wait again.
   DaemonHtmlTripRecord read_record;
-  const DaemonHtmlTripRead read = deps_.store->Read(&read_record);
+  const DaemonHtmlTripRead read =
+      deps_.store->Read(&read_record, /*wait_for_empty=*/!was_unreadable);
   DaemonHtmlBreakerState current;
   DaemonHtmlBreakerState next;
+  uint64 adopted_generation = 0;
   bool pending = false;
   DaemonHtmlBreakerState pending_state = DaemonHtmlBreakerState::kArmed;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     current = state_.load(std::memory_order_relaxed);
+    adopted_generation = adopted_.generation;
     pending = has_pending_;
     pending_state = pending_.state;
   }
-  if (read == DaemonHtmlTripRead::kUnreadable) {
+  const bool readable =
+      read == DaemonHtmlTripRead::kOk || read == DaemonHtmlTripRead::kMissing;
+  if (!readable) {
     next = DaemonHtmlBreakerState::kContent;
   } else {
     if (read == DaemonHtmlTripRead::kMissing) {
@@ -724,26 +812,31 @@ void DaemonHtmlBreaker::OnTick(
     next = read_record.state;
     if (pending && pending_state > next) next = pending_state;
   }
-  // Leaving kContent: the owner re-reads the site's purge epoch first, so
-  // the entries a content re-arm purged are fenced here before anything
-  // serves again.  When it cannot, nothing is adopted: the process stays at
-  // kContent until a later tick can.
-  if (current == DaemonHtmlBreakerState::kContent &&
-      next < DaemonHtmlBreakerState::kContent &&
-      !(before_lowering_from_content && before_lowering_from_content())) {
-    return;
-  }
+  // The purge epoch is read again before a record of another generation is
+  // adopted (a re-arm, whether or not this process ever saw the trip), and
+  // before the state leaves kContent, so the entries a content re-arm
+  // purged are fenced here before anything serves again.  When it cannot be
+  // read, nothing is adopted this tick.  (A failed epoch read also fences
+  // every entry of the site until a read succeeds.)
+  const bool fence_needed =
+      (readable && read_record.generation != adopted_generation) ||
+      (current == DaemonHtmlBreakerState::kContent &&
+       next < DaemonHtmlBreakerState::kContent);
+  if (fence_needed && !(refresh_fence && refresh_fence())) return;
   bool log_unreadable = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (read == DaemonHtmlTripRead::kUnreadable) {
+    if (!readable) {
       log_unreadable = !unreadable_;
       unreadable_ = true;
     } else {
       // Adopted as it is: a newer cleared generation drops what was
-      // adopted before, and nothing adopted is written back.
+      // adopted before, and nothing adopted is written back.  The floor
+      // (a peek, or a write into a generation not adopted yet) is in the
+      // record just read.
       adopted_ = read_record;
       unreadable_ = false;
+      floor_ = DaemonHtmlBreakerState::kArmed;
     }
     PublishLocked();
   }
@@ -760,6 +853,31 @@ void DaemonHtmlBreaker::OnTick(
   }
 }
 
+bool DaemonHtmlBreaker::PeekRaise() {
+  DaemonHtmlTripRecord record;
+  const DaemonHtmlTripRead read = deps_.store->TryRead(&record);
+  DaemonHtmlBreakerState raise = DaemonHtmlBreakerState::kArmed;
+  switch (read) {
+    case DaemonHtmlTripRead::kBusy:
+    case DaemonHtmlTripRead::kEmpty:
+      return false;
+    case DaemonHtmlTripRead::kMissing:
+      return true;
+    case DaemonHtmlTripRead::kUnreadable:
+      raise = DaemonHtmlBreakerState::kContent;
+      break;
+    case DaemonHtmlTripRead::kOk:
+      raise = record.state;
+      break;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (raise > floor_) {
+    floor_ = raise;
+    PublishLocked();
+  }
+  return true;
+}
+
 DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
     uint64 generation, int64 trip_time_s,
     const std::function<bool()>& purge_site) {
@@ -771,44 +889,45 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
     known_generation = adopted_.generation;
   }
   bool purge_failed = false;
-  const bool ok = deps_.store->Update([&](DaemonHtmlTripRead read,
-                                          const DaemonHtmlTripRecord& current,
-                                          DaemonHtmlTripRecord* next) {
-    result.before = current;
-    result.before_unreadable = read == DaemonHtmlTripRead::kUnreadable;
-    result.after = current;
-    if (result.before_unreadable) {
-      // Unknowable: cleared only when asked for exactly that, and as a
-      // content trip (purged first), into a generation past every one
-      // this process knew.
-      if (generation != 0 || trip_time_s != 0) {
-        result.outcome = DaemonHtmlRearmOutcome::kRefused;
-        return false;
-      }
-      result.before = DaemonHtmlTripRecord();
-      result.before.generation = known_generation;
-      result.before.state = DaemonHtmlBreakerState::kContent;
-    } else if (current.state == DaemonHtmlBreakerState::kArmed) {
-      result.outcome = DaemonHtmlRearmOutcome::kNotTripped;
-      return false;
-    } else if (current.generation != generation ||
-               current.trip_time_s != trip_time_s) {
-      result.outcome = DaemonHtmlRearmOutcome::kRefused;
-      return false;
-    }
-    if (result.before.state == DaemonHtmlBreakerState::kContent &&
-        (!purge_site || !purge_site())) {
-      purge_failed = true;
-      result.outcome = DaemonHtmlRearmOutcome::kFailed;
-      return false;
-    }
-    DaemonHtmlTripRecord cleared;
-    cleared.generation = result.before.generation + 1;
-    *next = cleared;
-    result.after = cleared;
-    result.outcome = DaemonHtmlRearmOutcome::kRearmed;
-    return true;
-  });
+  const bool ok = deps_.store->Update(
+      DaemonHtmlTripUpdate::kRearm,
+      [&](DaemonHtmlTripRead read, const DaemonHtmlTripRecord& current,
+          DaemonHtmlTripRecord* next) {
+        result.before = current;
+        result.before_unreadable = read == DaemonHtmlTripRead::kUnreadable;
+        result.after = current;
+        if (result.before_unreadable) {
+          // Unknowable: cleared only when asked for exactly that, and as a
+          // content trip (purged first), into a generation past every one
+          // this process knew.
+          if (generation != 0 || trip_time_s != 0) {
+            result.outcome = DaemonHtmlRearmOutcome::kRefused;
+            return false;
+          }
+          result.before = DaemonHtmlTripRecord();
+          result.before.generation = known_generation;
+          result.before.state = DaemonHtmlBreakerState::kContent;
+        } else if (current.state == DaemonHtmlBreakerState::kArmed) {
+          result.outcome = DaemonHtmlRearmOutcome::kNotTripped;
+          return false;
+        } else if (current.generation != generation ||
+                   current.trip_time_s != trip_time_s) {
+          result.outcome = DaemonHtmlRearmOutcome::kRefused;
+          return false;
+        }
+        if (result.before.state == DaemonHtmlBreakerState::kContent &&
+            (!purge_site || !purge_site())) {
+          purge_failed = true;
+          result.outcome = DaemonHtmlRearmOutcome::kFailed;
+          return false;
+        }
+        DaemonHtmlTripRecord cleared;
+        cleared.generation = result.before.generation + 1;
+        *next = cleared;
+        result.after = cleared;
+        result.outcome = DaemonHtmlRearmOutcome::kRearmed;
+        return true;
+      });
   if (!ok) {
     result.outcome = DaemonHtmlRearmOutcome::kFailed;
     result.after = result.before;
@@ -821,6 +940,7 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
         // new generation at the next write.
         adopted_ = result.after;
         unreadable_ = false;
+        floor_ = DaemonHtmlBreakerState::kArmed;
         PublishLocked();
       }
       Count(deps_.rearmed);

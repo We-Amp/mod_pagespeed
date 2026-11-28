@@ -382,7 +382,8 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // status that fenced and removed their page, and removals that failed.
     "daemon_html_invalidated_unsafe",
     "daemon_html_invalidate_failed",
-    // The circuit breaker: sites this process tripped, by class; re-arms
+    // The circuit breaker: trips by class, each process counting the trips
+    // it made (summed over processes where statistics are shared); re-arms
     // made and refused (a newer trip landed); trip records that could not
     // be read (the site then runs report-only); and trips that could not be
     // written (retried at every breaker tick).

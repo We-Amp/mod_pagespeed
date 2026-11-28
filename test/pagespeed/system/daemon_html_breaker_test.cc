@@ -19,6 +19,7 @@
 #endif
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <memory>
@@ -86,24 +87,33 @@ bool FileExists(const GoogleString& path) {
 struct Faults {
   std::atomic<int> update_failures{0};
   std::atomic<bool> read_unreadable{false};
+  // TryRead finds the lock held.
+  std::atomic<bool> try_busy{false};
 };
 
 class FaultStore : public DaemonHtmlTripStore {
  public:
   FaultStore(std::unique_ptr<DaemonHtmlTripStore> inner, Faults* faults)
       : inner_(std::move(inner)), faults_(faults) {}
-  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record) override {
+  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
+                          bool wait_for_empty) override {
     if (faults_->read_unreadable.load()) return DaemonHtmlTripRead::kUnreadable;
-    return inner_->Read(record);
+    return inner_->Read(record, wait_for_empty);
+  }
+  DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) override {
+    if (faults_->try_busy.load()) return DaemonHtmlTripRead::kBusy;
+    if (faults_->read_unreadable.load()) return DaemonHtmlTripRead::kUnreadable;
+    return inner_->TryRead(record);
   }
   bool Update(
+      DaemonHtmlTripUpdate kind,
       const std::function<bool(DaemonHtmlTripRead, const DaemonHtmlTripRecord&,
                                DaemonHtmlTripRecord*)>& decide) override {
     if (faults_->update_failures.load() > 0) {
       faults_->update_failures.fetch_sub(1);
       return false;
     }
-    return inner_->Update(decide);
+    return inner_->Update(kind, decide);
   }
 
  private:
@@ -174,8 +184,8 @@ TEST(DaemonHtmlTripRecordTest, RoundTripsEveryState) {
        {DaemonHtmlTripRecord(),
         DaemonHtmlTripRecord{7, State::kHitPath, Inv::kUnexpectedValidate,
                              1790000000},
-        DaemonHtmlTripRecord{UINT64_MAX, State::kContent,
-                             Inv::kServedCredentialedRefused, 1}}) {
+        DaemonHtmlTripRecord{UINT64_MAX - 1, State::kContent,
+                             Inv::kServedCredentialedRefused, INT64_MAX - 1}}) {
     const GoogleString bytes = RenderDaemonHtmlTripRecord(r);
     EXPECT_EQ(DaemonHtmlTripRecordBytes(), bytes.size());
     DaemonHtmlTripRecord back;
@@ -233,6 +243,20 @@ TEST(DaemonHtmlTripRecordTest, AnythingButAWholeRecordIsRefused) {
       with_sum(StrCat("pshb1 ", gen, " 0 01 ", time, " ")), &out));
   EXPECT_FALSE(ParseDaemonHtmlTripRecord(
       with_sum(StrCat("pshb1 ", gen, " 1 05 ", time, " ")), &out));
+}
+
+// A generation or trip time at its maximum could not be moved forward:
+// refused as unreadable.
+TEST(DaemonHtmlTripRecordTest, ValuesThatCannotBeIncrementedAreRefused) {
+  DaemonHtmlTripRecord out;
+  EXPECT_FALSE(ParseDaemonHtmlTripRecord(
+      RenderDaemonHtmlTripRecord(
+          {UINT64_MAX, State::kContent, Inv::kHitForbiddenHeader, 5}),
+      &out));
+  EXPECT_FALSE(ParseDaemonHtmlTripRecord(
+      RenderDaemonHtmlTripRecord(
+          {3, State::kContent, Inv::kHitForbiddenHeader, INT64_MAX}),
+      &out));
 }
 
 TEST(DaemonHtmlTripRecordTest, ThePathNeedsAVolumeAndASiteId) {
@@ -393,6 +417,83 @@ TEST(DaemonHtmlBreakerFileTest, ReArmLeavesAClearedRecordInPlace) {
 #endif
 }
 
+// A re-arm on a site that never tripped answers "not tripped" and leaves
+// no file: the site stays armed in every process.
+TEST(DaemonHtmlBreakerFileTest, ReArmOnANeverTrippedSiteCreatesNoFile) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> b = h.Make(path);
+  b->OnTick();
+  int purges = 0;
+  for (const auto& [gen, time] :
+       {std::pair<uint64, int64>{0, 0}, std::pair<uint64, int64>{3, 9}}) {
+    const DaemonHtmlRearmResult r = b->Rearm(gen, time, [&] {
+      ++purges;
+      return true;
+    });
+    EXPECT_EQ(DaemonHtmlRearmOutcome::kNotTripped, r.outcome);
+  }
+  EXPECT_EQ(0, purges);
+  EXPECT_FALSE(FileExists(path));
+  b->OnTick();
+  EXPECT_EQ(State::kArmed, b->state());
+  std::unique_ptr<DaemonHtmlBreaker> fresh = h.Make(path);
+  fresh->OnTick();
+  EXPECT_EQ(State::kArmed, fresh->state());
+  EXPECT_EQ(0, h.Count("daemon_html_breaker_file_unreadable"));
+}
+
+// The file of a first trip whose writer died (or hit ENOSPC) after creating
+// it and before writing: after a restart every process runs report-only,
+// and the console's re-arm (0:0) purges and writes a cleared record.
+TEST(DaemonHtmlBreakerFileTest, AnEmptyFileLeftByACrashIsClearedByZeroZero) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  // The failed first write: the file created, nothing written, and the
+  // writer gone (its waiting trip with it).
+  WriteFile(path, "");
+  std::unique_ptr<DaemonHtmlBreaker> restarted = h.Make(path);
+  restarted->OnTick([] { return true; });
+  ASSERT_EQ(State::kContent, restarted->state());
+  ASSERT_TRUE(restarted->Status().unreadable);
+  // Not a trip it can name: refused.
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kRefused,
+            restarted->Rearm(0, 5, AlwaysPurged).outcome);
+  int purges = 0;
+  const DaemonHtmlRearmResult r = restarted->Rearm(0, 0, [&] {
+    ++purges;
+    return true;
+  });
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kRearmed, r.outcome);
+  EXPECT_TRUE(r.before_unreadable);
+  EXPECT_EQ(1, purges);
+  DaemonHtmlTripRecord on_disk;
+  ASSERT_TRUE(ParseDaemonHtmlTripRecord(ReadFile(path), &on_disk));
+  EXPECT_EQ(State::kArmed, on_disk.state);
+  EXPECT_EQ(1u, on_disk.generation);
+  EXPECT_EQ(State::kArmed, restarted->state());
+  std::unique_ptr<DaemonHtmlBreaker> other = h.Make(path);
+  other->OnTick([] { return true; });
+  EXPECT_EQ(State::kArmed, other->state());
+}
+
+// An empty file is waited on once, on the way into unreadable, not at every
+// tick after that.
+TEST(DaemonHtmlBreakerFileTest, AnEmptyFileIsWaitedOnOncePerTransition) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  WriteFile(path, "");
+  std::unique_ptr<DaemonHtmlBreaker> b = h.Make(path);
+  const auto t0 = std::chrono::steady_clock::now();
+  b->OnTick();
+  const auto t1 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 5; ++i) b->OnTick();
+  const auto t2 = std::chrono::steady_clock::now();
+  EXPECT_EQ(State::kContent, b->state());
+  EXPECT_GE(t1 - t0, std::chrono::milliseconds(1500));
+  EXPECT_LT(t2 - t1, std::chrono::milliseconds(500));
+}
+
 // ---------------------------------------------------------------------------
 // Trips
 
@@ -538,7 +639,10 @@ TEST(DaemonHtmlBreakerTest, ReArmComparesAndClears) {
   // The tripping process adopts the cleared record at its tick and never
   // writes its old trip back, however many ticks follow.
   EXPECT_EQ(State::kHitPath, a->state());
-  for (int i = 0; i < 3; ++i) a->OnTick();
+  // A new generation is adopted only after the purge epoch is read again.
+  a->OnTick();
+  EXPECT_EQ(State::kHitPath, a->state());
+  for (int i = 0; i < 3; ++i) a->OnTick([] { return true; });
   EXPECT_EQ(State::kArmed, a->state());
   DaemonHtmlTripRecord on_disk;
   ASSERT_TRUE(ParseDaemonHtmlTripRecord(ReadFile(path), &on_disk));
@@ -722,11 +826,133 @@ TEST(DaemonHtmlBreakerTest, LeavingContentWaitsForTheEpochRead) {
   EXPECT_EQ(2, reads);
 }
 
+// A flush never lowers the published state: a process that adopted a
+// content trip, with a weaker trip of its own waiting, writes that trip
+// into the generation a re-arm made, and stays at content until its tick
+// has read the purge epoch again.
+TEST(DaemonHtmlBreakerTest, AFlushIntoANewGenerationNeverLowersTheState) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  Faults faults;
+  std::unique_ptr<DaemonHtmlBreaker> p = h.Make(path);
+  std::unique_ptr<DaemonHtmlBreaker> q = h.Make(path, &faults);
+  p->OnTick();
+  q->OnTick();
+  ASSERT_TRUE(p->NoteInvariant(Inv::kHitForbiddenHeader));
+  p->FlushPending();
+  q->OnTick([] { return true; });
+  ASSERT_EQ(State::kContent, q->state());
+  faults.update_failures = 1;
+  ASSERT_TRUE(q->NoteInvariant(Inv::kHitRecorded));
+  q->FlushPending();  // fails: waits
+  const DaemonHtmlTripRecord shown = p->Status().record;
+  ASSERT_EQ(
+      DaemonHtmlRearmOutcome::kRearmed,
+      p->Rearm(shown.generation, shown.trip_time_s, AlwaysPurged).outcome);
+  q->FlushPending();  // lands, in generation 1
+  EXPECT_EQ(State::kContent, q->state());
+  DaemonHtmlTripRecord on_disk;
+  ASSERT_TRUE(ParseDaemonHtmlTripRecord(ReadFile(path), &on_disk));
+  EXPECT_EQ(State::kHitPath, on_disk.state);
+  EXPECT_EQ(1u, on_disk.generation);
+  int fences = 0;
+  q->OnTick([&] {
+    ++fences;
+    return false;
+  });
+  EXPECT_EQ(State::kContent, q->state());  // the epoch read failed
+  q->OnTick([&] {
+    ++fences;
+    return true;
+  });
+  EXPECT_EQ(State::kHitPath, q->state());
+  EXPECT_EQ(2, fences);
+}
+
+// A process that never saw the trip (trip and re-arm both within its tick
+// interval) reads the purge epoch again before it adopts the new
+// generation.
+TEST(DaemonHtmlBreakerTest, ANewGenerationIsAdoptedOnlyAfterTheEpochRead) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> p = h.Make(path);
+  std::unique_ptr<DaemonHtmlBreaker> r = h.Make(path);
+  p->OnTick();
+  r->OnTick();
+  ASSERT_TRUE(p->NoteInvariant(Inv::kServedCredentialedRefused));
+  p->FlushPending();
+  const DaemonHtmlTripRecord shown = p->Status().record;
+  ASSERT_EQ(
+      DaemonHtmlRearmOutcome::kRearmed,
+      p->Rearm(shown.generation, shown.trip_time_s, AlwaysPurged).outcome);
+  int fences = 0;
+  r->OnTick([&] {
+    ++fences;
+    return false;
+  });
+  EXPECT_EQ(0u, r->Status().record.generation);  // not adopted
+  r->OnTick([&] {
+    ++fences;
+    return true;
+  });
+  EXPECT_EQ(1u, r->Status().record.generation);
+  EXPECT_EQ(State::kArmed, r->state());
+  EXPECT_EQ(2, fences);
+  // The same generation again: no epoch read needed.
+  r->OnTick([&] {
+    ++fences;
+    return true;
+  });
+  EXPECT_EQ(2, fences);
+}
+
+// The read that never waits: raises at once, never lowers, and tells
+// nothing when the lock is held or the file is empty.
+TEST(DaemonHtmlBreakerTest, PeekRaiseOnlyRaises) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  Faults faults;
+  std::unique_ptr<DaemonHtmlBreaker> a = h.Make(path);
+  std::unique_ptr<DaemonHtmlBreaker> b = h.Make(path, &faults);
+  a->OnTick();
+  b->OnTick();
+  EXPECT_TRUE(b->PeekRaise());  // no file
+  EXPECT_EQ(State::kArmed, b->state());
+  ASSERT_TRUE(a->NoteInvariant(Inv::kUnexpectedValidate));
+  a->FlushPending();
+  faults.try_busy = true;
+  EXPECT_FALSE(b->PeekRaise());
+  EXPECT_EQ(State::kArmed, b->state());
+  faults.try_busy = false;
+  EXPECT_TRUE(b->PeekRaise());
+  EXPECT_EQ(State::kHitPath, b->state());
+  // A re-arm is never adopted by a peek.
+  const DaemonHtmlTripRecord shown = a->Status().record;
+  ASSERT_EQ(
+      DaemonHtmlRearmOutcome::kRearmed,
+      a->Rearm(shown.generation, shown.trip_time_s, AlwaysPurged).outcome);
+  EXPECT_TRUE(b->PeekRaise());
+  EXPECT_EQ(State::kHitPath, b->state());
+  b->OnTick([] { return true; });
+  EXPECT_EQ(State::kArmed, b->state());
+  // An unreadable record raises to content; an empty one tells nothing.
+  WriteFile(path, "garbage");
+  EXPECT_TRUE(b->PeekRaise());
+  EXPECT_EQ(State::kContent, b->state());
+  BreakerHarness h2;
+  const GoogleString empty = TripPathFor(FreshVolumePath());
+  WriteFile(empty, "");
+  std::unique_ptr<DaemonHtmlBreaker> c = h2.Make(empty);
+  EXPECT_FALSE(c->PeekRaise());
+  EXPECT_EQ(State::kArmed, c->state());
+}
+
 // N instances learning of one trip give one error line.
 TEST(DaemonHtmlBreakerTest, ManyReadersOfOneTripLogOneLine) {
   BreakerHarness h;
   const GoogleString path = TripPathFor(FreshVolumePath());
   std::vector<std::unique_ptr<DaemonHtmlBreaker>> readers;
+  readers.reserve(8);
   for (int i = 0; i < 8; ++i) {
     readers.push_back(h.Make(path));
     readers.back()->OnTick();
@@ -747,8 +973,10 @@ TEST(DaemonHtmlBreakerTest, ConcurrentTripsMergeToTheStrongest) {
   BreakerHarness h;
   const GoogleString path = TripPathFor(FreshVolumePath());
   std::vector<std::unique_ptr<DaemonHtmlBreaker>> breakers;
+  breakers.reserve(8);
   for (int i = 0; i < 8; ++i) breakers.push_back(h.Make(path));
   std::vector<std::thread> threads;
+  threads.reserve(8);
   for (int i = 0; i < 8; ++i) {
     DaemonHtmlBreaker* b = breakers[i].get();
     const Inv c = i % 2 == 0 ? Inv::kHitRecorded : Inv::kHitForbiddenHeader;
@@ -835,6 +1063,7 @@ TEST(DaemonHtmlBreakerProcessTest, ManyProcessesOneLine) {
   int go[2];
   ASSERT_EQ(0, ::pipe(go));
   std::vector<pid_t> readers;
+  readers.reserve(kReaders);
   for (int i = 0; i < kReaders; ++i) {
     readers.push_back(Spawn([&]() -> int {
       BreakerHarness h;
@@ -1306,6 +1535,125 @@ TEST_F(DaemonHtmlBreakerEngineTest, ATripDuringASplitServeIsHonouredAtTheEmit) {
   EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
   EXPECT_EQ(0, port.emits);
 }
+
+// nginx: the tick runs on the runner, so the serve decision reads the
+// record itself, without waiting, once the last read is a tick old: a worker
+// that saw no request since another one tripped the site never answers its
+// next request from the cache.  Only raises; a read that tells nothing
+// answers nothing from the cache.
+TEST_F(DaemonHtmlBreakerEngineTest, APeekBeforeTheServeDecisionRaisesTheTrip) {
+  Faults faults;
+  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+  std::unique_ptr<DaemonHtmlEngine> b = NewEngine(&faults);
+  b->set_breaker_peek_before_serve(0);
+  InlinePort port;
+  abi_.mutable_injection()->wants_markdown = 1;
+  Verdict(kPsHtmlServeActionFallThrough);
+  // Fresh at creation: decided without a read.
+  abi_.ResetHtmlCalls();
+  b->Serve(Request(true), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  MoveInvariant(a.get(), Inv::kServedCredentialedRefused);
+  // Within one tick of its last read: the old state still decides.
+  EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, b->effective_mode());
+  // A tick later (1 s with CacheFlushPollIntervalSec 0), and no tick ran:
+  // the next request is decided after the peek, and answers nothing.
+  timer_.AdvanceMs(1000);
+  abi_.ResetHtmlCalls();
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+            b->Serve(Request(true), &port).kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(DaemonHtmlMode::kReportOnly, b->effective_mode());
+
+  // A lock held at the peek: that request is not answered from the cache,
+  // and nothing is learnt.
+  volume_path_ = FreshVolumePath();
+  Faults busy;
+  std::unique_ptr<DaemonHtmlEngine> c = NewEngine(&busy);
+  c->set_breaker_peek_before_serve(3600);
+  timer_.AdvanceMs(5000);
+  busy.try_busy = true;
+  abi_.ResetHtmlCalls();
+  const DaemonHtmlServeResult r = c->Serve(Request(true), &port);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, r.kind);
+  EXPECT_EQ("mode", r.reason);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, c->effective_mode());
+  // The lock free again: read, and decided on it.
+  busy.try_busy = false;
+  abi_.ResetHtmlCalls();
+  c->Serve(Request(true), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  // Off (the default): never read before a serve.
+  std::unique_ptr<DaemonHtmlEngine> d = NewEngine(&busy);
+  busy.try_busy = true;
+  timer_.AdvanceMs(10000);
+  abi_.ResetHtmlCalls();
+  d->Serve(Request(true), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+}
+
+// A recording started before a content trip stores nothing when it
+// finishes.
+TEST_F(DaemonHtmlBreakerEngineTest, AStoreInFlightAcrossAContentTripIsRefused) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  std::unique_ptr<DaemonHtmlRecording> rec =
+      engine->StartRecording(Request(false), &port);
+  ASSERT_NE(nullptr, rec);
+  rec->set_status(200);
+  rec->SetOriginHeaders(
+      {{"Content-Type", "text/html"}, {"Cache-Control", "max-age=300"}});
+  rec->AddBody("<html></html>", 13);
+  MoveInvariant(engine.get(), Inv::kServedCredentialedRefused);
+  abi_.ResetHtmlCalls();
+  rec->Finish(false);
+  for (const InjectedHtmlCall& call : abi_.html_calls()) {
+    EXPECT_NE("ps_cache_write_headers_sidecar_site", call.fn);
+  }
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
+}
+
+#ifndef _WIN32
+
+// The poll-interval rows across two real processes: the second process
+// sees the trip at its first breaker tick, at most 5 s later, with
+// CacheFlushPollIntervalSec 0 and 3600.
+TEST_F(DaemonHtmlBreakerEngineTest, ASecondProcessSeesATripWithinFiveSeconds) {
+  for (const int64 poll_s : {int64{0}, int64{3600}}) {
+    SCOPED_TRACE(
+        StrCat("CacheFlushPollIntervalSec ", Integer64ToString(poll_s)));
+    volume_path_ = FreshVolumePath();
+    std::unique_ptr<DaemonHtmlEngine> b = NewEngine();
+    int go[2];
+    ASSERT_EQ(0, ::pipe(go));
+    const pid_t child = ::fork();
+    if (child == 0) {
+      char c = 0;
+      if (::read(go[0], &c, 1) != 1) ::_exit(10);
+      if (b->effective_mode() != DaemonHtmlMode::kServeCachedHtml) ::_exit(11);
+      const int64 interval = DaemonHtmlEngine::BreakerTickIntervalMs(poll_s);
+      if (interval > 5000) ::_exit(12);
+      timer_.AdvanceMs(interval);
+      if (!b->BreakerTickDue(poll_s)) ::_exit(13);
+      b->OnBreakerTick();
+      ::_exit(b->effective_mode() == DaemonHtmlMode::kServeVariants ? 0 : 14);
+    }
+    ASSERT_GT(child, 0);
+    std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+    MoveInvariant(a.get(), Inv::kHitRecorded);
+    stats_.Clear();
+    ASSERT_EQ(1, ::write(go[1], "g", 1));
+    int status = 0;
+    ASSERT_EQ(child, ::waitpid(child, &status, 0));
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(0, WEXITSTATUS(status));
+    ::close(go[0]);
+    ::close(go[1]);
+  }
+}
+
+#endif  // !_WIN32
 
 }  // namespace
 }  // namespace net_instaweb

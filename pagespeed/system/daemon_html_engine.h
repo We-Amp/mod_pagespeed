@@ -822,8 +822,16 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // purge-poll setting.
   static int64 BreakerTickIntervalMs(int64 cache_flush_poll_interval_sec);
   // The tick: writes a waiting trip of this process, reads the record and
-  // adopts it; leaving report-only re-reads the site's purge epoch first.
+  // adopts it; adopting a new generation or leaving report-only re-reads
+  // the site's purge epoch first.
   void OnBreakerTick();
+  // For a port that runs OnBreakerTick off its event thread (nginx): before
+  // each serve decision, when the last tick or peek is older than one
+  // breaker tick for `cache_flush_poll_interval_sec`, the record is read
+  // without waiting (DaemonHtmlBreaker::PeekRaise), which can only raise
+  // the trip; when that read tells nothing, the request is not answered
+  // from the cache.  Off by default (the port ticks inline).
+  void set_breaker_peek_before_serve(int64 cache_flush_poll_interval_sec);
   // DaemonHtmlBreakerControl.  A content-class re-arm purges the site
   // first (its purge epoch, as a global purge writes it).
   DaemonHtmlBreakerStatus BreakerStatus() const override;
@@ -998,6 +1006,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // An invariant counter moved here: trips the breaker (and writes the
   // trip through the blocking runner).
   void NoteInvariant(DaemonHtmlInvariant counter);
+  // set_breaker_peek_before_serve: true when the state is recent enough to
+  // decide on.
+  bool BreakerFreshForServe();
   // The mode without the breaker's cap (effective_mode is this, capped).
   DaemonHtmlMode UncappedMode() const;
   // The content re-arm's purge: the site's epoch, written as a global purge
@@ -1039,6 +1050,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   std::atomic<bool> credential_skip_disabled_{false};
   std::unique_ptr<DaemonHtmlBreaker> breaker_;
   std::atomic<int64> breaker_tick_ms_{0};
+  // When the record was last read (tick or peek), and the peek's interval
+  // (0: off).
+  std::atomic<int64> breaker_fresh_ms_{0};
+  std::atomic<int64> breaker_peek_interval_ms_{0};
   // The newest global purge (seconds) this process wrote as an epoch.
   int64 epoch_written_s_ = -1;
   // The handle epoch_written_s_ was written through.
