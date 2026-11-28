@@ -93,6 +93,23 @@ const char kConsoleHandler[] = "pagespeed_console";
 const char kGlobalStatisticsHandler[] = "mod_pagespeed_global_statistics";
 const char kMessageHandler[] = "mod_pagespeed_message";
 
+// The URL leaves save_url_in_note claims for the admin handlers.
+bool IsAdminHandlerLeaf(StringPiece leaf) {
+  return leaf == kStatisticsHandler || leaf == kConsoleHandler ||
+         leaf == kGlobalStatisticsHandler || leaf == kMessageHandler ||
+         leaf == kAdminHandler;
+}
+
+// Whether a request with this handler is left to httpd's core handler (no
+// handler set, or an explicit default-handler) or names one of the admin
+// handlers, which answer only when access is allowed.
+bool IsDefaultOrAdminHandler(const char* handler) {
+  if (handler == nullptr || AP_IS_DEFAULT_HANDLER_NAME(handler)) return true;
+  const StringPiece name(handler);
+  return name == "default-handler" || name == kGlobalAdminHandler ||
+         IsAdminHandlerLeaf(name);
+}
+
 // Returns the textual client IP for `request`. Reads Apache 2.4's
 // useragent_ip (mod_remoteip-aware). 1.1 targets Apache 2.4 only; the
 // vendored httpd24 tree provides this field. Empty string if unavailable.
@@ -1894,6 +1911,15 @@ apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
       } else if (IsBeaconUrl(global_config->beacon_url(), gurl)) {
         ret = instaweb_beacon_handler(request, server_context);
         // For the beacon accept any method; for all others only allow GETs.
+      } else if (request->filename == nullptr &&
+                 IsAdminHandlerLeaf(gurl.LeafSansQuery()) &&
+                 IsDefaultOrAdminHandler(request->handler)) {
+        // instaweb_map_to_storage took this admin-leaf request off the
+        // filesystem, so httpd's core handler would try to open a null
+        // filename and answer 403 with an error line.  No admin handler
+        // answered it above (none is configured for this path, or access
+        // was refused): it is not found, as on the other ports.
+        ret = HTTP_NOT_FOUND;
       } else if (request->method_number != M_GET) {
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request,
                       "Not rewriting non-GET %d of %s", request->method_number,
@@ -2034,10 +2060,7 @@ apr_status_t InstawebHandler::save_url_in_note(
   if (gurl.IsWebValid()) {
     // Note: We cannot use request->handler because it may not be set yet :(
     // TODO(sligocki): Make this robust to custom statistics and beacon URLs.
-    StringPiece leaf = gurl.LeafSansQuery();
-    if (leaf == kStatisticsHandler || leaf == kConsoleHandler ||
-        leaf == kGlobalStatisticsHandler || leaf == kMessageHandler ||
-        leaf == kAdminHandler ||
+    if (IsAdminHandlerLeaf(gurl.LeafSansQuery()) ||
         gurl.PathSansLeaf() ==
             server_context->apache_factory()->static_asset_prefix() ||
         IsBeaconUrl(server_context->global_options()->beacon_url(), gurl) ||

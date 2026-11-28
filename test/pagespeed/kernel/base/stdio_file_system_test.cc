@@ -24,12 +24,18 @@
 //#include "strings/stringpiece_utils.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
+#include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/null_mutex.h"
+#include "pagespeed/kernel/base/null_statistics.h"
 #include "pagespeed/kernel/base/std_timer.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "test/pagespeed/kernel/base/file_system_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
+#include "test/pagespeed/kernel/base/mock_timer.h"
 
 namespace net_instaweb {
 
@@ -177,5 +183,38 @@ TEST_F(StdioFileSystemTest, TestListContents) { TestListContents(); }
 TEST_F(StdioFileSystemTest, TestMtime) { TestMtime(); }
 
 TEST_F(StdioFileSystemTest, TestDirInfo) { TestDirInfo(); }
+
+// An operation slower than SlowFileLatencyUs is reported once, as a
+// warning, on one line: no trailing newline to show up as a second, empty
+// entry in the message history.  One at the threshold is not reported.
+TEST(StdioFileSystemTimingTest, SlowOperationIsOneWarningLine) {
+  MockTimer timer(new NullMutex, 0);
+  MockMessageHandler handler(new NullMutex);
+  NullStatistics stats;
+  StdioFileSystem::InitStats(&stats);
+  StdioFileSystem file_system;
+  file_system.TrackTiming(50 * Timer::kMsUs, &timer, &stats, &handler);
+
+  int64 start_us = file_system.StartTimer();
+  timer.AdvanceUs(50 * Timer::kMsUs);
+  file_system.EndTimer("/tmp/fast", "write", start_us);
+  EXPECT_EQ(0, handler.TotalMessages());
+
+  start_us = file_system.StartTimer();
+  timer.AdvanceMs(78);
+  file_system.EndTimer("/tmp/slow", "write", start_us);
+  EXPECT_EQ(1, handler.MessagesOfType(kWarning));
+  EXPECT_EQ(0, handler.MessagesOfType(kError));
+
+  GoogleString dump;
+  StringWriter writer(&dump);
+  int64 lines = 0;
+  ASSERT_TRUE(handler.DumpWithCount(&writer, &lines));
+  EXPECT_EQ(1, lines);
+  EXPECT_NE(GoogleString::npos,
+            dump.find("Slow write operation on file /tmp/slow: 78ms; "
+                      "configure SlowFileLatencyUs to change threshold\n"))
+      << dump;
+}
 
 }  // namespace net_instaweb
