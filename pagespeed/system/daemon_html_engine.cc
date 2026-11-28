@@ -1574,13 +1574,21 @@ const char* DaemonHtmlEngine::ServeModeName() const {
              : "serve-variants";
 }
 
-void DaemonHtmlEngine::NoteUnavailable() {
+void DaemonHtmlEngine::NoteUnavailable(const char* no_cache_reason) {
   GoogleString reason;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (unavailable_logged_) return;
-    unavailable_logged_ = true;
     reason = unavailable_reason_;
+    // An empty reason means the serving conditions hold now.  Either the
+    // caller has no volume handle (and says so), or the conditions changed
+    // after the caller read them: nothing to report then, and the line is
+    // kept for a later state that has a reason.
+    if (reason.empty()) {
+      if (no_cache_reason == nullptr) return;
+      reason = no_cache_reason;
+    }
+    unavailable_logged_ = true;
   }
   if (deps_.handler != nullptr) {
     deps_.handler->Message(
@@ -1795,13 +1803,14 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
   }
   if (serve_mode) NoteServe15Unavailable();
   if (serve_mode) {
-    if (serving() && Cache() != nullptr) {
+    const bool conditions_hold = serving();
+    if (conditions_hold && Cache() != nullptr) {
       // Without a port there is nowhere to run the store's blocking work:
       // such a recording only reports.
       may_store = port != nullptr;
     } else {
       counters_->serve_unavailable->Add(1);
-      NoteUnavailable();
+      NoteUnavailable(conditions_hold ? "no cache volume is open" : nullptr);
     }
   }
   if (may_store) {

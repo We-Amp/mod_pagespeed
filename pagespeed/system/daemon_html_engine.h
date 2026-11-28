@@ -696,8 +696,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
 
   // The serving conditions.
   void ReadConditions(bool log_change);
-  // Logs the not-serving reason once per state.
-  void NoteUnavailable();
+  // Logs the not-serving reason once per state.  `no_cache_reason`, when
+  // set, is the reason to log while the serving conditions hold but no
+  // volume handle is to be had; without one, nothing is logged while the
+  // conditions hold.
+  void NoteUnavailable(const char* no_cache_reason = nullptr);
   // The 1.15 set: read with the serving conditions, and its absence logged
   // once per state for a configuration that stores and serves.
   void ReadServe15Condition(bool log_change);
