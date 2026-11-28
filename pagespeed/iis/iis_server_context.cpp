@@ -368,6 +368,11 @@ namespace net_instaweb {
 			daemon_html_last_stats_tick_ms_.compare_exchange_strong(last, now_ms)) {
 			engine->OnStatisticsTick();
 		}
+		// The circuit breaker's record, at most every 5 s whatever the
+		// purge-poll setting; inline, before this request's serve decision.
+		if (engine->BreakerTickDue(config()->cache_flush_poll_interval_sec())) {
+			engine->OnBreakerTick();
+		}
 	}
 
 	void IisServerContext::NoteDaemonHtmlFinalViewMissing() {

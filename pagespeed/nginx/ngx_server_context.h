@@ -92,6 +92,11 @@ class NgxServerContext : public SystemServerContext {
   // worker builds it at its start (InitDaemonHtmlEngine); anywhere else it
   // is built on first use and only reports.  nullptr with the option off.
   DaemonHtmlEngine* daemon_html_engine();
+  // The breaker of the engine this worker built (InitDaemonHtmlEngine), or
+  // nullptr; never builds one.
+  DaemonHtmlBreakerControl* daemon_html_breaker_control() override {
+    return daemon_html_engine_.get();
+  }
 
   // Builds this server's engine in a serving worker, before any request:
   // `host_names` are the names this server block lists, `epoch_sites` every

@@ -69,6 +69,7 @@
 #include "pagespeed/kernel/packs/pack_overlap.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
 #include "pagespeed/system/admin_daemon_handler.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_reader.h"
 #include "pagespeed/system/rule_pack_admin_view.h"
@@ -127,6 +128,56 @@ bool GateCacheAction(AsyncFetch* fetch, MessageHandler* handler) {
     return false;
   }
   return true;
+}
+
+// rearm=<generation>:<trip time>, both decimal.
+bool ParseBreakerRearm(StringPiece value, uint64* generation,
+                       int64* trip_time_s) {
+  const size_t colon = value.find(':');
+  if (colon == StringPiece::npos) return false;
+  const StringPiece gen = value.substr(0, colon);
+  const StringPiece time = value.substr(colon + 1);
+  if (gen.empty() || gen.size() > 20 || time.empty() || time.size() > 19) {
+    return false;
+  }
+  uint64 g = 0;
+  for (const char c : gen) {
+    if (c < '0' || c > '9') return false;
+    const uint64 d = static_cast<uint64>(c - '0');
+    if (g > (UINT64_MAX - d) / 10) return false;
+    g = g * 10 + d;
+  }
+  int64 t = 0;
+  for (const char c : time) {
+    if (c < '0' || c > '9') return false;
+  }
+  if (!StringToInt64(time, &t) || t < 0) return false;
+  *generation = g;
+  *trip_time_s = t;
+  return true;
+}
+
+// The HTML cache breaker's record as JSON.
+GoogleString BreakerRecordJson(const DaemonHtmlTripRecord& r) {
+  // The generation is a string: it is a 64-bit value, past what a
+  // JavaScript number holds exactly.
+  return StrCat("{\"generation\":\"", absl::StrCat(r.generation),
+                "\",\"state\":\"", DaemonHtmlBreakerStateName(r.state),
+                "\",\"counter\":\"", DaemonHtmlInvariantName(r.counter),
+                "\",\"trip_time_s\":", Integer64ToString(r.trip_time_s), "}");
+}
+
+// A re-arm's answer.
+GoogleString RearmJson(const DaemonHtmlRearmResult& result) {
+  const bool ok = result.outcome == DaemonHtmlRearmOutcome::kRearmed ||
+                  result.outcome == DaemonHtmlRearmOutcome::kNotTripped;
+  return StrCat(
+      "{\"success\":", ok ? "true" : "false", ",\"outcome\":\"",
+      DaemonHtmlRearmOutcomeName(result.outcome), "\",\"message\":\"",
+      JsonEscape(result.message),
+      "\",\"before\":", BreakerRecordJson(result.before),
+      ",\"before_unreadable\":", result.before_unreadable ? "true" : "false",
+      ",\"after\":", BreakerRecordJson(result.after), "}");
 }
 
 // A pack id names a directory of the decision log; the store only logs under
@@ -828,24 +879,69 @@ void AdminSite::PrintCaches(
           JsonEscape(server_context->FormatOption("EnableCachePurge", "on")),
           "' to your configuration file.\"}");
       WriteJsonResponse(fetch, json, timer_, message_handler_);
-    } else if (url == "*") {
-      PurgeHandler(url, cache_path, fetch);
-    } else if (url.empty()) {
-      WriteJsonResponse(fetch, "{\"success\":false,\"error\":\"Empty URL\"}",
-                        timer_, message_handler_);
-    } else {
-      GoogleUrl origin(stripped_gurl.Origin());
-      GoogleUrl resolved(origin, url);
-      if (!resolved.IsWebValid()) {
-        GoogleString escaped_url = JsonEscape(url);
-        GoogleString json = StrCat(
-            "{\"success\":false,\"error\":\"Invalid URL: ", escaped_url, "\"}");
-        WriteJsonResponse(fetch, json, timer_, message_handler_);
-      } else {
-        Purge(resolved.Spec(), cache_path, fetch,
-              is_global /* allow_eviction */);
-      }
+      return;
     }
+    const GoogleString origin_spec = stripped_gurl.Origin().as_string();
+    auto dispatch_purge = [this, url, origin_spec, cache_path, fetch,
+                           is_global]() {
+      if (url == "*") {
+        PurgeHandler(url, cache_path, fetch);
+      } else if (url.empty()) {
+        WriteJsonResponse(fetch, "{\"success\":false,\"error\":\"Empty URL\"}",
+                          timer_, message_handler_);
+      } else {
+        GoogleUrl origin(origin_spec);
+        GoogleUrl resolved(origin, url);
+        if (!resolved.IsWebValid()) {
+          GoogleString escaped_url = JsonEscape(url);
+          GoogleString json = StrCat(
+              "{\"success\":false,\"error\":\"Invalid URL: ", escaped_url,
+              "\"}");
+          WriteJsonResponse(fetch, json, timer_, message_handler_);
+        } else {
+          Purge(resolved.Spec(), cache_path, fetch,
+                is_global /* allow_eviction */);
+        }
+      }
+    };
+    // A purge that also re-arms this site's HTML cache circuit breaker
+    // (rearm=<generation>:<trip time>, as the console shows them): the
+    // re-arm runs first, and the purge only when it cleared the trip or
+    // there was none to clear.
+    GoogleString rearm;
+    if (query_params.Lookup1Unescaped("rearm", &rearm)) {
+      uint64 generation = 0;
+      int64 trip_time_s = 0;
+      DaemonHtmlBreakerControl* control =
+          static_cast<SystemServerContext*>(server_context)
+              ->daemon_html_breaker_control();
+      if (!ParseBreakerRearm(rearm, &generation, &trip_time_s)) {
+        WriteJsonError(fetch, HttpStatus::kBadRequest,
+                       "rearm must be <generation>:<trip time>",
+                       message_handler_);
+        return;
+      }
+      if (control == nullptr) {
+        WriteJsonResponse(fetch,
+                          "{\"success\":false,\"error\":\"This site has no "
+                          "HTML cache to re-arm\"}",
+                          timer_, message_handler_);
+        return;
+      }
+      control->RearmBreaker(
+          generation, trip_time_s,
+          [this, fetch, dispatch_purge](const DaemonHtmlRearmResult& result) {
+            if (result.outcome == DaemonHtmlRearmOutcome::kRearmed ||
+                result.outcome == DaemonHtmlRearmOutcome::kNotTripped) {
+              dispatch_purge();
+              return;
+            }
+            WriteJsonResponse(fetch, RearmJson(result), timer_,
+                              message_handler_);
+          });
+      return;
+    }
+    dispatch_purge();
   } else {
     // Return JSON with cache structure info.  The whole-server listing asks
     // each memcached/redis server for its status, so it runs one at a time.
@@ -1397,6 +1493,11 @@ void AdminSite::AdminPage(
                   page_property_cache, server_context);
     } else if (leaf == "histograms") {
       PrintHistograms(kPageSpeedAdmin, fetch, stats);
+    } else if (leaf == "html_cache_breaker") {
+      HtmlCacheBreakerPage(query_params,
+                           static_cast<SystemServerContext*>(server_context)
+                               ->daemon_html_breaker_control(),
+                           fetch);
     } else {
       WriteJsonError(fetch, HttpStatus::kNotFound,
                      StrCat("Unknown admin page: ", leaf), message_handler_);
@@ -1433,6 +1534,54 @@ void AdminSite::StatisticsPage(
         *options, kStatistics, fetch, stats, is_global,
         static_cast<SystemServerContext*>(server_context)->display_host());
   }
+}
+
+void AdminSite::HtmlCacheBreakerPage(const QueryParams& query_params,
+                                     DaemonHtmlBreakerControl* control,
+                                     AsyncFetch* fetch) {
+  GoogleString rearm;
+  if (query_params.Lookup1Unescaped("rearm", &rearm)) {
+    // A state change: POST from the console only, as a purge is.
+    if (!GateCacheAction(fetch, message_handler_)) return;
+    uint64 generation = 0;
+    int64 trip_time_s = 0;
+    if (!ParseBreakerRearm(rearm, &generation, &trip_time_s)) {
+      WriteJsonError(fetch, HttpStatus::kBadRequest,
+                     "rearm must be <generation>:<trip time>",
+                     message_handler_);
+      return;
+    }
+    if (control == nullptr) {
+      WriteJsonError(fetch, HttpStatus::kNotFound,
+                     "This site has no HTML cache to re-arm", message_handler_);
+      return;
+    }
+    Timer* timer = timer_;
+    MessageHandler* handler = message_handler_;
+    control->RearmBreaker(
+        generation, trip_time_s,
+        [fetch, timer, handler](const DaemonHtmlRearmResult& result) {
+          WriteJsonResponse(fetch, RearmJson(result), timer, handler);
+        });
+    return;
+  }
+  if (control == nullptr) {
+    WriteJsonResponse(fetch, "{\"available\":false}", timer_, message_handler_);
+    return;
+  }
+  const DaemonHtmlBreakerStatus status = control->BreakerStatus();
+  GoogleString json = StrCat(
+      "{\"available\":true,\"persisted\":", status.persisted ? "true" : "false",
+      ",\"state\":\"", DaemonHtmlBreakerStateName(status.state),
+      "\",\"mode\":\"", control->BreakerModeName(),
+      "\",\"unreadable\":", status.unreadable ? "true" : "false",
+      ",\"record\":", BreakerRecordJson(status.record),
+      ",\"write_pending\":", status.write_pending ? "true" : "false");
+  if (status.write_pending) {
+    StrAppend(&json, ",\"pending\":", BreakerRecordJson(status.pending));
+  }
+  json += "}";
+  WriteJsonResponse(fetch, json, timer_, message_handler_);
 }
 
 void AdminSite::Purge(StringPiece url, SystemCachePath* cache_path,

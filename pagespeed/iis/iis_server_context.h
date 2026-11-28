@@ -100,6 +100,10 @@ namespace net_instaweb {
 		DaemonHtmlEngine* daemon_html_engine_if_built() {
 			return daemon_html_engine_built_.load(std::memory_order_acquire);
 		}
+		// The breaker of the engine once built, or nullptr; never builds it.
+		DaemonHtmlBreakerControl* daemon_html_breaker_control() override {
+			return daemon_html_engine_if_built();
+		}
 		// Whether HTML responses of this site can be answered with their
 		// Markdown copy: serve-variants with AgentOptimize on.  Such a
 		// response must never be left in IIS's response caches, which

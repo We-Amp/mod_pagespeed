@@ -80,6 +80,8 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_epoch_write_failed", "A purge could not be recorded; the site's stored copies are treated as purged until it can."],
   ["daemon_html_purge_remove_failed", "A purged copy could not be removed from the cache."],
   ["daemon_html_refused_url_disagree", "The server and the module disagree about a request's URL, so nothing is stored for it."],
+  ["daemon_html_breaker_file_unreadable", "The circuit breaker's record could not be read; the site ran report-only until it could."],
+  ["daemon_html_trip_write_failed", "A circuit breaker trip could not be written to its record; the process stayed tripped and tried again."],
   ["daemon_markdown_transport_conflict", "A Markdown answer still carried a Content-Encoding or Content-Range header (a compression or range filter ignored the module's no-compress mark). Must stay at zero. On Apache a stage that applies the compressed copy's own coding a second time is not detected."],
 ];
 
@@ -282,4 +284,141 @@ export function htmlCacheView(
     servingUnavailableTotal: effective === "serve-variants" ? serveUnavailable : 0,
     warnings,
   };
+}
+
+// ── Circuit breaker ─────────────────────────────────────────────────
+
+/**
+ * The HTML cache circuit breaker of this site (GET /html_cache_breaker). The
+ * first move of a counter that correct code never moves trips the site: a
+ * stored page that could reach another client drops it to report-only, a
+ * fault of the cached-page path to serve-variants. It stays tripped, in every
+ * server process and across restarts, until an operator re-arms it here.
+ */
+export const HTML_CACHE_BREAKER_TEXT = {
+  heading: "Circuit breaker",
+  tripped: "Tripped",
+  since: "since",
+  runsAt: "This site now runs at most",
+  generation: "generation",
+  classes: {
+    content:
+      "A stored page could have been answered to another client, so nothing is served from the cache and nothing is stored until the breaker is re-armed.",
+    "hit-path":
+      "The path that answers with stored pages misbehaved, so stored pages are no longer served; Markdown copies still are.",
+  },
+  unreadable:
+    "The breaker's record beside the optimizer's volume cannot be read, so this site runs report-only until it can (fail closed). Re-arming writes a new record.",
+  pending:
+    "This server process tripped the breaker and could not write its record yet; it stays tripped and tries again at every breaker tick.",
+  notPersisted: "The record is kept in this process's memory only: no volume path is configured.",
+  rearm: "Re-arm",
+  rearming: "Re-arming...",
+  rearmContent: "Re-arming also purges this site's stored pages, so none stored before the trip is served again.",
+  rearmFailed: "Re-arm failed",
+  counters: {
+    daemon_html_hit_forbidden_header: "a stored page held a header line a cached answer never carries",
+    daemon_html_served_credentialed_refused: "the optimizer library allowed an answer the credential policy forbids",
+    daemon_html_hit_recorded: "an answer from the cache was being recorded again",
+    daemon_html_unexpected_validate: "the optimizer library asked for a validation the request ruled out",
+  } as Record<string, string>,
+} as const;
+
+export type HtmlCacheBreakerClass = "content" | "hit-path";
+
+export interface HtmlCacheBreakerView {
+  /** The class this server process runs at. */
+  state: HtmlCacheBreakerClass;
+  /** The counter that tripped it ("" when the record cannot be read). */
+  counter: string;
+  /** What the counter means, in words ("" when unknown). */
+  counterText: string;
+  /** When it tripped, "YYYY-MM-DD HH:MM:SS UTC"; null when unknown. */
+  since: string | null;
+  /** The mode the site runs at now. */
+  mode: string;
+  /** The record's generation (a decimal string: it is a 64-bit value). */
+  generation: string;
+  unreadable: boolean;
+  /** Tripped here, not written to the record yet. */
+  writePending: boolean;
+  persisted: boolean;
+  /** Whether the re-arm action applies, and what it must name. */
+  rearmable: boolean;
+  rearmGeneration: string;
+  rearmTripTimeS: number;
+}
+
+const BREAKER_STATES = new Set(["armed", "hit-path", "content"]);
+
+function breakerRecord(
+  value: unknown,
+): { generation: string; state: string; counter: string; trip_time_s: number } | null {
+  if (value === null || typeof value !== "object") return null;
+  const r = value as Record<string, unknown>;
+  if (
+    typeof r.generation !== "string" ||
+    !/^\d{1,20}$/.test(r.generation) ||
+    typeof r.state !== "string" ||
+    !BREAKER_STATES.has(r.state) ||
+    typeof r.counter !== "string" ||
+    typeof r.trip_time_s !== "number" ||
+    !Number.isSafeInteger(r.trip_time_s) ||
+    r.trip_time_s < 0
+  ) {
+    return null;
+  }
+  return { generation: r.generation, state: r.state, counter: r.counter, trip_time_s: r.trip_time_s };
+}
+
+/** Unix seconds as "YYYY-MM-DD HH:MM:SS UTC"; null for 0. */
+export function breakerTime(seconds: number): string | null {
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return null;
+  return `${new Date(seconds * 1000).toISOString().slice(0, 19).replace("T", " ")} UTC`;
+}
+
+/**
+ * The breaker section from a GET /html_cache_breaker answer, or null: no
+ * engine, an armed breaker, or an answer this console cannot read.
+ */
+export function htmlCacheBreakerView(answer: unknown): HtmlCacheBreakerView | null {
+  if (answer === null || typeof answer !== "object") return null;
+  const a = answer as Record<string, unknown>;
+  if (a.available !== true) return null;
+  const state = a.state;
+  if (state !== "content" && state !== "hit-path") return null;
+  const unreadable = a.unreadable === true;
+  const record = breakerRecord(a.record);
+  if (record === null && !unreadable) return null;
+  const pending = a.write_pending === true ? breakerRecord(a.pending) : null;
+  // The trip shown: the record's, else (not written yet) this process's own.
+  const shown = record !== null && record.state !== "armed" ? record : pending;
+  const counter = unreadable ? "" : (shown?.counter ?? "");
+  const tripped = !unreadable && record !== null && record.state !== "armed";
+  return {
+    state,
+    counter,
+    counterText: HTML_CACHE_BREAKER_TEXT.counters[counter] ?? "",
+    since: unreadable ? null : breakerTime(shown?.trip_time_s ?? 0),
+    mode: typeof a.mode === "string" ? a.mode : "",
+    generation: record?.generation ?? "0",
+    unreadable,
+    writePending: pending !== null,
+    persisted: a.persisted === true,
+    // A record that cannot be read is cleared by naming generation 0 and
+    // trip time 0; a trip still waiting to be written is not in the record,
+    // so there is nothing to re-arm yet.
+    rearmable: unreadable || tripped,
+    rearmGeneration: unreadable ? "0" : (record?.generation ?? "0"),
+    rearmTripTimeS: unreadable ? 0 : (record?.trip_time_s ?? 0),
+  };
+}
+
+/** The one line the panel shows after a re-arm. */
+export function rearmMessage(answer: unknown): string {
+  if (answer === null || typeof answer !== "object") return HTML_CACHE_BREAKER_TEXT.rearmFailed;
+  const a = answer as Record<string, unknown>;
+  const message = typeof a.message === "string" && a.message !== "" ? a.message : "";
+  if (a.success === true) return message || "Re-armed.";
+  return message ? `${HTML_CACHE_BREAKER_TEXT.rearmFailed}: ${message}` : HTML_CACHE_BREAKER_TEXT.rearmFailed;
 }

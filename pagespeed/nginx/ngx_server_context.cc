@@ -187,6 +187,14 @@ void NgxServerContext::MaybeTickDaemonHtmlEngine(
     runner->RunBlocking(
         DaemonHtmlCommit([engine] { engine->OnStatisticsTick(); }));
   }
+  // The circuit breaker's record, at most every 5 s whatever the purge-poll
+  // setting.  Its file I/O runs on the runner, never on the event thread; a
+  // trip this worker made itself applies at once, without a tick.
+  if (engine->BreakerTickDue(
+          global_system_rewrite_options()->cache_flush_poll_interval_sec())) {
+    runner->RunBlocking(
+        DaemonHtmlCommit([engine] { engine->OnBreakerTick(); }));
+  }
 }
 
 DaemonHtmlEngine* NgxServerContext::daemon_html_engine() {

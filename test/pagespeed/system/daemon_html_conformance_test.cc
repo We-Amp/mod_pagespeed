@@ -16,6 +16,7 @@
 // Each row is its own test case, named after its id.
 
 #include <algorithm>
+#include <atomic>
 #include <concepts>
 #include <cstddef>
 #include <cstdio>
@@ -1742,6 +1743,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       // The lines are read from the formatter; the log needs a directory.
       log_dir_ = StrCat(GTestTempDir(), "/daemon_html_conformance_log");
     }
+    // A volume path of this row's own, so the circuit breaker's trip record
+    // beside it starts absent (armed) and no row's trip reaches another.
+    static std::atomic<int> row_seq{0};
+    volume_path_ = StrCat(GTestTempDir(), "/breaker-row-",
+                          IntegerToString(row_seq.fetch_add(1)), "-volume");
     FillVolume();
     ConfigureEngine();
   }
@@ -1771,6 +1777,50 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       SCOPED_TRACE(StrCat("step ", IntegerToString(index++), ": ",
                           step["kind"].asString()));
       RunStep(step);
+    }
+    CheckBreaker();
+  }
+
+  // The circuit breaker after the row: tripped at the class of the
+  // strongest invariant counter the row expects to move, and armed (with no
+  // trip counted) in every other row, so no request input of the whole
+  // matrix reaches an invariant counter; and its record always readable
+  // and written.
+  void CheckBreaker() {
+    static const std::pair<const char*, DaemonHtmlBreakerState> kInvariants[] =
+        {{"daemon_html_hit_forbidden_header", DaemonHtmlBreakerState::kContent},
+         {"daemon_html_served_credentialed_refused",
+          DaemonHtmlBreakerState::kContent},
+         {"daemon_html_hit_recorded", DaemonHtmlBreakerState::kHitPath},
+         {"daemon_html_unexpected_validate", DaemonHtmlBreakerState::kHitPath}};
+    if (engine_ == nullptr) return;
+    DaemonHtmlBreakerState want = DaemonHtmlBreakerState::kArmed;
+    for (const Json::Value& step : engine_body_["steps"]) {
+      const Json::Value& counters = step["expect"]["counters"];
+      for (const auto& [name, cls] : kInvariants) {
+        if (counters.isMember(name) && counters[name].asInt64() > 0 &&
+            cls > want) {
+          want = cls;
+        }
+      }
+    }
+    const DaemonHtmlBreakerStatus status = engine_->BreakerStatus();
+    EXPECT_EQ(static_cast<int>(want), static_cast<int>(status.state))
+        << "circuit breaker state after the row: "
+        << DaemonHtmlBreakerStateName(status.state) << " (tripped by "
+        << DaemonHtmlInvariantName(status.write_pending ? status.pending.counter
+                                                        : status.record.counter)
+        << "), expected " << DaemonHtmlBreakerStateName(want);
+    EXPECT_FALSE(status.write_pending) << "a trip was not written";
+    EXPECT_FALSE(status.unreadable);
+    EXPECT_EQ(0,
+              stats_.GetVariable("daemon_html_breaker_file_unreadable")->Get());
+    EXPECT_EQ(0, stats_.GetVariable("daemon_html_trip_write_failed")->Get());
+    if (want == DaemonHtmlBreakerState::kArmed) {
+      EXPECT_EQ(
+          0, stats_.GetVariable("daemon_html_breaker_tripped_hit_path")->Get());
+      EXPECT_EQ(
+          0, stats_.GetVariable("daemon_html_breaker_tripped_content")->Get());
     }
   }
 
@@ -2008,7 +2058,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = abi_.get();
     deps.substrate.cache = on_stub() ? stub_cache_ : &volume_;
-    deps.substrate.cache_path = "/var/cache/pagespeed";
+    deps.substrate.cache_path = volume_path_;
     deps.substrate.notify_socket = "/run/pagespeed/worker.sock";
     deps.purge_source = &source_;
     deps.statistics = &stats_;
@@ -3029,6 +3079,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
   void* stub_cache_ = nullptr;
   // The cached-HTML serve path.
   GoogleString log_dir_;
+  GoogleString volume_path_;
   int policy_settings_ = -1;  // CallApplyPolicySettings
   GoogleString config_error_;
   bool credential_skip_disabled_ = false;

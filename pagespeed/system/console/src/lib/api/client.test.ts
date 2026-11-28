@@ -93,6 +93,17 @@ describe("AdminApiClient", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("re-arms the HTML cache breaker with a POST naming the generation and trip time", async () => {
+    fetchMock.mockImplementation(async () => json(200, { success: true, outcome: "rearmed" }));
+    const api = new AdminApiClient("/pagespeed_admin");
+    const answer = await api.rearmHtmlCacheBreaker("18446744073709551615", 1790000000);
+    expect(answer.outcome).toBe("rearmed");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/pagespeed_admin/html_cache_breaker?rearm=18446744073709551615%3A1790000000");
+    expect(init.method).toBe("POST");
+    expect((init.headers as Record<string, string>)["X-Requested-With"]).toBe("XMLHttpRequest");
+  });
+
   it("POSTs are never shared", async () => {
     fetchMock.mockImplementation(async () => json(200, { success: true }));
     const api = new AdminApiClient("");

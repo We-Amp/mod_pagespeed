@@ -29678,14 +29678,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",

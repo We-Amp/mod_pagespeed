@@ -14,10 +14,14 @@
   import { formatCount } from "$lib/utils/format";
   import {
     HTML_CACHE_TEXT as text,
+    HTML_CACHE_BREAKER_TEXT as breakerText,
     configRetryDelayMs,
+    htmlCacheBreakerView,
     htmlCacheMode,
     htmlCacheServeUnavailable,
     htmlCacheView,
+    rearmMessage,
+    type HtmlCacheBreakerView,
     type HtmlCacheMode,
   } from "$lib/utils/html-cache";
 
@@ -39,9 +43,27 @@
     const variables = (await api.getStats()).variables;
     const result = htmlCacheView(variables, mode, previousServeUnavailable);
     previousServeUnavailable = htmlCacheServeUnavailable(variables);
-    return result;
+    // The circuit breaker, only where the engine stores and serves; a server
+    // without the leaf (or a failed read) shows no breaker section.
+    const breaker =
+      result.state === "reporting" && result.mode !== "report-only" && result.mode !== "off"
+        ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
+        : null;
+    return { result, breaker };
   });
-  const view = $derived(poll.data);
+  const view = $derived(poll.data?.result);
+  const breaker = $derived(poll.data?.breaker ?? null);
+  let rearmNote: string | null = $state(null);
+  let rearming = $state(false);
+  async function rearm(b: HtmlCacheBreakerView) {
+    if (rearming) return;
+    rearming = true;
+    rearmNote = await api
+      .rearmHtmlCacheBreaker(b.rearmGeneration, b.rearmTripTimeS)
+      .then(rearmMessage, (e: unknown) => `${breakerText.rearmFailed}: ${e instanceof Error ? e.message : String(e)}`);
+    rearming = false;
+    void poll.refresh();
+  }
 </script>
 
 {#if view}
@@ -60,6 +82,26 @@
       </p>
       {#if view.mode === "serve-variants"}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
+      {#if breaker}
+        <div role="alert" data-testid="html-cache-breaker">
+          <p class="note"><strong>{breakerText.heading}: {breakerText.tripped}</strong>{#if breaker.counter}: <code>{breaker.counter}</code>{/if}{#if breaker.since} {breakerText.since} {breaker.since}{/if}.
+            {breakerText.runsAt} {breaker.mode} ({breakerText.generation} {breaker.generation}).</p>
+          {#if breaker.unreadable}
+            <p class="note">{breakerText.unreadable}</p>
+          {:else}
+            <p class="note">{breakerText.classes[breaker.state]}{#if breaker.counterText} ({breaker.counterText}){/if}</p>
+          {/if}
+          {#if breaker.writePending}<p class="note">{breakerText.pending}</p>{/if}
+          {#if !breaker.persisted}<p class="note">{breakerText.notPersisted}</p>{/if}
+          {#if breaker.rearmable}
+            {#if breaker.state === "content"}<p class="note">{breakerText.rearmContent}</p>{/if}
+            <button type="button" class="btn btn-secondary" data-testid="html-cache-breaker-rearm" disabled={rearming} onclick={() => rearm(breaker)}>
+              {rearming ? breakerText.rearming : breakerText.rearm}
+            </button>
+          {/if}
+        </div>
+      {/if}
+      {#if rearmNote}<p class="note" role="status" data-testid="html-cache-breaker-rearm-result">{rearmNote}</p>{/if}
       {#if view.servingBlocked || view.servingUnavailableTotal > 0}
         <div data-testid={view.servingBlocked ? "html-cache-degraded" : "html-cache-degraded-history"}>
           {#if view.servingBlocked}

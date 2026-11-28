@@ -811,6 +811,29 @@ pagespeed_cc_test(
     ],
 )
 
+# The HTML cache circuit breaker: its record file (fail closed), trips,
+# adoption, compare-and-clear re-arm across processes, and the engine's
+# trip of each invariant counter.
+pagespeed_cc_test(
+    name = "daemon_html_breaker_test",
+    srcs = [
+        "daemon_html_breaker_test.cc",
+        "fake_daemon_volume.h",
+        "injected_verdict_daemon_abi.h",
+        "recording_daemon_abi.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_breaker",
+        "//pagespeed/system:daemon_html_engine",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The HTML cache engine's coded Markdown answers (C API 1.16): the coding
 # the library chose, the coded copy read by exact id, its headers and tag,
 # the second coding, the compress demand, and the plain copy below 1.16.
