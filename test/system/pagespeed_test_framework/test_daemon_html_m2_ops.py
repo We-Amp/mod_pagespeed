@@ -268,6 +268,7 @@ class CachingFakeProvider(Provider):
         self.vhost = dict(live.get("vhost", {}))
         self.vhost.setdefault("credentialed", "anonymous-only")
         self.store: Dict[str, dict] = {}
+        self.purges = 0
         self.stats: Dict[str, int] = {}
         self.static_requests: List[HeaderLines] = []
         return {"mode", "agent_optimize", "origin.app", "origin.kind"} | set(
@@ -311,6 +312,11 @@ class CachingFakeProvider(Provider):
                     2 if "class_twice" in self.defects else 1)
         anonymous = _anonymous(headers) or "leak_cookie" in self.defects
         entry = self.store.get(path)
+        if (entry is not None and "cross_group_leak" in self.defects
+                and entry["purges"] < self.purges):
+            # An entry from before the last purge (which did nothing) is
+            # served to anyone.
+            anonymous = True
         if (entry is not None and anonymous and "never_hits" not in self.defects
                 and (entry["anonymous"] or self.vhost["credentialed"] == "explicit-public")):
             body = self._rewrite(entry["body"])
@@ -341,6 +347,7 @@ class CachingFakeProvider(Provider):
                 stored = self._from_origin(method, path, list(headers) + [
                     ("Cookie", "session=c3c3c3c3c3c3c3c3")]).body
             self.store[path] = {
+                "purges": self.purges,
                 "body": stored,
                 "anonymous": anonymous,
                 "headers": [(n, v) for n, v in kept
@@ -365,7 +372,9 @@ class CachingFakeProvider(Provider):
 
     def purge_url(self, url, form) -> None:
         self.calls.append(f"purge_url {url}")
-        self.store.pop(url, None)
+        self.purges += 1
+        if "purge_noop" not in self.defects:
+            self.store.pop(url, None)
 
     def purge_global(self, via) -> None:
         self.store.clear()
@@ -579,6 +588,17 @@ class TestTokenBindingOp:
         purges = [c for c in p.calls if c.startswith("purge_url")]
         assert len(purges) == 2 * 5 * 6
 
+    def test_a_replay_across_groups_after_a_purge_that_did_nothing_fails(self, make_provider):
+        # The purge leaves the entry, and only an entry from an earlier
+        # group is handed to a credentialed request: inside each group the
+        # server behaves, so only the matrix-wide token map sees it.
+        assert run(runnable(self.ROW), make_provider({"purge_noop"})).failures == []
+        runner = run(runnable(self.ROW), make_provider({"purge_noop", "cross_group_leak"}))
+        bad = runner.failures
+        assert bad and all("answered with the body stored for" in f for f in bad), bad
+        assert any("/me: cookie_a stores (its own request): answered with the body stored "
+                   "for anonymous" in f for f in bad), bad
+
     def test_an_authorization_request_stored_under_the_opt_in_fails(self, make_provider):
         runner = run(runnable(self.ROW), make_provider({"stores_authorization"}))
         assert any("explicit-public /public-me: authorization_a stores, anonymous requests"
@@ -707,8 +727,8 @@ class TestSchemaParity:
     today may name."""
 
     def test_the_sets_match(self):
-        if not os.path.exists(CASES_TEST_CC):
-            pytest.skip("the C++ schema test source is not in this tree")
+        # A data dependency under bazel; the source tree otherwise.
+        assert os.path.exists(CASES_TEST_CC), CASES_TEST_CC
         with open(CASES_TEST_CC, encoding="utf-8") as f:
             text = f.read()
         assert _cc_set(text, "kVhostKnobs") == set(conf.VHOST_KNOBS)

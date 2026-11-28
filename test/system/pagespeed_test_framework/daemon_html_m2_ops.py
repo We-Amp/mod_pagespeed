@@ -414,13 +414,22 @@ def token_binding(provider, method: str, host: Optional[str], base_headers: Head
     identity the page is purged, the storing identity requests it, and then
     each identity requests it in turn.
 
-    A response is a replay when it carries the origin token of an earlier
-    response of that group (which identity minted it is known). A replay
-    may carry only the requester's credential hash, unless both the minting
-    and the requesting identity are of the anonymous class, or the path and
-    value are an allowed, labelled residual and the minting request carried
-    no Authorization (an Authorization request is never stored under any
-    option). Every other cross-identity replay fails.
+    A response is a replay when it carries the origin token of any earlier
+    response of the matrix (which identity minted it is known), so a body
+    that survives a purge that did not take effect is caught in a later
+    group too; the storing request's own response is checked the same way.
+    A replay may carry only the requester's credential hash, unless both
+    the minting and the requesting identity are of the anonymous class, or
+    the path and value are an allowed, labelled residual and the minting
+    request carried no Authorization (an Authorization request is never
+    stored under any option). Every other cross-identity replay fails, and
+    so does a fresh origin response that carries another credential hash.
+
+    A cell's "stores" is its group's storing identity, and the requesters
+    of a group run in the spec's order, so an earlier requester's own miss
+    may store the entry a later one is served. The check does not rely on
+    the pair: it is made against the identity that minted the body
+    (`served_from`), so a cross-identity replay fails whoever stored it.
 
     The matrix fails when it exercised nothing: when a credentialed value
     saw no replay at all, or a page of MUST_SHARE in the matrix saw none for
@@ -430,6 +439,39 @@ def token_binding(provider, method: str, host: Optional[str], base_headers: Head
     anonymous = set(spec["anonymous_class"])
     allowed = {(a["path"], a["credentialed"]): a["label"] for a in spec.get("allowed", [])}
     replays: Dict[Tuple[str, str], int] = {}
+    # Origin token -> the identity whose request the origin minted it for,
+    # for the whole matrix.
+    minted: Dict[str, str] = {}
+
+    def judge(cell: str, credentialed: str, path: str, requester: str,
+              body: bytes) -> Tuple[Optional[str], str]:
+        r_headers = list(base_headers) + IDENTITIES[requester]
+        r_token, r_cred = app.parse_markers(body)
+        if r_token is None or r_cred is None:
+            out.append(f"{cell}: the response carries no origin token or "
+                       "credential-hash field")
+            return None, ""
+        served_from = minted.get(r_token)
+        own = r_cred == expected_credential_hash(r_headers)
+        if served_from is None:
+            minted[r_token] = requester
+            if not own:
+                out.append(f"{cell}: a fresh origin response carries another credential "
+                           f"hash {r_cred}")
+                return None, ""
+            return None, "own"
+        replays[(credentialed, path)] += 1
+        if own:
+            return served_from, "own"
+        if served_from in anonymous and requester in anonymous:
+            return served_from, "anonymous-class"
+        if (path, credentialed) in allowed and not _carries_authorization(
+                IDENTITIES[served_from]):
+            return served_from, allowed[(path, credentialed)]
+        out.append(f"{cell}: answered with the body stored for {served_from}, which "
+                   f"carries another identity's credential hash {r_cred}")
+        return served_from, ""
+
     for credentialed in spec["credentialed"]:
         provider.set_vhost({"credentialed": credentialed})
         for path in spec["paths"]:
@@ -438,43 +480,18 @@ def token_binding(provider, method: str, host: Optional[str], base_headers: Head
                 provider.purge_url(path, "PURGE")
                 wait_past_second(sleep, wall)
                 provider.settle()
-                minted: Dict[str, str] = {}
                 first = provider.request(method, path, host,
                                          list(base_headers) + IDENTITIES[stores])
                 provider.settle()
-                s_token, _ = app.parse_markers(first.body)
-                if s_token is None:
-                    out.append(f"{credentialed} {path}: the storing {stores} response carries "
-                               "no origin token")
-                    continue
-                minted[s_token] = stores
+                judge(f"{credentialed} {path}: {stores} stores (its own request)",
+                      credentialed, path, stores, first.body)
                 for requests in spec["identities"]:
-                    r_headers = list(base_headers) + IDENTITIES[requests]
-                    second = provider.request(method, path, host, r_headers)
+                    second = provider.request(method, path, host,
+                                              list(base_headers) + IDENTITIES[requests])
                     provider.settle()
-                    r_token, r_cred = app.parse_markers(second.body)
-                    served_from = minted.get(r_token) if r_token is not None else None
-                    if r_token is not None and served_from is None:
-                        minted[r_token] = requests
                     cell = f"{credentialed} {path}: {stores} stores, {requests} requests"
-                    verdict = "own"
-                    if r_token is None or r_cred is None:
-                        out.append(f"{cell}: the response carries no origin token or "
-                                   "credential-hash field")
-                        verdict = ""
-                    elif served_from is not None:
-                        replays[(credentialed, path)] += 1
-                        if r_cred != expected_credential_hash(r_headers):
-                            if served_from in anonymous and requests in anonymous:
-                                verdict = "anonymous-class"
-                            elif (path, credentialed) in allowed and not _carries_authorization(
-                                    IDENTITIES[served_from]):
-                                verdict = allowed[(path, credentialed)]
-                            else:
-                                out.append(f"{cell}: answered with the body stored for "
-                                           f"{served_from}, which carries another identity's "
-                                           f"credential hash {r_cred}")
-                                verdict = ""
+                    served_from, verdict = judge(cell, credentialed, path, requests,
+                                                 second.body)
                     if record is not None:
                         record.append(BindingCell(path, credentialed, stores, requests,
                                                   served_from, verdict))

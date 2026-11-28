@@ -67,6 +67,8 @@ py_test(
 py_test(
     name = "test_daemon_html_m2_ops",
     srcs = ["test_daemon_html_m2_ops.py"],
+    # The C++ schema check whose key sets the parity test compares.
+    data = ["//test/pagespeed/system:daemon_html_conformance_cases_test.cc"],
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )
