@@ -952,9 +952,16 @@ class RewriteContext::FetchContext {
       if (rewrite_context_->CanFetchFallbackToOriginal(kFallbackEmergency)) {
         ResourcePtr input_resource(rewrite_context_->slot(0)->resource());
         if (input_resource.get() != nullptr && input_resource->HttpStatusOk()) {
-          handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
-                            input_resource->UrlForDebug().c_str(),
-                            output_resource_->UrlEvenIfHashNotSet().c_str());
+          const char* declined = rewrite_context_->FetchFallbackDeclineReason();
+          if (declined != nullptr) {
+            handler_->Message(kInfo, "%s %s; serving the original for %s",
+                              input_resource->UrlForDebug().c_str(), declined,
+                              output_resource_->UrlEvenIfHashNotSet().c_str());
+          } else {
+            handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
+                              input_resource->UrlForDebug().c_str(),
+                              output_resource_->UrlEvenIfHashNotSet().c_str());
+          }
           // TODO(sligocki): Log variable for number of failed rewrites in
           // fetch path.
 
@@ -984,7 +991,19 @@ class RewriteContext::FetchContext {
                               "No output partitions for fallback fetch of %s",
                               output_resource_->UrlEvenIfHashNotSet().c_str());
           }
+        } else if (input_resource.get() != nullptr &&
+                   input_resource->fetch_response_status() ==
+                       kFetchStatus4xxError) {
+          // The origin answered 4xx for the input: it is gone (typically an
+          // old .pagespeed. URL a crawler kept). An ordinary 404, not a
+          // server problem.
+          handler_->Message(kInfo,
+                            "serving 404: original of %s no longer exists (%s)",
+                            output_resource_->UrlEvenIfHashNotSet().c_str(),
+                            input_resource->UrlForDebug().c_str());
         } else {
+          // The input fetch failed (5xx, connection error, timeout) or the
+          // input could not be read: a real problem.
           handler_->Warning(
               output_resource_->name().as_string().c_str(), 0,
               "Resource based on %s but cannot access the original",

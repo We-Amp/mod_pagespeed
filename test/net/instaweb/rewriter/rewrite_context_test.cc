@@ -1442,6 +1442,51 @@ TEST_F(RewriteContextTest, TrimFetch404SeedsCache) {
   EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
 }
 
+// A .pagespeed. fetch whose original the origin answers 404 for is an
+// ordinary 404: one info line that says so, no warning.
+TEST_F(RewriteContextTest, FetchOfMissingOriginalLogsOneInfoLine) {
+  InitTrimFilters(kRewrittenResource);
+  SetFetchResponse404("404.css");
+  const int warnings_before = message_handler()->MessagesOfType(kWarning);
+  GoogleString content;
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "404.css", "css", &content));
+  EXPECT_EQ(warnings_before, message_handler()->MessagesOfType(kWarning));
+  GoogleString logged;
+  StringWriter writer(&logged);
+  message_handler()->Dump(&writer);
+  EXPECT_NE(GoogleString::npos,
+            logged.find(StrCat("serving 404: original of ")))
+      << logged;
+  EXPECT_NE(
+      GoogleString::npos,
+      logged.find(StrCat("no longer exists (", AbsolutifyUrl("404.css"), ")")))
+      << logged;
+  EXPECT_EQ(GoogleString::npos, logged.find("cannot access the original"))
+      << logged;
+}
+
+// An input fetch that did not complete is a real failure and still warns.
+TEST_F(RewriteContextTest, FetchWhoseInputFetchFailedStillWarns) {
+  InitTrimFilters(kRewrittenResource);
+  GoogleString url = AbsolutifyUrl("a.css");
+  ResponseHeaders timeout_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &timeout_headers);
+  timeout_headers.SetStatusAndReason(HttpStatus::kNotFound);
+  SetFetchResponse(url, timeout_headers, "");
+  mock_url_fetcher()->SetResponseFailure(url);
+  GoogleString content;
+  EXPECT_FALSE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                             "a.css", "css", &content));
+  GoogleString logged;
+  StringWriter writer(&logged);
+  message_handler()->Dump(&writer);
+  EXPECT_NE(GoogleString::npos, logged.find("cannot access the original"))
+      << logged;
+  EXPECT_EQ(GoogleString::npos, logged.find("serving 404: original of"))
+      << logged;
+}
+
 // A reconstruction whose input fetch did not complete must not be remembered
 // as if the input were missing. The curl fetcher fills in a 404 when it gives
 // up before it has headers, so before this a five-second origin stall was
