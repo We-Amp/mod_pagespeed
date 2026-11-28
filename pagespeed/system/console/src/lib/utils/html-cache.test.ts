@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
@@ -230,9 +231,7 @@ describe("serve-variants", () => {
       "hit_recorded", "hit_forbidden_header", "unexpected_validate", "invalidated_unsafe", "invalidate_failed",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
-      ...["fresh", "scope", "capped", "conditional", "credentialed", "legacy_entry", "policy_mismatch", "request_header", "path", "other"].map(
-        (r) => `would_fallthrough_${r}`,
-      ),
+      ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
     ].map((n) => `daemon_html_${n}`);
     const markdown = [
       "served", "not_modified", "served_without_preference", "transport_conflict", "served_br", "served_gzip",
@@ -252,6 +251,15 @@ describe("serve-variants", () => {
     }
   });
 });
+
+/** The reasons the module registers under daemon_html_would_fallthrough_, read from its source. */
+function wouldFallthroughReasons(): string[] {
+  const src = readFileSync(new URL("../../../../../../net/instaweb/rewriter/rewrite_stats.cc", import.meta.url), "utf8");
+  const body = src.match(/kDaemonHtmlWouldFallthroughReasons\[\] = \{([^}]*)\}/)?.[1] ?? "";
+  const reasons = [...body.replace(/\/\/.*$/gm, "").matchAll(/"(\w+)"/g)].map((m) => m[1]!);
+  expect(reasons.length).toBeGreaterThanOrEqual(29);
+  return reasons;
+}
 
 const cfg = (lines: string) => ({ effective_config: `Version: 15: on\n\nOptions\n${lines}` });
 
@@ -285,7 +293,7 @@ describe("serve-cached-html", () => {
             "  DaemonHtmlCacheServeScope (dhcss)   all",
             "  DaemonHtmlCacheMaxAge (dhcma)   0",
             "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
-            "  DaemonHtmlCacheIgnoreCookies (dhcics)   off",
+            "  DaemonHtmlCacheIgnoreCookies (dhcics)   False",
             "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_*",
             "",
           ].join("\n"),
@@ -315,8 +323,26 @@ describe("serve-cached-html", () => {
     );
     expect([v.servedHtml, v.servedHtmlC1, v.servedHtmlC3, v.servedHtmlMarkdownPreference, v.servedHtmlUnclassed]).toEqual([30, 5, 20, 3, 2]);
     expect(v.agentHtmlRequests).toBe(40);
-    expect(v.hitSharePercent).toBe(75);
+    expect(v.hitSharePercent).toBe(70); // (5 + 20 + 3) / 40: the unclassed 2 are not agents
     expect(htmlCacheView({}, "serve-cached-html").hitSharePercent).toBeNull();
+  });
+
+  it("reads the ignore-list switch in the form the server prints, and on and off", () => {
+    const sw = (v: string) => htmlCacheSettings(cfg(`  DaemonHtmlCacheIgnoreCookies (dhcics)   ${v}\n`))?.ignoreList;
+    expect([sw("True"), sw("False"), sw("on"), sw("off"), sw("maybe")]).toEqual([true, false, true, false, null]);
+  });
+
+  it("reads cookie-name additions as a space or comma list, with token characters, without duplicates", () => {
+    const s = htmlCacheSettings(cfg("  DaemonHtmlCacheIgnoreCookie (dhcic)   a,b c! a trk_*\n"));
+    expect(s?.additions).toEqual(["a", "b", "c!", "trk_*"]);
+  });
+
+  it("does not claim variants only while serving is blocked as well", () => {
+    const stats = { daemon_html_serve_cached_html_unavailable: 4, daemon_html_serve_unavailable: 9 };
+    const both = htmlCacheView(stats, "serve-cached-html", 5, 1);
+    expect(both.servingBlocked).toBe(true);
+    expect(both.variantsOnlyNow).toBe(false);
+    expect(both.variantsOnlyTotal).toBe(0);
   });
 
   it("shows the shadow share with its sample size, the differing bodies and the would-fall-through reasons", () => {

@@ -59,10 +59,10 @@ export const HTML_CACHE_TEXT = {
   codedFallback: "Compressed copies sent uncompressed (a body filter of the server)",
   storeRefusals: "Store refusals by the engine",
   fallthroughs: "Fall-throughs to the origin page, by reason",
-  htmlFallthroughs: "Stored-page fall-throughs to the origin page, by reason",
+  htmlFallthroughs: "Fall-throughs on the stored entry and the page, by reason",
   degraded: "Serving is not active",
   degradedIntro:
-    "The mode is serve-variants but the module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
+    "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
   degradedHistory: "Serving was not active at some point since the server started. If you have since fixed the cause, this count stops growing. Possible causes:",
   degradedCauses: [
     "optimizer library below 1.14",
@@ -74,7 +74,7 @@ export const HTML_CACHE_TEXT = {
   variantsOnlyIntro:
     "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so the module serves Markdown variants as in serve-variants and no stored page is answered. Update the optimizer library to serve stored pages.",
   variantsOnlyHistory:
-    "HTML responses were seen with the optimizer library below 1.15, so only variants were served, at some point since the server started. If you have since updated the library, this count stops growing.",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15, so at most variants were served, at some point since the server started. If you have since updated the library, this count stops growing.",
   settings: "Settings in force",
   settingScope: "Scope",
   settingScopeNote: {
@@ -87,7 +87,7 @@ export const HTML_CACHE_TEXT = {
   settingCredentialed: "Credentialed option",
   settingCredentialedNote: {
     "anonymous-only": "a request with a cookie is stored and served only when every cookie is on the ignore list",
-    "explicit-public": "a request with a cookie is also stored and served for a page the origin marks public",
+    "explicit-public": "a request with a cookie is also stored and served for a page the origin marks public or s-maxage",
   },
   settingIgnoreList: "Built-in ignore list of analytics cookies",
   settingIgnoreOn: "on",
@@ -104,7 +104,7 @@ export const HTML_CACHE_TEXT = {
   classUnclassed: "other requests",
   agentRequests: "Agent HTML requests",
   hitShare: "Share served from the stored page",
-  hitShareNote: "stored pages served as a share of the agent HTML requests evaluated",
+  hitShareNote: "pages served to agents (signed, known by token, or preferring Markdown) of agent HTML requests",
   shadow: "Shadow sample (requests the scope kept from the cache)",
   shadowSampled: "Requests sampled",
   shadowWouldServe: "Would have been served under scope all",
@@ -112,11 +112,11 @@ export const HTML_CACHE_TEXT = {
   shadowDiffers: "Of those, the origin then answered with another body",
   shadowReasons: "Would have fallen through, by reason",
   invalidated: "Unsafe-method invalidations",
-  invalidatedNote: "Pages removed after a POST, PUT, DELETE or similar request the origin answered without an error",
+  invalidatedNote: "Unsafe requests (POST, PUT, DELETE and similar) the origin answered without an error, which fenced the page they name and asked for its removal",
   freshBodyChanged: "Stored again with another body while still fresh",
   freshBodyChangedNote: "Information only: a sign of a page that varies in ways the policy did not see.",
   blockingCookies:
-    "The names of the cookies that block a request are in the decision log; cookie values are never recorded.",
+    "The name of the cookie that blocks a request is in the decision log: look for the lines with reason cookie_request; the detail field names the cookie. Cookie values are never recorded.",
   agentOptimizeOff: "With the module's AgentOptimize off, the module only reports and no counter shows it.",
   warnings: "Warnings",
   evaluated: "HTML responses evaluated",
@@ -143,7 +143,7 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_hit_forbidden_header", "A stored header block held a line a hit never carries (a cookie, a validator, a coding or a range); the hit was refused. Must stay at zero."],
   ["daemon_html_unexpected_validate", "A validation was asked for although the request ruled it out. Must stay at zero."],
   ["daemon_html_served_credentialed_refused", "A serve the credentialed policy forbids was refused at the last step. Must stay at zero."],
-  ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body. Must stay at zero before the scope is widened."],
+  ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body while still fresh. Expected near zero on pages that do not vary within their lifetime; read it, next to the would-serve count, before widening the scope to all."],
   ["daemon_html_invalidate_failed", "A stored page could not be removed after an unsafe request."],
   ["daemon_html_serve_cached_html_unavailable", "HTML responses in the serve-cached-html mode while the optimizer library is below 1.15; the mode ran as serve-variants."],
   ["daemon_markdown_transport_conflict", "A Markdown answer still carried a Content-Encoding or Content-Range header (a compression or range filter ignored the module's no-compress mark). Must stay at zero. On Apache a stage that applies the compressed copy's own coding a second time is not detected."],
@@ -295,7 +295,8 @@ function optionValue(text: string, shortName: string): string | null {
   return match ? match[1] : null;
 }
 
-const SETTING_WORD = /^[A-Za-z0-9._*-]{1,64}$/;
+// An RFC 6265 cookie-name token, optionally ending in * (a prefix); also the other settings' words.
+const SETTING_WORD = /^[A-Za-z0-9!#$%&'+^_`|~.*-]{1,64}$/;
 const MAX_ADDITIONS = 64;
 
 /**
@@ -318,16 +319,16 @@ export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
     return v === null ? fallback : SETTING_WORD.test(v) ? v : "?";
   };
   const cap = optionValue(text, "dhcma");
-  const ignore = word("dhcics", "on");
-  const additions = (optionValue(text, "dhcic") ?? "")
-    .split(/\s+/)
-    .filter((n) => SETTING_WORD.test(n))
-    .slice(0, MAX_ADDITIONS);
+  const ignore = word("dhcics", "on").toLowerCase();
+  // Space separated; Envoy writes a comma list. Names the panel cannot show are left out of the list.
+  const additions = [
+    ...new Set((optionValue(text, "dhcic") ?? "").split(/[\s,]+/).filter((n) => SETTING_WORD.test(n))),
+  ].slice(0, MAX_ADDITIONS);
   return {
     scope: word("dhcss", "agents"),
     maxAgeS: cap === null ? 3600 : /^\d{1,9}$/.test(cap) ? Number(cap) : null,
     credentialed: word("dhccr", "anonymous-only"),
-    ignoreList: ignore === "on" ? true : ignore === "off" ? false : null,
+    ignoreList: ignore === "on" || ignore === "true" ? true : ignore === "off" || ignore === "false" ? false : null,
     additions,
   };
 }
@@ -399,6 +400,11 @@ export function htmlCacheView(
     cachedSeen;
   const effective: HtmlCacheMode = mode ?? (cachedSeen ? "serve-cached-html" : engineSeen ? "serve-variants" : null);
   const wouldServeHtml = count(stats, "daemon_html_would_serve_html");
+  // The pages served to agents: signed, known by token, or preferring Markdown. Not the unclassed ones.
+  const agentServed =
+    count(stats, "daemon_html_served_html_c1") +
+    count(stats, "daemon_html_served_html_c3") +
+    count(stats, "daemon_html_served_html_markdown_preference");
   const active = effective !== "off";
   let state: HtmlCacheState = "off";
   if (mode === "off") state = "off";
@@ -458,7 +464,7 @@ export function htmlCacheView(
     servedHtmlMarkdownPreference: count(stats, "daemon_html_served_html_markdown_preference"),
     servedHtmlUnclassed: count(stats, "daemon_html_served_html_unclassed"),
     agentHtmlRequests,
-    hitSharePercent: agentHtmlRequests > 0 ? Math.min(100, Math.round((servedHtml / agentHtmlRequests) * 100)) : null,
+    hitSharePercent: agentHtmlRequests > 0 ? Math.round((agentServed / agentHtmlRequests) * 100) : null,
     shadowSampled,
     wouldServeHtml,
     wouldServeBodyDiffers: count(stats, "daemon_html_would_serve_body_differs"),
@@ -467,8 +473,12 @@ export function htmlCacheView(
     htmlFallthroughs,
     invalidatedUnsafe: count(stats, "daemon_html_invalidated_unsafe"),
     freshBodyChanged: count(stats, "daemon_html_fresh_body_changed"),
+    // Only when variants really are served: not while serving is blocked as well.
     variantsOnlyNow:
-      effective === "serve-cached-html" && previousVariantsOnly !== null && variantsOnlyTotal > previousVariantsOnly,
-    variantsOnlyTotal: effective === "serve-cached-html" ? variantsOnlyTotal : 0,
+      effective === "serve-cached-html" &&
+      previousVariantsOnly !== null &&
+      variantsOnlyTotal > previousVariantsOnly &&
+      !(previousServeUnavailable !== null && serveUnavailable > previousServeUnavailable),
+    variantsOnlyTotal: effective === "serve-cached-html" && !(previousServeUnavailable !== null && serveUnavailable > previousServeUnavailable) ? variantsOnlyTotal : 0,
   };
 }

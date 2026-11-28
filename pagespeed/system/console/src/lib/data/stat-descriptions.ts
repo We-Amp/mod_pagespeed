@@ -144,7 +144,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_notify_limited:
     "Notifications to the optimizer held back by the per-URL rate limit.",
   daemon_html_serve_cached_html_unavailable:
-    "HTML responses seen in serve-cached-html mode while the optimizer library is below C API 1.15, so the mode runs as serve-variants and answers no stored page. Counts since start; shown as a warning.",
+    "HTML responses and Markdown requests seen in serve-cached-html mode while the optimizer library is below C API 1.15; the mode runs as serve-variants at most. Counts since start; a warning.",
   daemon_html_agent_class_c1:
     "Classified requests from a signed or verified agent (class 1).",
   daemon_html_agent_class_c3:
@@ -152,9 +152,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_agent_class_c4:
     "Classified requests that are neither signed nor a known agent (class 4).",
   daemon_html_agent_class_c1_not_ready:
-    "Class 4 requests that were treated as unsigned because the signature check was not ready yet. Part of the class 4 count.",
+    "Requests treated as unsigned because the signature check was not ready yet. Part of the class 3 or class 4 count.",
   daemon_html_agent_class_signature_failed:
-    "Class 4 requests that carried a signature which did not verify. Part of the class 4 count.",
+    "Requests that carried a signature which did not verify. Part of the class 3 or class 4 count.",
   daemon_html_served_html:
     "Stored pages answered to a request, after the page's own rewriting (serve-cached-html). The four counts by class add up to this.",
   daemon_html_served_html_c1:
@@ -166,13 +166,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_served_html_unclassed:
     "Stored pages answered to a request that is none of the above, which happens with the scope set to all.",
   daemon_html_agent_html_requests:
-    "GET and HEAD HTML requests from an agent evaluated in serve-cached-html mode, served from the cache or not. The denominator of the hit share.",
+    "GET and HEAD HTML requests from an agent that do not prefer Markdown, evaluated in serve-cached-html mode, served from the cache or not. The denominator of the hit share.",
   daemon_html_shadow_sampled:
-    "Requests the scope kept from the cache whose stored page was read, to learn what the scope all would have served.",
+    "One in 16 of the requests the scope kept from the cache, whose stored page was looked up, to learn what scope all would have served.",
   daemon_html_would_serve_html:
     "Sampled requests that scope all would have answered from the stored page. Inside the sample count.",
   daemon_html_would_serve_body_differs:
-    "Sampled would-serve pages for which the origin then answered with another body. Expected to stay at zero before the scope is widened; shown as a warning.",
+    "Sampled would-serve pages for which the origin then answered with another body while the sampled page would still have been fresh. Expected near zero; read it before widening the scope. Shown as a warning.",
   daemon_html_fresh_body_changed:
     "A page stored again within its lifetime with another body. Information only: it points at pages that vary in ways the policy did not see.",
   daemon_html_hit_recorded:
@@ -182,7 +182,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_unexpected_validate:
     "A validation was asked for although the request ruled it out. Expected to stay at zero; shown as a warning.",
   daemon_html_invalidated_unsafe:
-    "Unsafe requests (POST, PUT, DELETE and similar) answered without an error that removed the page they name from the cache.",
+    "Unsafe requests (POST, PUT, DELETE and similar) answered with a 2xx or 3xx status that fenced the page they name, and any page in Location or Content-Location, and asked for its removal.",
   daemon_html_invalidate_failed:
     "Removals after an unsafe request that failed. Shown as a warning.",
   daemon_html_fallthrough_legacy_entry:

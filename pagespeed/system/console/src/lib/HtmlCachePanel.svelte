@@ -82,7 +82,7 @@
       {#if view.servingBlocked || view.servingUnavailableTotal > 0}
         <div data-testid={view.servingBlocked ? "html-cache-degraded" : "html-cache-degraded-history"}>
           {#if view.servingBlocked}
-            <p class="note"><strong>{text.degraded}.</strong> {text.degradedIntro}</p>
+            <p class="note"><strong>{text.degraded}.</strong> {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}. {text.degradedIntro}</p>
           {:else}
             <p class="note">{formatCount(view.servingUnavailableTotal)} {text.unavailableSince}. {text.degradedHistory}</p>
           {/if}
@@ -136,6 +136,8 @@
             </tbody>
           </table>
         {/if}
+      {/if}
+      {#if servesFromStore(view.mode)}
         {#if view.htmlFallthroughs.length > 0}
           <table aria-label={text.htmlFallthroughs}>
             <thead><tr><th scope="col">{text.htmlFallthroughs}</th><th scope="col">{text.count}</th></tr></thead>
