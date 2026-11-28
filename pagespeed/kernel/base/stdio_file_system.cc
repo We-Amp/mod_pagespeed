@@ -269,10 +269,11 @@ void StdioFileSystem::EndTimer(const char* filename, const char* operation,
       if (slow_ops_ != nullptr) {
         slow_ops_->Add(1);
       }
+      // A warning, not an error: the operation succeeded, only slowly.
       message_handler_->Message(
-          kError,
+          kWarning,
           "Slow %s operation on file %s: %gms; "
-          "configure SlowFileLatencyUs to change threshold\n",
+          "configure SlowFileLatencyUs to change threshold",
           operation, filename, latency_us / 1000.0);
     }
   }

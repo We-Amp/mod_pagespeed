@@ -196,8 +196,8 @@ void ResourceFetch::HandleHeadersComplete() {
 
 void ResourceFetch::HandleDone(bool success) {
   if (success) {
-    LOG(INFO) << "Resource " << resource_url_.Spec() << " : "
-              << response_headers()->status_code();
+    VLOG(1) << "Resource " << resource_url_.Spec() << " : "
+            << response_headers()->status_code();
   } else {
     // This is a fetcher failure, like connection refused, not just an error
     // status code.

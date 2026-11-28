@@ -686,6 +686,29 @@ TEST_F(DaemonHtmlEngineTest, NoCacheHandleStoresNothing) {
   EXPECT_EQ(0, CallsOf("ps_html_store_write_params"));
 }
 
+// Serving conditions that hold without a volume handle are reported with
+// that reason, once, never with an empty one.
+TEST_F(DaemonHtmlEngineTest, NoCacheHandleIsTheLoggedReason) {
+  std::unique_ptr<DaemonHtmlEngine> engine =
+      NewEngine(/*with_abi=*/true, /*with_cache=*/false);
+  ASSERT_TRUE(engine->serving());
+  InlinePort port;
+  for (int i = 0; i < 2; ++i) {
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    if (rec != nullptr) rec->Finish(false);
+  }
+  const GoogleString logged = Logged();
+  const size_t first = logged.find("serving is unavailable (");
+  ASSERT_NE(GoogleString::npos, first) << logged;
+  EXPECT_EQ(first,
+            logged.find("serving is unavailable (no cache volume is open)"))
+      << logged;
+  EXPECT_EQ(GoogleString::npos,
+            logged.find("serving is unavailable", first + 1))
+      << logged;
+}
+
 // A handle source is asked at each use: while it has no handle nothing is
 // read, written or removed, and once it has one the engine uses it, without
 // being created again.

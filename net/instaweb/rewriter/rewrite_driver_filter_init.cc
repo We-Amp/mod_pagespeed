@@ -428,13 +428,13 @@ void RewriteDriver::AddPreRenderFilters() {
       rewrite_options->Enabled(RewriteOptions::kExtendCachePdfs);
   bool ext_cache_js =
       rewrite_options->Enabled(RewriteOptions::kExtendCacheScripts);
-  LOG(INFO) << "AddPreRenderFilters: ext_cache_css=" << ext_cache_css
-            << " ext_cache_img=" << ext_cache_img
-            << " ext_cache_pdf=" << ext_cache_pdf
-            << " ext_cache_js=" << ext_cache_js;
+  VLOG(1) << "AddPreRenderFilters: ext_cache_css=" << ext_cache_css
+          << " ext_cache_img=" << ext_cache_img
+          << " ext_cache_pdf=" << ext_cache_pdf
+          << " ext_cache_js=" << ext_cache_js;
   if (ext_cache_css || ext_cache_img || ext_cache_pdf || ext_cache_js) {
     // Extend the cache lifetime of resources.
-    LOG(INFO) << "AddPreRenderFilters: Enabling CacheExtender filter";
+    VLOG(1) << "AddPreRenderFilters: Enabling CacheExtender filter";
     EnableRewriteFilter(RewriteOptions::kCacheExtenderId);
   }
   if (rewrite_options->Enabled(RewriteOptions::kSpriteImages)) {
