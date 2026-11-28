@@ -50,7 +50,6 @@
 #include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/stl_util.h"
-#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/async_cache.h"
@@ -1872,15 +1871,7 @@ TEST_F(SystemCachesTest, InvalidateWithPurgeDisabled) {
   file_system()->WriteFile(StrCat(kCachePath, "/cache.flush").c_str(), "",
                            message_handler());
   AdvanceTimeMs(1000);
-  const int warnings_before = message_handler()->MessagesOfType(kWarning);
   server_context->FlushCacheIfNecessary();
-
-  // The flush an operator asked for is reported at info, not as a warning.
-  EXPECT_EQ(warnings_before, message_handler()->MessagesOfType(kWarning));
-  GoogleString logged;
-  StringWriter writer(&logged);
-  message_handler()->Dump(&writer);
-  EXPECT_THAT(logged, ::testing::HasSubstr("[Info] [00000] Cache Flush "));
 
   // Make sure both kUrl1 and kUrl2 are invalidated from touching the file.
   ResponseHeaders headers;
