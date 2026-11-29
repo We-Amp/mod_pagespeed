@@ -61,6 +61,7 @@ class ForeignAnnotatingFilter : public EmptyHtmlFilter {
         buffer_ += "(b)";
         break;
       case HtmlElement::UNCLOSED:
+      case HtmlElement::UNCLOSED_AT_EOF:
         buffer_ += "(u)";
         break;
       case HtmlElement::INVISIBLE:

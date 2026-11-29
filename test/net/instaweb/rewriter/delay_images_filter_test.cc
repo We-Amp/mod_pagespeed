@@ -1121,4 +1121,27 @@ TEST_F(DelayImagesFilterTest, DelayImageSizePercentageLimitTest) {
   MatchOutputAndCountBytes(input_html, output_html);
 }
 
+// The script added at the end of <body> follows an element left open at the
+// end of the input, so that element's end tag is written before it.
+TEST_F(DelayImagesFilterTest, EndTagsOmittedAtEndOfInput) {
+  options()->set_enable_aggressive_rewriters_for_mobile(true);
+  AddFilter(RewriteOptions::kDelayImages);
+  SetupUserAgentTest(UserAgentMatcherTestBase::kAndroidICSUserAgent);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeJpeg, 100);
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<input type=\"image\" src=\"http://test.com/1.jpeg\" />"
+      "<template><div>x";
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<input type=\"image\""
+      " data-pagespeed-high-res-src=\"http://test.com/1.jpeg\"/>",
+      GetInlineScript(),
+      GenerateAddLowResScript("http://test.com/1.jpeg", kSampleJpegData),
+      "<template><div>x</div></template>", GetHighResScript());
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
 }  // namespace net_instaweb

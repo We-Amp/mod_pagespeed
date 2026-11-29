@@ -749,6 +749,7 @@ class AnnotatingHtmlFilter : public EmptyHtmlFilter {
         buffer_ += "(b)";
         break;
       case HtmlElement::UNCLOSED:
+      case HtmlElement::UNCLOSED_AT_EOF:
         buffer_ += "(u)";
         break;
       case HtmlElement::INVISIBLE:
@@ -3534,7 +3535,9 @@ TEST_F(HtmlRestoreTest, MoveAAfterBUnclosed) {
   RunTestsWithManyFlushWindows(
       ("0<div id=a>1<span>2</span>3</div>"
        "4<div id=b>5<span>6</span>7"),  // b unclosed, but lexer auto-closes it.
-      ("04<div id=b>5<span>6</span>7"
+      // a now follows b, so b's end tag, omitted at the end of the input, is
+      // written before it.
+      ("04<div id=b>5<span>6</span>7</div>"
        "<div id=a>1<span>2</span>3</div>"));
 }
 
@@ -3944,6 +3947,268 @@ TEST_F(HtmlParseTestNoBody, InsertExternalScriptAfterEndOfHead) {
   SetupWriter();
   ValidateExpected("1", "<head>text</head>",
                    "<head>text</head><script src=\"inserted\"></script>");
+}
+
+// Adds <script>s</script> at the end of the document, the way
+// CommonFilter::InsertNodeAtBodyEnd does: appended to <body> when it is still
+// in the flush window, otherwise inserted before the end of the document.
+class AppendScriptAtEndFilter : public EmptyHtmlFilter {
+ public:
+  explicit AppendScriptAtEndFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void StartDocument() override {
+    body_ = nullptr;
+    appended_to_body_ = false;
+    styles_.clear();
+  }
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kBody) {
+      body_ = element;
+    }
+  }
+  void EndElement(HtmlElement* element) override {
+    StrAppend(&styles_, styles_.empty() ? "" : " ", element->name_str());
+    if (element->style() == HtmlElement::UNCLOSED_AT_EOF) {
+      styles_ += "(eof)";
+    } else if (element->style() == HtmlElement::UNCLOSED) {
+      styles_ += "(u)";
+    }
+  }
+  void EndDocument() override {
+    if (!enabled_) {
+      return;
+    }
+    HtmlElement* script = html_parse_->NewElement(nullptr, HtmlName::kScript);
+    if (body_ != nullptr && html_parse_->CanAppendChild(body_)) {
+      html_parse_->AppendChild(body_, script);
+      appended_to_body_ = true;
+    } else {
+      html_parse_->InsertNodeBeforeCurrent(script);
+    }
+    html_parse_->AppendChild(script,
+                             html_parse_->NewCharactersNode(script, "s"));
+  }
+  const char* Name() const override { return "AppendScriptAtEnd"; }
+  ScriptUsage GetScriptUsage() const override { return kWillInjectScripts; }
+
+  void set_enabled(bool enabled) { enabled_ = enabled; }
+  bool appended_to_body() const { return appended_to_body_; }
+  // The names of closed elements in order, with (eof) for those closed at
+  // the end of the input and (u) for those closed without an end tag
+  // elsewhere.
+  const GoogleString& styles() const { return styles_; }
+
+ private:
+  HtmlParse* html_parse_;
+  HtmlElement* body_ = nullptr;
+  bool appended_to_body_ = false;
+  bool enabled_ = true;
+  GoogleString styles_;
+};
+
+// An end tag omitted at end of input is written when content is added after
+// the element; with nothing added, the output matches the input.
+class HtmlEndTagAtEofTest : public HtmlParseTestNoBodyNoHtml {
+ protected:
+  HtmlEndTagAtEofTest() : append_(&html_parse_) {}
+
+  void SetUp() override {
+    HtmlParseTestNoBodyNoHtml::SetUp();
+    html_parse_.AddFilter(&append_);
+  }
+
+  // Checks input with no filter output added, then with the script added,
+  // then with the script added and a flush at every position of the input.
+  // A flush can leave <body> out of the final flush window; the script then
+  // goes at the end of the document and the output is expected_at_end
+  // (expected when that is empty).
+  void CheckAppend(StringPiece input, StringPiece expected,
+                   StringPiece expected_at_end = "") {
+    append_.set_enabled(false);
+    ValidateNoChanges("no_append", input);
+    append_.set_enabled(true);
+    ValidateExpected("append", input, expected);
+    if (expected_at_end.empty()) {
+      expected_at_end = expected;
+    }
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/%d.html", i));
+      html_parse_.ParseText(input.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(append_.appended_to_body() ? expected : expected_at_end,
+                output_buffer_)
+          << "flush at " << i;
+    }
+    output_buffer_.clear();
+  }
+
+  AppendScriptAtEndFilter append_;
+};
+
+TEST_F(HtmlEndTagAtEofTest, StyleOfElementsOpenAtEof) {
+  append_.set_enabled(false);
+  ValidateNoChanges("styles", "<html><body><b><i></b><template><div>x");
+  EXPECT_EQ("i(u) b div(eof) template(eof) body(eof) html(eof)",
+            append_.styles());
+}
+
+TEST_F(HtmlEndTagAtEofTest, Template) {
+  CheckAppend("<html><body><template>x",
+              "<html><body><template>x</template><script>s</script>",
+              "<html><body><template>x</template></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, TemplateWithDiv) {
+  CheckAppend("<html><body><template><div>x",
+              "<html><body><template><div>x</div></template>"
+              "<script>s</script>",
+              "<html><body><template><div>x</div></template></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, EmptyTemplate) {
+  CheckAppend("<html><body><template>",
+              "<html><body><template></template><script>s</script>",
+              "<html><body><template></template></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, Textarea) {
+  CheckAppend("<html><body><textarea>a</b><p>",
+              "<html><body><textarea>a</b><p></textarea><script>s</script>",
+              "<html><body><textarea>a</b><p></textarea></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, Title) {
+  CheckAppend("<title>a<b>", "<title>a<b></title><script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, Script) {
+  CheckAppend("<html><body><script>var a = '<p>';",
+              "<html><body><script>var a = '<p>';</script>"
+              "<script>s</script>",
+              "<html><body><script>var a = '<p>';</script></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, Noscript) {
+  CheckAppend("<html><body><noscript><p>x",
+              "<html><body><noscript><p>x</p></noscript><script>s</script>",
+              "<html><body><noscript><p>x</p></noscript></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, MathMl) {
+  CheckAppend("<html><body><math><mi>x",
+              "<html><body><math><mi>x</mi></math><script>s</script>",
+              "<html><body><math><mi>x</mi></math></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, SvgKeepsNameSpelling) {
+  CheckAppend("<html><body><svg><foreignObject><p>x",
+              "<html><body><svg><foreignObject><p>x</p></foreignObject></svg>"
+              "<script>s</script>",
+              "<html><body><svg><foreignObject><p>x</p></foreignObject></svg>"
+              "</body></html><script>s</script>");
+}
+
+// Without <body> the script goes at the end of the document, after <html>.
+TEST_F(HtmlEndTagAtEofTest, NoBody) {
+  CheckAppend("<template>x", "<template>x</template><script>s</script>");
+  CheckAppend("<html><template>x",
+              "<html><template>x</template></html><script>s</script>");
+}
+
+// An element closed by a mid-document end tag keeps its omitted end tag
+// omitted.
+TEST_F(HtmlEndTagAtEofTest, ClosedMidDocumentStaysUnchanged) {
+  CheckAppend("<html><body><b><i></b>x",
+              "<html><body><b><i></b>x<script>s</script>",
+              "<html><body><b><i></b>x</body></html><script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, ExplicitEndTagsUnchanged) {
+  CheckAppend("<html><body><template>x</template></body></html>",
+              "<html><body><template>x</template><script>s</script></body>"
+              "</html>",
+              "<html><body><template>x</template></body></html>"
+              "<script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, CaseFoldedEndTag) {
+  SetupWriter();
+  html_writer_filter_->set_case_fold(true);
+  append_.set_enabled(true);
+  ValidateExpected("case_fold", "<HTML><BODY><TEMPLATE>x",
+                   "<html><body><template>x</template><script>s</script>");
+}
+
+// ExplicitCloseTag writes every end tag, including those omitted at the end of
+// the input.
+TEST_F(HtmlEndTagAtEofTest, ExplicitCloseTagWritesEofEndTags) {
+  ExplicitCloseTag explicit_close;
+  html_parse_.AddFilter(&explicit_close);
+  append_.set_enabled(false);
+  ValidateExpected("explicit_close", "<html><body><template>x",
+                   "<html><body><template>x</template></body></html>");
+}
+
+// Input that ends inside unfinished markup. In a comment, or in a script in
+// the double-escaped state, browsers still read the written end tags and the
+// added content as part of that comment or script, as before. In a half
+// written tag, the ">" of the first written end tag ends that tag, so the
+// added content after it is parsed as markup.
+TEST_F(HtmlEndTagAtEofTest, UnfinishedMarkupAtEof) {
+  ValidateExpected("comment", "<html><body><div>x<!-- c",
+                   "<html><body><div>x<!-- c</div><script>s</script>");
+  ValidateExpected("tag", "<html><body><div>x<sp",
+                   "<html><body><div>x<sp</div><script>s</script>");
+  ValidateExpected("script", "<html><body><script><!--<script>a",
+                   "<html><body><script><!--<script>a</script>"
+                   "<script>s</script>");
+}
+
+// Elements open at the end of the input, with no filter adding content: the
+// output is the input.
+TEST_F(HtmlEndTagAtEofTest, RoundTripsWithoutAddedContent) {
+  append_.set_enabled(false);
+  const char* const kInputs[] = {
+      "<template>",
+      "<template>x",
+      "<template><div>x",
+      "<template><template>x",
+      "<html><body><template><p>x",
+      "<textarea>a</b>",
+      "<title>a",
+      "<script>var a",
+      "<style>a{}",
+      "<noscript><p>x",
+      "<noembed>x",
+      "<noframes>x",
+      "<xmp>x",
+      "<iframe>x",
+      "<plaintext>x</plaintext>",
+      "<math><mi>x",
+      "<svg><foreignObject><div>x",
+      "<svg><desc><template>x",
+      "<table><tr><td>x",
+      "<select><option>x",
+      "<ul><li>x<li>y",
+      "<p>x",
+      "<b><i></b>x",
+      "<div>x<!-- comment",
+      "<div><![CDATA[x",
+  };
+  for (const char* input : kInputs) {
+    ValidateNoChanges("round_trip", input);
+  }
 }
 
 // Coverage: html_lexer.cc Restart() empty-literal release-mode guard.
