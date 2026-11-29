@@ -224,6 +224,8 @@ class HtmlLexer {
     // browsers close the cell, row, section, caption or table around it.
     // Set by MarkTableElementsClosedByStartTag(); it changes no event, and
     // only keeps FindTableEndTagTarget() from closing such an element.
+    // Also set on a <p> that browsers may have closed at a block start tag
+    // this parser left it open for (see CloseParagraphForStartTag()).
     bool closed_in_browsers = false;
   };
 
@@ -252,9 +254,16 @@ class HtmlLexer {
   // table elements that browsers close when they see it.
   void MarkTableElementsClosedByStartTag(StringPiece name);
   // For an HTML start tag that closes an open paragraph (a block such as
-  // <div>, <ul> or <h1>), closes the <p> in button scope and the elements
-  // above it, without end tags, unless a formatting element lies between.
+  // <div>, <ul> or <h1>, or <table> in standards mode), closes the
+  // <p> in button scope and the elements above it, without end tags.  Where
+  // browsers close it but this parser cannot follow (a formatting element in
+  // between, <form>, <table> when standards mode is not known), marks the
+  // <p> closed_in_browsers instead, and a later start tag closes nothing
+  // past it.
   void CloseParagraphForStartTag();
+  // Records that the document mode can no longer change: an element, an end
+  // tag or text has been seen.
+  void DecideDocumentMode();
   // For a table end tag (</caption>, </table>, </tbody>, </td>, </tfoot>,
   // </th>, </thead> or </tr>) handled by the HTML rules, the stack index of
   // the element it closes past an SVG or MathML integration point, where
@@ -353,6 +362,10 @@ class HtmlLexer {
 
   ContentType content_type_;
   DocType doctype_;
+  // Whether the document mode is fixed, and whether it is known to be
+  // standards mode (a <!DOCTYPE html> before any element or text).
+  bool document_mode_known_ = false;
+  bool standards_mode_ = false;
 
   std::vector<HtmlElement*> element_stack_;
   std::vector<OpenElementInfo> open_element_info_;  // parallel to the above

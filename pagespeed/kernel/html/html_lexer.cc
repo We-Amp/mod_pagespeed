@@ -296,10 +296,11 @@ const char* const kTextInBrowsersElements[] = {"noembed", "noframes",
 
 // Start tags that close an open <p> in button scope (HTML Standard, "in
 // body": "If the stack of open elements has a p element in button scope,
-// then close a p element").  <form> is left out: browsers ignore a nested
-// <form> start tag, and this parser does not track the form element
-// pointer.  <table> closes the paragraph only outside quirks mode; see
-// CloseParagraphForStartTag().
+// then close a p element").  <form> and <table> are handled apart; see
+// CloseParagraphForStartTag().  For <li>, <dd> and <dt>, the loop that first
+// closes an open list item or definition is not modelled here (the
+// auto-close rules close one only when it is the parent), so in
+// <li><span><li> the second item still nests.
 const char* const kParagraphClosingStartTags[] = {
     "address",  "article",    "aside",     "blockquote", "center", "dd",
     "details",  "dialog",     "dir",       "div",        "dl",     "dt",
@@ -974,6 +975,14 @@ void HtmlLexer::PassThrough(const char* text, int size) {
 
 // Emits raw uninterpreted characters.
 void HtmlLexer::EmitLiteral() {
+  if (!document_mode_known_) {
+    for (char c : literal_) {
+      if (!IsHtmlSpace(c)) {
+        DecideDocumentMode();
+        break;
+      }
+    }
+  }
   if (!literal_.empty()) {
     html_parse_->AddEvent(new HtmlCharactersEvent(
         html_parse_->NewCharactersNode(Parent(), literal_), tag_start_line_));
@@ -1013,6 +1022,7 @@ void HtmlLexer::EmitCdata() {
 // does not require an explicit termination in HTML, then we will
 // automatically emit a matching 'element close' event.
 void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
+  DecideDocumentMode();
   if (discard_until_start_state_for_error_recovery_) {
     if (end_tag_with_attributes_) {
       EmitEndTagWithAttributes();
@@ -1065,7 +1075,13 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     // TODO(jmarantz): this is a hack -- we should make a more elegant
     // structure of open/new tag combinations that we should auto-close.
     HtmlName::Keyword open_keyword = open_element->keyword();
-    if (HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
+    // In quirks mode, and when the mode is not known, a <table> does not
+    // close the paragraph; CloseParagraphForStartTag() handles it.
+    bool table_in_paragraph = open_keyword == HtmlName::kP &&
+                              next_keyword == HtmlName::kTable &&
+                              !standards_mode_;
+    if (!table_in_paragraph &&
+        HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
 
@@ -1209,6 +1225,8 @@ void HtmlLexer::StartParse(const StringPiece& id,
   discard_until_start_state_for_error_recovery_ = false;
   end_tag_with_attributes_ = false;
   end_tag_name_.clear();
+  document_mode_known_ = false;
+  standards_mode_ = false;
   // clear buffers
 }
 
@@ -1448,6 +1466,7 @@ void HtmlLexer::EvalAttrValSq(char c) {
 }
 
 void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
+  DecideDocumentMode();
   HtmlElement* element = PopElementMatchingTag(token_);
   if (element != nullptr) {
     DCHECK(StringCaseEqual(token_, element->name_str()));
@@ -1477,8 +1496,12 @@ void HtmlLexer::EmitDirective() {
   html_parse_->AddEvent(new HtmlDirectiveEvent(
       html_parse_->NewDirectiveNode(Parent(), token_), line_));
   // Update the doctype; note that if this is not a doctype directive, Parse()
-  // will return false and not alter doctype_.
-  doctype_.Parse(token_, content_type_);
+  // will return false and not alter doctype_.  Browsers take the document
+  // mode only from a doctype that comes before any element or text.
+  if (doctype_.Parse(token_, content_type_) && !document_mode_known_) {
+    standards_mode_ = doctype_.IsVersion5();
+    DecideDocumentMode();
+  }
   token_.clear();
   state_ = START;
 }
@@ -1813,22 +1836,20 @@ HtmlLexer::OpenElementInfo HtmlLexer::MakeOpenElementInfo(
   return info;
 }
 
+void HtmlLexer::DecideDocumentMode() { document_mode_known_ = true; }
+
 void HtmlLexer::CloseParagraphForStartTag() {
   StringPiece name = element_->name_str();
-  // A <table> start tag closes the paragraph only outside quirks mode; the
-  // parser knows the mode for certain only from <!DOCTYPE html>.  (A <table>
-  // directly inside a <p> is closed by the auto-close rules, as before.)
-  if (!NAME_IS_ONE_OF(name, kParagraphClosingStartTags) &&
-      !(StringCaseEqual(name, "table") && doctype_.IsVersion5())) {
+  bool table = StringCaseEqual(name, "table");
+  bool form = StringCaseEqual(name, "form");
+  if (!table && !form && !NAME_IS_ONE_OF(name, kParagraphClosingStartTags)) {
     return;
   }
-  // Search for a <p> in button scope.  Browsers then pop the elements above
-  // it.  Past a formatting element (<b>, <a>, ...) they also reopen that
-  // element inside the new block, which this parser cannot; there the tree
-  // is left as before.  Inside an element whose content browsers parse as
-  // text, the start tag is text there and closes nothing.
+  // Search for a <p> in button scope.  Inside an element whose content
+  // browsers parse as text, the start tag is text there and closes nothing.
+  bool crossed_formatting = false;
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
-    const OpenElementInfo& info = open_element_info_[i];
+    OpenElementInfo& info = open_element_info_[i];
     if (info.ns != ElementNamespace::kHtml) {
       if (info.special) {
         return;
@@ -1837,6 +1858,24 @@ void HtmlLexer::CloseParagraphForStartTag() {
     }
     StringPiece open_name = element_stack_[i]->name_str();
     if (StringCaseEqual(open_name, "p")) {
+      if (info.closed_in_browsers) {
+        // Browsers closed this paragraph at an earlier start tag; what lies
+        // above it here they opened after it, so nothing is closed.
+        return;
+      }
+      if (crossed_formatting || form || (table && !standards_mode_)) {
+        // Browsers close the paragraph here (for <form>, unless they ignore
+        // the start tag of a nested form; for <table>, unless the page is in
+        // quirks mode), but this parser leaves it open: past a formatting
+        // element browsers also reopen that element inside the new block,
+        // which this parser does not model; it does not track the form
+        // element pointer; and it knows the document mode only from
+        // <!DOCTYPE html> before any element or text.  Remember that the
+        // paragraph may be closed, so that a later block start tag does not
+        // close the elements opened after it.
+        info.closed_in_browsers = true;
+        return;
+      }
       // The elements above it close without an end tag; their end tags,
       // later in the input, match nothing and stay text, so the output
       // bytes do not change.
@@ -1846,10 +1885,11 @@ void HtmlLexer::CloseParagraphForStartTag() {
       return;
     }
     if (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
-        NAME_IS_ONE_OF(open_name, kFormattingElements) ||
         NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
       return;
     }
+    crossed_formatting =
+        crossed_formatting || NAME_IS_ONE_OF(open_name, kFormattingElements);
   }
 }
 

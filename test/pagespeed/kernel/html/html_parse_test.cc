@@ -1860,6 +1860,76 @@ TEST_F(HtmlAnnotationTest, TableClosesParagraphOnlyInStandardsMode) {
       annotation());
 }
 
+// The document mode comes only from a doctype before any element or text:
+// after the "x", <!DOCTYPE html> leaves the page in quirks mode, where the
+// <table> nests in the <span>, and the </span> then closes the SVG.
+TEST_F(HtmlAnnotationTest, LateDoctypeLeavesQuirksMode) {
+  ValidateNoChanges(
+      "late_doctype_leaves_quirks_mode",
+      "x<!DOCTYPE html><p><span><table></table><svg></span><style><img src=x>"
+      "</style>");
+  EXPECT_EQ(
+      "'x' +p +span +table -table(e) +svg -svg(u) -span(e) +style "
+      "'<img src=x>' -style(e) -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("doctype_after_comment",
+                    "<!--c--> <!DOCTYPE html><p><span><table></table>");
+  EXPECT_EQ("' ' +p +span -span(u) -p(u) +table -table(e)", annotation());
+}
+
+// Where browsers close the paragraph but this parser leaves it open (a
+// formatting element in between, <form>, <table> when standards mode is not
+// known), a later block start tag closes nothing past that paragraph: the
+// elements above it were opened after browsers closed it.
+TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
+  ValidateNoChanges("stale_paragraph_after_formatting",
+                    "<p><b><div></b><span><section></section><svg></span>"
+                    "<style><img src=x></style>");
+  EXPECT_EQ(
+      "+p +b +div -div(u) -b(e) +span +section -section(e) +svg -svg(u) "
+      "-span(e) +style '<img src=x>' -style(e) -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("stale_paragraph_after_form",
+                    "<p><span><form></span><span><section></section><svg>"
+                    "</span><style><img src=x></style>");
+  EXPECT_EQ(
+      "+p +span +form -form(u) -span(e) +span +section -section(e) +svg "
+      "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges(
+      "stale_paragraph_after_table_html4_strict",
+      "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\" "
+      "\"http://www.w3.org/TR/html4/strict.dtd\"><p><span><table></table>"
+      "</span><span><section></section><svg></span><style><img src=x>"
+      "</style>");
+  EXPECT_EQ(
+      "+p +span +table -table(e) -span(e) +span +section -section(e) +svg "
+      "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
+      annotation());
+}
+
+// A <table> directly inside a <p> closes it only in standards mode; in
+// quirks mode browsers keep the paragraph open around the table.
+TEST_F(HtmlAnnotationTest, TableDirectlyInParagraph) {
+  ValidateNoChanges("table_directly_in_paragraph_quirks",
+                    "<p><table><tr><td>a</td></tr></table>b<div>c</div>");
+  EXPECT_EQ(
+      "+p +table +tr +td 'a' -td(e) -tr(e) -table(e) 'b' -p(a) +div 'c' "
+      "-div(e)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("table_directly_in_paragraph_standards",
+                    "<!DOCTYPE html><p><table><tr><td>a</td></tr></table>b"
+                    "<div>c</div>");
+  EXPECT_EQ(
+      "+p -p(a) +table +tr +td 'a' -td(e) -tr(e) -table(e) 'b' +div 'c' "
+      "-div(e)",
+      annotation());
+}
+
 // The stray end tags stay text, also with a flush at any position.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphAcrossFlushes) {
   static const char kInput[] =

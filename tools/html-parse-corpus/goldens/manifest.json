@@ -44,9 +44,9 @@
   },
   {
    "input": "seeds/block-closes-paragraph.html",
-   "input_sha256": "aea43d352527db80f2b1e6da138efa32f96c829aeafb2dd8eb53c0d4e40ca268",
+   "input_sha256": "d9f9e629dd019b863b66f6a70003f3d4e14ddf0facb4d9a9ced60b4647777bca",
    "status": "ok",
-   "output_sha256": "562fb1273403575adaddb3ce5d5ff48547b53ed598c34f070a0465f07fea7c71"
+   "output_sha256": "508daa99c285b81bb1cbb6dfe773b0832085b1c558dae24bc5077921fba064be"
   },
   {
    "input": "seeds/brief-close.html",
@@ -455,6 +455,12 @@
    "input_sha256": "4cd6c00d7003436410a2d802a6a0c804168b547938a95840beaa49589f94cfeb",
    "status": "ok",
    "output_sha256": "3bad8fe303cff2fcd6077c2c273d2a39c01e13db9e51b5da69a0ad632cbf99b8"
+  },
+  {
+   "input": "seeds/late-doctype-quirks.html",
+   "input_sha256": "ad67ae8c3e57736b8ecbc88d91729f8f9f131025e863d9b4fb73ce6476dbca32",
+   "status": "ok",
+   "output_sha256": "09be5c87eb54eba5fc9e30415c0850677813215db27c818aad64107043e7d8f9"
   },
   {
    "input": "seeds/malformed-tags.html",
