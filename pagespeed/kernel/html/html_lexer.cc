@@ -1890,16 +1890,6 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
         return nullptr;
       }
       crossed_foreign = true;
-    } else if (template_end &&
-               NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) {
-      // Browsers parse </template> as text inside these elements.
-      //
-      // Not modelled: an end tag for the element that this parser does not
-      // see as one, as in <template><noscript><!--</noscript>--></template>.
-      // Browsers close the noscript at the end tag in the comment and then
-      // the template; this parser keeps both open, and what follows stays
-      // template and noscript content.
-      return nullptr;
     } else if (StringCaseEqual(element->name_str(), tag)) {
       // In tag-matching we will do case-insensitive comparisons, despite
       // the fact that we have a keywords enum.  Note that the symbol
@@ -1910,7 +1900,19 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       }
       return PopElementsDownTo(i);
     } else if (element->keyword() == HtmlName::kTemplate ||
-               HtmlKeywords::IsContained(keyword, element->keyword())) {
+               HtmlKeywords::IsContained(keyword, element->keyword()) ||
+               (template_end &&
+                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements))) {
+      // Browsers parse </template> as text inside <noscript>, <noembed>,
+      // <noframes> and <plaintext>.  (None of them is named template, so
+      // testing this after the name match above changes nothing.)
+      //
+      // Not modelled: an end tag for the element that this parser does not
+      // see as one, as in <template><noscript><!--</noscript>--></template>.
+      // Browsers close the noscript at the end tag in the comment and then
+      // the template; this parser keeps both open, and what follows stays
+      // template and noscript content.
+      //
       // No end tag but </template> reaches past an open template: browsers
       // parse the template contents as a separate fragment and ignore an end
       // tag there that matches nothing inside it.  The caller keeps the
