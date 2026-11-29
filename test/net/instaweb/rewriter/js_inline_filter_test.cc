@@ -777,10 +777,12 @@ TEST_F(JsInlineFilterTest, InlinedScriptDoesNotEndEnclosingElement) {
   static const char kJs[] =
       "var s = \"</textarea/><span id=promoted>m</span>\";\n";
   SetResponseWithDefaultHeaders("ta.js", kContentTypeJavascript, kJs, 3000);
+  // After <textarea/> the script element is the textarea's text, as in a
+  // browser, and is left as it is.
   Parse("textarea",
         "<textarea/><script src=\"ta.js\"></script></textarea>");
   EXPECT_NE(GoogleString::npos,
-            output_buffer_.find("var s = \"</\\u0074extarea/><span"))
+            output_buffer_.find("<textarea/><script src=\"ta.js\"></script>"))
       << output_buffer_;
   EXPECT_EQ(GoogleString::npos, output_buffer_.find("\"</textarea"))
       << output_buffer_;
@@ -980,6 +982,112 @@ TEST_F(JsInlineFilterTest, BasicCsp) {
   ValidateExpected(
       "inline_csp", StrCat(kCspYesInline, "<script src=script.js></script>"),
       StrCat(kCspYesInline, "<script>function id(x) { return x; }\n</script>"));
+}
+
+// A <base> inside a <template> does not set the page's base URL; browsers
+// ignore it. A relative script after it is the page's own script.
+class JsInlineTemplateBaseTest : public RewriteTestBase {
+ protected:
+  void SetUp() override {
+    RewriteTestBase::SetUp();
+    SetHtmlMimetype();
+    options()->SoftEnableFilterForTesting(RewriteOptions::kInlineJavascript);
+    rewrite_driver()->AddFilters();
+    SetResponseWithDefaultHeaders("http://www.example.com/script.js",
+                                  kContentTypeJavascript, "var page = 1;\n",
+                                  3000);
+    SetResponseWithDefaultHeaders("http://www.example.com/sub/script.js",
+                                  kContentTypeJavascript, "var sub = 1;\n",
+                                  3000);
+    SetResponseWithDefaultHeaders("http://other.example.org/script.js",
+                                  kContentTypeJavascript, "var other = 1;\n",
+                                  3000);
+  }
+  bool AddHtmlTags() const override { return false; }
+
+  static constexpr char kPage[] = "http://www.example.com/index.html";
+  static constexpr char kTemplateBase[] =
+      "<template><base href=\"http://other.example.org/\"></template>";
+};
+
+TEST_F(JsInlineTemplateBaseTest, RelativeScriptResolvesAgainstThePage) {
+  ValidateExpectedUrl(kPage,
+                      StrCat("<head>", kTemplateBase,
+                             "<script src=\"script.js\"></script>", "</head>"),
+                      StrCat("<head>", kTemplateBase,
+                             "<script>var page = 1;\n</script>", "</head>"));
+}
+
+TEST_F(JsInlineTemplateBaseTest, RealBaseAfterTemplateBaseIsUsed) {
+  const GoogleString base = "<base href=\"http://www.example.com/sub/\">";
+  ValidateExpectedUrl(kPage,
+                      StrCat("<head>", kTemplateBase, base,
+                             "<script src=\"script.js\"></script></head>"),
+                      StrCat("<head>", kTemplateBase, base,
+                             "<script>var sub = 1;\n</script></head>"));
+}
+
+TEST_F(JsInlineTemplateBaseTest, ShadowRootBaseDoesNotRedirectAScript) {
+  const GoogleString shadow =
+      "<div><template shadowrootmode=\"open\">"
+      "<base href=\"http://other.example.org/\"></template></div>";
+  ValidateExpectedUrl(kPage,
+                      StrCat(shadow, "<script src=\"script.js\"></script>"),
+                      StrCat(shadow, "<script>var page = 1;\n</script>"));
+}
+
+TEST_F(JsInlineTemplateBaseTest, NestedTemplateBaseDoesNotRedirectAScript) {
+  const GoogleString nested =
+      "<template><div><template><base href=\"http://other.example.org/\">"
+      "</template></div></template>";
+  ValidateExpectedUrl(kPage,
+                      StrCat(nested, "<script src=\"script.js\"></script>"),
+                      StrCat(nested, "<script>var page = 1;\n</script>"));
+}
+
+// A reference that comes before the page's real <base> is left alone, also
+// when a <base> inside a <template> comes first: only the real one counts.
+TEST_F(JsInlineTemplateBaseTest, ScriptBeforeRealBaseIsLeftAlone) {
+  const GoogleString html =
+      StrCat("<head><img src=\"a.png\">", kTemplateBase,
+             "<script src=\"script.js\"></script>"
+             "<base href=\"http://www.example.com/sub/\"></head>");
+  ValidateNoChanges("script_before_real_base", html);
+}
+
+TEST_F(JsInlineTemplateBaseTest, TemplateBaseSplitByAFlush) {
+  SetupWriter();
+  html_parse()->StartParse(kPage);
+  html_parse()->ParseText("<head><template>");
+  html_parse()->Flush();
+  html_parse()->ParseText(
+      "<base href=\"http://other.example.org/\"></template>"
+      "<script src=\"script.js\"></script></head>");
+  html_parse()->FinishParse();
+  EXPECT_STREQ(StrCat("<head><template>",
+                      "<base href=\"http://other.example.org/\">"
+                      "</template><script>var page = 1;\n</script></head>"),
+               output_buffer_);
+}
+
+// <template/> opens a template, so the <base> after it is inside it.
+TEST_F(JsInlineTemplateBaseTest, TemplateWithSlashBaseDoesNotRedirectAScript) {
+  const GoogleString tmpl =
+      "<template/><base href=\"http://other.example.org/\"></template>";
+  ValidateExpectedUrl(
+      kPage,
+      StrCat("<head>", tmpl, "<script src=\"script.js\"></script></head>"),
+      StrCat("<head>", tmpl, "<script>var page = 1;\n</script></head>"));
+}
+
+// A <base> inside a <noscript> may be the page's base in some browser, so the
+// base is not known and a relative script after it is left alone.
+TEST_F(JsInlineTemplateBaseTest, NoscriptBaseLeavesARelativeScriptAlone) {
+  const GoogleString noscript =
+      "<noscript><base href=\"http://other.example.org/\"></noscript>";
+  ValidateNoChanges(
+      "noscript_base",
+      StrCat("<head>", noscript, "<script src=\"script.js\"></script></head>"));
 }
 
 }  // namespace

@@ -22,6 +22,7 @@
 
 #include "pagespeed/kernel/html/html_parse.h"
 
+#include <clocale>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -1102,6 +1103,162 @@ TEST_F(HtmlAnnotationTest, StrayCloseInDeclarativeShadowRoot) {
       annotation());
 }
 
+// In a template's content, a cell end tag closes the open cell past SVG
+// content, as in a browser, so a later </template> ends only the inner
+// template and what follows stays in the outer one.
+TEST_F(HtmlAnnotationTest, CellEndInTemplatePastForeignObject) {
+  ValidateNoChanges("cell_end_in_template_past_foreign_object",
+                    "<template><td><svg><foreignObject><div><svg></td>"
+                    "<template><div></template><base href=\"x\">");
+  EXPECT_EQ(
+      "+template +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(e) +template +div -div(u) -template(e) "
+      "+base:href=\"x\" -base(i) -template(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CellEndInTemplateRowPastForeignObject) {
+  ValidateNoChanges("cell_end_in_template_row_past_foreign_object",
+                    "<template><tr><td><svg><foreignObject><div></td>"
+                    "<td>y</td></tr></template>");
+  EXPECT_EQ(
+      "+template +tr +td +svg +foreignObject +div -div(u) -foreignObject(u) "
+      "-svg(u) -td(e) +td 'y' -td(e) -tr(e) -template(e)",
+      annotation());
+}
+
+// Under another element in a template's content browsers drop a cell's start
+// tag, so its end tag is text, as before.
+TEST_F(HtmlAnnotationTest, CellEndUnderDivInTemplatePastForeignObject) {
+  ValidateNoChanges("cell_end_under_div_in_template_past_foreign_object",
+                    "<template><div><td><svg><foreignObject><div></td>x");
+  EXPECT_EQ(
+      "+template +div +td +svg +foreignObject +div '</td>x' -div(u) "
+      "-foreignObject(u) -svg(u) -td(u) -div(u) -template(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CellEndInTablePastForeignObject) {
+  ValidateNoChanges("cell_end_in_table_past_foreign_object",
+                    "<table><tr><td><svg><foreignObject><div></td><td>y</td>"
+                    "</tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +div -div(u) -foreignObject(u) "
+      "-svg(u) -td(e) +td 'y' -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// A row end tag with the row's start tag omitted finds no row, and SVG
+// content stays open.
+TEST_F(HtmlAnnotationTest, RowEndWithOmittedRowInTablePastForeignObject) {
+  ValidateNoChanges("row_end_omitted_row_past_foreign_object",
+                    "<table><td><svg><foreignObject><div><svg></tr>"
+                    "<template><base href=\"x\">");
+  EXPECT_EQ(
+      "+table +td +svg +foreignObject +div +svg '</tr>' +template "
+      "+base:href=\"x\" -base(u) -template(u) -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(u) -table(u)",
+      annotation());
+}
+
+// Outside a table or template a browser drops a cell's start tag, so its end
+// tag is handled as before.
+TEST_F(HtmlAnnotationTest, CellEndOutsideTablePastForeignObject) {
+  ValidateNoChanges("cell_end_outside_table_past_foreign_object",
+                    "<td><svg><foreignObject><div></td>x");
+  EXPECT_EQ(
+      "+td +svg +foreignObject +div '</td>x' -div(u) -foreignObject(u) "
+      "-svg(u) -td(u)",
+      annotation());
+}
+
+// Inside SVG or MathML HTML content is parsed "in body", where browsers drop
+// a cell start tag, also in a template: the cell end tag is text, and what
+// follows stays SVG content.
+TEST_F(HtmlAnnotationTest, CellUnderForeignObjectInTemplateIsNotACell) {
+  ValidateNoChanges("cell_under_foreign_object_in_template",
+                    "<template><svg><foreignObject><td><svg><foreignObject>"
+                    "<svg><g></td><style><img src=x></style>");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +td +svg +foreignObject +svg +g "
+      "'</td>' +style -style(u) -g(u) -svg(u) +img:src=x -img(i) '</style>' "
+      "-foreignObject(u) -svg(u) -td(u) -foreignObject(u) -svg(u) "
+      "-template(u)",
+      annotation());
+}
+
+// Browsers read attributes after an end tag's name and ignore them: the end
+// tag ends the element, and its bytes are kept as they were.
+TEST_F(HtmlAnnotationTest, EndTagWithAttributes) {
+  ValidateNoChanges("end_tag_with_attributes",
+                    "<p>a</p <base href=\"x\">b<p>c</p title=\">\">d"
+                    "<p>e</p/>f");
+  EXPECT_EQ(
+      "+p 'a' -p(u) '</p <base href=\"x\">b' +p 'c' -p(u) "
+      "'</p title=\">\">d' +p 'e' -p(u) '</p/>f'",
+      annotation());
+}
+
+// An end tag with attributes that matches no open element is text, as before.
+TEST_F(HtmlAnnotationTest, UnmatchedEndTagWithAttributes) {
+  ValidateNoChanges("unmatched_end_tag_with_attributes", "<div>a</q x>b</div>");
+  EXPECT_EQ("+div 'a</q x>b' -div(e)", annotation());
+}
+
+// After its first letter a tag name runs to whitespace, '/' or '>'.
+TEST_F(HtmlAnnotationTest, TagNameCharacters) {
+  ValidateNoChanges("tag_name_characters",
+                    "<a& <base href=\"x\">t</a&><b.c>u</b.c><d\"e>v");
+  EXPECT_EQ(
+      "+a&:<base,href=\"x\" 't' -a&(e) +b.c 'u' -b.c(e) +d\"e 'v' "
+      "-d\"e(u)",
+      annotation());
+}
+
+// After "</", anything but an ASCII letter or '>' starts a bogus comment,
+// which ends at the first '>' whatever quotes are in it.
+TEST_F(HtmlAnnotationTest, EndTagOpenWithoutALetterIsABogusComment) {
+  ValidateNoChanges("bogus_comment_end_tags",
+                    "</1 a='><!--'><base href=\"x\">-->"
+                    "</1 a='><template>'><base href=\"x\"></template>"
+                    "<p>a</1/>b</-x>c</\xe9x>d</p>");
+  EXPECT_EQ(
+      "'</1 a='>' '</1 a='>' +template ''>' +base:href=\"x\" -base(i) "
+      "-template(e) +p 'a</1/>b</-x>c</\xE9x>d' -p(e)",
+      annotation());
+}
+
+// After "<!", anything but a comment, a directive or a CDATA section starts a
+// bogus comment that ends at the first '>', as in browsers. An IE
+// downlevel-revealed conditional is one too, and what follows it is markup.
+TEST_F(HtmlAnnotationTest, MarkupDeclarationMismatchIsABogusComment) {
+  ValidateNoChanges("markup_declaration_bogus_comments",
+                    "<!<base href=\"x\">a<! <base href=\"x\">b"
+                    "<!-<base href=\"x\">c<![<base href=\"x\">d"
+                    "<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+                    "<![CDATA<base href=\"x\">g<!>h"
+                    "<![if !IE]><p>i</p><![endif]>");
+  EXPECT_EQ(
+      "'<!<base href=\"x\">a<! <base href=\"x\">b<!-<base href=\"x\">c"
+      "<![<base href=\"x\">d<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+      "<![CDATA<base href=\"x\">g<!>h<![if !IE]>' +p 'i' -p(e) '<![endif]>'",
+      annotation());
+}
+
+// "]]>" ends a CDATA section also after more ']' characters, which are part
+// of it, as in browsers.
+TEST_F(HtmlAnnotationTest, CdataSectionEndAfterMoreBrackets) {
+  ValidateNoChanges(
+      "cdata_end_brackets",
+      "<svg><![CDATA[x]]]></svg><base href=\"x\">"
+      "<svg><![CDATA[]]]></svg>]]><title><base href=\"y\"></title>"
+      "<svg><![CDATA[a]]]]>b</svg>");
+  EXPECT_EQ(
+      "+svg -svg(e) +base:href=\"x\" -base(i) +svg -svg(e) ']]>' +title "
+      "'<base href=\"y\">' -title(e) +svg 'b' -svg(e)",
+      annotation());
+}
+
 // Past SVG inside a template, an end tag still stops at the template.
 TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
   ValidateNoChanges("stray_close_table_in_template_past_svg",
@@ -1758,9 +1915,11 @@ TEST_F(HtmlAnnotationTest, DivNbsp) {
                     "<div&nbsp &nbsp style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\url("
                     "//business\\i\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss)"
                     ">");
+  // A tag name runs to whitespace, '/' or '>', as in browsers, so this is
+  // an element named "div&nbsp", not text.
   EXPECT_EQ(
-      "'<div&nbsp &nbsp style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\"
-      "url(//business\\i\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss)>'",
+      "+div&nbsp:&nbsp,style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\url(//business\\i"
+      "\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss) -div&nbsp(u)",
       annotation());
 }
 
@@ -2216,7 +2375,9 @@ TEST_F(HandlerCalledTest, StartEndElementCalled) {
 }
 
 TEST_F(HandlerCalledTest, CdataCalled) {
-  Parse("cdata_called", "<![CDATA[...]]>");
+  // A CDATA section is one in SVG content; in HTML content browsers read
+  // "<![CDATA[" as a bogus comment.
+  Parse("cdata_called", "<svg><![CDATA[...]]></svg>");
   // Looks like a directive, but isn't.
   EXPECT_FALSE(handler_called_filter_.called_directive_.Test());
   EXPECT_TRUE(handler_called_filter_.called_cdata_.Test());
@@ -4454,6 +4615,22 @@ TEST_F(HtmlEndTagAtEofTest, StyleOfElementsOpenAtEof) {
             append_.styles());
 }
 
+TEST_F(HtmlEndTagAtEofTest, RawTextElementsWithSlash) {
+  for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
+                          "noscript", "noembed", "noframes"}) {
+    CheckAppend(StrCat("<", tag, "/>x"),
+                StrCat("<", tag, "/>x</", tag, "><script>s</script>"));
+  }
+}
+
+TEST_F(HtmlEndTagAtEofTest, TemplateWithSlash) {
+  CheckAppend("<template/>x", "<template/>x</template><script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, TitleWithSlash) {
+  CheckAppend("<title/>x", "<title/>x</title><script>s</script>");
+}
+
 TEST_F(HtmlEndTagAtEofTest, Template) {
   CheckAppend("<html><body><template>x",
               "<html><body><template>x</template><script>s</script>",
@@ -4642,6 +4819,59 @@ TEST_F(HtmlEndTagAtEofTest, RoundTripsWithoutAddedContent) {
   }
 }
 
+// Past the parse limit the rest of the page is passed through as text. The
+// elements open where it begins (<p>, <body>, <html>) have their end tags in
+// that text, so none are written for them: the text is the end of the page as
+// it came in, with or without content added after it.
+TEST_F(HtmlEndTagAtEofTest, PassedThroughTailGetsNoEndTags) {
+  const GoogleString head = StrCat(
+      "<html><head><title>t</title></head><body><p>", GoogleString(64, 'x'));
+  const GoogleString tail =
+      StrCat(GoogleString(16, 'y'), "</p><p>after</p></body></html>");
+  const GoogleString input = StrCat(head, tail);
+  SetupWriter();
+  for (bool append : {false, true}) {
+    append_.set_enabled(append);
+    for (size_t piece :
+         {static_cast<size_t>(1), static_cast<size_t>(7), input.size()}) {
+      output_buffer_.clear();
+      // Switch inside the run of 'x', where all that is pending is text.
+      html_parse_.set_pass_through_after(head.size() - 10);
+      html_parse_.StartParse("http://test.com/pass_through.html");
+      for (size_t at = 0; at < input.size(); at += piece) {
+        html_parse_.ParseText(StringPiece(input).substr(at, piece));
+        html_parse_.Flush();
+      }
+      html_parse_.FinishParse();
+      EXPECT_TRUE(html_parse_.passing_through());
+      EXPECT_EQ(append ? StrCat(input, "<script>s</script>") : input,
+                output_buffer_)
+          << "append " << append << " piece " << piece;
+    }
+  }
+  html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
+}
+
+// Past the nesting cap the rest of the page is passed through as text too:
+// the <div>s open there get no end tags written, with content added after.
+TEST_F(HtmlEndTagAtEofTest, PassedThroughPastNestingCapGetsNoEndTags) {
+  const int kDivs = HtmlLexer::kMaxNestingDepth + 10;
+  GoogleString input = "<html><body>";
+  for (int i = 0; i < kDivs; ++i) {
+    input += "<div>";
+  }
+  input += "x";
+  for (int i = 0; i < kDivs; ++i) {
+    input += "</div>";
+  }
+  input += "</body></html>";
+  append_.set_enabled(true);
+  html_parse_.set_pass_through_after(-1);
+  ValidateExpected("nesting_cap", input, StrCat(input, "<script>s</script>"));
+  EXPECT_TRUE(html_parse_.passing_through());
+  html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
+}
+
 // Coverage: html_lexer.cc Restart() empty-literal release-mode guard.
 // Parse() normally guarantees literal_ is non-empty when Restart runs; if
 // that invariant is ever violated, the guard degrades gracefully instead of
@@ -4656,6 +4886,280 @@ TEST_F(HtmlParseTest, RestartWithEmptyLiteralDoesNotUnderflow) {
   HtmlTestingPeer::RestartWithEmptyLiteral(lexer, 'x');
   html_parse_.FinishParse();
   SUCCEED();
+}
+
+// Records, for each element start, its name and whether it is inside a
+// <template>.
+class TemplateAncestorRecorder : public EmptyHtmlFilter {
+ public:
+  void StartDocument() override { starts_.clear(); }
+  void StartElement(HtmlElement* element) override {
+    StrAppend(&starts_, starts_.empty() ? "" : " ", element->name_str(),
+              NearestTemplateAncestor(element) != nullptr ? "(t)" : "");
+  }
+  const char* Name() const override { return "TemplateAncestorRecorder"; }
+  const GoogleString& starts() const { return starts_; }
+
+ private:
+  GoogleString starts_;
+};
+
+// An HTML parser ignores the "/" of "/>" on <template> and <title>: the
+// element stays open. The output keeps the slash.
+class HtmlIgnoredSlashTest : public HtmlParseTestNoBodyNoHtml {
+ protected:
+  void SetUp() override {
+    HtmlParseTestNoBodyNoHtml::SetUp();
+    html_parse_.AddFilter(&recorder_);
+  }
+
+  // Parses input with a flush at every position; the output must match.
+  void CheckFlushes(StringPiece input, StringPiece expected) {
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/%d.html", i));
+      html_parse_.ParseText(input.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(expected, output_buffer_) << "flush at " << i;
+    }
+  }
+
+  TemplateAncestorRecorder recorder_;
+};
+
+TEST_F(HtmlIgnoredSlashTest, TemplateWithSlashStaysOpen) {
+  const char kInput[] =
+      "<template/><base href=\"x\"><p>a</p></template><i>b</i>";
+  ValidateNoChanges("template_slash", kInput);
+  EXPECT_EQ("template base(t) p(t) i", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, TemplateWithSlashAndSpace) {
+  const char kInput[] = "<template /><p>a</p></template>";
+  // The space before the slash is not kept, as for any "/>".
+  ValidateExpected("template_space_slash", kInput,
+                   "<template/><p>a</p></template>");
+  EXPECT_EQ("template p(t)", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, TemplateWithSlashAndAttributes) {
+  ValidateNoChanges("quoted", "<template id=\"a\"/><p>a</p></template>");
+  EXPECT_EQ("template p(t)", recorder_.starts());
+  // A valueless or unquoted last attribute gets a space before the slash.
+  ValidateExpected("valueless", "<template a/><p>a</p></template>",
+                   "<template a /><p>a</p></template>");
+  EXPECT_EQ("template p(t)", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, ShadowRootTemplateWithSlashStaysOpen) {
+  const char kInput[] =
+      "<div><template shadowrootmode=\"open\"/><base href=\"x\"></template>"
+      "</div>";
+  ValidateNoChanges("shadow_slash", kInput);
+  EXPECT_EQ("div template base(t)", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, UnclosedTemplateWithSlash) {
+  const char kInput[] = "<template/><base href=\"x\"><p>a";
+  ValidateNoChanges("unclosed_template_slash", kInput);
+  EXPECT_EQ("template base(t) p(t)", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, NestedTemplatesWithSlash) {
+  const char kInput[] =
+      "<template/><template/><base href=\"x\"></template></template><i>b</i>";
+  ValidateNoChanges("nested_template_slash", kInput);
+  EXPECT_EQ("template template(t) base(t) i", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, TitleWithSlashKeepsItsText) {
+  // The text after <title/> is the title, up to </title>.
+  const char kInput[] = "<title/><b>x</b></title><i>y</i>";
+  ValidateNoChanges("title_slash", kInput);
+  EXPECT_EQ("title i", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, OtherElementsWithSlashAreUnchanged) {
+  ValidateNoChanges("div_slash", "<div/><p>a</p>");
+  EXPECT_EQ("div p", recorder_.starts());
+  ValidateNoChanges("br_slash", "<br/><p>a</p>");
+  EXPECT_EQ("br p", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, ForeignTemplateAndTitleWithSlashAreClosed) {
+  // In SVG, the slash closes the element.
+  const char kInput[] = "<svg><title/><template/><g></g></svg>";
+  ValidateNoChanges("svg_slash", kInput);
+  EXPECT_EQ("svg title template g", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, XmlDocumentHonorsTheSlash) {
+  // An XML parser closes <template/> at once.
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  html_parse_.ParseText("<template/><base href=\"x\"/>");
+  html_parse_.FinishParse();
+  EXPECT_EQ("<template/><base href=\"x\"/>", output_buffer_);
+  EXPECT_EQ("template base", recorder_.starts());
+}
+
+// The same for the elements whose text a browser reads as text up to their
+// end tag, and for <noscript>, <noembed> and <noframes>.
+TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
+  struct Case {
+    const char* tag;
+    const char* starts;  // what the parse records
+  };
+  const Case kCases[] = {
+      // Text up to the end tag: the <base> is not an element.
+      {"script", "script i"},
+      {"style", "style i"},
+      {"textarea", "textarea i"},
+      {"xmp", "xmp i"},
+      {"iframe", "iframe i"},
+      {"title", "title i"},
+      // Parsed as markup here; the <base> is inside the element.
+      {"noscript", "noscript base i"},
+      {"noembed", "noembed base i"},
+      {"noframes", "noframes base i"},
+  };
+  for (const Case& c : kCases) {
+    const GoogleString input =
+        StrCat("<", c.tag, "/><base href=\"x\"></", c.tag, "><i>b</i>");
+    ValidateNoChanges(c.tag, input);
+    EXPECT_EQ(c.starts, recorder_.starts()) << c.tag;
+    CheckFlushes(input, input);
+    // The parent of the <base>, when it is an element, is the open element.
+  }
+}
+
+TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashInXmlAreClosed) {
+  for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
+                          "noscript", "noembed", "noframes"}) {
+    SetupWriter();
+    output_buffer_.clear();
+    html_parse_.StartParseWithType("http://test.com/x.xhtml",
+                                   kContentTypeXhtml);
+    const GoogleString input = StrCat("<", tag, "/><base href=\"x\"/>");
+    html_parse_.ParseText(input);
+    html_parse_.FinishParse();
+    EXPECT_EQ(input, output_buffer_) << tag;
+    EXPECT_EQ(StrCat(tag, " base"), recorder_.starts()) << tag;
+  }
+}
+
+// The parser keeps foreign content of a template's table-less contents in
+// the template: a cell end tag does not end the outer template.
+TEST_F(HtmlIgnoredSlashTest, CellEndInTemplateForeignContent) {
+  const char kInput[] =
+      "<template><td><svg><foreignObject><div><svg></td>"
+      "<template><div></template><base href=\"x\">";
+  ValidateNoChanges("template_cell_foreign", kInput);
+  EXPECT_EQ(
+      "template td(t) svg(t) foreignObject(t) div(t) svg(t) template(t) "
+      "div(t) base(t)",
+      recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, EndTagWithAttributesAcrossFlushes) {
+  const char kInput[] =
+      "<p>a</p <base href=\"x\">b<p>c</p title=\">\">d<a& x>e</a&>";
+  ValidateNoChanges("end_tag_attributes_flushes", kInput);
+  CheckFlushes(kInput, kInput);
+}
+
+// A NUL is part of a tag name, and starts an attribute name, as in browsers
+// (which read it as U+FFFD). The <base> in these is an attribute name, not an
+// element; "</p\0" names no open element and stays text.
+TEST_F(HtmlIgnoredSlashTest, NulInTagNameOrEndTag) {
+  const GoogleString kInputs[] = {
+      GoogleString("<a\0 <base href=\"x\">t", 20),
+      GoogleString("<p>x</p\0 <base href=\"x\">y", 25),
+      GoogleString("<p>x</p \0<base href=\"x\">y", 25),
+  };
+  for (const GoogleString& input : kInputs) {
+    ValidateNoChanges("nul_in_tag", input);
+    EXPECT_EQ(GoogleString::npos, recorder_.starts().find("base"))
+        << recorder_.starts();
+    CheckFlushes(input, input);
+  }
+}
+
+TEST_F(HtmlIgnoredSlashTest, EndTagOpenWithoutALetterAcrossFlushes) {
+  const char kInput[] =
+      "</1 a='><!--'><base href=\"x\">--></1 a='><template>'><base "
+      "href=\"x\"></template><p>a</1/>b</-x>c</\xe9x>d</p>";
+  ValidateNoChanges("bogus_comment_end_tags_flushes", kInput);
+  // The only <base> element is the one in the template.
+  EXPECT_EQ("template base(t) p", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, MarkupDeclarationMismatchAcrossFlushes) {
+  const char kInput[] =
+      "<!<base href=\"x\">a<! <base href=\"x\">b<!-<base href=\"x\">c"
+      "<![<base href=\"x\">d<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+      "<![CDATA<base href=\"x\">g<!>h<![if !IE]><p>i</p><![endif]>";
+  ValidateNoChanges("markup_declaration_flushes", kInput);
+  EXPECT_EQ("p", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+// Only ASCII letters start a tag name, also under a C locale that classifies
+// bytes above 0x7f as letters.
+TEST_F(HtmlIgnoredSlashTest, NonAsciiByteDoesNotStartATagName) {
+  const char* const kLocales[] = {"en_US.ISO-8859-1", "de_DE.ISO-8859-1",
+                                  "en_US.iso88591", "C.UTF-8", "C"};
+  const GoogleString saved = std::setlocale(LC_CTYPE, nullptr);
+  const char kInput[] =
+      "</\xe9x a='><!--'><base href=\"x\">--><\xe9x a='><!--'><base "
+      "href=\"x\">-->";
+  for (const char* locale : kLocales) {
+    if (std::setlocale(LC_CTYPE, locale) == nullptr) {
+      continue;
+    }
+    ValidateNoChanges("non_ascii_tag_start", kInput);
+    EXPECT_EQ("", recorder_.starts()) << locale;
+  }
+  std::setlocale(LC_CTYPE, saved.c_str());
+}
+
+// In HTML content "<![CDATA[" starts a bogus comment that ends at the first
+// '>', as in browsers, so what follows that '>' is markup. In SVG or MathML
+// content, and in an XML document, it is a CDATA section.
+TEST_F(HtmlIgnoredSlashTest, CdataInHtmlContentIsABogusComment) {
+  const char kInput[] = "<![CDATA[ > <base href=\"x\"> ]]>";
+  ValidateNoChanges("cdata_html", kInput);
+  EXPECT_EQ("base", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+
+  ValidateNoChanges("cdata_svg",
+                    "<svg><![CDATA[ > <base href=\"x\"> ]]></svg>");
+  EXPECT_EQ("svg", recorder_.starts());
+
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  html_parse_.ParseText(kInput);
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_EQ("", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, CdataSectionEndAfterMoreBracketsAcrossFlushes) {
+  const char kInput[] =
+      "<svg><![CDATA[x]]]></svg><base href=\"x\"><svg><![CDATA[]]]></svg>]]>"
+      "<title><base href=\"y\"></title><svg><![CDATA[a]]]]>b</svg>";
+  ValidateNoChanges("cdata_end_brackets_flushes", kInput);
+  EXPECT_EQ("svg base svg title svg", recorder_.starts());
+  CheckFlushes(kInput, kInput);
 }
 
 }  // namespace net_instaweb

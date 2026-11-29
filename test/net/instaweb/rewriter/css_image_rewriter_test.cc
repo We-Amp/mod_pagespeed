@@ -1486,4 +1486,18 @@ TEST_F(CssImageRewriterMetricsTest, ReportDimensionsToJs) {
 
 }  // namespace
 
+// In CSS in the page, a URL is written absolute when the page's base URL is
+// not known (after a <base> inside a <noscript>), not relative to it.
+TEST_F(CssImageRewriterTest, CssInPageUrlIsAbsoluteWhenTheBaseIsUnknown) {
+  AddFileToMockFetcher(StrCat(kTestDomain, "foo.png"), kBikePngFile,
+                       kContentTypePng, 100);
+  const char kNoscriptBase[] =
+      "<noscript><base href=\"http://other.example.org/\"></noscript>";
+  ValidateExpected(
+      "unknown_base_css",
+      StrCat(kNoscriptBase, "<style>body{background:url(foo.png)}</style>"),
+      StrCat(kNoscriptBase, "<style>body{background:url(",
+             Encode(kTestDomain, "ce", "0", "foo.png", "png"), ")}</style>"));
+}
+
 }  // namespace net_instaweb

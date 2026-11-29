@@ -230,6 +230,7 @@ struct KeywordMap {const char* name; net_instaweb::HtmlName::Keyword keyword;};
 "pagespeed_no_transform",             HtmlName::kPagespeedNoTransform
 "param",                              HtmlName::kParam
 "picture",                            HtmlName::kPicture
+"plaintext",                          HtmlName::kPlaintext
 "playsinline",                        HtmlName::kPlaysinline
 "poster",                             HtmlName::kPoster
 "pre",                                HtmlName::kPre

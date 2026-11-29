@@ -70,6 +70,13 @@ class CommonFilter : public EmptyHtmlFilter {
   // the enclosing element, and a script inside one never runs.
   static bool IsInsideSometimesLiteralElement(const HtmlElement* element);
 
+  // Whether browsers ignore this <base> when they compute the page's base
+  // URL: one inside a <template> (a declarative shadow root included) is not
+  // part of the document, and one inside a <noscript>, <noembed> or
+  // <noframes> is text to a browser that runs scripts. Such a <base> neither
+  // sets the base URL nor counts as the page's <base>.
+  static bool BrowsersIgnoreBase(const HtmlElement* base);
+
   // Insert a node at the best available location in or near the closing body
   // tag during EndDocument. This is useful for filters that want to insert
   // scripts or summary data at the end of body, but need to wait until
@@ -227,6 +234,7 @@ class CommonFilter : public EmptyHtmlFilter {
   // These are private.
   HtmlElement* end_body_point_;
   bool seen_base_;
+  bool seen_plaintext_ = false;  // an HTML <plaintext> start tag was seen
 
   CommonFilter(const CommonFilter&) = delete;
   CommonFilter& operator=(const CommonFilter&) = delete;

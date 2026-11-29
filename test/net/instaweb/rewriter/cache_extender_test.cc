@@ -1671,6 +1671,20 @@ TEST_F(CacheExtenderTest, RenderCsp) {
              "-->"));
 }
 
+// A <base> inside a <template> does not set the page's base URL; browsers
+// ignore it. A relative image after it is the page's own: only the page's
+// host serves b.jpg here, so it is extended only when resolved against it.
+TEST_F(CacheExtenderTest, TemplateBaseDoesNotRedirectAnImage) {
+  InitTest(kShortTtlSec);
+  SetFetchResponse404("http://other.example.org/b.jpg");
+  const char kTemplateBase[] =
+      "<template><base href=\"http://other.example.org/\"></template>";
+  ValidateExpected("template_base_image",
+                   StrCat(kTemplateBase, "<img src=\"b.jpg\">"),
+                   StrCat(kTemplateBase, "<img src=\"",
+                          Encode("", kFilterId, "0", "b.jpg", "jpg"), "\">"));
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

@@ -314,4 +314,24 @@ TEST_F(JsDeferDisabledFilterTest, EndTagsOmittedAtEndOfInputAfterFlush) {
             output_buffer_);
 }
 
+// Past the parse limit the rest of the page is passed through as text, with
+// the real end tags of the elements still open in it. No end tags are added
+// for them: the text is written as it came in, and the defer script follows
+// it.
+TEST_F(JsDeferDisabledFilterTest, PassedThroughTailGetsNoEndTags) {
+  InitJsDeferDisabledFilter(false);
+  SetupWriter();
+  SetDriverRequestHeaders();
+  const GoogleString head =
+      StrCat("<html><body>Hello<p>", GoogleString(64, 'x'));
+  const GoogleString tail =
+      StrCat(GoogleString(16, 'y'), "</p><p>after</p></body></html>");
+  html_parse()->StartParse("http://test.com/pass_through.html");
+  rewrite_driver()->set_pass_through_after(head.size() - 10);
+  html_parse()->ParseText(StrCat(head, tail));
+  html_parse()->FinishParse();
+  EXPECT_TRUE(rewrite_driver()->passing_through());
+  EXPECT_EQ(StrCat(head, tail, kDeferJsCodeNonGStatic), output_buffer_);
+}
+
 }  // namespace net_instaweb

@@ -1203,12 +1203,11 @@ TEST_F(JavascriptFilterTest, InlineMinifyDoesNotCreateTextElementEndTag) {
                             "</div>"),
                      StrCat("<div>", absl::StrFormat(kInlineJs, minified),
                             "</div>"));
-    Parse(StrCat("textarea_", name),
-          StrCat("<textarea/>", absl::StrFormat(kInlineJs, script),
-                 "</textarea>"));
-    EXPECT_NE(GoogleString::npos,
-              output_buffer_.find(absl::StrFormat(kInlineJs, minified)))
-        << output_buffer_;
+    // After <textarea/> the script is the textarea's text, as in a browser,
+    // and is left as it is.
+    ValidateNoChanges(StrCat("textarea_", name),
+                      StrCat("<textarea/>", absl::StrFormat(kInlineJs, script),
+                             "</textarea>"));
   }
   // A script that has such an end tag is left as it is.
   ValidateNoChanges("existing",
@@ -1268,7 +1267,9 @@ TEST_F(ContainerEndTagTest, MinifyDoesNotSynthesizeContainerEndTag) {
            "</script></textarea></body></html>");
   EXPECT_EQ(GoogleString::npos, FindIgnoreCase(output_buffer_, "1</textarea"))
       << output_buffer_;
-  EXPECT_NE(GoogleString::npos, output_buffer_.find("var ok=1< /textarea/>0;"))
+  // After <textarea/> the script is the textarea's text and is left as it is.
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("var ok = 1 < /* note */ /textarea/>0;"))
       << output_buffer_;
 
   ParseUrl(StrCat(kTestDomain, "noscript.html"),

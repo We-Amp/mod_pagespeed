@@ -69,6 +69,9 @@ class HtmlWriterFilter : public HtmlFilter {
 
   Writer* writer() { return writer_; }
 
+  // Whether a "/>" after element's attributes needs a space before it.
+  static bool NeedsSpaceBeforeSlash(const HtmlElement& element);
+
   // Terminates the current lazy close element if it is not already terminated.
   void TerminateLazyCloseElement();
 

@@ -144,11 +144,28 @@ void HtmlWriterFilter::StartElement(HtmlElement* element) {
   // when legal.  Such a change will introduce textual diffs between
   // input and output html that would cause htmlparse unit tests to require
   // a regold.  But the changes could be validated with the normalizer.
-  if (element_style == HtmlElement::BRIEF_CLOSE) {
+  if (element->start_tag_has_ignored_slash()) {
+    // The element stayed open (see HtmlElement::start_tag_has_ignored_slash),
+    // so its end, if any, is written in EndElement as for any open element.
+    // The slash is written here, not lazily: the element may be ended in a
+    // later flush window.
+    EmitBytes(NeedsSpaceBeforeSlash(*element) ? " />" : "/>");
+  } else if (element_style == HtmlElement::BRIEF_CLOSE) {
     lazy_close_element_ = element;
   } else {
     EmitBytes(">");
   }
+}
+
+// If the last attribute was unquoted, or lacked a value, a space keeps HTML
+// parsers from reading the '/' of a '/>' as part of the attribute.
+bool HtmlWriterFilter::NeedsSpaceBeforeSlash(const HtmlElement& element) {
+  if (element.attributes().IsEmpty()) {
+    return false;
+  }
+  const HtmlElement::Attribute& attribute = *element.attributes().Last();
+  return (attribute.escaped_value() == nullptr) ||
+         (attribute.quote_style() == HtmlElement::NO_QUOTE);
 }
 
 // Compute the tag-closing style for an element. If the style was specified
@@ -198,18 +215,7 @@ void HtmlWriterFilter::EndElement(HtmlElement* element) {
       if (lazy_close_element_ == element) {
         lazy_close_element_ = nullptr;
 
-        // If this attribute was unquoted, or lacked a value, then we'll need
-        // to add a space here to ensure that HTML parsers don't interpret the
-        // '/' in the '/>' as part of the attribute.
-        if (!element->attributes().IsEmpty()) {
-          const HtmlElement::Attribute& attribute =
-              *element->attributes().Last();
-          if ((attribute.escaped_value() == nullptr) ||
-              (attribute.quote_style() == HtmlElement::NO_QUOTE)) {
-            EmitBytes(" ");
-          }
-        }
-        EmitBytes("/>");
+        EmitBytes(NeedsSpaceBeforeSlash(*element) ? " />" : "/>");
         break;
       }
       FALLTHROUGH_INTENDED;

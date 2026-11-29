@@ -355,4 +355,33 @@ TEST_F(UrlLeftTrimFilterTest, Anchors) {
   TestAnchors("http://www.example.com/dir/index.html?f=g&y=z#bottom");
 }
 
+// A <base> inside a <noscript> may be the page's base in some browser: one
+// that runs no scripts, or one that ends the <noscript> earlier, here at the
+// "</noscript>" inside a comment, which this parser reads as a comment. So
+// same-site URLs are not trimmed to relative ones.
+TEST_F(UrlLeftTrimFilterTest, NoTrimAfterBaseInsideNoscript) {
+  ValidateNoChanges(
+      "noscript_base",
+      "<noscript><base href=\"http://other.example.org/\"></noscript>"
+      "<img src=\"http://test.com/a.png\"><a href=\"http://test.com/b\">b</a>");
+}
+
+TEST_F(UrlLeftTrimFilterTest, NoTrimAfterBaseBehindAHiddenNoscriptEnd) {
+  ValidateNoChanges(
+      "hidden_noscript_end",
+      "<noscript><!--</noscript>--><base href=\"http://other.example.org/\">"
+      "</noscript>"
+      "<img src=\"http://test.com/a.png\"><a href=\"http://test.com/b\">b</a>");
+}
+
+// A <base> inside a <template> is never the page's: trimming goes on.
+TEST_F(UrlLeftTrimFilterTest, TrimAfterBaseInsideTemplate) {
+  ValidateExpected(
+      "template_base",
+      "<template><base href=\"http://other.example.org/\"></template>"
+      "<img src=\"http://test.com/a.png\">",
+      "<template><base href=\"http://other.example.org/\"></template>"
+      "<img src=\"a.png\">");
+}
+
 }  // namespace net_instaweb

@@ -1662,8 +1662,11 @@ TEST_F(CriticalSelectorLessThanTest, MarkupPlacementsAreInlinedSafelyOrKept) {
           EXPECT_NE(GoogleString::npos, text.find("\\3c ")) << p.id << ": "
                                                             << text;
         } else {
-          // Only a link the filter never defers is left alone.
-          EXPECT_STREQ("noscript", p.id) << css;
+          // Only a link the filter never defers is left alone, or one that is
+          // text: after <textarea/> it is the textarea's text.
+          EXPECT_TRUE(StringPiece(p.id) == "noscript" ||
+                      StringPiece(p.id) == "textarea")
+              << p.id << ": " << css;
         }
       }
       const GoogleString url = StrCat("b", IntegerToString(n++), ".css");
