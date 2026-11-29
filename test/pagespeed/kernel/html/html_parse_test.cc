@@ -4160,10 +4160,12 @@ TEST_F(HtmlEndTagAtEofTest, ExplicitCloseTagWritesEofEndTags) {
                    "<html><body><template>x</template></body></html>");
 }
 
-// Input that ends inside a comment, inside a tag or inside a script in the
-// double-escaped state: the end tags are written, but browsers still read them
-// and the added content as part of that comment, tag or script, as before.
-TEST_F(HtmlEndTagAtEofTest, UnfinishedMarkupAtEofStillHoldsAddedContent) {
+// Input that ends inside unfinished markup. In a comment, or in a script in
+// the double-escaped state, browsers still read the written end tags and the
+// added content as part of that comment or script, as before. In a half
+// written tag, the ">" of the first written end tag ends that tag, so the
+// added content after it is parsed as markup.
+TEST_F(HtmlEndTagAtEofTest, UnfinishedMarkupAtEof) {
   ValidateExpected("comment", "<html><body><div>x<!-- c",
                    "<html><body><div>x<!-- c</div><script>s</script>");
   ValidateExpected("tag", "<html><body><div>x<sp",
