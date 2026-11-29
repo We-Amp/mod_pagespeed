@@ -56220,7 +56220,7 @@
     {
       "id": "live-fc-apache-vhost-rewrite",
       "runners": ["live"],
-      "why": "front controller: a server-level RewriteRule to a local file is stored and served, bound to the file",
+      "why": "front controller: a server-level RewriteRule to a local file is stored and served under the client URL",
       "ports": ["apache"],
       "live": {
         "mode": "serve-variants",

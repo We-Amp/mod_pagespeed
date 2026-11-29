@@ -197,7 +197,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_invalidate_failed:
     "Removals after an unsafe request that failed. Shown as a warning.",
   daemon_html_internal_refused:
-    "Lookups and stores refused for a request whose target cannot be bound, for example one another module answered before this one could read the target. The cause is in the decision log.",
+    "Lookups and stores refused for a request whose target cannot be bound, for example one another module answered first, and stores whose URL another module changed after it was read. The cause is in the decision log.",
   daemon_html_internal_stored:
     "Pages stored for a request an internal rewrite answered (a front controller, a fallback resource, a rewritten URL), bound to the target the server ran.",
   daemon_html_internal_served_html:

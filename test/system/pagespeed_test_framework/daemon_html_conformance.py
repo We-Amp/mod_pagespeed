@@ -492,7 +492,7 @@ def live_rows(cases: dict) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 146
+LIVE_ROWS_THAT_RUN = 152
 LIVE_ROWS_PENDING = 100
 
 

@@ -4141,7 +4141,7 @@
    "runners": [
     "live"
    ],
-   "why": "front controller: an authorization rule on the rewrite target applies before any answer from the cache",
+   "why": "front controller: Basic authentication required on the rewrite target applies before any answer from the cache",
    "ports": [
     "iis"
    ],
@@ -4262,6 +4262,29 @@
       },
       "expect": {
        "status": 401
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "pre": [
+       {
+        "set_vhost": {
+         "auth": null
+        }
+       }
+      ],
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
       }
      }
     ]

@@ -71,7 +71,7 @@ export const HTML_CACHE_TEXT = {
     "the optimizer's shared cache is not open",
     "on Apache or IIS, optimizer library below 1.15 (binding each stored page to its target needs it)",
   ],
-  variantsOnly: "Optimizer library below 1.15: no stored page is served",
+  variantsOnly: "Optimizer library below 1.15: no stored HTML page is served",
   variantsOnlyIntro:
     "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so no stored page is answered. On nginx the module still serves Markdown variants as in serve-variants; on Apache and IIS, which bind every stored page to its target, nothing is stored or served (report-only). Update the optimizer library to serve stored pages.",
   variantsOnlyHistory:

@@ -642,15 +642,17 @@ class IisProvider(conf.Provider):
         if set(knobs) - {"auth"}:
             raise conf.ProviderUnsupported(f"set_vhost {sorted(knobs)} on the IIS rig")
         auth = knobs.get("auth")
+        # The locations protected before, as request paths ("/<path>").
+        cleared = ["/" + loc.split("/", 1)[1] for loc in self._auth_locations if "/" in loc]
         self._apply_auth(auth)
-        if not auth:
-            return
+        probes = [auth["location"]] if auth else cleared
+        want_401 = bool(auth)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            if self.request("GET", auth["location"], None, []).status == 401:
+            if all((self.request("GET", p, None, []).status == 401) == want_401 for p in probes):
                 return
             time.sleep(0.25)
-        raise AssertionError(f"{auth['location']} never asked for credentials")
+        raise AssertionError(f"{probes} never {'asked for' if want_401 else 'stopped asking for'} credentials")
 
     def _apply_site(self, live: dict, applied: Set[str]) -> None:
         vhost = live.get("vhost", {})

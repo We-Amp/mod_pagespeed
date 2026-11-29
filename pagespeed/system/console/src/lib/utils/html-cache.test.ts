@@ -557,7 +557,7 @@ describe("serve-cached-html", () => {
   it("names the degraded state of a library below 1.15 while the counter rises, then as history", () => {
     const stats = { daemon_html_serve_cached_html_unavailable: 4 };
     expect(htmlCacheVariantsOnly(stats)).toBe(4);
-    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: no stored page is served");
+    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: no stored HTML page is served");
     // Apache and IIS serve nothing below 1.15; the text never claims variants there.
     expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("on Apache and IIS");
     expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("nothing is stored or served");
