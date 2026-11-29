@@ -178,7 +178,9 @@ void InsertDnsPrefetchFilter::EndDocument() {
 // TODO(bharathbhushan): Make sure that this filter does not insert DNS prefetch
 // tags for resources inserted by the flush early filter.
 void InsertDnsPrefetchFilter::StartElementImpl(HtmlElement* element) {
-  if (element->keyword() == HtmlName::kHead) {
+  // A <head> inside a <template> is template content, not the page's head.
+  if (element->keyword() == HtmlName::kHead &&
+      NearestTemplateAncestor(element) == nullptr) {
     in_head_ = true;
     return;
   }
@@ -259,12 +261,14 @@ void InsertDnsPrefetchFilter::StartElementImpl(HtmlElement* element) {
 }
 
 // At the end of the first HEAD, insert the DNS prefetch tags if the list of
-// domains is stable.
+// domains is stable. A <head> inside a <template> is not the page's head: the
+// tags would have no effect there.
 void InsertDnsPrefetchFilter::EndElementImpl(HtmlElement* element) {
   if (!user_agent_supports_dns_prefetch_) {
     return;
   }
-  if (element->keyword() == HtmlName::kHead) {
+  if (element->keyword() == HtmlName::kHead &&
+      NearestTemplateAncestor(element) == nullptr) {
     in_head_ = false;
     if (!dns_prefetch_inserted_) {
       // Don't add <link rel='dns-prefetch' ...> tags if we flushed them in

@@ -91,6 +91,74 @@ TEST_F(InsertAmpLinkFilterTest, NoAmpTagAddedIfNoHeadTag) {
                       "<html><body></body></html>");
 }
 
+// A <head> inside a <template> is not the page's head: the link goes into
+// the page's own <head>, and the template is left as it is.
+TEST_F(InsertAmpLinkFilterTest, TemplateHeadBeforePageHead) {
+  AddFilter(kDefaultAmpPattern);
+  ValidateExpectedUrl(
+      "http://test.com/a?q=3",
+      "<html><template><head></head></template>"
+      "<my-card><template shadowrootmode=\"open\"><head></head></template>"
+      "</my-card><head></head></html>",
+      "<html><template><head></head></template>"
+      "<my-card><template shadowrootmode=\"open\"><head></head></template>"
+      "</my-card><head>"
+      "<link rel=\"amphtml\" href=\"https://ampversion.com/a/amp?q=3\">"
+      "</head></html>");
+}
+
+// A template's <head> ends before the page's <head> that holds it.
+TEST_F(InsertAmpLinkFilterTest, TemplateHeadInsidePageHead) {
+  AddFilter(kDefaultAmpPattern);
+  ValidateExpectedUrl(
+      "http://test.com/a?q=3",
+      "<html><head><template><head></head></template></head></html>",
+      "<html><head><template><head></head></template>"
+      "<link rel=\"amphtml\" href=\"https://ampversion.com/a/amp?q=3\">"
+      "</head></html>");
+}
+
+// An amphtml link inside a template is not the page's, so the page still
+// gets one.
+TEST_F(InsertAmpLinkFilterTest, AmpLinkInsideTemplateNotCounted) {
+  AddFilter(kDefaultAmpPattern);
+  ValidateExpectedUrl(
+      "http://test.com/a?q=3",
+      "<html><head><template shadowrootmode=\"open\">"
+      "<link rel=amphtml href=blah></template></head></html>",
+      "<html><head><template shadowrootmode=\"open\">"
+      "<link rel=amphtml href=blah></template>"
+      "<link rel=\"amphtml\" href=\"https://ampversion.com/a/amp?q=3\">"
+      "</head></html>");
+}
+
+// A page whose only <head> is inside a template gets no link, as a page
+// without a head does.
+TEST_F(InsertAmpLinkFilterTest, OnlyTemplateHead) {
+  AddFilter(kDefaultAmpPattern);
+  ValidateNoChanges("only_template_head",
+                    "<html><template><head></head></template>"
+                    "<body></body></html>");
+}
+
+// The template check holds across a flush between the <template> start and
+// its <head>.
+TEST_F(InsertAmpLinkFilterTest, TemplateHeadAcrossFlush) {
+  AddFilter(kDefaultAmpPattern);
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse("http://test.com/a?q=3");
+  rewrite_driver()->ParseText("<html><template>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText("<head></head></template><head></head></html>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      "<html><template><head></head></template><head>"
+      "<link rel=\"amphtml\" href=\"https://ampversion.com/a/amp?q=3\">"
+      "</head></html>",
+      output_buffer_);
+}
+
 // Tests for badly formed patterns.
 
 TEST_F(InsertAmpLinkFilterTest, NoClosingBrace) {

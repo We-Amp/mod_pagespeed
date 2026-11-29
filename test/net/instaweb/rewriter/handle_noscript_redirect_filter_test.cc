@@ -22,6 +22,7 @@
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
@@ -105,6 +106,55 @@ TEST_F(HandleNoscriptRedirectFilterTest, TestTwoLinksInHead) {
       "<link href=special.css rel=stylesheet type=text/css/></head>"
       "<body><img src=\"http://test.com/1.jpeg\"/></body>";
   ValidateNoChanges("two_links_in_head", input_html);
+}
+
+// A <head> inside a <template> is not the page's head: the canonical link goes
+// into the page's own <head>, and the template is left as it is. A template's
+// <head> inside the page's <head> ends first.
+TEST_F(HandleNoscriptRedirectFilterTest, TestTemplateHead) {
+  const char kTemplates[] =
+      "<template><head></head></template>"
+      "<template shadowrootmode=\"open\"><head></head></template>";
+  GoogleString input_html =
+      StrCat("<head>", kTemplates,
+             "</head><body><img src=\"http://test.com/1.jpeg\"/></body>");
+  GoogleString output_html = StrCat(
+      "<head>", kTemplates,
+      "<link rel=\"canonical\" href=\"http://test.com/template_head.html\"/>"
+      "</head><body><img src=\"http://test.com/1.jpeg\"/></body>");
+  ValidateExpected("template_head", input_html, output_html);
+}
+
+// A canonical link inside a template is not the page's, so the page still
+// gets one.
+TEST_F(HandleNoscriptRedirectFilterTest, TestCanonicalInsideTemplate) {
+  const char kTemplate[] =
+      "<template shadowrootmode=\"open\">"
+      "<link rel=\"canonical\" href=\"http://test.com/foo.html\"></template>";
+  GoogleString input_html = StrCat("<head>", kTemplate, "</head><body></body>");
+  GoogleString output_html =
+      StrCat("<head>", kTemplate,
+             "<link rel=\"canonical\" "
+             "href=\"http://test.com/canonical_inside_template.html\"/>"
+             "</head><body></body>");
+  ValidateExpected("canonical_inside_template", input_html, output_html);
+}
+
+// The template check holds across a flush between the <template> start and
+// its <head>.
+TEST_F(HandleNoscriptRedirectFilterTest, TestTemplateHeadAcrossFlush) {
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "flush.html"));
+  rewrite_driver()->ParseText("<head><template>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText("<head></head></template></head><body></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      "<head><template><head></head></template>"
+      "<link rel=\"canonical\" href=\"http://test.com/flush.html\"/>"
+      "</head><body></body>",
+      output_buffer_);
 }
 
 // Combination fixture: the inserted canonical <link> is a real element, so it
