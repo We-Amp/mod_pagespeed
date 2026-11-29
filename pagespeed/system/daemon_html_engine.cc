@@ -1890,7 +1890,8 @@ const char* DaemonHtmlEngine::BindingRefusal(
   // request runs report-only then: TargetsUnbindable.)
   const DaemonAbi* abi = deps_.substrate.abi;
   const bool set15 = abi != nullptr && abi->HasHtmlServe15Set();
-  if (!set15 && (facts.front_controller_hop || !facts.internal_target.empty())) {
+  if (!set15 &&
+      (facts.front_controller_hop || !facts.internal_target.empty())) {
     return "no_binding";
   }
   return nullptr;
@@ -1907,8 +1908,9 @@ void DaemonHtmlEngine::NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
 bool DaemonHtmlEngine::TargetsUnbindable(
     const DaemonHtmlRequestFacts& facts) const {
   const DaemonAbi* abi = deps_.substrate.abi;
-  return facts.target_required && config_.mode >= DaemonHtmlMode::kServeVariants &&
-         abi != nullptr && abi->HasHtmlServeSet() && !abi->HasHtmlServe15Set();
+  return facts.target_required &&
+         config_.mode >= DaemonHtmlMode::kServeVariants && abi != nullptr &&
+         abi->HasHtmlServeSet() && !abi->HasHtmlServe15Set();
 }
 
 void DaemonHtmlEngine::NoteTargetsUnbindable() {
@@ -2594,12 +2596,11 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     DaemonHtmlRequestFacts facts = r->facts_;
     GoogleString body;
     body.swap(r->body_);
-    r->port_->RunBlocking(
-        DaemonHtmlCommit([this, facts = std::move(facts), url, hostname,
-                          verdict, store_view = std::move(store_view),
-                          ages = std::move(ages), body = std::move(body), hold,
-                          agent_request, ignorable = r->ignorable_cookies_,
-                          stamp = r->request_stamp_] {
+    r->port_->RunBlocking(DaemonHtmlCommit(
+        [this, facts = std::move(facts), url, hostname, verdict,
+         store_view = std::move(store_view), ages = std::move(ages),
+         body = std::move(body), hold, agent_request,
+         ignorable = r->ignorable_cookies_, stamp = r->request_stamp_] {
           Commit(facts, url, hostname, verdict, store_view, ages, body,
                  agent_request, ignorable, stamp);
         }));
@@ -2615,8 +2616,7 @@ void DaemonHtmlEngine::Commit(
     const DaemonHtmlHeaderLines& store_view,
     const std::vector<GoogleString>& ages, const GoogleString& body,
     bool agent_request,
-    const std::vector<std::pair<GoogleString, GoogleString>>&
-        ignorable_cookies,
+    const std::vector<std::pair<GoogleString, GoogleString>>& ignorable_cookies,
     uint64 request_stamp) {
   const DaemonAbi* abi = deps_.substrate.abi;
   void* cache = Cache();
@@ -2722,8 +2722,8 @@ void DaemonHtmlEngine::Commit(
                 block != nullptr &&
                 abi->HeaderBlockPolicyStamp(block, &stored_stamp) == 1;
             if (block != nullptr) abi->HeaderBlockFree(block);
-            stamp_replaced =
-                stamp_read && stored_stamp != 0 && stored_stamp != request_stamp;
+            stamp_replaced = stamp_read && stored_stamp != 0 &&
+                             stored_stamp != request_stamp;
             record_matches =
                 record_matches && stamp_read && stored_stamp == request_stamp;
           }

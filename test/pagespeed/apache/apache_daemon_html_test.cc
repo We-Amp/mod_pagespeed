@@ -265,10 +265,10 @@ TEST_F(ApacheDaemonHtmlTest, TheTargetIsTheHandlerEntryNote) {
   request_.path_info = const_cast<char*>("/blog/post/");
   ApacheDaemonHtmlNoteTarget(&request_);
   const GoogleString noted = ApacheDaemonHtmlTarget(&request_);
-  EXPECT_EQ(ApacheDaemonHtmlTargetOf("proxy:fcgi://127.0.0.1:9000",
-                                     "/srv/fc/index.php", "/blog/post/",
-                                     nullptr),
-            noted);
+  EXPECT_EQ(
+      ApacheDaemonHtmlTargetOf("proxy:fcgi://127.0.0.1:9000",
+                               "/srv/fc/index.php", "/blog/post/", nullptr),
+      noted);
   // A handler that later changes the file changes nothing the store reads.
   request_.filename = const_cast<char*>("/srv/fc/other.php");
   EXPECT_EQ(noted, ApacheDaemonHtmlTarget(&request_));

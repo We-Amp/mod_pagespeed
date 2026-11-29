@@ -100,8 +100,7 @@ void ApacheDaemonHtmlNoteTarget(request_rec* r);
 // The note ApacheDaemonHtmlNoteTarget wrote for `r` itself, or empty.
 GoogleString ApacheDaemonHtmlTarget(const request_rec* r);
 // The note's value for these fields (exposed for its test).
-GoogleString ApacheDaemonHtmlTargetOf(const char* handler,
-                                      const char* filename,
+GoogleString ApacheDaemonHtmlTargetOf(const char* handler, const char* filename,
                                       const char* path_info, const char* args);
 
 // The request's agent class for the HTML cache serve scope

@@ -205,7 +205,8 @@ namespace {
 // The request notes of the target binding: the target, and a mark that the
 // request's URI was not the client's path at the handler's entry.
 const char kTargetNote[] = "mod_pagespeed_daemon_html_target";
-const char kTargetRewrittenNote[] = "mod_pagespeed_daemon_html_target_rewritten";
+const char kTargetRewrittenNote[] =
+    "mod_pagespeed_daemon_html_target_rewritten";
 
 void AppendTargetField(GoogleString* out, const char* field) {
   const StringPiece value(field == nullptr ? "" : field);
@@ -214,8 +215,7 @@ void AppendTargetField(GoogleString* out, const char* field) {
 
 }  // namespace
 
-GoogleString ApacheDaemonHtmlTargetOf(const char* handler,
-                                      const char* filename,
+GoogleString ApacheDaemonHtmlTargetOf(const char* handler, const char* filename,
                                       const char* path_info, const char* args) {
   GoogleString target;
   AppendTargetField(&target, handler);
