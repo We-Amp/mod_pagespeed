@@ -161,7 +161,9 @@ Attributes appear in source parse order; duplicates are not deduplicated.
 Elements the parser never closed before end-of-input appear with the style
 the parser assigns at close-out (`unclosed` in 1.15, which maps them to
 `AUTO_CLOSE`-derived handling — see residual policy §5 if products differ
-here by construction).
+here by construction). In 1.15 these elements carry their own style,
+`UNCLOSED_AT_EOF` (the writer adds their end tags only when output follows
+them), and the event stream reports it as `unclosed`.
 
 **Inline SVG and MathML (foreign content).** The parser follows the HTML
 Standard's tree construction rules for foreign content (section 13.2.6, the
