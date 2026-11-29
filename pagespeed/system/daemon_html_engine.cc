@@ -4114,25 +4114,27 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
   GoogleString error;
   std::vector<GoogleString> warned;
   if (ApplyDaemonHtmlPolicySettings(*abi, config, &error, &warned)) {
-    // The library accepts a session-shaped name or prefix, so that a
-    // configuration that loaded keeps loading, but a session cookie is never
-    // ignored: say so once for each such addition.
-    for (const GoogleString& addition : warned) {
-      if (handler == nullptr) break;
-      if (!addition.empty() && addition.back() == '*') {
-        handler->Message(
-            kWarning,
-            "DaemonHtmlCacheIgnoreCookie %s is accepted, but a cookie it "
-            "matches whose name is session-shaped is never ignored; a "
-            "session-shaped prefix has no effect",
-            addition.c_str());
-      } else {
-        handler->Message(
-            kWarning,
-            "DaemonHtmlCacheIgnoreCookie %s is accepted but has no effect: "
-            "the name is session-shaped, and a session cookie is never "
-            "ignored",
-            addition.c_str());
+    // The library accepts a session-shaped name, so that a configuration
+    // that loaded keeps loading, but a session cookie is never ignored: a
+    // warning for each such name.  It also flags every accepted prefix,
+    // which may match session-shaped names: a note, since the prefix still
+    // works for the names that are not.
+    if (handler != nullptr) {
+      for (const GoogleString& addition : warned) {
+        if (!addition.empty() && addition.back() == '*') {
+          handler->Message(
+              kInfo,
+              "DaemonHtmlCacheIgnoreCookie %s is accepted; it may match "
+              "session-shaped names, which are never ignored",
+              addition.c_str());
+        } else {
+          handler->Message(
+              kWarning,
+              "DaemonHtmlCacheIgnoreCookie %s is accepted but has no effect: "
+              "the name is session-shaped, and a session cookie is never "
+              "ignored",
+              addition.c_str());
+        }
       }
     }
     return true;

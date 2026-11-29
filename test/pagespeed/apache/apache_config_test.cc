@@ -212,9 +212,9 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
   EXPECT_EQ("_my_ab _my_pref*", config_.daemon_html_cache_ignore_cookie());
 }
 
-// A library with C API 1.15 whose guard accepts session-shaped names and
-// prefixes with a warning, as the optimizer's does from cookie-rule version 2
-// on, and refuses PHPSESSID.
+// A library with C API 1.15 whose guard accepts the session-shaped name sid
+// with a warning, as the optimizer's does from cookie-rule version 2 on,
+// flags every prefix, and refuses PHPSESSID.
 class WarningPolicyGuardAbi : public RecordingDaemonAbi {
  public:
   WarningPolicyGuardAbi() : RecordingDaemonAbi(nullptr) {}
@@ -235,9 +235,9 @@ class WarningPolicyGuardAbi : public RecordingDaemonAbi {
 };
 
 // The server's configuration step (the one ApacheServerContext runs before
-// it builds the HTML cache engine) logs one warning naming each such
-// addition, and the configuration still stores and serves; a refused
-// addition still runs the configuration report-only, with no warning.
+// it builds the HTML cache engine) logs a warning naming sid and a note
+// naming each prefix, and the configuration still stores and serves; a
+// refused addition still runs the configuration report-only, with neither.
 TEST_F(ApacheConfigTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
   for (const bool with_refused : {false, true}) {
     ApacheConfig config("test", &thread_system_);
@@ -273,12 +273,14 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
                 logged.find("DaemonHtmlCacheIgnoreCookie PHPSESSID is refused"))
           << logged;
       EXPECT_EQ(0, handler.MessagesOfType(kWarning)) << logged;
+      EXPECT_EQ(0, handler.MessagesOfType(kInfo)) << logged;
       continue;
     }
     EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine_config.mode);
     EXPECT_EQ(0x5A5Au, engine_config.policy_stamp);
     EXPECT_EQ(0, handler.MessagesOfType(kError)) << logged;
-    EXPECT_EQ(3, handler.MessagesOfType(kWarning)) << logged;
+    EXPECT_EQ(1, handler.MessagesOfType(kWarning)) << logged;
+    EXPECT_EQ(2, handler.MessagesOfType(kInfo)) << logged;
     EXPECT_NE(GoogleString::npos,
               logged.find("DaemonHtmlCacheIgnoreCookie sid is accepted but "
                           "has no effect"))

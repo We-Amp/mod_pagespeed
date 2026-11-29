@@ -1401,10 +1401,11 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsGuardsAndStamps) {
   EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
 }
 
-// An addition the library accepts with a warning (a session-shaped name or
-// prefix, which is never ignored, or any prefix): the port's configuration
-// load logs one warning naming it and the configuration still applies.  An
-// addition accepted without a warning logs nothing.
+// An addition the library accepts with a warning: the port's configuration
+// load logs a warning naming a session-shaped name (it has no effect) and a
+// note naming a prefix (the library flags every prefix), and the
+// configuration still applies.  An addition accepted without a warning logs
+// nothing.
 TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
   abi_.mutable_injection()->has_set_15 = true;
   abi_.mutable_injection()->ignore_cookie_warning = 1;
@@ -1415,7 +1416,8 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
   EXPECT_EQ(DaemonHtmlMode::kServeVariants, config.mode);
   EXPECT_EQ(0x5A5Au, config.policy_stamp);
   EXPECT_EQ(3, CallsOf("ps_html_ignore_cookie_guard"));
-  EXPECT_EQ(3, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2, handler_.MessagesOfType(kInfo));
   EXPECT_EQ(0, handler_.MessagesOfType(kError));
   const GoogleString logged = Logged();
   EXPECT_NE(GoogleString::npos,
@@ -1433,7 +1435,8 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
   abi_.mutable_injection()->ignore_cookie_warning = 0;
   config.ignore_cookie = {"utm_src"};
   EXPECT_TRUE(ApplyDaemonHtmlPolicySettingsForPort(&abi_, &config, &handler_));
-  EXPECT_EQ(3, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2, handler_.MessagesOfType(kInfo));
 }
 
 // The scheme nginx and IIS key a page on: the connection's, or with

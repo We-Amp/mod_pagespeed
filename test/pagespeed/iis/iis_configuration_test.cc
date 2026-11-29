@@ -1505,9 +1505,9 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheRefusedIgnoreCookieFailsTheSite) {
   }
 }
 
-// A library whose guard accepts session-shaped names and prefixes with a
-// warning, as the optimizer's does from cookie-rule version 2 on: they have
-// no effect, since a session cookie is never ignored.
+// A library whose guard accepts the session-shaped name sid with a warning,
+// as the optimizer's does from cookie-rule version 2 on (it has no effect,
+// since a session cookie is never ignored), and flags every prefix.
 class WarningPolicyGuardAbi : public PolicyGuardAbi {
  public:
   int HtmlIgnoreCookieGuard(const char* addition,
@@ -1520,8 +1520,8 @@ class WarningPolicyGuardAbi : public PolicyGuardAbi {
   }
 };
 
-// The site's configuration step logs one warning for each such addition
-// read from pagespeed.config, naming it, and the site still stores and
+// The site's configuration step logs a warning naming sid and a note naming
+// each prefix read from pagespeed.config, and the site still stores and
 // serves; a refused addition still fails the site as before.
 TEST_F(IisConfigurationTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
   for (const bool with_refused : {false, true}) {
@@ -1563,6 +1563,8 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
     EXPECT_EQ(1, recorder.CountContaining(
                      "DaemonHtmlCacheIgnoreCookie sid is accepted but has no "
                      "effect"));
+    EXPECT_EQ(2, recorder.CountContaining(
+                     "is accepted; it may match session-shaped names"));
     EXPECT_EQ(1, recorder.CountContaining(
                      "DaemonHtmlCacheIgnoreCookie wordpress.logged_in* is "
                      "accepted"));

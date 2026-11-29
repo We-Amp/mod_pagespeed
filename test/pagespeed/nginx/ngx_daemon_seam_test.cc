@@ -1615,10 +1615,10 @@ TEST_F(NgxDaemonSeamTest, TheServerContextInitialisesItsFactoryPointer) {
                            "list";
 }
 
-// The HTML cache's configuration step runs with the server context's message
-// handler, so a refused ignore-list addition and the warning for an accepted
-// session-shaped one (ApplyDaemonHtmlPolicySettingsForPort, executed by
-// daemon_html_engine_test) reach the error log when the worker starts.
+// Pins that the existing call to the HTML cache's configuration step passes
+// the server context's message handler, so what that step logs (a refused
+// ignore-list addition, a session-shaped one; executed by
+// daemon_html_engine_test) reaches the error log when the worker starts.
 TEST_F(NgxDaemonSeamTest, HtmlPolicySettingsAreAppliedWithTheLogHandler) {
   const GoogleString cc = StripWhitespace(ReadSource(kNgxServerContextCc));
   const size_t init = cc.find("voidNgxServerContext::InitDaemonHtmlEngine(");

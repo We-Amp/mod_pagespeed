@@ -9,11 +9,12 @@ With an optimizer library that publishes C API 1.15, an addition the
 library's guard refuses (`*` alone, fewer than 3 characters before a `*`, or
 a name that matches or would cover a session cookie) fails the
 configuration test with an error that names it, and a narrow addition
-passes. So does a session-shaped name or prefix the guard's frozen refusal
-set does not cover (`sid`, `wordpress.logged_in*`, `token_*`): the library
-accepts it with a warning, logged when the server applies its settings, and
-it has no effect, since a session cookie is never ignored. The check runs against a copy of the lane's configuration, so the
-lane's own server is untouched. IIS is covered by its configuration test
+passes. So do `sid` and `wordpress.logged_in*`, session-shaped entries the
+guard's frozen refusal set does not cover (accepted with a warning, logged
+when a worker or child sets up its HTML cache; they have no effect), and a
+prefix such as `token_*` (the guard flags every prefix). The check runs
+against a copy of the lane's configuration, so the lane's own server is
+untouched. IIS is covered by its configuration test
 (test/pagespeed/iis/iis_configuration_test.cc).
 """
 
