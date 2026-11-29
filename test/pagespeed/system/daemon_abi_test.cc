@@ -210,7 +210,7 @@ TEST_F(DaemonAbiTest, TheFifteenConstantsAreThePublishedValues) {
   EXPECT_EQ(1, kPsHtmlGuardRequestHeader);
   EXPECT_EQ(2, kPsHtmlGuardPath);
   EXPECT_EQ(2, kPsHtmlCookiesBlocking);
-  EXPECT_EQ(1, kPsHtmlCookieListVersion);
+  EXPECT_EQ(2, kPsHtmlCookieListVersion);
   EXPECT_EQ(1, kPsHtmlCredentialedExplicitPublic);
   EXPECT_EQ(3, kPsHtmlCacheServeCachedHtml);
   // The new request bits do not overlap the 1.14 ones, nor the new facts
