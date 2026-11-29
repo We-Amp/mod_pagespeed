@@ -1486,7 +1486,6 @@ TEST_F(CssImageRewriterMetricsTest, ReportDimensionsToJs) {
 
 }  // namespace
 
-
 // In CSS in the page, a URL is written absolute when the page's base URL is
 // not known (after a <base> inside a <noscript>), not relative to it.
 TEST_F(CssImageRewriterTest, CssInPageUrlIsAbsoluteWhenTheBaseIsUnknown) {

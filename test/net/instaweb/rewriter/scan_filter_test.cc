@@ -700,7 +700,6 @@ TEST_F(ScanFilterTest, BaseAfterRowEndInTableForeignContentIsNotThePageBase) {
                rewrite_driver()->base_url().Spec());
 }
 
-
 // A browser reads everything after a <plaintext> start tag as text, so a
 // <base> after one is not the page's; to a browser that runs no scripts a
 // <plaintext> inside a <noscript> is an element, so the base is not known.
@@ -709,7 +708,8 @@ TEST_F(ScanFilterTest, BaseAfterPlaintextIsNotThePageBase) {
       "<plaintext><base href=\"http://other.example.org/\">",
       "<plaintext></plaintext><base href=\"http://other.example.org/\">",
       "<plaintext/><base href=\"http://other.example.org/\">",
-      "<noscript><plaintext></noscript><base href=\"http://other.example.org/\">",
+      "<noscript><plaintext></noscript><base "
+      "href=\"http://other.example.org/\">",
   };
   int n = 0;
   for (const char* page : kPages) {
@@ -755,7 +755,6 @@ TEST_F(ScanFilterTest, BaseAfterTagNameCharactersIsNotThePageBase) {
   EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
                rewrite_driver()->base_url().Spec());
 }
-
 
 // A NUL in a tag name or before an end tag's attributes does not end the tag:
 // the <base> there is not an element. Also with a flush at every position.

@@ -1201,9 +1201,7 @@ TEST_F(HtmlAnnotationTest, EndTagWithAttributes) {
 // An end tag with attributes that matches no open element is text, as before.
 TEST_F(HtmlAnnotationTest, UnmatchedEndTagWithAttributes) {
   ValidateNoChanges("unmatched_end_tag_with_attributes", "<div>a</q x>b</div>");
-  EXPECT_EQ(
-      "+div 'a</q x>b' -div(e)",
-      annotation());
+  EXPECT_EQ("+div 'a</q x>b' -div(e)", annotation());
 }
 
 // After its first letter a tag name runs to whitespace, '/' or '>'.
@@ -4970,14 +4968,12 @@ TEST_F(HtmlIgnoredSlashTest, CellEndInTemplateForeignContent) {
       recorder_.starts());
 }
 
-
 TEST_F(HtmlIgnoredSlashTest, EndTagWithAttributesAcrossFlushes) {
   const char kInput[] =
       "<p>a</p <base href=\"x\">b<p>c</p title=\">\">d<a& x>e</a&>";
   ValidateNoChanges("end_tag_attributes_flushes", kInput);
   CheckFlushes(kInput, kInput);
 }
-
 
 // A NUL is part of a tag name, and starts an attribute name, as in browsers
 // (which read it as U+FFFD). The <base> in these is an attribute name, not an

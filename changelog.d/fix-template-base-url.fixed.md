@@ -1,14 +1,14 @@
 - **A `<base>` inside `<template>`, `<noscript>`, `<noembed>` or `<noframes>`,
-  or after a `<plaintext>`, no longer sets the page's base URL.** Browsers ignore a `<base>` in a
-  template's content, and a browser that runs scripts reads the content of
-  `<noscript>`, `<noembed>` and `<noframes>` as text, as it does everything
-  after a `<plaintext>` start tag. Relative URLs after such a `<base>` are now
-  resolved against the page URL, as browsers do. Because a browser that runs
-  no scripts may still use a `<base>` inside one of the last three (or after
-  a `<plaintext>` inside a `<noscript>`), such a page is now handled as
-  having a base URL that cannot be checked: relative URLs are left as
-  written, URLs are not trimmed, and URLs in CSS in the page, and in CSS
-  inlined into it, are written absolute.
+  or after a `<plaintext>`, no longer sets the page's base URL.** Browsers
+  ignore a `<base>` in a template's content, and a browser that runs scripts
+  reads the content of `<noscript>`, `<noembed>` and `<noframes>` as text, as it
+  does everything after a `<plaintext>` start tag. Relative URLs after such a
+  `<base>` are now resolved against the page URL, as browsers do. Because a
+  browser that runs no scripts may still use a `<base>` inside one of the last
+  three (or after a `<plaintext>` inside a `<noscript>`), such a page is now
+  handled as having a base URL that cannot be checked: relative URLs are left as
+  written, URLs are not trimmed, and URLs in CSS in the page, and in CSS inlined
+  into it, are written absolute.
 - **`<template/>`, `<title/>`, `<script/>`, `<style/>`, `<textarea/>`,
   `<xmp/>`, `<iframe/>`, `<noscript/>`, `<noembed/>` and `<noframes/>` keep
   their content.** Browsers ignore the slash on these start tags, so the
@@ -30,9 +30,9 @@
 - **End tags with attributes, and tag names with characters such as `&` or
   `.`, are read as browsers read them.** Browsers ignore attributes after an
   end tag's name (`</p class="x">` ends the paragraph), and a tag name runs to
-  whitespace, `/` or `>` (a NUL byte is part of it). The parser read such an end tag, or a start tag
-  such as `<a&`, as text and parsed what followed it as markup. The HTML
-  written out is unchanged.
+  whitespace, `/` or `>` (a NUL byte is part of it). The parser read such an
+  end tag, or a start tag such as `<a&`, as text and parsed what followed it
+  as markup. The HTML written out is unchanged.
 - **XHTML pages served as XML are parsed as XML on nginx, Envoy and other
   servers that rewrite through the proxy path.** Before, only Apache passed
   the response's content type to the parser, so elsewhere an XHTML page was
