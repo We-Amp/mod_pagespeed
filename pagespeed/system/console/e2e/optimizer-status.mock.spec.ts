@@ -312,3 +312,71 @@ test("serve-cached-html: settings, served by class, shadow sample, reasons and t
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_hit_recorded");
   await expect(page.locator("#optimizer-html-cache").getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("scope");
 });
+
+test("a tripped circuit breaker: what tripped it, when, the mode and generation, and re-arm names that trip", async ({ page }) => {
+  const posts: string[] = [];
+  let tripped = true;
+  const record = (state: string, counter: string, trip_time_s: number, generation: string) => ({
+    generation,
+    state,
+    counter,
+    trip_time_s,
+  });
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({
+      config: "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n",
+      effective_config: "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   serve-variants\n",
+    }),
+    // Restarted tripped: nothing evaluated yet, the panel is still "waiting".
+    stats_json: F.ok({ variables: {}, maxlength: 60, timestamp_ms: 1_790_000_000_000 }),
+    html_cache_breaker: (_n: number, request: MockRequest): Reply => {
+      if (request.method === "POST") {
+        posts.push(request.url.search);
+        tripped = false;
+        return F.ok({
+          success: true,
+          outcome: "rearmed",
+          message: "re-armed: cleared daemon_html_hit_forbidden_header (class content) and purged the site's stored pages; generation 4",
+          before: record("content", "daemon_html_hit_forbidden_header", 1790000000, "3"),
+          before_unreadable: false,
+          after: record("armed", "none", 0, "4"),
+        });
+      }
+      return F.ok(
+        tripped
+          ? {
+              available: true,
+              persisted: true,
+              state: "content",
+              mode: "report-only",
+              unreadable: false,
+              record: record("content", "daemon_html_hit_forbidden_header", 1790000000, "3"),
+              write_pending: false,
+            }
+          : {
+              available: true,
+              persisted: true,
+              state: "armed",
+              mode: "serve-variants",
+              unreadable: false,
+              record: record("armed", "none", 0, "4"),
+              write_pending: false,
+            },
+      );
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-waiting")).toBeVisible();
+  const breaker = page.getByTestId("html-cache-breaker");
+  await expect(breaker).toContainText("Circuit breaker: Tripped");
+  await expect(breaker).toContainText("daemon_html_hit_forbidden_header");
+  await expect(breaker).toContainText("since 2026-09-21 14:13:20 UTC");
+  await expect(breaker).toContainText("runs at most report-only (generation 3)");
+  await expect(breaker).toContainText("purges this site's stored pages");
+  await page.getByTestId("html-cache-breaker-rearm").click();
+  await expect(page.getByTestId("html-cache-breaker-rearm-result")).toContainText("re-armed: cleared");
+  expect(posts).toEqual(["?rearm=3%3A1790000000"]);
+  await expect(breaker).toHaveCount(0);
+});

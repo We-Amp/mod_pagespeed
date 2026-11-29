@@ -93,6 +93,44 @@ export interface PhysicalCachesResponse {
 }
 
 /** POST /cache?purge=... */
+/** One state of the HTML cache circuit breaker's per-site record. */
+export interface HtmlCacheBreakerRecord {
+  /** A 64-bit value, as a decimal string. */
+  generation: string;
+  state: "armed" | "hit-path" | "content";
+  /** The invariant counter that tripped it, or "none". */
+  counter: string;
+  /** Unix seconds; 0 while armed. */
+  trip_time_s: number;
+}
+
+/** GET /html_cache_breaker: the site's breaker, or available: false (no engine). */
+export interface HtmlCacheBreakerResponse {
+  available: boolean;
+  /** Whether the record lives in a file beside the volume. */
+  persisted?: boolean;
+  /** The state this server process runs at. */
+  state?: "armed" | "hit-path" | "content";
+  /** The mode the site runs at now. */
+  mode?: string;
+  /** The record could not be read: the site runs report-only. */
+  unreadable?: boolean;
+  record?: HtmlCacheBreakerRecord;
+  /** A trip of this process not in the record yet. */
+  write_pending?: boolean;
+  pending?: HtmlCacheBreakerRecord;
+}
+
+/** POST /html_cache_breaker?rearm=<generation>:<trip time>. */
+export interface HtmlCacheRearmResponse {
+  success: boolean;
+  outcome: "rearmed" | "not_tripped" | "refused" | "failed";
+  message: string;
+  before: HtmlCacheBreakerRecord;
+  before_unreadable: boolean;
+  after: HtmlCacheBreakerRecord;
+}
+
 export interface PurgeResponse {
   success: boolean;
   message?: string;

@@ -137,6 +137,17 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "A purge could not be recorded on disk; the site's stored copies are then treated as purged. Expected to stay at zero; shown as a warning.",
   daemon_html_purge_remove_failed:
     "A purged stored copy could not be removed. Expected to stay at zero; shown as a warning.",
+  daemon_html_breaker_tripped_hit_path:
+    "Circuit breaker trips to serve-variants (the path that answers with stored pages misbehaved), each server process counting the trips it made. Expected to stay at zero; re-arm from the HTML cache panel.",
+  daemon_html_breaker_tripped_content:
+    "Circuit breaker trips to report-only (a stored page could have been answered to another client), each server process counting the trips it made. Expected to stay at zero; re-arm from the HTML cache panel.",
+  daemon_html_breaker_rearmed: "Circuit breaker re-arms made from this server.",
+  daemon_html_breaker_rearm_refused:
+    "Re-arms refused because the record held a newer trip than the one named.",
+  daemon_html_breaker_file_unreadable:
+    "Times the circuit breaker's record could not be read, so the site ran report-only. Expected to stay at zero; shown as a warning.",
+  daemon_html_trip_write_failed:
+    "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
   daemon_html_serve_unavailable:
     "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.14 (1.15 on Apache and IIS), not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:

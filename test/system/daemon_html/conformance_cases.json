@@ -29719,14 +29719,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -29789,6 +29791,7 @@
               "agent_class": 3
             },
             "expect": {
+              "counters": {"daemon_html_served_html": 1, "daemon_html_served_credentialed_refused": 0},
               "calls": [
                 {
                   "fn": "ps_html_serve_classify",
@@ -52465,9 +52468,9 @@
       }
     },
     {
-      "id": "m2-fc-emit-refuses-foreign-stamp",
+      "id": "m2-fc-emit-refuses-foreign-stamp-html",
       "runners": ["engine"],
-      "why": "front controller: a verdict that would serve another target's entry is refused at emit",
+      "why": "front controller: a verdict that would serve another target's page is refused at emit, and trips the breaker",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -52517,17 +52520,6 @@
             "reason": "fresh",
             "wants_markdown": false,
             "age_s": 10
-          },
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "serve_markdown",
-            "reason": "fresh",
-            "wants_markdown": true,
-            "age_s": 10
-          },
-          {
-            "fn": "ps_html_markdown_etag",
-            "etag": "W/\"psm-0123456789abcdef\""
           }
         ],
         "steps": [
@@ -52551,10 +52543,74 @@
               },
               "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_served_credentialed_refused": 1
+                "daemon_html_served_credentialed_refused": 1,
+                "daemon_html_breaker_tripped_content": 1
               }
             }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-emit-refuses-foreign-stamp-markdown",
+      "runners": ["engine"],
+      "why": "front controller: a verdict that would serve another target's Markdown copy is refused at emit, and trips the breaker",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "fresh",
+            "wants_markdown": true,
+            "age_s": 10
+          },
+          {
+            "fn": "ps_html_markdown_etag",
+            "etag": "W/\"psm-0123456789abcdef\""
+          }
+        ],
+        "steps": [
           {
             "kind": "serve",
             "request": {
@@ -52575,7 +52631,8 @@
               },
               "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_served_credentialed_refused": 1
+                "daemon_html_served_credentialed_refused": 1,
+                "daemon_html_breaker_tripped_content": 1
               }
             }
           }

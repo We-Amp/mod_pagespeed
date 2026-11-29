@@ -14,12 +14,16 @@
   import { formatCount } from "$lib/utils/format";
   import {
     HTML_CACHE_TEXT as text,
+    HTML_CACHE_BREAKER_TEXT as breakerText,
     configRetryDelayMs,
+    htmlCacheBreakerView,
     htmlCacheMode,
     htmlCacheServeUnavailable,
     htmlCacheSettings,
     htmlCacheVariantsOnly,
     htmlCacheView,
+    rearmMessage,
+    type HtmlCacheBreakerView,
     servesFromStore,
     type HtmlCacheMode,
     type HtmlCacheSettings,
@@ -49,10 +53,51 @@
     const result = htmlCacheView(variables, mode, previousServeUnavailable, previousVariantsOnly, settings);
     previousServeUnavailable = htmlCacheServeUnavailable(variables);
     previousVariantsOnly = htmlCacheVariantsOnly(variables);
-    return result;
+    // The circuit breaker, by the configured mode alone (not by what the
+    // counters show yet); a server without the leaf, or a failed read, shows
+    // no breaker section.
+    const breaker = servesFromStore(mode)
+      ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
+      : null;
+    return { result, breaker };
   });
-  const view = $derived(poll.data);
+  const view = $derived(poll.data?.result);
+  const breaker = $derived(poll.data?.breaker ?? null);
+  let rearmNote: string | null = $state(null);
+  let rearming = $state(false);
+  async function rearm(b: HtmlCacheBreakerView) {
+    if (rearming) return;
+    rearming = true;
+    rearmNote = await api
+      .rearmHtmlCacheBreaker(b.rearmGeneration, b.rearmTripTimeS)
+      .then(rearmMessage, (e: unknown) => `${breakerText.rearmFailed}: ${e instanceof Error ? e.message : String(e)}`);
+    rearming = false;
+    void poll.refresh();
+  }
 </script>
+
+{#snippet breakerSection()}
+  {#if breaker}
+    <div role="alert" data-testid="html-cache-breaker">
+      <p class="note"><strong>{breakerText.heading}: {breakerText.tripped}</strong>{#if breaker.counter}: <code>{breaker.counter}</code>{/if}{#if breaker.since} {breakerText.since} {breaker.since}{/if}.
+        {breakerText.runsAt} {breaker.mode} ({breakerText.generation} {breaker.generation}).</p>
+      {#if breaker.unreadable}
+        <p class="note">{breakerText.unreadable}</p>
+      {:else}
+        <p class="note">{breakerText.classes[breaker.state]}{#if breaker.counterText} ({breaker.counterText}){/if}</p>
+      {/if}
+      {#if breaker.writePending}<p class="note">{breakerText.pending}</p>{/if}
+      {#if !breaker.persisted}<p class="note">{breakerText.notPersisted}</p>{/if}
+      {#if breaker.rearmable}
+        {#if breaker.state === "content"}<p class="note">{breakerText.rearmContent}</p>{/if}
+        <button type="button" class="btn btn-secondary" data-testid="html-cache-breaker-rearm" disabled={rearming} onclick={() => rearm(breaker)}>
+          {rearming ? breakerText.rearming : breakerText.rearm}
+        </button>
+      {/if}
+    </div>
+  {/if}
+  {#if rearmNote}<p class="note" role="status" data-testid="html-cache-breaker-rearm-result">{rearmNote}</p>{/if}
+{/snippet}
 
 {#if view}
   <section class="daemon-section" id="optimizer-html-cache" aria-labelledby="optimizer-html-cache-heading">
@@ -61,8 +106,10 @@
       <p class="note" data-testid="html-cache-off">{text.off}</p>
     {:else if view.state === "waiting"}
       <p class="note" data-testid="html-cache-waiting">{text.waiting}</p>
+      {@render breakerSection()}
     {:else if view.state === "unavailable"}
       <p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>
+      {@render breakerSection()}
     {:else}
       <p class="note" data-testid="html-cache-mode">
         {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}{view.modeInferred ? ` ${text.inferred}` : ""}.
@@ -70,6 +117,7 @@
       </p>
       {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
+      {@render breakerSection()}
       {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}
         <div data-testid={view.variantsOnlyNow ? "html-cache-variants-only" : "html-cache-variants-only-history"}>
           {#if view.variantsOnlyNow}

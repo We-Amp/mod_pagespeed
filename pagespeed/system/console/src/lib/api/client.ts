@@ -9,6 +9,8 @@ import type {
   CacheStructureResponse,
   PhysicalCachesResponse,
   PurgeResponse,
+  HtmlCacheBreakerResponse,
+  HtmlCacheRearmResponse,
   RawPurgeSetResponse,
   PurgeSetResponse,
   ConsoleResponse,
@@ -243,6 +245,19 @@ export class AdminApiClient {
 
   async purgeUrl(url: string): Promise<PurgeResponse> {
     return this.post<PurgeResponse>(`/cache?purge=${encodeURIComponent(url)}`);
+  }
+
+  // ── HTML cache circuit breaker ─────────────────────────────
+
+  async getHtmlCacheBreaker(): Promise<HtmlCacheBreakerResponse> {
+    return this.get<HtmlCacheBreakerResponse>("/html_cache_breaker");
+  }
+
+  /** Compare-and-clear: refused when the record no longer holds this trip. */
+  async rearmHtmlCacheBreaker(generation: string, tripTimeS: number): Promise<HtmlCacheRearmResponse> {
+    return this.post<HtmlCacheRearmResponse>(
+      `/html_cache_breaker?rearm=${encodeURIComponent(`${generation}:${tripTimeS}`)}`,
+    );
   }
 
   async getPurgeSet(): Promise<PurgeSetResponse> {

@@ -58,6 +58,7 @@
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/admin_daemon_handler.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_reader.h"
 #include "pagespeed/system/rule_pack_decision_log.h"
 #include "pagespeed/system/rule_pack_store.h"
@@ -82,7 +83,15 @@ class SystemServerContextNoProxyHtml : public SystemServerContext {
 
   bool ProxiesHtml() const override { return false; }
 
+  DaemonHtmlBreakerControl* daemon_html_breaker_control() override {
+    return breaker_control_;
+  }
+  void set_breaker_control(DaemonHtmlBreakerControl* c) {
+    breaker_control_ = c;
+  }
+
  private:
+  DaemonHtmlBreakerControl* breaker_control_ = nullptr;
   SystemServerContextNoProxyHtml(const SystemServerContextNoProxyHtml&) =
       delete;
   SystemServerContextNoProxyHtml& operator=(
@@ -5012,6 +5021,196 @@ TEST_F(AdminSiteDaemonTest, PerSiteCooldownsHeadSendsNoBody) {
   ASSERT_TRUE(fetch->done());
   EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
   EXPECT_EQ("", buffer);
+}
+
+// The HTML cache circuit breaker's admin seam, with a real breaker whose
+// record is kept in memory.
+class MemoryBreakerControl : public DaemonHtmlBreakerControl {
+ public:
+  MemoryBreakerControl(Timer* timer, MessageHandler* handler)
+      : breaker_(MakeDeps(timer, handler)) {}
+  DaemonHtmlBreakerStatus BreakerStatus() const override {
+    return breaker_.Status();
+  }
+  const char* BreakerModeName() const override {
+    return breaker_.state() == DaemonHtmlBreakerState::kContent ? "report-only"
+           : breaker_.state() == DaemonHtmlBreakerState::kHitPath
+               ? "serve-variants"
+               : "serve-cached-html";
+  }
+  void RearmBreaker(uint64 generation, int64 trip_time_s,
+                    RearmDone done) override {
+    ++rearm_calls;
+    done(breaker_.Rearm(generation, trip_time_s, [this] {
+      ++purges;
+      return true;
+    }));
+  }
+  void Trip(DaemonHtmlInvariant counter) {
+    breaker_.NoteInvariant(counter);
+    breaker_.FlushPending();
+  }
+  DaemonHtmlBreaker breaker_;
+  int rearm_calls = 0;
+  int purges = 0;
+
+ private:
+  static DaemonHtmlBreaker::Deps MakeDeps(Timer* timer,
+                                          MessageHandler* handler) {
+    DaemonHtmlBreaker::Deps deps;
+    deps.timer = timer;
+    deps.handler = handler;
+    deps.site_label = "example.com";
+    return deps;
+  }
+};
+
+class AdminSiteBreakerTest : public AdminSiteDaemonTest {
+ protected:
+  void SetUp() override {
+    AdminSiteDaemonTest::SetUp();
+    control_ =
+        std::make_unique<MemoryBreakerControl>(timer(), message_handler());
+  }
+  void Attach() {
+    static_cast<SystemServerContextNoProxyHtml*>(server_context_.get())
+        ->set_breaker_control(control_.get());
+  }
+  void TearDown() override {
+    static_cast<SystemServerContextNoProxyHtml*>(server_context_.get())
+        ->set_breaker_control(nullptr);
+    AdminSiteDaemonTest::TearDown();
+  }
+  GoogleString RearmUrl(const DaemonHtmlTripRecord& r, int64 time_delta = 0) {
+    return StrCat(
+        "http://example.com/pagespeed_admin/html_cache_breaker?rearm=",
+        absl::StrCat(r.generation), ":",
+        Integer64ToString(r.trip_time_s + time_delta));
+  }
+  std::unique_ptr<MemoryBreakerControl> control_;
+};
+
+TEST_F(AdminSiteBreakerTest, WithoutAnEngineTheBreakerIsUnavailable) {
+  GoogleString body;
+  auto fetch =
+      FetchAdminPage(daemon_site_.get(),
+                     "http://example.com/pagespeed_admin/html_cache_breaker",
+                     RequestHeaders::kGet, &body, false /* vhost */);
+  ASSERT_TRUE(fetch->done());
+  EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
+  EXPECT_EQ("{\"available\":false}", body);
+}
+
+TEST_F(AdminSiteBreakerTest, ShowsTheTripAndReArmsByCompareAndClear) {
+  Attach();
+  control_->Trip(DaemonHtmlInvariant::kHitForbiddenHeader);
+  GoogleString body;
+  auto fetch =
+      FetchAdminPage(daemon_site_.get(),
+                     "http://example.com/pagespeed_admin/html_cache_breaker",
+                     RequestHeaders::kGet, &body, false /* vhost */);
+  ASSERT_TRUE(fetch->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"available\":true"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"state\":\"content\""));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"mode\":\"report-only\""));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"generation\":\"0\""));
+  EXPECT_THAT(body, ::testing::HasSubstr(
+                        "\"counter\":\"daemon_html_hit_forbidden_header\""));
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  EXPECT_THAT(
+      body, ::testing::HasSubstr(StrCat("\"trip_time_s\":",
+                                        Integer64ToString(shown.trip_time_s))));
+
+  // A state change: GET is refused, so is a POST without the console's
+  // header; neither reaches the breaker.
+  body.clear();
+  auto get = FetchAdminPage(daemon_site_.get(), RearmUrl(shown),
+                            RequestHeaders::kGet, &body, false);
+  EXPECT_EQ(405, get->response_headers()->status_code());
+  body.clear();
+  auto cross = FetchAdminPage(daemon_site_.get(), RearmUrl(shown),
+                              RequestHeaders::kPost, &body, false);
+  EXPECT_EQ(403, cross->response_headers()->status_code());
+  EXPECT_EQ(0, control_->rearm_calls);
+  // Malformed.
+  body.clear();
+  auto bad = FetchAdminPage(
+      daemon_site_.get(),
+      "http://example.com/pagespeed_admin/html_cache_breaker?rearm=x:1",
+      RequestHeaders::kPost, &body, false, "XMLHttpRequest");
+  EXPECT_EQ(400, bad->response_headers()->status_code());
+  EXPECT_EQ(0, control_->rearm_calls);
+
+  // A stale view (another trip time) is refused.
+  body.clear();
+  auto stale =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(shown, 1),
+                     RequestHeaders::kPost, &body, false, "XMLHttpRequest");
+  ASSERT_TRUE(stale->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"success\":false"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"refused\""));
+  EXPECT_EQ(DaemonHtmlBreakerState::kContent, control_->breaker_.state());
+
+  // The one shown: cleared, purged (a content trip), generation 1.
+  body.clear();
+  auto ok =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(shown), RequestHeaders::kPost,
+                     &body, false, "XMLHttpRequest");
+  ASSERT_TRUE(ok->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"success\":true"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"rearmed\""));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"after\":{\"generation\":\"1\""));
+  EXPECT_EQ(1, control_->purges);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+// The purge request's re-arm parameter: re-armed first, the purge only when
+// that cleared the trip.
+TEST_F(AdminSiteBreakerTest, APurgeWithTheReArmParameterReArmsFirst) {
+  Attach();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  std::unique_ptr<RewriteOptions> options(rewrite_driver()->options()->Clone());
+  options->set_enable_cache_purge(true);
+  PurgeRecordingAdminSite site(timer(), message_handler());
+  auto purge = [&](const GoogleString& rearm, GoogleString* body) {
+    StringAsyncFetch fetch(rewrite_driver()->request_context(), body);
+    fetch.request_headers()->set_method(RequestHeaders::kPost);
+    fetch.request_headers()->Add("X-Requested-With", "XMLHttpRequest");
+    GoogleUrl gurl(StrCat(
+        "http://example.com/pagespeed_admin/cache?purge=http://example.com/"
+        "x.css&rearm=",
+        rearm));
+    QueryParams query_params;
+    query_params.ParseFromUrl(gurl);
+    SystemServerContext* ssc =
+        static_cast<SystemServerContext*>(server_context_.get());
+    site.AdminPage(false /* vhost */, gurl, query_params, options.get(),
+                   nullptr /* cache_path */, &fetch, nullptr, nullptr, nullptr,
+                   nullptr, nullptr, ssc, factory()->statistics(),
+                   factory()->statistics(),
+                   ssc->global_system_rewrite_options(), "" /* request_body */,
+                   StringPiece());
+    EXPECT_TRUE(fetch.done());
+  };
+  GoogleString body;
+  purge(StrCat(absl::StrCat(shown.generation), ":",
+               Integer64ToString(shown.trip_time_s + 5)),
+        &body);
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"refused\""));
+  EXPECT_EQ(0, site.num_purges_);
+  EXPECT_EQ(DaemonHtmlBreakerState::kHitPath, control_->breaker_.state());
+  body.clear();
+  purge(StrCat(absl::StrCat(shown.generation), ":",
+               Integer64ToString(shown.trip_time_s)),
+        &body);
+  EXPECT_EQ(1, site.num_purges_);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+  // A hit-path re-arm purges nothing of its own.
+  EXPECT_EQ(0, control_->purges);
+  body.clear();
+  purge("nonsense", &body);
+  EXPECT_EQ(1, site.num_purges_);
 }
 
 }  // namespace

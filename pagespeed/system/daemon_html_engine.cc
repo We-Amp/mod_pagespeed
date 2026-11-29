@@ -1142,7 +1142,17 @@ struct DaemonHtmlEngine::Counters {
         markdown_internal_served(
             s->GetVariable("daemon_markdown_internal_served")),
         restored_stamp_mismatch(
-            s->GetVariable("daemon_html_restored_stamp_mismatch")) {
+            s->GetVariable("daemon_html_restored_stamp_mismatch")),
+        breaker_tripped_hit_path(
+            s->GetVariable("daemon_html_breaker_tripped_hit_path")),
+        breaker_tripped_content(
+            s->GetVariable("daemon_html_breaker_tripped_content")),
+        breaker_rearmed(s->GetVariable("daemon_html_breaker_rearmed")),
+        breaker_rearm_refused(
+            s->GetVariable("daemon_html_breaker_rearm_refused")),
+        breaker_file_unreadable(
+            s->GetVariable("daemon_html_breaker_file_unreadable")),
+        trip_write_failed(s->GetVariable("daemon_html_trip_write_failed")) {
     for (const char* const* reason =
              RewriteStats::kDaemonMarkdownFallthroughReasons;
          *reason != nullptr; ++reason) {
@@ -1241,6 +1251,13 @@ struct DaemonHtmlEngine::Counters {
   Variable* internal_served_html;
   Variable* markdown_internal_served;
   Variable* restored_stamp_mismatch;
+  // The circuit breaker.
+  Variable* breaker_tripped_hit_path;
+  Variable* breaker_tripped_content;
+  Variable* breaker_rearmed;
+  Variable* breaker_rearm_refused;
+  Variable* breaker_file_unreadable;
+  Variable* trip_write_failed;
   std::map<GoogleString, Variable*> would_fallthrough;
 };
 
@@ -1416,10 +1433,47 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   if (config_.epoch_sites.empty()) {
     config_.epoch_sites.push_back(config_.site);
   }
+  // The breaker first (effective_mode reads it); its record is read last,
+  // once the serving conditions and the epoch are known.
+  const GoogleString trip_path =
+      DaemonHtmlTripPath(deps_.substrate.cache_path, config_.site);
+  DaemonHtmlBreaker::Deps breaker_deps;
+  if (deps_.trip_store_factory) {
+    breaker_deps.store = deps_.trip_store_factory(trip_path);
+    breaker_deps.persisted = !trip_path.empty();
+  } else if (!trip_path.empty()) {
+    breaker_deps.store = NewDaemonHtmlTripFileStore(trip_path);
+    breaker_deps.persisted = true;
+  }
+  breaker_deps.site_label =
+      StrCat(config_.host_names.primary.empty() ? GoogleString("(no name)")
+                                                : config_.host_names.primary,
+             " (",
+             config_.site.empty() ? GoogleString("no site id")
+                                  : config_.site.substr(0, 16),
+             ")");
+  breaker_deps.timer = deps_.timer;
+  breaker_deps.handler = deps_.handler;
+  breaker_deps.tripped_hit_path = counters_->breaker_tripped_hit_path;
+  breaker_deps.tripped_content = counters_->breaker_tripped_content;
+  breaker_deps.rearmed = counters_->breaker_rearmed;
+  breaker_deps.rearm_refused = counters_->breaker_rearm_refused;
+  breaker_deps.file_unreadable = counters_->breaker_file_unreadable;
+  breaker_deps.write_failed = counters_->trip_write_failed;
+  breaker_ = std::make_unique<DaemonHtmlBreaker>(std::move(breaker_deps));
   oracle_.SetUnsafeRetentionCap(config_.max_age_s);
   ReadConditions(/*log_change=*/false);
   ReadSiteEpoch();
   ObservePurgeState();
+  // The record as it is now: a restart or a configuration reload reads the
+  // trip again and never clears it.
+  if (config_.mode >= DaemonHtmlMode::kServeVariants) {
+    breaker_->OnTick([this] { return ReadSiteEpoch(); });
+  }
+  if (deps_.timer != nullptr) {
+    breaker_tick_ms_.store(deps_.timer->NowMs());
+    breaker_fresh_ms_.store(deps_.timer->NowMs());
+  }
 }
 
 DaemonHtmlEngine::~DaemonHtmlEngine() = default;
@@ -1434,11 +1488,22 @@ bool DaemonHtmlEngine::serving() const {
   return set_bound_ && worker_markdown_ && worker_agent_entitled_;
 }
 
-DaemonHtmlMode DaemonHtmlEngine::effective_mode() const {
+DaemonHtmlMode DaemonHtmlEngine::UncappedMode() const {
   if (config_.mode != DaemonHtmlMode::kServeCachedHtml) return config_.mode;
   std::lock_guard<std::mutex> lock(mutex_);
   return set15_bound_ ? DaemonHtmlMode::kServeCachedHtml
                       : DaemonHtmlMode::kServeVariants;
+}
+
+DaemonHtmlMode DaemonHtmlEngine::effective_mode() const {
+  const DaemonHtmlMode mode = UncappedMode();
+  // The modes are ordered off < report-only < serve-variants <
+  // serve-cached-html, and the cap is in the same rank.
+  static_assert(static_cast<int>(DaemonHtmlMode::kReportOnly) == 1 &&
+                static_cast<int>(DaemonHtmlMode::kServeVariants) == 2 &&
+                static_cast<int>(DaemonHtmlMode::kServeCachedHtml) == 3);
+  const int cap = DaemonHtmlBreakerModeRankCap(breaker_->state());
+  return static_cast<int>(mode) > cap ? static_cast<DaemonHtmlMode>(cap) : mode;
 }
 
 void DaemonHtmlEngine::CacheKey(const DaemonHtmlRequestFacts& facts,
@@ -1952,9 +2017,10 @@ void DaemonHtmlEngine::NoteRewrittenUrlRefused() {
 }
 
 const char* DaemonHtmlEngine::ServeModeName() const {
-  return effective_mode() == DaemonHtmlMode::kServeCachedHtml
-             ? "serve-cached-html"
-             : "serve-variants";
+  const DaemonHtmlMode mode = effective_mode();
+  return mode == DaemonHtmlMode::kServeCachedHtml ? "serve-cached-html"
+         : mode >= DaemonHtmlMode::kServeVariants ? "serve-variants"
+                                                  : "report-only";
 }
 
 void DaemonHtmlEngine::NoteUnavailable(const char* no_cache_reason) {
@@ -1981,20 +2047,21 @@ void DaemonHtmlEngine::NoteUnavailable(const char* no_cache_reason) {
   }
 }
 
-void DaemonHtmlEngine::ReadSiteEpoch() {
+bool DaemonHtmlEngine::ReadSiteEpoch() {
   const DaemonAbi* abi = deps_.substrate.abi;
   bool bound = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     bound = set_bound_;
   }
-  if (!bound) return;
+  if (!bound) return false;
   void* cache = Cache();
-  if (cache == nullptr) return;
+  if (cache == nullptr) return false;
   uint64_t epoch_s = 0;
   const int rc =
       abi->CacheReadSitePurgeEpoch(cache, config_.site.c_str(), &epoch_s);
   oracle_.SetSiteEpoch(rc == kPsOk, rc == kPsOk ? epoch_s : 0);
+  return rc == kPsOk;
 }
 
 void DaemonHtmlEngine::WriteEpoch(void* cache, uint64 epoch_s, bool* all_ok) {
@@ -2172,6 +2239,109 @@ void DaemonHtmlEngine::CountHtmlFallThrough(const GoogleString& reason) {
 
 void DaemonHtmlEngine::CountUnavailable() { counters_->unavailable->Add(1); }
 
+void DaemonHtmlEngine::NoteInvariant(DaemonHtmlInvariant counter) {
+  if (!breaker_->NoteInvariant(counter)) return;
+  // Applied in memory already; the record is written where blocking is
+  // allowed.
+  RunOn(deps_.runner, [this] { breaker_->FlushPending(); });
+}
+
+int64 DaemonHtmlEngine::BreakerTickIntervalMs(
+    int64 cache_flush_poll_interval_sec) {
+  int64 s = std::max<int64>(1, cache_flush_poll_interval_sec);
+  s = std::min<int64>(s, 5);
+  return s * Timer::kSecondMs;
+}
+
+bool DaemonHtmlEngine::BreakerTickDue(int64 cache_flush_poll_interval_sec) {
+  if (config_.mode < DaemonHtmlMode::kServeVariants || deps_.timer == nullptr) {
+    return false;
+  }
+  const int64 now_ms = deps_.timer->NowMs();
+  int64 last = breaker_tick_ms_.load(std::memory_order_relaxed);
+  return now_ms - last >=
+             BreakerTickIntervalMs(cache_flush_poll_interval_sec) &&
+         breaker_tick_ms_.compare_exchange_strong(last, now_ms);
+}
+
+void DaemonHtmlEngine::OnBreakerTick() {
+  // Fresh as of the read, not of the tick's end (a tick may wait).
+  const int64 read_ms = deps_.timer != nullptr ? deps_.timer->NowMs() : 0;
+  breaker_->OnTick([this] { return ReadSiteEpoch(); });
+  if (deps_.timer != nullptr) breaker_fresh_ms_.store(read_ms);
+}
+
+void DaemonHtmlEngine::set_breaker_peek_before_serve(
+    int64 cache_flush_poll_interval_sec) {
+  breaker_peek_interval_ms_.store(
+      BreakerTickIntervalMs(cache_flush_poll_interval_sec));
+}
+
+bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
+  const int64 interval_ms = breaker_peek_interval_ms_.load();
+  if (interval_ms <= 0 || deps_.timer == nullptr ||
+      config_.mode < DaemonHtmlMode::kServeVariants) {
+    return true;
+  }
+  const int64 now_ms = deps_.timer->NowMs();
+  if (now_ms - breaker_fresh_ms_.load() < interval_ms) return true;
+  // Raise-only and never waiting; lowering, writes and the epoch read stay
+  // with the tick on the blocking runner.
+  if (!breaker_->PeekRaise()) return false;
+  breaker_fresh_ms_.store(now_ms);
+  return true;
+}
+
+bool DaemonHtmlEngine::PurgeSiteForRearm() {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  bool bound = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    bound = set_bound_;
+  }
+  if (abi == nullptr || !bound || !IsSiteId(config_.site)) return false;
+  void* cache = Cache();
+  if (cache == nullptr) return false;
+  const uint64 now_s =
+      static_cast<uint64>(deps_.timer->NowMs() / Timer::kSecondMs);
+  if (abi->CacheWriteSitePurgeEpoch(cache, config_.site.c_str(), now_s) !=
+      kPsOk) {
+    counters_->epoch_write_failed->Add(1);
+    return false;
+  }
+  // Fenced here at once; every other process re-reads the epoch before it
+  // leaves report-only (OnBreakerTick).
+  oracle_.RaiseSiteEpoch(now_s);
+  return true;
+}
+
+DaemonHtmlBreakerStatus DaemonHtmlEngine::BreakerStatus() const {
+  return breaker_->Status();
+}
+
+const char* DaemonHtmlEngine::BreakerModeName() const {
+  switch (effective_mode()) {
+    case DaemonHtmlMode::kServeCachedHtml:
+      return "serve-cached-html";
+    case DaemonHtmlMode::kServeVariants:
+      return "serve-variants";
+    case DaemonHtmlMode::kReportOnly:
+      return "report-only";
+    case DaemonHtmlMode::kOff:
+      break;
+  }
+  return "off";
+}
+
+void DaemonHtmlEngine::RearmBreaker(uint64 generation, int64 trip_time_s,
+                                    RearmDone done) {
+  RunOn(deps_.runner, [this, generation, trip_time_s, done = std::move(done)] {
+    const DaemonHtmlRearmResult result = breaker_->Rearm(
+        generation, trip_time_s, [this] { return PurgeSiteForRearm(); });
+    if (done) done(result);
+  });
+}
+
 void DaemonHtmlEngine::NoteHitPathInvariant(const char* what) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -2198,21 +2368,24 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     counters_->hit_recorded->Add(1);
     NoteHitPathInvariant(
         "a recording was started for a request the cache answered");
+    NoteInvariant(DaemonHtmlInvariant::kHitRecorded);
     return nullptr;
   }
   if (deps_.substrate.abi == nullptr) {
     if (unavailable != nullptr) *unavailable = true;
     return nullptr;
   }
-  // A port that binds every request, below C API 1.15: report-only.
+  // A tripped breaker caps the mode: a content trip runs this as
+  // report-only (nothing stored), a hit-path trip as serve-variants.  A
+  // port that binds every request, below C API 1.15: report-only.
   const bool unbindable = TargetsUnbindable(facts);
-  const bool serve_mode = config_.mode >= DaemonHtmlMode::kServeVariants &&
+  const bool serve_mode = effective_mode() >= DaemonHtmlMode::kServeVariants &&
                           config_.agent_optimize && !unbindable;
   bool may_store = false;
   if (unbindable && config_.agent_optimize) {
     NoteTargetsUnbindable();
   } else if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
-             effective_mode() != DaemonHtmlMode::kServeCachedHtml) {
+             UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
     counters_->serve_cached_html_unavailable->Add(1);
   }
   if (serve_mode) NoteServe15Unavailable();
@@ -2509,6 +2682,13 @@ void DaemonHtmlEngine::LogServeSide(
 void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
   const DaemonAbi* abi = deps_.substrate.abi;
   if (abi == nullptr) return;
+  // The breaker read again as the recording finishes: a content trip since
+  // the recording started stores nothing, and the response is only
+  // reported, as in report-only.
+  if (r->may_store_ && DaemonHtmlBreakerModeRankCap(breaker_->state()) <
+                           static_cast<int>(DaemonHtmlMode::kServeVariants)) {
+    r->may_store_ = false;
+  }
   if (r->may_store_) {
     if (aborted) return;
     if (r->budget_refused_) {
@@ -3024,10 +3204,17 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   s.port = port;
   DaemonHtmlServeResult& result = s.result;
   result.reason = "mode";
-  // The serve gate: nothing is read before every part of it holds.
-  if (config_.mode < DaemonHtmlMode::kServeVariants ||
-      !config_.agent_optimize || !IsSiteId(config_.site) ||
-      facts.site != config_.site) {
+  // A server that ticks off its event thread (nginx) reads the record here
+  // first when the last tick or peek is older than one breaker tick, so no
+  // request is decided on an older state; a read that told nothing (the
+  // lock is held, the file is empty) answers nothing from the cache.
+  if (!RefreshBreakerBeforeServe()) return pending;
+  // The serve gate: nothing is read before every part of it holds.  The
+  // mode is read once, with the breaker's cap: a content trip serves
+  // nothing, a hit-path trip only the Markdown copies.
+  const DaemonHtmlMode mode = effective_mode();
+  if (mode < DaemonHtmlMode::kServeVariants || !config_.agent_optimize ||
+      !IsSiteId(config_.site) || facts.site != config_.site) {
     return pending;
   }
   if (TargetsUnbindable(facts)) {
@@ -3047,7 +3234,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   const DaemonAbi* abi = deps_.substrate.abi;
   s.accept = JoinCollection(facts.accept_lines, ", ");
   s.has_accept = !facts.accept_lines.empty();
-  s.cached_html = effective_mode() == DaemonHtmlMode::kServeCachedHtml;
+  s.cached_html = mode == DaemonHtmlMode::kServeCachedHtml;
   s.serves_page = s.cached_html && port != nullptr && port->ServesAsOrigin();
   const bool markdown_request = abi->WantsAgentMarkdown(s.accept.c_str()) == 1;
   if (!markdown_request && !s.serves_page) {
@@ -3057,7 +3244,8 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     result.reason = "";  // Not a Markdown request at all.
     return pending;
   }
-  if (config_.mode == DaemonHtmlMode::kServeCachedHtml && !s.cached_html) {
+  if (config_.mode == DaemonHtmlMode::kServeCachedHtml &&
+      UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
     // The library lacks the 1.15 set: this runs as serve-variants.
     counters_->serve_cached_html_unavailable->Add(1);
     NoteServe15Unavailable();
@@ -3467,6 +3655,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
         NoteHitPathInvariant(
             "the optimizer library asked for a validation the request ruled "
             "out");
+        NoteInvariant(DaemonHtmlInvariant::kUnexpectedValidate);
       }
       result.reason = "other";
     }
@@ -3516,6 +3705,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       NoteHitPathInvariant(
           "the optimizer library asked for a validation the request ruled "
           "out");
+      NoteInvariant(DaemonHtmlInvariant::kUnexpectedValidate);
       result.reason = "other";
       return result;
     }
@@ -3538,6 +3728,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // Must never happen: the library said serve where the policy forbids
     // it.  Counted, and logged so a non-zero count can be traced.
     counters_->served_credentialed_refused->Add(1);
+    NoteInvariant(DaemonHtmlInvariant::kServedCredentialedRefused);
     if (deps_.handler != nullptr) {
       deps_.handler->Message(
           kError,
@@ -3677,6 +3868,13 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       }
     }
   }
+  // The breaker read once more at the emit (see EmitStoredPage).
+  if (DaemonHtmlBreakerModeRankCap(breaker_->state()) <
+      static_cast<int>(DaemonHtmlMode::kServeVariants)) {
+    DaemonHtmlServeResult fall_through;
+    fall_through.reason = "mode";
+    return fall_through;
+  }
   port->MarkNoCompress();
   if (!port->ClearAndEmitAllowlisted(result, head)) {
     DaemonHtmlServeResult fall_through;
@@ -3764,6 +3962,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
         NoteHitPathInvariant(
             "the optimizer library asked for a validation the request ruled "
             "out");
+        NoteInvariant(DaemonHtmlInvariant::kUnexpectedValidate);
       }
       auto it = counters_->would_fallthrough.find(
           verdict.action == kPsHtmlServeActionFallThrough && name != nullptr
@@ -3785,6 +3984,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
     counters_->unexpected_validate->Add(1);
     NoteHitPathInvariant(
         "the optimizer library asked for a validation the request ruled out");
+    NoteInvariant(DaemonHtmlInvariant::kUnexpectedValidate);
     result.reason = "other";
     return result;
   }
@@ -3809,6 +4009,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
   // credentialed policy forbids is never emitted, whatever the verdict.
   if (CredentialedForbids(s->policy, stored)) {
     counters_->served_credentialed_refused->Add(1);
+    NoteInvariant(DaemonHtmlInvariant::kServedCredentialedRefused);
     if (deps_.handler != nullptr) {
       deps_.handler->Message(
           kError,
@@ -3871,6 +4072,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
   if (forbidden) {
     // Must never happen: the store keeps none of these.  Never emitted.
     counters_->hit_forbidden_header->Add(1);
+    NoteInvariant(DaemonHtmlInvariant::kHitForbiddenHeader);
     if (deps_.handler != nullptr) {
       deps_.handler->Message(
           kError,
@@ -3889,6 +4091,13 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
   result.headers.emplace_back("Age", Integer64ToString(verdict.age_s));
   const bool head = facts.method == "HEAD";
   if (!head) result.body.assign(reinterpret_cast<const char*>(body), body_len);
+  // The breaker read once more at the emit, so a trip since PrepareServe (a
+  // split serve's read ran in between) is honoured by this request too.
+  if (DaemonHtmlBreakerModeRankCap(breaker_->state()) <
+      static_cast<int>(DaemonHtmlMode::kServeCachedHtml)) {
+    fall_through.reason = "mode";
+    return fall_through;
+  }
   if (!s->port->EmitAsOrigin(result)) {
     // The port could not hand the page to its chain: a miss.
     fall_through.reason = "other";

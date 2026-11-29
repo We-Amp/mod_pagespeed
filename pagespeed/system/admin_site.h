@@ -34,6 +34,7 @@ namespace net_instaweb {
 class AdminDaemonHandler;
 class AsyncFetch;
 class CacheInterface;
+class DaemonHtmlBreakerControl;
 class DaemonReader;
 class GoogleUrl;
 class HTTPCache;
@@ -296,6 +297,16 @@ class AdminSite {
                    HTTPCache* http_cache, CacheInterface* metadata_cache,
                    PropertyCache* page_property_cache,
                    ServerContext* server_context);
+
+  // The HTML cache circuit breaker of this site (daemon_html_breaker.h) as
+  // JSON: its state, the mode it runs at, the record (generation, counter,
+  // trip time) and a trip not yet written.  With rearm=<generation>:<trip
+  // time> (POST with X-Requested-With, as a purge) it re-arms instead:
+  // compare-and-clear, so a trip newer than the one named is refused.
+  // `control` may be null (no engine).
+  void HtmlCacheBreakerPage(const QueryParams& query_params,
+                            DaemonHtmlBreakerControl* control,
+                            AsyncFetch* fetch);
 
   // Print histograms showing the dynamics of server activity as JSON.
   void PrintHistograms(AdminSource source, AsyncFetch* fetch,

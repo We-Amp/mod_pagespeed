@@ -392,6 +392,17 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_internal_served_html",
     "daemon_markdown_internal_served",
     "daemon_html_restored_stamp_mismatch",
+    // The circuit breaker: trips by class, each process counting the trips
+    // it made (summed over processes where statistics are shared); re-arms
+    // made and refused (a newer trip landed); trip records that could not
+    // be read (the site then runs report-only); and trips that could not be
+    // written (retried at every breaker tick).
+    "daemon_html_breaker_tripped_hit_path",
+    "daemon_html_breaker_tripped_content",
+    "daemon_html_breaker_rearmed",
+    "daemon_html_breaker_rearm_refused",
+    "daemon_html_breaker_file_unreadable",
+    "daemon_html_trip_write_failed",
     nullptr,
 };
 
