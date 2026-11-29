@@ -674,7 +674,7 @@ def lane_live_rows(cases: dict) -> List[dict]:
 # LIVE_ROWS_READY counts, per port, the pending rows that port runs.
 LIVE_ROWS_THAT_RUN = 159
 LIVE_ROWS_PENDING = 92
-LIVE_ROWS_READY = {"apache": 0, "nginx": 68, "iis": 0}
+LIVE_ROWS_READY = {"apache": 0, "nginx": 67, "iis": 0}
 
 
 # Rows the mode audit leaves out, each with the reason. In serve-cached-html

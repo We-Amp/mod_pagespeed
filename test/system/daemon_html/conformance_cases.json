@@ -42100,8 +42100,7 @@
       "id": "live-m2-markdown-absent-html-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
-      "why": "scope: a Markdown request for a page whose copy is withheld gets the stored page",
+      "why": "scope: a Markdown request for a page whose copy is withheld gets the stored page (needs a withheld cause other than no-transform, whose page is never stored)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -45881,7 +45880,7 @@
       "runners": ["live"],
       "pending": "serve-cached-html",
       "ready_ports": ["nginx"],
-      "why": "no-transform: a hit equals the miss",
+      "why": "no-transform: a response with Cache-Control no-transform puts its own rewriting into standby, so the page is never stored and never a hit (the safe direction)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -45902,7 +45901,7 @@
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 1,
-              "stored": true
+              "stored": false
             }
           },
           {
@@ -45916,15 +45915,8 @@
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
-              },
-              "body_equals_miss": true,
-              "header_multiset_equals_miss": true
+              "origin_requests_delta": 1,
+              "hit": false
             }
           }
         ]
@@ -45935,7 +45927,7 @@
       "runners": ["live"],
       "pending": "serve-cached-html",
       "ready_ports": ["nginx"],
-      "why": "no-transform: a hit equals the miss",
+      "why": "no-transform: a response with Cache-Control no-transform puts its own rewriting into standby, so the page is never stored and never a hit (the safe direction)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -45959,7 +45951,7 @@
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 1,
-              "stored": true
+              "stored": false
             }
           },
           {
@@ -45973,15 +45965,8 @@
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
-              },
-              "body_equals_miss": true,
-              "header_multiset_equals_miss": true
+              "origin_requests_delta": 1,
+              "hit": false
             }
           }
         ]

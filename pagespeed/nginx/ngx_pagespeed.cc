@@ -5406,18 +5406,6 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
                                      RequestRouting::kResource);
   if (rc != NGX_OK) {
     ctx->html_rewrite = false;
-    // The rewriter declined the page (Cache-Control: no-transform turns
-    // rewriting off for it, as does a request that turned the module off):
-    // it goes out as the origin sent it, and the HTML cache still records
-    // it at this same point, from the same bytes, so such a page is stored
-    // and answered too (and a hit, declined here the same way, equals the
-    // miss).  The body is tapped as it passes (ps_html_rewrite_body_filter).
-    if (daemon_html_recording != nullptr) {
-      ctx->daemon_html_recording = daemon_html_recording.release();
-      r->filter_need_in_memory = 1;
-    } else if (daemon_html_unavailable) {
-      cfg_s->server_context->daemon_html_engine()->CountUnavailable();
-    }
     return ngx_http_next_header_filter(r);
   }
 
@@ -5484,11 +5472,8 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
   return NGX_AGAIN;
 }
 
-// The HTML cache's tap on a recorded page's body, at the HTML filter's
-// input.  A buffer still in a file (only a page the rewriter declined can
-// carry one here, filter_need_in_memory notwithstanding) is not in memory:
-// the recording then misses those bytes and is refused for them, never
-// stored short.
+// The HTML cache's tap on a recorded page's body, at the HTML filter's input
+// (file buffers were read into memory above).
 void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
                              ngx_chain_t* in) {
   for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
@@ -5496,12 +5481,6 @@ void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
     if (ngx_buf_in_memory(buf)) {
       ctx->daemon_html_recording->AddBody(reinterpret_cast<char*>(buf->pos),
                                           buf->last - buf->pos);
-    } else if (ngx_buf_size(buf) > 0) {
-      // Bytes this tap cannot see: the body never ends for the recording.
-      ctx->daemon_html_recording->Finish(true);
-      delete ctx->daemon_html_recording;
-      ctx->daemon_html_recording = nullptr;
-      return;
     }
     if (buf->last_buf) {
       ctx->daemon_html_recording->set_body_ended();
@@ -5527,11 +5506,6 @@ ngx_int_t ps_html_rewrite_body_filter(ngx_http_request_t* r, ngx_chain_t* in) {
 
   if (ctx == nullptr || ctx->html_rewrite == false) {
     // ctx is null iff we've decided to pass through this request unchanged.
-    // A page the rewriter declined is still recorded for the HTML cache.
-    if (ctx != nullptr && ctx->daemon_html_recording != nullptr &&
-        r->err_status == 0) {
-      ps_daemon_html_tap_body(r, ctx, in);
-    }
     return ngx_http_next_body_filter(r, in);
   }
 
