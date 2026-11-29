@@ -60,8 +60,9 @@ void RedirectOnSizeLimitFilter::EndElementImpl(HtmlElement* element) {
 void RedirectOnSizeLimitFilter::InsertScriptIfNeeded(HtmlElement* element,
                                                      bool is_start) {
   // Not next to an element inside a <template>: there the redirect script
-  // would not run (plain template) or would run inside a shadow tree. The
-  // </template> end, or the next element outside, gets it instead.
+  // would not run (plain template) or would run inside a shadow tree. It goes
+  // after the template's own close instead (the parser stops before any
+  // later element).
   if (!redirect_inserted_ && noscript_element() == nullptr &&
       driver()->size_limit_exceeded() && CspPermitsInlineScript() &&
       NearestTemplateAncestor(element) == nullptr) {

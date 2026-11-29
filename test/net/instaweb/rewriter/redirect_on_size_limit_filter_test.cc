@@ -213,7 +213,6 @@ TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTemplate) {
   Parse("in", input);
   EXPECT_EQ(input, output_);
 
-  int redirects = 0;
   for (bool flush : {false, true}) {
     for (int i = 1; i < static_cast<int>(input.size()); ++i) {
       ClearAndResetDriver(i);
@@ -227,11 +226,13 @@ TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTemplate) {
       } else {
         Parse("in", input);
       }
+      // Every limit below the input size gets a redirect.
       const size_t redirect = output_.find("window.location");
+      EXPECT_NE(GoogleString::npos, redirect)
+          << "limit " << i << (flush ? " with flush: " : ": ") << output_;
       if (redirect == GoogleString::npos) {
         continue;
       }
-      ++redirects;
       // The redirect is not between a <template> and its </template>.
       const size_t open = output_.rfind("<template", redirect);
       if (open != GoogleString::npos) {
@@ -241,7 +242,6 @@ TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTemplate) {
       }
     }
   }
-  EXPECT_LT(0, redirects);
 }
 
 TEST_F(RedirectOnSizeLimitFilterTest, TestEscapingAndFlush) {
