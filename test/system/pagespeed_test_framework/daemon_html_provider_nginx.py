@@ -56,6 +56,7 @@ lane fixture):
 
 import atexit
 import ctypes
+import fcntl
 import hashlib
 import http.client
 import itertools
@@ -101,10 +102,6 @@ READS_POSTED = "daemon_html_serve_reads_posted"
 READS_FINISHED = "daemon_html_serve_reads_finished"
 # The reads one worker holds pending before it turns the next away.
 READ_QUEUE_CAPACITY = 64
-# The adversarial origin's pages as the rewriter changes them: the provider
-# enables remove_quotes for those rows, which takes the quotes off the
-# token paragraph's id.
-REWRITER_MARK = (b'<p id=origin-token>', b'<p id="origin-token">')
 ADMIN_BREAKER = "/pagespeed_admin/html_cache_breaker"
 HTPASSWD_USER = ("lane", "lane-password")
 
@@ -117,10 +114,11 @@ MARKDOWN_ID = 0x7C
 WITHHELD_ID = 0xCC
 # nginx's own filters the provider builds as dynamic modules beside the lane
 # filter, in load order, and the auth_request module (the protect op's
-# auth-request variant) where the lane nginx has it neither built in nor
-# built.
+# auth-request variant) and the addition filter (add_after_body) where the
+# lane nginx does not have them built in.
 LANE_FILTERS = ("ngx_http_lane_filter_module", "ngx_http_sub_filter_module",
-                "ngx_http_gunzip_filter_module", "ngx_http_auth_request_module")
+                "ngx_http_gunzip_filter_module", "ngx_http_auth_request_module",
+                "ngx_http_addition_filter_module")
 # The brotli and the gzip copy of the Markdown copy.
 CODED_IDS = {"br": 0xDC, "gzip": 0xEC}
 # The worker's default compression levels, which restart_worker restores
@@ -413,25 +411,6 @@ class _Volume:
                 self._ask(key)
         return ready
 
-    def stored_at(self, key) -> Optional[int]:
-        """When the stored page was stored (whole seconds), or None."""
-        self._open()
-        try:
-            original = self._read(key, ORIGINAL_ID)
-            if original is None:
-                return None
-            try:
-                facts = _PsHtmlStoredFacts()
-                facts.struct_size = ctypes.sizeof(_PsHtmlStoredFacts)
-                if self.lib.ps_html_stored_facts_from_reads(
-                        original, None, None, 0, ctypes.byref(facts)) != 0:
-                    return None
-                return int(facts.stored_at)
-            finally:
-                self._free(original)
-        finally:
-            self.close()
-
     def parent_stale(self, key) -> bool:
         """Whether the stored page is past its lifetime now, by the
         freshness rule markdown_ready applies (False when none is stored)."""
@@ -595,9 +574,12 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
             built[name] = path
     gunzip_c = os.path.join(nginx_src, "src/http/modules/ngx_http_gunzip_filter_module.c")
     auth_c = os.path.join(nginx_src, "src/http/modules/ngx_http_auth_request_module.c")
-    if "ngx_http_lane_filter_module" in built and (
-            "ngx_http_gunzip_filter_module" in built or not os.path.exists(gunzip_c)) and (
-            "ngx_http_auth_request_module" in built or not os.path.exists(auth_c)):
+    addition_c = os.path.join(nginx_src, "src/http/modules/ngx_http_addition_filter_module.c")
+    if "ngx_http_lane_filter_module" in built and all(
+            name in built or not os.path.exists(c) for name, c in (
+                ("ngx_http_gunzip_filter_module", gunzip_c),
+                ("ngx_http_auth_request_module", auth_c),
+                ("ngx_http_addition_filter_module", addition_c))):
         return built
     version = subprocess.run([nginx_bin, "-V"], capture_output=True, text=True)
     args = []
@@ -642,6 +624,17 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
                     "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_auth_request_module.c\"\n"
                     ". auto/module\n")
 
+    addition_dir = os.path.join(out_dir, "addition_addon")
+    os.makedirs(addition_dir, exist_ok=True)
+    if os.path.exists(addition_c):
+        shutil.copy(addition_c, addition_dir)
+        with open(os.path.join(addition_dir, "config"), "w") as f:
+            f.write("ngx_addon_name=ngx_http_addition_filter_module\n"
+                    "ngx_module_type=HTTP_FILTER\n"
+                    "ngx_module_name=ngx_http_addition_filter_module\n"
+                    "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_addition_filter_module.c\"\n"
+                    ". auto/module\n")
+
     def attempt(addons: List[str]) -> bool:
         tree = os.path.join(out_dir, "nginx-src")
         shutil.rmtree(tree, ignore_errors=True)
@@ -665,9 +658,13 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
                 shutil.copy(os.path.join(tree, "objs", so), done)
         return True
 
-    if not (os.path.exists(sub_c) and os.path.exists(gunzip_c) and os.path.exists(auth_c)
-            and "--with-http_auth_request_module" not in args
-            and attempt([lane_src, sub_dir, gunzip_dir, auth_dir])) and not (
+    extra = []
+    if os.path.exists(auth_c) and "--with-http_auth_request_module" not in args:
+        extra.append(auth_dir)
+    if os.path.exists(addition_c) and "--with-http_addition_module" not in args:
+        extra.append(addition_dir)
+    if not (os.path.exists(sub_c) and os.path.exists(gunzip_c) and extra
+            and attempt([lane_src, sub_dir, gunzip_dir] + extra)) and not (
             os.path.exists(sub_c) and os.path.exists(gunzip_c)
             and attempt([lane_src, sub_dir, gunzip_dir])):
         if not (os.path.exists(sub_c) and attempt([lane_src, sub_dir])):
@@ -713,7 +710,6 @@ class _Instance:
 
 class NginxProvider(conf.Provider):
     port = "nginx"
-    rewriter_mark = REWRITER_MARK
     read_queue_capacity = READ_QUEUE_CAPACITY
 
     def __init__(self) -> None:
@@ -1069,6 +1065,19 @@ class NginxProvider(conf.Provider):
 
         proxy = f"proxy_pass {upstream};\n            proxy_set_header Host $host;"
         guard, guard_locations = self._protect_lines(vhost, applied)
+        if vhost.get("post_action"):
+            # The request lives on after its answer: post_action asks a
+            # location the origin holds (/slow) until the row releases it.
+            guard += "\n            post_action /__dhc_post_action;"
+            guard_locations.append(f"""
+        location = /__dhc_post_action {{
+            internal;
+            proxy_pass http://127.0.0.1:{self.adversarial_port}/slow;
+            proxy_set_header Host $host;
+        }}""")
+            applied.add("post_action")
+        elif "post_action" in vhost:
+            applied.add("post_action")
         if vhost.get("named_location"):
             # The page comes from a named location, after an internal
             # redirect: try_files finds no file and falls back to @app.
@@ -1104,6 +1113,11 @@ class NginxProvider(conf.Provider):
             {proxy}
         }}"""]
         locations += guard_locations
+        if vhost.get("subrequest_output") == "add_after_body":
+            locations.append("""
+        location = /__dhc_after_body {
+            return 200 "<p>after-body-output</p>";
+        }""")
         if vhost.get("probe_204"):
             # A location the rewriter never touches, for the load rows'
             # latency probe.
@@ -1211,21 +1225,46 @@ class NginxProvider(conf.Provider):
             frm, to = vhost["sub_filter"]
             lines += [f"sub_filter '{frm}' '{to}';", "sub_filter_once off;"]
             applied.add("sub_filter")
-        if vhost.get("compress_html"):
-            # gzip covers text/html by default.
+        if vhost.get("deflate"):
+            # gzip for text/html (gzip covers it by default).
             lines += ["gzip on;", "gzip_min_length 1;"]
-        if "compress_html" in vhost:
-            applied.add("compress_html")
-        if self.uses_adversarial:
-            if vhost.get("rewriter_declines"):
-                # Pass-through HTML: no filter changes the page, and with
-                # ModifyCachingHeaders off the module leaves the origin's
-                # caching headers, its validators among them, on a miss.
-                lines += ["pagespeed ModifyCachingHeaders off;"]
-            else:
-                lines.append("pagespeed EnableFilters remove_quotes;")
+        if "deflate" in vhost:
+            applied.add("deflate")
+        if vhost.get("brotli"):
+            raise conf.ProviderUnsupported("the lane nginx has no brotli module")
+        if vhost.get("rewriter_declines"):
+            # Pass-through HTML: no filter changes the page (PassThrough),
+            # and with ModifyCachingHeaders off the module leaves the
+            # origin's caching headers, its validators among them, on a miss.
+            lines += ["pagespeed ModifyCachingHeaders off;"]
         if "rewriter_declines" in vhost:
             applied.add("rewriter_declines")
+        pc = vhost.get("proxy_cache")
+        if pc:
+            # nginx's own cache in front of the origin. Its entries live one
+            # second whatever the origin says, so a later request finds an
+            # expired one: answered stale when the origin fails
+            # (use_stale), or revalidated with the origin (revalidate). The
+            # response says how nginx's cache answered it.
+            lines += ["proxy_cache dhc_cache;",
+                      f'proxy_cache_key "{self.fragment}$request_uri";',
+                      "proxy_cache_valid 200 1s;",
+                      "proxy_ignore_headers Cache-Control Expires;",
+                      "add_header X-Cache-Status $upstream_cache_status always;"]
+            if pc.get("use_stale"):
+                lines.append("proxy_cache_use_stale error timeout http_500;")
+            if pc.get("revalidate"):
+                lines.append("proxy_cache_revalidate on;")
+            applied.add("proxy_cache")
+        so = vhost.get("subrequest_output")
+        if so:
+            if so != "add_after_body":
+                raise conf.ProviderUnsupported(f"subrequest_output {so!r}")
+            if "ngx_http_addition_filter_module" not in self.filters:
+                raise conf.ProviderUnsupported("nginx's addition filter did not build")
+            lines.append("add_after_body /__dhc_after_body;")
+        if "subrequest_output" in vhost:
+            applied.add("subrequest_output")
         return lines
 
     def _htpasswd(self) -> str:
@@ -1313,6 +1352,10 @@ http {{
     log_format dhc '$pid $request_method $uri';
     access_log {inst.root}/logs/access.log dhc;
     sendfile off;
+
+    # nginx's own cache, for the rows that put it in front of the origin
+    # (each keys its entries by its own fragment).
+    proxy_cache_path {inst.root}/proxy_cache keys_zone=dhc_cache:1m;
 
     pagespeed AdminPath {ADMIN_PATH};
     pagespeed GlobalAdminPath {GLOBAL_ADMIN_PATH};
@@ -1609,11 +1652,32 @@ http {{
         self.reads_held = on
         self._seam(self.read_hold_file, on)
 
-    def forbidden_line(self, on: bool) -> None:
-        self._seam(self.forbidden_line_file, on)
+    def plant_forbidden_line(self, present: bool) -> None:
+        self._seam(self.forbidden_line_file, present)
 
-    def record_hits(self, on: bool) -> None:
-        self._seam(self.record_hits_file, on)
+    def write_hit_path_trip(self) -> None:
+        """The record of daemon_html_breaker.cc for the row's site beside the
+        volume: generation 0, state 1 (hit path), counter 3
+        (daemon_html_hit_recorded), the trip time, FNV-1a 64 over the bytes
+        before it; written under the exclusive lock on the byte at 1 << 30,
+        as the server's processes write it."""
+        path = f"{self.volume_path}.html-trip.{hashlib.sha256(self.fragment.encode()).hexdigest()}"
+        body = "pshb1 %020d %01d %02d %020d " % (0, 1, 3, int(time.time()))
+        h = 14695981039346656037
+        for c in body.encode():
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        rec = (body + "%016x\n" % h).encode()
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX, 1, 1 << 30, os.SEEK_SET)
+            try:
+                os.pwrite(fd, rec, 0)
+                os.ftruncate(fd, len(rec))
+                os.fsync(fd)
+            finally:
+                fcntl.lockf(fd, fcntl.LOCK_UN, 1, 1 << 30, os.SEEK_SET)
+        finally:
+            os.close(fd)
 
     def protect(self, variant: str) -> None:
         self.protect_variant = variant
@@ -1690,10 +1754,19 @@ http {{
         return not answered
 
     def rearm_breaker(self) -> None:
-        r = self._send(self.instances["a"], "GET", ADMIN_BREAKER, ROW_HOST, [])
-        if r.status != 200:
-            raise conf.ProviderUnsupported(f"GET {ADMIN_BREAKER}: {r.status} {r.body[:200]!r}")
-        status = json.loads(r.body)
+        # The server shows the trip once process a has read the record (a
+        # trip record written beside the volume: at its next request); then
+        # it is re-armed by name.
+        deadline = time.monotonic() + 10
+        while True:
+            r = self._send(self.instances["a"], "GET", ADMIN_BREAKER, ROW_HOST, [])
+            if r.status != 200:
+                raise conf.ProviderUnsupported(
+                    f"GET {ADMIN_BREAKER}: {r.status} {r.body[:200]!r}")
+            status = json.loads(r.body)
+            if status.get("state") != "armed" or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
         record = status.get("record") or {}
         if not status.get("available") or "generation" not in record:
             raise conf.ProviderUnsupported(f"the breaker status names no record: {status!r}")
@@ -1734,9 +1807,6 @@ http {{
 
     def parent_stale(self, path: str, host: Optional[str]) -> bool:
         return self.volume.parent_stale(self._key(path, host))
-
-    def stored_at(self, path: str, host: Optional[str]) -> Optional[int]:
-        return self.volume.stored_at(self._key(path, host))
 
     def coded_ready(self, path: str, host: Optional[str], codings: List[str]) -> bool:
         return self.volume.coded_ready(self._key(path, host), codings)

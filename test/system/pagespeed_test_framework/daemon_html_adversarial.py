@@ -273,6 +273,10 @@ def write_cgi_shim(path: str, host: str, port: int, python: str = sys.executable
 
 
 STATIC_LOG_FORMAT = "dhc_static_origin"
+# The request note the module leaves on a request it answered from the HTML
+# cache's stored page (pagespeed/apache/apache_daemon_html.h): logged as the
+# fourth field, "-" for every other request.
+SERVED_FROM_CACHE_NOTE = "mod_pagespeed_daemon_html_served"
 
 
 def read_static_requests(log_path: str, exclude: Sequence[str] = SERVER_PATHS
@@ -296,6 +300,31 @@ def read_static_requests(log_path: str, exclude: Sequence[str] = SERVER_PATHS
                 out.append((parts[0], parts[1], parts[2] if len(parts) > 2 else "-"))
     except OSError:
         pass
+    return out
+
+
+def read_static_origin_requests(log_path: str, exclude: Sequence[str] = SERVER_PATHS
+                                ) -> List[Tuple[str, str]]:
+    """(method, target) of each request the static kind's document root
+    answered: the lines of read_static_requests, less the requests the
+    module answered from the HTML cache (its note in the fourth field). A
+    provider's origin_requests() for the static kind counts these."""
+    out = []
+    try:
+        with open(log_path, encoding="latin-1") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2 or parts[0] == "PURGE":
+            continue
+        if any(parts[1] == p or parts[1].startswith(p + "/") or
+               parts[1].startswith(p + "?") for p in exclude):
+            continue
+        if len(parts) > 3 and parts[3] != "-":
+            continue
+        out.append((parts[0], parts[1]))
     return out
 
 
@@ -345,7 +374,7 @@ def apache_origin(kind: str, origin_host: str, origin_port: int, work_dir: str,
             "</Directory>",
             # One line per request the virtual host answered, with the
             # handler that produced it: the static origin's request log.
-            f'LogFormat "%m %U%q %R" {STATIC_LOG_FORMAT}',
+            f'LogFormat "%m %U%q %R %{{{SERVED_FROM_CACHE_NOTE}}}n" {STATIC_LOG_FORMAT}',
             f'CustomLog "{log}" {STATIC_LOG_FORMAT}',
         ]
         return ApacheOrigin(kind, lines, root, ("include",), log)

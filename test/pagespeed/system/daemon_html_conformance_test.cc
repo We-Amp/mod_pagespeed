@@ -2073,6 +2073,18 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     deps.log_dir = log_dir_;
     engine_ = std::make_unique<DaemonHtmlEngine>(config, deps);
     engine_->set_test_hooks(this);
+    // The planted-line test equipment: the file it names exists ("present")
+    // or does not ("absent").
+    const Json::Value& planted =
+        engine_body_["config"]["planted_forbidden_line"];
+    if (planted.isString()) {
+      const GoogleString path = StrCat(volume_path_, ".planted-line");
+      std::remove(path.c_str());
+      if (planted.asString() == "present") {
+        std::ofstream(path.c_str()) << "planted\n";
+      }
+      engine_->SetPlantedForbiddenLineFileForTesting(path);
+    }
     engine_->oracle()->set_recheck_disabled_for_testing(recheck_disabled_);
     if (credential_skip_disabled_) DisableCredentialSkipOrFail();
   }
@@ -2167,10 +2179,6 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       budget_.set_capacity(arg["bytes"].asInt64());
     } else if (name == "disable_credential_skip") {
       DisableCredentialSkipOrFail();
-    } else if (name == "plant_forbidden_line") {
-      // The ports' system-test seam: the header block read as if it also
-      // held a Set-Cookie line.
-      engine_->set_forbidden_line_for_testing([] { return true; });
     } else if (name == "unsafe") {
       // Another request's unsafe method, answered while this step runs.
       Json::Value request(Json::objectValue);
@@ -3149,7 +3157,9 @@ class RunnerShape {
     Keys("config", e["config"],
          {"mode", "agent_optimize", "max_bytes", "host_names", "budget_bytes",
           "sites", "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-          "ignore_cookie", "policy_stamp"});
+          "ignore_cookie", "policy_stamp", "planted_forbidden_line"});
+    Value("config planted_forbidden_line",
+          e["config"]["planted_forbidden_line"], {"present", "absent"});
     Value("config mode", e["config"]["mode"],
           {"off", "report-only", "serve-variants", "serve-cached-html"});
     Value("config serve_scope", e["config"]["serve_scope"], {"agents", "all"});
@@ -3245,7 +3255,7 @@ class RunnerShape {
                              "create_engine", "advance_clock",
                              "make_visible",  "disable_recheck",
                              "budget",        "disable_credential_skip",
-                             "unsafe",        "plant_forbidden_line"};
+                             "unsafe"};
     for (const Json::Value& op : ops) {
       if (!op.isObject() || op.size() != 1 ||
           kOps.count(op.getMemberNames()[0]) == 0) {
@@ -3667,7 +3677,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(510, kRegisteredRows);
+  EXPECT_EQ(511, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);

@@ -451,6 +451,9 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     "capped",
     "conditional",
     "path",
+    // A stored page with no rewriter filter in the request's chain to replay
+    // it to (the Apache port): the request went to the origin.
+    "no_rewriter_filter",
     // A server that reads off its event thread had no room to queue the
     // serve's reads (the request went to the origin).
     "serve_queue_full",

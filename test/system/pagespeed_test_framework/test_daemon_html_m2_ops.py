@@ -731,9 +731,17 @@ class TestSchemaParity:
         assert os.path.exists(CASES_TEST_CC), CASES_TEST_CC
         with open(CASES_TEST_CC, encoding="utf-8") as f:
             text = f.read()
-        assert _cc_set(text, "kVhostKnobs") == set(conf.VHOST_KNOBS)
-        assert _cc_set(text, "kLiveOps") == set(conf.OPS)
-        assert _cc_set(text, "kLiveExpectKeys") == set(conf.EXPECT_KEYS)
+        # Every key a row may name today is the runner's; the keys of the
+        # serving-cached-HTML rows (the M2 additions, allowed on a pending
+        # row) the runner acts on are a subset of the schema's: the ones a
+        # port still has to build (nginx's async read, the cross-lane
+        # harness) are left out until it does.
+        for base, m2_set, runner in (("kVhostKnobs", "kVhostKnobsM2", conf.VHOST_KNOBS),
+                                     ("kLiveOps", "kLiveOpsM2", conf.OPS),
+                                     ("kLiveExpectKeys", "kLiveExpectKeysM2",
+                                      conf.EXPECT_KEYS)):
+            assert _cc_set(text, base) <= set(runner), base
+            assert set(runner) <= _cc_set(text, base) | _cc_set(text, m2_set), base
         assert _cc_set(text, "kOriginKeys") == set(conf.ORIGIN_KEYS)
         assert _cc_set(text, "kOriginAppKinds") == set(conf.ORIGIN_KINDS)
 
@@ -889,6 +897,15 @@ class TestApacheOriginKinds:
         assert adv.read_static_requests(k.request_log) == [
             ("GET", "/static.html", "-"), ("GET", "/static.html?x=1", "default-handler")]
 
+    def test_static_origin_requests_leave_out_answers_from_the_cache(self, tmp_path):
+        k = adv.apache_origin("static", "127.0.0.1", 8099, str(tmp_path))
+        assert f"%{{{adv.SERVED_FROM_CACHE_NOTE}}}n" in "\n".join(k.directives)
+        with open(k.request_log, "w") as f:
+            f.write("GET /static.html - -\nGET /static.html - 1\nPURGE /static.html - -\n"
+                    "GET /pagespeed_admin/cache - -\nHEAD /ssi-literal.shtml - -\n")
+        assert adv.read_static_origin_requests(k.request_log) == [
+            ("GET", "/static.html"), ("HEAD", "/ssi-literal.shtml")]
+
     def test_cgi_leaves_the_servers_paths_alone(self, tmp_path):
         k = adv.apache_origin("cgi", "127.0.0.1", 8099, str(tmp_path))
         alias = k.directives[0]
@@ -942,7 +959,6 @@ if __name__ == "__main__":
 
 class ServeFake(Provider):
     port = "nginx"
-    rewriter_mark = (b"<p id=t>", b'<p id="t">')
     read_queue_capacity = 4
 
     def __init__(self, defects=()) -> None:
@@ -1059,7 +1075,10 @@ class ServeFake(Provider):
         return {}
 
     def protect(self, variant):
-        self.protected = variant
+        self.protected = variant if variant == "deny" else None
+        if "reload_resets_counters" in self.defects:
+            with self.lock:
+                self.stats = {}
 
     def hold_serve_reads(self, on):
         self.held = on
@@ -1097,58 +1116,27 @@ def serve_run(steps, defects=()) -> List[str]:
 
 
 class TestServeKeys:
-    HIT = {"request": GET_FRESH, "expect": {
-        "hit": True, "rewriter_visible": True, "body_equals_miss": True,
-        "header_multiset_equals_miss": True, "expires_equals_storing_miss": True,
-        "age_at_least": 3, "status_in": [200], "body_cred_identity": "anonymous",
-        "headers_exact": {"Age": {"count": 1}}}}
+    """The keys a port that reads stored pages off its event loop adds: the
+    held-read ops, the aborted request, and the hit read around the request
+    alone."""
 
     def test_a_hit_passes(self):
-        assert serve_run([WARM, self.HIT]) == []
-
-    @pytest.mark.parametrize("defect, error", [
-        ("never_hits", "daemon_html_served_html moved by 0 around the request, expected 1"),
-        ("counts_no_hit", "daemon_html_served_html moved by 0"),
-        ("hit_body_differs", "is not the storing miss's (step 0"),
-        ("hit_expires_differs", "the storing miss (step 0) had"),
-    ])
-    def test_a_wrong_hit_fails(self, defect, error):
-        failures = serve_run([WARM, self.HIT], [defect])
-        assert any(error in f for f in failures), failures
-
-    def test_a_hit_that_reached_the_origin_fails(self):
-        failures = serve_run([WARM, {"request": GET_FRESH, "expect": {"hit": True}}],
-                             ["never_hits"])
-        assert any("a hit, but the origin received 1 requests" in f for f in failures), failures
+        assert serve_run([WARM, {"request": GET_FRESH, "expect": {"hit": True}}]) == []
 
     def test_hit_false_fails_when_the_counter_moves(self):
         failures = serve_run([WARM, {"request": GET_FRESH, "expect": {"hit": False}}])
-        assert any("moved by 1 around the request, expected 0" in f for f in failures), failures
+        assert any("a hit: daemon_html_served_html moved by 1" in f for f in failures), failures
 
-    def test_the_rewriter_mark_must_show(self):
-        failures = serve_run([dict(WARM, expect=dict(WARM["expect"], rewriter_visible=True))],
-                             ["rewriter_off"])
-        assert any("the rewriter's change" in f for f in failures), failures
-
-    def test_age_status_identity_and_log(self):
-        steps = [WARM, {"request": GET_FRESH, "expect": {
-            "age_at_least": 4, "status_in": [401, 403], "body_cred_identity": "cookie_a"}}]
-        failures = serve_run(steps)
-        assert any("Age 3, expected at least 4" in f for f in failures), failures
-        assert any("expected one of [401, 403]" in f for f in failures), failures
-        assert any("the one minted for cookie_a" in f for f in failures), failures
-        xfp = {"method": "GET", "path": "/x", "headers": [["X-Forwarded-Proto", "https"]]}
-        once = {"request": xfp, "expect": {"log_count": {"contains": "RespectXForwardedProto",
-                                                         "count": 1}}}
-        assert serve_run([once]) == []
-        other = {"request": dict(xfp, path="/y"), "expect": once["expect"]}
-        twice = serve_run([once, other])
-        assert any("2 log lines contain" in f for f in twice), twice
-
-    def test_protect_reaches_the_provider(self):
+    def test_the_hit_is_read_after_a_pre_op_that_restarts_the_counters(self):
+        # protect reloads the server, which may restart its counters: the
+        # hit is read around the request alone.
         steps = [WARM, {"request": GET_FRESH, "pre": [{"protect": {"variant": "deny"}}],
-                        "expect": {"status_in": [401, 403], "hit": False}}]
-        assert serve_run(steps) == []
+                        "expect": {"status_in": [401, 403], "hit": False}},
+                 # The fake lifts its protection here and restarts its
+                 # counters: the hit after it still shows.
+                 {"request": GET_FRESH, "pre": [{"protect": {"variant": "auth-basic"}}],
+                  "expect": {"hit": True}}]
+        assert serve_run(steps, ["reload_resets_counters"]) == []
 
     def test_an_aborted_request(self):
         step = {"request": GET_FRESH, "abort_after_ms": 1, "expect": {"client_aborted": True}}
@@ -1162,7 +1150,7 @@ class TestServeKeys:
             "expect": {"hit": False, "origin_requests_delta": 1}}]
         assert serve_run(steps) == []
         failures = serve_run(steps, ["read_ignores_purge"])
-        assert any("expected 0 (hit: false)" in f for f in failures), failures
+        assert any("a hit: daemon_html_served_html moved by 1" in f for f in failures), failures
 
     def test_a_full_read_queue_turns_the_request_away(self):
         steps = [WARM, {"request": GET_FRESH, "pre": [{"fill_read_queue": {}}], "expect": {
@@ -1175,45 +1163,37 @@ class TestServeKeys:
         failures = serve_run(steps, ["queue_never_full"])
         assert any("daemon_html_read_queue_full moved by 0" in f for f in failures), failures
 
-    def test_the_files_rows_name_a_storing_miss(self):
-        for port in conf.PORTS:
-            for row in conf.live_rows(CASES, port):
-                assert conf.validate_row(row, BODIES) == [], row["id"]
-
     @pytest.mark.parametrize("step, error", [
-        ({"request": GET_FRESH, "expect": {"body_equals_miss": True}},
-         "no earlier step for its path expects stored: true"),
         ({"request": GET_FRESH, "expect": {"client_aborted": True}},
          "client_aborted needs abort_after_ms"),
         ({"request": GET_FRESH, "abort_after_ms": 1, "expect": {"client_aborted": True,
                                                                  "status": 200}},
-         "expects client_aborted and nothing else"),
-        ({"request": GET_FRESH, "pre": [{"protect": {"variant": "moat"}}],
-          "expect": {"status": 403}}, "protect names a variant"),
-        ({"request": GET_FRESH, "expect": {"hit": 1}}, "hit is true or false"),
-        ({"request": GET_FRESH, "expect": {"body_cred_identity": "nobody"}},
-         "body_cred_identity is one of"),
-        ({"request": GET_FRESH, "pre": [{"forbidden_line": {}}], "expect": {"status": 200}},
-         "forbidden_line names on"),
-        ({"request": GET_FRESH, "background": True, "expect": {"hit": True}},
-         "is a background step and cannot assert hit"),
+         "expects client_aborted (true) and nothing else"),
+        ({"request": GET_FRESH, "pre": [{"fill_read_queue": {}}, {"purge_url": {
+            "url": "/fresh", "during_read": True}}], "expect": {"status": 200}},
+         "holds stored-page reads twice"),
+        ({"request": GET_FRESH, "process": "a", "pre": [{"fill_read_queue": {}}],
+          "expect": {"status": 200}}, "a held read needs a plain step"),
+        ({"request": GET_FRESH, "pre": [{"fill_read_queue": {"n": 3}}],
+          "expect": {"status": 200}}, "fill_read_queue takes nothing"),
+        ({"request": GET_FRESH, "pre": [{"purge_url": {"url": "/fresh", "later": True}}],
+          "expect": {"status": 200}}, "purge_url names url (form, during_read)"),
     ])
     def test_validation(self, step, error):
         errors = conf.validate_row(serve_row([step]), BODIES)
         assert any(error in e for e in errors), errors
 
 
-class TestReadiness:
-    def test_a_pending_row_runs_only_where_it_is_ready(self):
-        row = {"pending": "serve-cached-html", "ready_ports": ["nginx"]}
-        assert conf.ready_on(row, "nginx")
-        assert not conf.ready_on(row, "apache")
-        assert not conf.ready_on(row, None)
-        assert not conf.ready_on({"pending": "serve-cached-html"}, "nginx")
-        assert conf.ready_on({}, "apache")
-
+class TestPendingOnNginx:
     def test_the_whole_system_rows_stay_pending_everywhere(self):
         for rid in ("live-m2-differential-hit-vs-miss-proxy", "live-m2-token-binding-matrix",
                     "live-m2-race-cross-process-hit", "live-m2-unsafe-cross-process-lag"):
             row = ALL_ROWS[rid]
-            assert "pending" in row and "ready_ports" not in row, rid
+            assert all(conf.is_pending(row, p) for p in (*conf.PORTS, None)), rid
+
+    def test_nginx_runs_the_rows_for_it(self):
+        ids = {r["id"] for r in conf.live_rows(CASES, "nginx")}
+        for rid in ("live-m2-nginx-client-abort-pending-read",
+                    "live-m2-nginx-queue-full-falls-through",
+                    "live-m2-breaker-trip-content", "live-m2-breaker-trip-hit-path"):
+            assert rid in ids, rid

@@ -94,6 +94,10 @@ DHC_SOCKET="$DHC_WORKER_DIR/notify.sock"
 DHC_VOLUME="$DHC_WORKER_DIR/cache/cache"
 DHC_PID="$LANE_STATE_DIR/dhc_worker.pid"
 DHC_LOG="$LANE_STATE_DIR/dhc_worker.log"
+# The circuit breaker's planted-line test equipment: the file the provider
+# creates to turn it on (exported to httpd as
+# PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE).
+DHC_PLANTED_LINE_FILE="$LANE_STATE_DIR/dhc-planted-forbidden-line"
 # Restarts the conformance worker on its own volume, with any extra arguments
 # (the compression levels a row sets; run by the Apache provider).
 DHC_RESTART="$LANE_STATE_DIR/restart_dhc_worker.sh"
@@ -2856,6 +2860,22 @@ LUA
     printf '# Rewritten for each conformance row.\n' | sudo tee "$conf" > /dev/null
     sudo chmod 666 "$conf"
     sudo a2enmod lua substitute filter auth_basic authn_file > /dev/null 2>&1 || true
+    # The serving-cached-HTML rows: the CGI origin kind and redirect, and
+    # mod_proxy_html where the image has it.
+    sudo a2enmod cgid > /dev/null 2>&1 || true
+    sudo a2enmod xml2enc proxy_html > /dev/null 2>&1 || true
+    sudo a2enmod brotli > /dev/null 2>&1 || true
+    # The circuit breaker's test equipment (PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE):
+    # while the provider's file exists, a stored page reads as carrying a
+    # line it is never answered with. httpd reads its environment here.
+    local envvars="$APACHE_CONF_DIR/envvars"
+    if [ -f "$envvars" ]; then
+        # One line, always this lane's path (stop_apache takes it out).
+        remove_planted_line_env
+        printf 'export PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE=%s\n' "$DHC_PLANTED_LINE_FILE" \
+            | sudo tee -a "$envvars" > /dev/null
+    fi
+    sudo rm -f "$DHC_PLANTED_LINE_FILE"
     sudo a2ensite "$DHC_SITE_CONF" > /dev/null 2>&1 || true
     provide_fixture daemon_html_conformance
 }
@@ -3318,9 +3338,19 @@ start_apache() {
     log_info "(lane fixture cache_flush); export it yourself when running pytest by hand."
 }
 
+# Takes the circuit breaker's test equipment out of httpd's environment.
+remove_planted_line_env() {
+    local envvars="$APACHE_CONF_DIR/envvars"
+    if [ -f "$envvars" ] && grep -q '^export PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE=' "$envvars"; then
+        sudo sed -i '/^export PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE=/d' "$envvars"
+    fi
+}
+
 stop_apache() {
     log_info "Stopping Apache..."
     sudo apache2ctl stop 2>/dev/null || true
+    remove_planted_line_env
+    sudo rm -f "$DHC_PLANTED_LINE_FILE"
     log_info "Apache stopped"
 }
 

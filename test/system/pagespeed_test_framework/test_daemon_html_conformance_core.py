@@ -16,7 +16,6 @@ Run with: python -m pytest -v test_daemon_html_conformance_core.py
 import copy
 import ctypes
 import gzip
-import json
 import threading
 from typing import Dict, List, Optional
 
@@ -293,6 +292,193 @@ WAIT_HELD = {"wait_origin_held": {"method": "GET", "path": "/page", "timeout_s":
 GET_MD = {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]}
 
 
+class CachedHtmlProvider(FakeProvider):
+    """Serves cached HTML as a port does: a stored page answers a request
+    without a Markdown preference in serve-cached-html, with an Age line,
+    through the rewriter (its header), counting daemon_html_served_html."""
+
+    def __init__(self, defects=()) -> None:
+        super().__init__(defects)
+        self.log: List[str] = []
+        self.pages: Dict[str, Response] = {}
+
+    def _serving(self) -> bool:
+        return self.mode in ("serve-variants", "serve-cached-html") and self.agent_optimize
+
+    def request(self, method, path, host, headers, process=None) -> Response:
+        accept = ", ".join(v for n, v in headers if n.lower() == "accept")
+        if self.mode == "serve-cached-html" and "text/markdown" not in accept:
+            page = self.pages.get(path)
+            if page is not None:
+                self.stats["daemon_html_served_html"] = (
+                    self.stats.get("daemon_html_served_html", 0) + 1)
+                body = page.body + (b"x" if "hit_body_differs" in self.defects else b"")
+                lines = [(n, v) for n, v in page.headers
+                         if n.lower() not in ("etag", "last-modified", "expires")]
+                lines += [("Age", "7")]
+                if "expires_recomputed" not in self.defects:
+                    lines += [(n, v) for n, v in page.headers if n.lower() == "expires"]
+                else:
+                    lines += [("Expires", "later")]
+                return Response(200, lines, b"" if method == "HEAD" else body)
+        self.mode, mode = ("serve-variants" if self.mode == "serve-cached-html"
+                           else self.mode), self.mode
+        try:
+            r = super().request(method, path, host, headers, process)
+        finally:
+            self.mode = mode
+        r.headers.append(("X-Mod-Pagespeed", "1"))
+        r.headers.append(("Expires", "soon"))
+        if method == "GET" and self.mode == "serve-cached-html":
+            self.pages[path] = Response(r.status, list(r.headers), r.body)
+        return r
+
+    def log_lines(self) -> List[str]:
+        return list(self.log)
+
+
+class TestServingCachedHtml:
+    def _row(self, *steps):
+        return synthetic(list(steps), mode="serve-cached-html")
+
+    def test_a_hit_meets_every_expectation_of_the_storing_miss(self):
+        row = self._row(
+            {"request": GET_PAGE, "expect": {"stored": True, "rewriter_visible": True}},
+            {"request": GET_PAGE, "expect": {
+                "hit": True, "status_in": [200], "age_at_least": 7, "rewriter_visible": True,
+                "body_equals_miss": True, "header_multiset_equals_miss": True,
+                "expires_equals_storing_miss": True}})
+        assert run(row, CachedHtmlProvider()) == []
+
+    def test_a_miss_is_not_a_hit(self):
+        row = self._row({"request": GET_PAGE, "expect": {"hit": True}})
+        assert run(row, CachedHtmlProvider()) == [
+            "synthetic step 0: no hit: daemon_html_served_html moved by 0"]
+
+    def test_a_hit_where_none_is_expected_fails(self):
+        row = self._row({"request": GET_PAGE, "expect": {"stored": True}},
+                        {"request": GET_PAGE, "expect": {"hit": False}})
+        assert run(row, CachedHtmlProvider()) == [
+            "synthetic step 1: a hit: daemon_html_served_html moved by 1"]
+
+    def test_a_body_or_expires_other_than_the_storing_miss_fails(self):
+        row = self._row({"request": GET_PAGE, "expect": {"stored": True}},
+                        {"request": GET_PAGE, "expect": {
+                            "body_equals_miss": True, "expires_equals_storing_miss": True}})
+        failures = run(row, CachedHtmlProvider({"hit_body_differs", "expires_recomputed"}))
+        assert len(failures) == 2, failures
+        assert "is not step 0's, the storing miss" in failures[0], failures
+        assert "Expires ['later'], the storing miss (step 0) had ['soon']" in failures[1]
+
+    def test_a_comparison_without_a_storing_miss_fails(self):
+        row = self._row({"request": GET_PAGE, "expect": {"body_equals_miss": True}})
+        assert run(row, CachedHtmlProvider()) == [
+            "synthetic step 0: no earlier step stored the entry to compare with"]
+
+    def test_age_and_status_in(self):
+        row = self._row({"request": GET_PAGE, "expect": {"stored": True}},
+                        {"request": GET_PAGE, "expect": {"age_at_least": 8, "status_in": [401]}})
+        assert run(row, CachedHtmlProvider()) == [
+            "synthetic step 1: status 200, expected one of [401]",
+            "synthetic step 1: Age ['7'], expected one line of at least 8"]
+
+    def test_log_count(self):
+        provider = CachedHtmlProvider()
+        provider.log = ["a RespectXForwardedProto b", "other"]
+        row = self._row({"request": GET_PAGE, "expect": {
+            "log_count": {"contains": "RespectXForwardedProto", "count": 1},
+            "log_contains": ["other"]}})
+        assert run(row, provider) == []
+        row["live"]["steps"][0]["expect"]["log_count"]["count"] = 2
+        assert run(row, provider) == [
+            "synthetic step 0: 1 error log lines contain 'RespectXForwardedProto', expected 2"]
+
+    def test_validation_of_the_new_keys(self):
+        bad = self._row({"request": GET_PAGE, "expect": {
+            "hit": 1, "status_in": [], "age_at_least": -1, "rewriter_visible": False,
+            "log_count": {"contains": ""}, "body_cred_identity": "nobody"}})
+        errors = conf.validate_row(bad, BODIES)
+        assert len(errors) == 6, errors
+
+    def test_the_breaker_ops_reach_the_provider(self):
+        calls = []
+
+        class P(CachedHtmlProvider):
+            def plant_forbidden_line(self, present):
+                calls.append(("plant", present))
+
+            def rearm_breaker(self):
+                calls.append(("rearm",))
+
+            def protect(self, variant):
+                calls.append(("protect", variant))
+
+        row = self._row({"request": GET_PAGE, "pre": [
+            {"plant_forbidden_line": {"present": True}}, {"rearm_breaker": {}},
+            {"protect": {"variant": "require-ip"}}], "expect": {"status": 200}})
+        assert run(row, P()) == []
+        assert calls == [("plant", True), ("rearm",), ("protect", "require-ip")]
+
+
+class TestLengthToClose:
+    def _row(self):
+        return synthetic([{"request": GET_PAGE,
+                           "expect": {"status": 200, "length_matches_body": True}}])
+
+    def test_every_byte_to_the_close_is_compared(self):
+        class OverSend(FakeProvider):
+            def request_to_close(self, method, path, host, headers):
+                r = self.request(method, path, host, headers)
+                return Response(r.status, r.headers + [("Content-Length", "3")],
+                                r.body)
+
+        failures = run(self._row(), OverSend())
+        assert any("Content-Length" in f for f in failures), failures
+
+    def test_a_provider_without_raw_transport_reads_as_before(self):
+        class Plain(FakeProvider):
+            def request(self, method, path, host, headers, process=None):
+                r = super().request(method, path, host, headers, process)
+                return Response(r.status, r.headers + [("Content-Length", str(len(r.body)))],
+                                r.body)
+
+        assert run(self._row(), Plain()) == []
+
+
+class TestPending:
+    def test_a_serve_row_runs_where_cached_html_is_served(self):
+        row = {"id": "x", "runners": ["live"], "pending": conf.PENDING_SERVE, "live": {}}
+        assert conf.CACHED_HTML_PORTS == frozenset(["apache", "nginx"])
+        assert not conf.is_pending(row, "apache")
+        assert not conf.is_pending(row, "nginx")
+        assert conf.is_pending(row, "iis")
+        assert conf.is_pending(row, None)
+
+    def test_a_harness_row_is_pending_everywhere(self):
+        row = {"id": "x", "runners": ["live"], "pending": conf.PENDING_HARNESS, "live": {}}
+        assert all(conf.is_pending(row, p) for p in ("apache", "nginx", "iis", None))
+
+    def test_every_marker_is_known(self):
+        for r in CASES["rows"]:
+            if "pending" in r:
+                assert r["pending"] in conf.PENDING_MARKERS, r["id"]
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_the_counts_on_a_lane_that_serves_cached_html(self, port):
+        rows = conf.live_rows(CASES, port)
+        pending = conf.pending_rows(CASES, port)
+        assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML
+        assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML
+        assert all(r["pending"] == conf.PENDING_HARNESS for r in pending)
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_every_row_a_cached_html_lane_runs_uses_only_keys_the_runner_acts_on(self, port):
+        for row in conf.live_rows(CASES, port):
+            if port not in row.get("ports", [port]):
+                continue
+            assert conf.validate_row(row, BODIES) == [], row["id"]
+
+
 class TestTheFile:
     def test_has_live_rows(self):
         assert len(ROWS) > 100
@@ -308,57 +494,41 @@ class TestTheFile:
         assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN
         assert len(pending) == conf.LIVE_ROWS_PENDING
         print(f"live rows: {len(ROWS)} run, {len(pending)} pending")
-        for port in conf.PORTS:
-            ready = [r for r in pending if port in r.get("ready_ports", [])]
-            assert len(ready) == conf.LIVE_ROWS_READY[port], port
-            lane = {r["id"] for r in conf.live_rows(CASES, port)}
-            assert lane == set(ROWS) | {r["id"] for r in ready}, port
-            assert {r["id"] for r in conf.pending_rows(CASES, port)} == ids - lane, port
-            print(f"{port}: {len(ready)} pending rows ready")
-
-    def test_the_mode_audit_exclusions_name_rows_it_would_take(self):
-        for rid, reason in conf.MODE_AUDIT_EXCLUDED.items():
-            row = ROWS[rid]
-            assert reason and row["live"]["mode"] == "serve-variants", rid
-            assert "text/markdown" in json.dumps(row["live"]), rid
-
-    def test_ready_ports_name_ports_the_row_is_for_and_never_all(self):
-        for row in conf.pending_rows(CASES):
-            ready = row.get("ready_ports")
-            if ready is None:
-                continue
-            ports = set(row.get("ports", conf.PORTS))
-            assert ready and set(ready) <= ports and set(ready) != ports, row["id"]
-        assert not any("ready_ports" in r for r in ROWS.values())
-
-    def test_the_apache_lane_runs_no_ready_row(self):
-        assert conf.LIVE_ROWS_READY["apache"] == 0
-        assert {r["id"] for r in conf.live_rows(CASES, "apache")} == set(ROWS)
 
     def test_the_mode_audit_reruns_every_markdown_row_in_serve_cached_html(self):
+        # Against the pins, never against a restated selection rule: a row
+        # cannot leave the audit, or change how it is audited, unnoticed.
         audit = conf.mode_audit_rows(list(ROWS.values()))
-        assert audit, "no serve-variants Markdown row to rerun"
+        assert len(audit) == conf.MODE_AUDIT_ROWS
+        assert not any("mode_audit_adjusted" in r for r in audit)
         by_source = {r["mode_audit"]: r for r in audit}
-        for rid, row in ROWS.items():
-            live = row["live"]
-            text = json.dumps(live)
-            wanted = (live["mode"] == "serve-variants" and "text/markdown" in text
-                      and "set_mode" not in text and "differential" not in text
-                      and rid not in conf.MODE_AUDIT_EXCLUDED)
-            assert (rid in by_source) == wanted, rid
-            if wanted:
-                copy_row = by_source[rid]
-                assert copy_row["live"]["mode"] == "serve-cached-html"
-                assert copy_row["id"] == rid + "-in-serve-cached-html"
-                assert copy_row["live"]["steps"] == live["steps"]
-                assert live["mode"] == "serve-variants"  # the table is untouched
-                assert conf.validate_row(copy_row, BODIES) == []
+        for rid, copy_row in by_source.items():
+            live = ROWS[rid]["live"]
+            assert copy_row["live"]["mode"] == "serve-cached-html"
+            assert copy_row["id"] == rid + "-in-serve-cached-html"
+            assert copy_row["live"]["steps"] == live["steps"]
+            assert live["mode"] == "serve-variants"  # the table is untouched
+            assert conf.validate_row(copy_row, BODIES) == []
+
+        # On a lane that serves cached HTML the same rows are audited, and
+        # only the pinned copies have counts adjusted.
+        for port in sorted(conf.CACHED_HTML_PORTS):
+            cached = conf.mode_audit_rows(list(conf.live_rows(CASES, port)), port)
+            assert len(cached) == conf.MODE_AUDIT_ROWS, port
+            assert {r["mode_audit"] for r in cached} == set(by_source), port
+            assert {r["id"] for r in cached if r.get("mode_audit_adjusted")} == \
+                conf.MODE_AUDIT_ADJUSTED_CACHED_HTML, port
+            assert all(conf.validate_row(r, BODIES) == [] for r in cached), port
+
+        # The mode is one a row runs in now that a port serves cached HTML.
+        plain = dict(next(iter(by_source.values())))
+        plain.pop("mode_audit")
+        assert conf.validate_row(plain, BODIES) == []
 
     def test_every_live_row_uses_only_keys_the_runner_acts_on(self):
         errors = []
-        for port in conf.PORTS:
-            for row in conf.live_rows(CASES, port):
-                errors += conf.validate_row(row, BODIES)
+        for row in ROWS.values():
+            errors += conf.validate_row(row, BODIES)
         assert errors == []
 
     def test_an_unknown_key_is_an_error_not_ignored(self):

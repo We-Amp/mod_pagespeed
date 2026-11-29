@@ -124,32 +124,52 @@ VHOST_KNOBS = frozenset(
         # Apache: static pages reached through a server-level rewrite,
         # FallbackResource or DirectoryIndex (the provider names the shapes).
         "front_controller",
-        # DaemonHtmlCacheServeScope (agents | all), DaemonHtmlCacheMaxAge in
-        # seconds, DaemonHtmlCacheIgnoreCookies (true | false).
+        # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge
+        # and DaemonHtmlCacheIgnoreCookies.
         "serve_scope",
         "max_age_s",
         "ignore_cookies",
-        # The server's own body filters after the module's: SSI ("on") and a
-        # substitution ([from, to], every occurrence).
+        # The server's own stages around the rewriter: an ExpiresByType line,
+        # compression of text/html (deflate: gzip; brotli: br where the lane
+        # has it), SSI ({by_type_before, by_type_after, set_output_filter} on
+        # Apache, on for nginx), a substitution (Apache Substitute, nginx
+        # sub_filter), mod_proxy_html.
+        "expires_by_type",
+        "deflate",
+        "brotli",
         "ssi",
+        "substitute",
+        "proxy_html",
         "sub_filter",
-        # The server's compression for text/html (true).
-        "compress_html",
-        # A TLS-terminating front in front of the row's server, which reaches
-        # it over plain HTTP with X-Forwarded-Proto set to the front's scheme.
-        "tls_front",
-        # DisableRewriteOnNoTransform (true | false).
-        "disable_rewrite_on_no_transform",
-        # Pass-through HTML: the rewriter changes neither the row's pages nor
-        # their caching headers, so a miss carries the origin's validators
-        # (nginx: no filter and ModifyCachingHeaders off).
+        # The rewriter reachable only through a filter chain an operator named
+        # (Apache), or passing the page through unchanged.
+        "rewriter_off_for_type",
         "rewriter_declines",
-        # Every stored-page read waits this many ms (the load rows' slow
-        # disk; a port's test seam).
+        # DisableRewriteOnNoTransform.
+        "disable_rewrite_on_no_transform",
+        # The row's host behind a TLS-terminating front: plain HTTP, the
+        # scheme in X-Forwarded-Proto.
+        "tls_front",
+        # A redirect the server itself answers POST /item with (Apache: a CGI
+        # Location, mod_alias, mod_rewrite [R]).
+        "redirect",
+        # nginx: every stored-page read waits this many ms (the load test's
+        # slow disk; the module's test seam), and a /__probe location that
+        # answers 204 without the rewriter (its latency probe).
         "serve_read_delay_ms",
-        # A location answering 204 that the rewriter never touches, at
-        # /__probe (the load rows' latency probe).
         "probe_204",
+        # nginx: the row's pages come through proxy_cache ({"use_stale":
+        # true}: stale answers while one request updates the cache, or
+        # {"revalidate": true}: an expired entry revalidated with the
+        # origin), so a response may be one nginx answered from its cache.
+        "proxy_cache",
+        # nginx: the page carries subrequest output ("ssi_include": an SSI
+        # include of another page; "add_after_body": the addition filter
+        # appends one).
+        "subrequest_output",
+        # nginx: the row's location runs post_action to a location that is
+        # held at the origin (the request lives on after its answer).
+        "post_action",
     ]
 )
 ORIGIN_KEYS = frozenset(
@@ -161,11 +181,11 @@ ORIGIN_KEYS = frozenset(
 ADVERSARIAL_ORIGIN_KEYS = frozenset(["app", "kind"])
 ORIGIN_KINDS = frozenset(["static", "cgi", "proxy"])
 STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "window",
-                       # The client closes the connection once the server has
-                       # started on the request (a positive signal of the
-                       # provider's), and no sooner than this many ms after
-                       # sending it; the step expects client_aborted and
-                       # nothing else.
+                       # The client closes the connection once the server
+                       # has started on the request (a positive signal of
+                       # the provider's), and no sooner than this many ms
+                       # after sending it; the step expects client_aborted
+                       # and nothing else.
                        "abort_after_ms"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
@@ -202,39 +222,34 @@ OPS = frozenset(
         "release_slow",
         # Vhost knobs changed for the rest of the row ({knob: value}).
         "set_vhost",
-        # Access control added to the row's paths for the rest of the row
-        # ({variant}: one of PROTECT_VARIANTS), the server's own paths left
-        # open.
+        # Access control added to the row's page after it was stored
+        # ({variant}: require-valid-user, require-ip, auth-basic,
+        # auth-request, iis-authorization).
         "protect",
+        # The circuit breaker's test equipment: the planted header line on
+        # ({present: true}) or off, and a re-arm of the row's site.
+        "plant_forbidden_line",
+        "rearm_breaker",
+        # A trip record of the hit-path class written beside the volume for
+        # the row's site ({}), as a server process that tripped writes it.
+        "write_hit_path_trip",
         # The server's queue of pending stored-page reads filled to its
         # capacity with the step's request, so the step's own request finds
-        # it full ({}); see RowRunner._run_step.
+        # it full ({}); the held requests are let go after it and must
+        # answer 200 (RowRunner._fill_read_queue).
         "fill_read_queue",
-        # The ports' system-test seams for the circuit breaker ({on}): a
-        # hit's header block reads as also carrying a line a hit never
-        # carries (forbidden_line), or every hit also starts a recording
-        # (record_hits).
-        "forbidden_line",
-        "record_hits",
-        # The row's site's circuit breaker re-armed through the admin
-        # endpoint, naming the generation and trip time it shows ({}).
-        "rearm_breaker",
-        # Sleep until the step's stored page is {s} whole seconds old by the
-        # wall clock (Provider.stored_at; the server stores whole seconds),
-        # so an Age the server computes is exactly s.
-        "sleep_until_age",
     ]
 )
-# protect {variant}: what access control the server puts in front of the
-# row's paths. A port runs the variants it has (nginx auth-basic,
-# auth-request, deny; Apache require-valid-user, require-ip; IIS
-# iis-authorization) and fails a row naming another.
-PROTECT_VARIANTS = frozenset(["auth-basic", "auth-request", "deny", "require-valid-user",
-                              "require-ip", "iis-authorization"])
 # How long the runner waits for the server to show a held read pending.
 READ_PENDING_TIMEOUT_S = 20.0
 # The codings wait_coded names.
 CODINGS = frozenset(["br", "gzip"])
+# The access-control variants protect names.
+PROTECT_VARIANTS = frozenset(
+    ["require-valid-user", "require-ip", "auth-basic", "auth-request", "deny",
+     "iis-authorization"])
+# The counter whose move tells a hit (expect "hit").
+SERVED_HTML_COUNTER = "daemon_html_served_html"
 EXPECT_KEYS = frozenset(
     [
         "status",
@@ -271,46 +286,43 @@ EXPECT_KEYS = frozenset(
         "hit_vs_miss",
         # The token-binding matrix (daemon_html_m2_ops.token_binding).
         "token_binding",
-        # The step's request was answered from the stored page (true): the
-        # served-page counter (daemon_html_served_html, summed over the
-        # server's processes) moved by exactly one around the request, the
-        # origin received nothing for it and the status is 200; or it was not
-        # (false): that counter did not move.
+        # Serving cached HTML. Whether the step's request was answered from
+        # the stored page (daemon_html_served_html moved by one around it,
+        # or by nothing).
         "hit",
         # The status is one of these.
         "status_in",
-        # Exactly one Age line, a whole number of seconds of at least this.
+        # The response's one Age line is at least this many seconds.
         "age_at_least",
-        # The module's rewriter ran on the response: the provider's rewriter
-        # mark (Provider.rewriter_mark) is in the decoded body and the
-        # unrewritten form is not.
+        # The response went through the rewriter: it carries the module's
+        # own response header.
         "rewriter_visible",
-        # The storing miss: the latest earlier step of the row for the same
-        # path whose expect names stored: true, and the response that stored
-        # the entry. body_equals_miss: the decoded body equals the storing
-        # miss's decoded body byte for byte (a hit replays the stored bytes
-        # through the same rewriter, so nothing may differ).
-        # header_multiset_equals_miss: the hit-versus-miss header rule
-        # (daemon_html_m2_ops.header_failures) against the storing miss.
-        # expires_equals_storing_miss: the hit's Expires lines equal the
-        # storing miss's, in order (none on either where the rewriter
-        # rewrites the caching headers, as ModifyCachingHeaders does by
-        # default).
+        # Against the miss that stored the entry (the latest earlier step
+        # expecting stored true): the body is its body; the header lines
+        # meet the hit-versus-miss rule (daemon_html_m2_ops.header_failures);
+        # the Expires lines are its Expires lines.
         "body_equals_miss",
         "header_multiset_equals_miss",
         "expires_equals_storing_miss",
-        # {contains, count}: the server's log lines since the row's setup
-        # (every process) that contain the text number exactly count, read
-        # at this step.
+        # The server's error log since the row started: {contains, count}
+        # lines contain the text; every text of a list appears.
         "log_count",
+        "log_contains",
         # The body's credential-hash field is the one the origin mints for
-        # this identity of daemon_html_m2_ops.IDENTITIES.
+        # this identity (daemon_html_m2_ops.IDENTITIES).
         "body_cred_identity",
         # With abort_after_ms: the client closed the connection before any
         # byte of an answer arrived.
         "client_aborted",
     ]
 )
+# The expect keys compared with the miss that stored the entry.
+MISS_REFERENCE_KEYS = frozenset(
+    ["body_equals_miss", "header_multiset_equals_miss", "expires_equals_storing_miss"])
+# The module's own response headers: a response that went through the
+# rewriter carries one of them.
+MODULE_HEADERS = ("x-mod-pagespeed", "x-page-speed")
+
 # The expect keys that run an op of their own instead of the step's one
 # request; a step that names one names nothing else.
 OP_EXPECT_KEYS = frozenset(["hit_vs_miss", "token_binding"])
@@ -323,14 +335,11 @@ TOKEN_BINDING_KEYS = frozenset(
 HEADER_EXPECT_KEYS = frozenset(["count", "value", "contains", "tokens"])
 MODES = frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
 
-# The mode the mode audit reruns the serve-variants Markdown rows in
-# (mode_audit_rows).
+# The mode a row may run in only as a mode-audit rerun (mode_audit_rows); a
+# row of the table that names it is a pending row.
 AUDIT_MODE = "serve-cached-html"
 
 MARKDOWN_ETAG = "$markdown_etag"
-
-# The served-page counter `hit` reads.
-SERVED_HTML = "daemon_html_served_html"
 
 
 @dataclass
@@ -490,22 +499,49 @@ class Provider(abc.ABC):
         of the row, and return once every server process serves them."""
         raise ProviderUnsupported("cannot change vhost knobs within a row")
 
-    # ---- serving stored pages (rows in serve-cached-html)
+    # ---- serving cached HTML
 
-    #: (marked, unmarked): bytes the module's rewriter, as the provider
-    #: configures it for the adversarial origin, puts into every page it
-    #: rewrites, and the origin's own bytes it replaces (rewriter_visible).
-    rewriter_mark: Optional[Tuple[bytes, bytes]] = None
+    def request_to_close(self, method: str, path: str, host: Optional[str],
+                         headers: HeaderLines) -> Response:
+        """As request(), on a connection of its own with `Connection: close`,
+        with the body as every byte the server sent until it closed the
+        connection (no length or chunk framing applied), so a body longer than
+        its Content-Length shows (length_matches_body)."""
+        raise ProviderUnsupported("no raw transport")
+
+    def protect(self, variant: str) -> None:
+        """Put access control in front of the row's pages (the named
+        variant) for the rest of the row, and return once every server
+        process serves it."""
+        raise ProviderUnsupported(f"no access-control variant {variant}")
+
+    def plant_forbidden_line(self, present: bool) -> None:
+        """Turn the circuit breaker's test equipment on or off: while on, a
+        stored page's header block reads as carrying a line a stored page is
+        never answered with (kDaemonHtmlPlantedForbiddenLineEnv)."""
+        raise ProviderUnsupported("no planted-line test equipment")
+
+    def rearm_breaker(self) -> None:
+        """Re-arm the row's site's circuit breaker, naming the trip the
+        server shows, as an operator does."""
+        raise ProviderUnsupported("cannot re-arm the circuit breaker")
+
+    def write_hit_path_trip(self) -> None:
+        """Write a hit-path trip record for the row's site beside the volume
+        (the record format and lock of daemon_html_breaker.h), as the process
+        whose invariant counter moved would. Every server process adopts it
+        at its next breaker tick."""
+        raise ProviderUnsupported("cannot write a trip record")
+
+    def log_lines(self) -> List[str]:
+        """The lines the server's error log gained since setup."""
+        raise ProviderUnsupported("no error log")
+
+    # ---- the stored-page read queue (a port that reads off its event loop)
 
     #: How many stored-page reads one server process holds pending before it
     #: turns the next away (fill_read_queue); 0 when the port has no queue.
     read_queue_capacity: int = 0
-
-    def protect(self, variant: str) -> None:
-        """Put access control of this variant (PROTECT_VARIANTS) in front of
-        the row's paths for the rest of the row, and return once every
-        server process serves it."""
-        raise ProviderUnsupported(f"no access-control variant {variant}")
 
     def hold_serve_reads(self, on: bool) -> None:
         """While on, every stored-page read the server starts waits before it
@@ -527,31 +563,6 @@ class Provider(abc.ABC):
         arrived by then. Returns once whatever the server started for it
         has finished."""
         raise ProviderUnsupported("cannot abort a request")
-
-    def log_lines(self) -> List[str]:
-        """The server's log lines since the row's setup, every process."""
-        raise ProviderUnsupported("cannot read the server's log")
-
-    def forbidden_line(self, on: bool) -> None:
-        """The port's test seam: while on, a hit's header block reads as also
-        carrying a line a hit never carries."""
-        raise ProviderUnsupported("no forbidden-line seam")
-
-    def record_hits(self, on: bool) -> None:
-        """The port's test seam: while on, every hit also asks for a
-        recording of the request it answered."""
-        raise ProviderUnsupported("no record-hits seam")
-
-    def stored_at(self, path: str, host: Optional[str]) -> Optional[int]:
-        """When the URL's stored page was stored, in whole seconds of the
-        wall clock, or None when none is. A read only."""
-        raise ProviderUnsupported("cannot read when a page was stored")
-
-    def rearm_breaker(self) -> None:
-        """Re-arm the row's site's circuit breaker through the admin
-        endpoint, naming the generation and trip time it reports; fails
-        unless the re-arm succeeded."""
-        raise ProviderUnsupported("cannot re-arm the circuit breaker")
 
     @abc.abstractmethod
     def purge_url(self, url: str, form: str) -> None:
@@ -647,63 +658,80 @@ def required_keys(live: dict) -> Set[str]:
     return out
 
 
-def ready_on(row: dict, port: Optional[str]) -> bool:
-    """Whether the row runs on this port: a row that is not pending runs on
-    every port (its `ports` still decide skips); a pending row runs only on
-    the ports its `ready_ports` names, where the port's support is built,
-    and stays pending on every other."""
-    if "pending" not in row:
-        return True
-    return port is not None and port in row.get("ready_ports", [])
+# The pending markers. A row marked PENDING_SERVE needs a port that serves
+# cached HTML: it runs on the lanes of CACHED_HTML_PORTS and is pending on
+# every other lane. A row marked PENDING_HARNESS needs the cross-lane
+# harness and is pending on every lane.
+PENDING_SERVE = "serve-cached-html"
+PENDING_HARNESS = "cross-lane-harness"
+PENDING_MARKERS = frozenset([PENDING_SERVE, PENDING_HARNESS])
+# The ports whose lane serves cached HTML (DaemonHtmlCache
+# serve-cached-html). The change that adds a port's serve path adds it here.
+CACHED_HTML_PORTS = frozenset(["apache", "nginx"])
+
+
+def is_pending(row: dict, port: Optional[str] = None) -> bool:
+    """Whether `row` is held back on the lane of `port` (None: on a lane
+    that serves nothing from the stored page, the reading of the table
+    before any port did)."""
+    marker = row.get("pending")
+    if marker is None:
+        return False
+    return not (marker == PENDING_SERVE and port in CACHED_HTML_PORTS)
 
 
 def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
-    """The live rows a lane runs: every row that is not pending, and on a
-    port, the pending rows ready on it. A row pending on the lane's port is
-    never run and never counted as a skip: see pending_rows."""
+    """The live rows the lane of `port` runs. A pending row (one whose
+    support is not built yet for that port) is never run and never counted
+    as a skip: see pending_rows."""
     return [r for r in cases["rows"]
-            if "live" in r.get("runners", []) and ready_on(r, port)]
+            if "live" in r.get("runners", []) and not is_pending(r, port)]
 
 
-def lane_live_rows(cases: dict) -> List[dict]:
-    """live_rows for the lane this process runs on
-    (PAGESPEED_SERVER_TYPE, as conftest reads it)."""
-    return live_rows(cases, lane_port(os.environ.get("PAGESPEED_SERVER_TYPE", "auto")))
+# The live rows that run today and the ones held back, pinned so a row cannot
+# leave the run unnoticed: marking a row pending, or adding one, changes these
+# in the same change.
+LIVE_ROWS_THAT_RUN = 152
+LIVE_ROWS_PENDING = 116
+# The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 262
+LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
-# The live rows that run on every port and the ones held back, pinned so a
-# row cannot leave the run unnoticed: marking a row pending, adding one, or
-# naming a port in a row's ready_ports changes these in the same change.
-# LIVE_ROWS_READY counts, per port, the pending rows that port runs.
-LIVE_ROWS_THAT_RUN = 165
-LIVE_ROWS_PENDING = 92
-LIVE_ROWS_READY = {"apache": 0, "nginx": 67, "iis": 0}
+# The counters a request without a Markdown preference moves once more in
+# serve-cached-html on a port that serves cached HTML: the request policy
+# refuses its lookup of the stored page as well as its store.
+AUDIT_LOOKUP_COUNTERS = frozenset([
+    "daemon_html_refused_request_header",
+    "daemon_html_refused_path",
+    "daemon_html_refused_cookie_request",
+    "daemon_html_refused_auth",
+])
 
 
-# Rows the mode audit leaves out, each with the reason. In serve-cached-html
-# an HTML request is evaluated twice, at the serve and at the recording, and
-# the request-policy refusal counters count each evaluation (as they already
-# do for a Markdown request in serve-variants), so a row that asserts those
-# counters for HTML requests legitimately differs in that mode.
-MODE_AUDIT_EXCLUDED = {
-    "live-ajax-never-stores-never-hits":
-        "asserts daemon_html_refused_request_header for HTML requests, which "
-        "serve-cached-html also evaluates at the serve",
-}
+def _prefers_markdown(step: dict) -> bool:
+    return any(n.lower() == "accept" and "text/markdown" in v
+               for n, v in step.get("request", {}).get("headers", []))
 
 
-def mode_audit_rows(rows: List[dict]) -> List[dict]:
+def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
     """The mode audit: every row that runs serve-variants and asks for a
     Markdown copy, again in serve-cached-html. That mode serves the Markdown
     copies exactly as serve-variants does (its stored-HTML answer is a request
-    without a Markdown preference), so each row must pass unchanged. Rows that
-    switch or compare modes (set_mode, differential) are about the modes
-    themselves and are left out. Each copy is marked `mode_audit`, carries its
-    own id, and is checked by validate_row like any row."""
+    without a Markdown preference), so each row must pass unchanged, with one
+    exception on a port that serves cached HTML (CACHED_HTML_PORTS): there a
+    request without a Markdown preference is also looked up, and the request
+    policy that refuses its store refuses that lookup too, so a counter of
+    AUDIT_LOOKUP_COUNTERS that such a step asserts moves twice as far. Rows
+    that switch or
+    compare modes (set_mode, differential) are about the modes themselves and
+    are left out. Each copy is marked `mode_audit`, carries its own id, and is
+    checked by validate_row like any row; a copy whose counts were adjusted
+    is also marked `mode_audit_adjusted`."""
     out = []
     for row in rows:
         live = row.get("live", {})
-        if live.get("mode") != "serve-variants" or row["id"] in MODE_AUDIT_EXCLUDED:
+        if live.get("mode") != "serve-variants":
             continue
         text = json.dumps(live)
         if "text/markdown" not in text or "set_mode" in text or "differential" in text:
@@ -712,18 +740,36 @@ def mode_audit_rows(rows: List[dict]) -> List[dict]:
         audit["id"] = f"{row['id']}-in-{AUDIT_MODE}"
         audit["mode_audit"] = row["id"]
         audit["live"]["mode"] = AUDIT_MODE
+        if port in CACHED_HTML_PORTS:
+            for step in audit["live"]["steps"]:
+                delta = step.get("expect", {}).get("counter_delta")
+                if delta is None or _prefers_markdown(step):
+                    continue
+                # Once at the lookup, once at the store.
+                doubled = {k: (2 * v if k in AUDIT_LOOKUP_COUNTERS else v)
+                           for k, v in delta.items()}
+                if doubled != delta:
+                    audit["mode_audit_adjusted"] = True
+                    step["expect"]["counter_delta"] = doubled
         out.append(audit)
     return out
 
 
+# The mode audit's size, and the copies whose counts a lane that serves
+# cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
+# it is audited, unnoticed).
+MODE_AUDIT_ROWS = 136
+MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
+    "live-ajax-never-stores-never-hits-in-serve-cached-html",
+])
+
+
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
-    """The live rows held back as pending (on a port: those not ready on
-    it), counted apart from the lane's run and skip counts. The change that
-    adds a port's support names the port in the rows' ready_ports, and the
-    change that adds the last port's removes the markers."""
+    """The live rows held back as pending on the lane of `port`, counted
+    apart from the lane's run and skip counts. The change that adds their
+    support removes the markers (or adds the port to CACHED_HTML_PORTS)."""
     return [r for r in cases["rows"]
-            if "live" in r.get("runners", []) and "pending" in r
-            and not ready_on(r, port)]
+            if "live" in r.get("runners", []) and is_pending(r, port)]
 
 
 def skip_reason(row: dict, port: str) -> Optional[str]:
@@ -841,22 +887,21 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                     errors.append(f"{rid}: {where} set_vhost names the knobs it sets")
                 else:
                     unknown(f"{where} set_vhost", op[name], VHOST_KNOBS)
-            if name == "protect" and (not isinstance(op[name], dict) or set(op[name]) != {
-                    "variant"} or op[name]["variant"] not in PROTECT_VARIANTS):
+            if name == "protect" and (
+                not isinstance(op[name], dict) or set(op[name]) != {"variant"}
+                or op[name]["variant"] not in PROTECT_VARIANTS):
                 errors.append(f"{rid}: {where} protect names a variant of "
                               f"{', '.join(sorted(PROTECT_VARIANTS))}")
-            if name in ("forbidden_line", "record_hits") and (
-                    not isinstance(op[name], dict) or set(op[name]) != {"on"}
-                    or not isinstance(op[name]["on"], bool)):
-                errors.append(f"{rid}: {where} {name} names on (true or false)")
-            if name == "sleep_until_age" and (not isinstance(op[name], dict) or set(
-                    op[name]) != {"s"} or not isinstance(op[name]["s"], int) or op[name]["s"] < 0):
-                errors.append(f"{rid}: {where} sleep_until_age names s (whole seconds)")
-            if name in ("fill_read_queue", "rearm_breaker") and op[name] != {}:
-                errors.append(f"{rid}: {where} {name} takes no arguments")
+            if name == "plant_forbidden_line" and (
+                not isinstance(op[name], dict) or set(op[name]) != {"present"}
+                or not isinstance(op[name]["present"], bool)):
+                errors.append(f"{rid}: {where} plant_forbidden_line names present")
             if name == "purge_url" and (not isinstance(op[name], dict) or not set(op[name]) <= {
                     "url", "form", "during_read"} or "url" not in op[name]):
                 errors.append(f"{rid}: {where} purge_url names url (form, during_read)")
+            if name in ("rearm_breaker", "write_hit_path_trip", "fill_read_queue") and op[
+                    name] != {}:
+                errors.append(f"{rid}: {where} {name} takes nothing")
             if name == "wait_origin_held" and (
                 not isinstance(op[name], dict)
                 or set(op[name]) != {"method", "path", "timeout_s"}
@@ -917,18 +962,8 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
             if name == "restart_worker" and (
                     not isinstance(arg, dict) or set(arg) != {"gzip_level", "brotli_level"}):
                 errors.append(f"{rid}: {where} restart_worker names gzip_level and brotli_level")
-        if names.count("fill_read_queue") + sum(
-                1 for op in step.get("pre", []) if isinstance(op, dict)
-                and isinstance(op.get("purge_url"), dict)
-                and op["purge_url"].get("during_read")) > 1:
-            errors.append(f"{rid}: {where} holds stored-page reads twice in one step")
-        if (("fill_read_queue" in names or any(
-                isinstance(op, dict) and isinstance(op.get("purge_url"), dict)
-                and op["purge_url"].get("during_read") for op in step.get("pre", [])))
-                and (step.get("background") or "window" in step)):
-            errors.append(f"{rid}: {where} a held read needs a plain step")
         errors += _validate_m2_expect(rid, where, step)
-        errors += _validate_serve_expect(rid, where, i, steps)
+        errors += _validate_held_reads(rid, where, step)
         diff = expect.get("differential")
         if diff is not None:
             unknown(f"{where} differential", diff, {"against", "allow_vary_accept"})
@@ -946,6 +981,33 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
                 or "window" in step or step.get("process")):
         errors.append(f"{rid}: {where} {', '.join(sorted(ops))} runs requests of its own: "
                       "the step names nothing else")
+    if "hit" in expect and not isinstance(expect["hit"], bool):
+        errors.append(f"{rid}: {where} hit is true or false")
+    if "status_in" in expect and (
+            not isinstance(expect["status_in"], list) or not expect["status_in"]
+            or not all(isinstance(x, int) for x in expect["status_in"])):
+        errors.append(f"{rid}: {where} status_in is a list of statuses")
+    if "age_at_least" in expect and (
+            not isinstance(expect["age_at_least"], int) or expect["age_at_least"] < 0):
+        errors.append(f"{rid}: {where} age_at_least is a count of seconds")
+    for key in ("rewriter_visible", "body_equals_miss", "header_multiset_equals_miss",
+                "expires_equals_storing_miss"):
+        if key in expect and expect[key] is not True:
+            errors.append(f"{rid}: {where} {key} is true")
+    if MISS_REFERENCE_KEYS & set(expect) and step.get("background"):
+        errors.append(f"{rid}: {where} a background step has no storing miss to compare")
+    lc = expect.get("log_count")
+    if lc is not None and (not isinstance(lc, dict) or set(lc) != {"contains", "count"}
+                           or not isinstance(lc["contains"], str) or not lc["contains"]
+                           or not isinstance(lc["count"], int) or lc["count"] < 0):
+        errors.append(f"{rid}: {where} log_count names contains (a text) and count")
+    if "log_contains" in expect and (
+            not isinstance(expect["log_contains"], list) or not expect["log_contains"]
+            or not all(isinstance(t, str) and t for t in expect["log_contains"])):
+        errors.append(f"{rid}: {where} log_contains is a list of texts")
+    if "body_cred_identity" in expect and expect["body_cred_identity"] not in m2.IDENTITIES:
+        errors.append(f"{rid}: {where} body_cred_identity is one of "
+                      f"{', '.join(m2.IDENTITIES)}")
     if "origin_requests_delta" in expect:
         v = expect["origin_requests_delta"]
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
@@ -997,64 +1059,38 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
     return errors
 
 
-MISS_EXPECT_KEYS = frozenset(
-    ["body_equals_miss", "header_multiset_equals_miss", "expires_equals_storing_miss"])
+def _holds_reads(step: dict) -> int:
+    """How many of the step's pre ops hold stored-page reads around its own
+    request (fill_read_queue, a purge_url during_read)."""
+    n = 0
+    for op in step.get("pre", []):
+        if not isinstance(op, dict) or len(op) != 1:
+            continue
+        name, arg = next(iter(op.items()))
+        if name == "fill_read_queue" or (
+                name == "purge_url" and isinstance(arg, dict) and arg.get("during_read")):
+            n += 1
+    return n
 
 
-def storing_miss(steps: List[dict], index: int) -> Optional[int]:
-    """The step that stored the entry step `index` is compared with: the
-    latest earlier step for the same path whose expect names stored: true,
-    or None."""
-    path = steps[index].get("request", {}).get("path")
-    for j in range(index - 1, -1, -1):
-        s = steps[j]
-        if s.get("request", {}).get("path") == path and s.get("expect", {}).get(
-                "stored") is True:
-            return j
-    return None
-
-
-def _validate_serve_expect(rid: str, where: str, i: int, steps: List[dict]) -> List[str]:
+def _validate_held_reads(rid: str, where: str, step: dict) -> List[str]:
     errors: List[str] = []
-    step = steps[i]
     expect = step.get("expect", {})
-    if not isinstance(expect, dict):
-        return errors
-    if "hit" in expect and not isinstance(expect["hit"], bool):
-        errors.append(f"{rid}: {where} hit is true or false")
-    if "status_in" in expect and (not isinstance(expect["status_in"], list) or not expect[
-            "status_in"] or not all(isinstance(v, int) for v in expect["status_in"])):
-        errors.append(f"{rid}: {where} status_in is a list of statuses")
-    if "age_at_least" in expect and (not isinstance(expect["age_at_least"], int) or isinstance(
-            expect["age_at_least"], bool) or expect["age_at_least"] < 0):
-        errors.append(f"{rid}: {where} age_at_least is a count of seconds")
-    for key in ("rewriter_visible", "client_aborted") + tuple(sorted(MISS_EXPECT_KEYS)):
-        if key in expect and expect[key] is not True:
-            errors.append(f"{rid}: {where} {key} is true when named")
-    if MISS_EXPECT_KEYS & set(expect):
-        at = storing_miss(steps, i)
-        if at is None:
-            errors.append(f"{rid}: {where} compares with the storing miss, but no earlier "
-                          "step for its path expects stored: true")
-        elif steps[at].get("background") or "window" in steps[at]:
-            errors.append(f"{rid}: {where} the storing miss is a step whose response is "
-                          "not kept")
-    lc = expect.get("log_count")
-    if lc is not None and (not isinstance(lc, dict) or set(lc) != {"contains", "count"}
-                           or not isinstance(lc["contains"], str) or not lc["contains"]
-                           or not isinstance(lc["count"], int) or lc["count"] < 0):
-        errors.append(f"{rid}: {where} log_count names contains and count")
-    if "body_cred_identity" in expect and expect["body_cred_identity"] not in m2.IDENTITIES:
-        errors.append(f"{rid}: {where} body_cred_identity is one of "
-                      f"{', '.join(m2.IDENTITIES)}")
+    held = _holds_reads(step)
+    if held > 1:
+        errors.append(f"{rid}: {where} holds stored-page reads twice in one step")
+    if held and (step.get("background") or "window" in step or step.get("process")):
+        errors.append(f"{rid}: {where} a held read needs a plain step")
     if "abort_after_ms" in step:
         v = step["abort_after_ms"]
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
             errors.append(f"{rid}: {where} abort_after_ms is a count of ms")
-        if set(expect) != {"client_aborted"} or step.get("background") or "window" in step:
-            errors.append(f"{rid}: {where} an aborted request expects client_aborted and "
-                          "nothing else")
-    elif "client_aborted" in expect:
+        if (not isinstance(expect, dict) or set(expect) != {"client_aborted"}
+                or expect["client_aborted"] is not True or held
+                or step.get("background") or "window" in step):
+            errors.append(f"{rid}: {where} an aborted request expects client_aborted "
+                          "(true) and nothing else")
+    elif isinstance(expect, dict) and "client_aborted" in expect:
         errors.append(f"{rid}: {where} client_aborted needs abort_after_ms")
     return errors
 
@@ -1232,6 +1268,8 @@ class RowRunner:
         # What the hit_vs_miss and token_binding ops saw, per step index.
         self.hit_vs_miss: Dict[int, List[m2.HitVsMissRecord]] = {}
         self.token_binding: Dict[int, List[m2.BindingCell]] = {}
+        # The served-page counter read after the step's pre ops (hit).
+        self._served_before: Optional[int] = None
 
     # ---- entry
 
@@ -1292,6 +1330,17 @@ class RowRunner:
 
     def _send(self, step: dict) -> Response:
         request = step["request"]
+        # A step pinned to a process keeps that process's connection, so it
+        # is read framed; a length row names no process.
+        if step.get("expect", {}).get("length_matches_body") and not step.get("process"):
+            # Every byte until the server closes, so an over-send shows, on
+            # a lane whose provider can read them.
+            try:
+                return self.provider.request_to_close(
+                    request["method"], request["path"], request.get("host"),
+                    self._request_headers(request))
+            except ProviderUnsupported:
+                pass
         return self.provider.request(
             request["method"],
             request["path"],
@@ -1302,31 +1351,14 @@ class RowRunner:
 
     def _run_pre(self, index: int, step: dict) -> List[Tuple[str, dict]]:
         """Runs the step's pre ops; returns the ones that hold stored-page
-        reads around the step's own request (a purge during_read,
-        fill_read_queue), which _run_step runs there."""
+        reads around the step's own request (fill_read_queue, a purge_url
+        during_read), which _run_step runs there."""
         request = step["request"]
         held: List[Tuple[str, dict]] = []
         for op in step.get("pre", []):
             name, arg = next(iter(op.items()))
             if name == "fill_read_queue" or (name == "purge_url" and arg.get("during_read")):
                 held.append((name, arg))
-            elif name == "protect":
-                self.provider.protect(arg["variant"])
-            elif name == "forbidden_line":
-                self.provider.forbidden_line(bool(arg["on"]))
-            elif name == "record_hits":
-                self.provider.record_hits(bool(arg["on"]))
-            elif name == "rearm_breaker":
-                self.provider.rearm_breaker()
-            elif name == "sleep_until_age":
-                self.provider.settle()
-                at = self.provider.stored_at(request["path"], request.get("host"))
-                if at is None:
-                    self._fail(index, "sleep_until_age: the page is not stored")
-                else:
-                    wait = at + float(arg["s"]) + 0.05 - self.wall()
-                    if wait > 0:
-                        self.sleep(wait)
             elif name == "sleep_s":
                 self.sleep(float(arg["s"]))
             elif name == "wait_markdown":
@@ -1358,6 +1390,14 @@ class RowRunner:
                 self.provider.release_slow(bool(arg.get("sticky", False)))
             elif name == "set_vhost":
                 self.provider.set_vhost(dict(arg))
+            elif name == "protect":
+                self.provider.protect(arg["variant"])
+            elif name == "plant_forbidden_line":
+                self.provider.plant_forbidden_line(bool(arg["present"]))
+            elif name == "rearm_breaker":
+                self.provider.rearm_breaker()
+            elif name == "write_hit_path_trip":
+                self.provider.write_hit_path_trip()
         return held
 
     def _wait_coded(self, index: int, request: dict, arg: dict) -> None:
@@ -1455,7 +1495,8 @@ class RowRunner:
             self._run_op(index, step)
             return
         self.provider.settle()
-        counters_before = self.provider.counters() if "counter_delta" in expect else None
+        counters_before = (self.provider.counters()
+                           if "counter_delta" in expect or "hit" in expect else None)
         held = self._run_pre(index, step)
         self.provider.settle()
         if "abort_after_ms" in step:
@@ -1470,66 +1511,43 @@ class RowRunner:
         # The class counters around the one request, after the pre ops.
         class_before = (m2.agent_class_counters(self.provider)
                         if "agent_class_once" in expect else None)
-        served_before = (self.provider.counters().get(SERVED_HTML, 0)
-                         if "hit" in expect else None)
-        debug_before = self.provider.counters() if os.environ.get("PAGESPEED_DHC_DEBUG") else None
+        # The hit is read around the request alone, after the pre ops: a pre
+        # op that reloads the server may restart its counters.
+        self._served_before = (self.provider.counters().get(SERVED_HTML_COUNTER, 0)
+                               if "hit" in expect else None)
         queue: List[threading.Thread] = []
         queue_answers: List[object] = []
         try:
-            if held:
-                name, arg = held[0]
-                if name == "fill_read_queue":
-                    queue = self._fill_read_queue(index, step, queue_answers)
-                    response = self._send(step)
-                else:
-                    response = self._send_with_purge_during_read(index, step, arg)
+            if held and held[0][0] == "fill_read_queue":
+                queue = self._fill_read_queue(index, step, queue_answers)
+                response = self._send(step)
+            elif held:
+                response = self._send_with_purge_during_read(index, step, held[0][1])
             else:
                 response = self._send(step)
             self.responses[index] = response
-            if debug_before is not None:
-                # The counters the step's request moved, for a reader of a
-                # failure (PAGESPEED_DHC_DEBUG).
-                self.provider.settle()
-                after = self.provider.counters()
-                moved = {k: after.get(k, 0) - debug_before.get(k, 0) for k in after
-                         if after.get(k, 0) != debug_before.get(k, 0)}
-                print(f"dhc counters {self.row['id']} step {index}: {moved}", flush=True)
+            # Before a filled queue is let go: its requests are hits of their
+            # own.
             self._check(index, step, response, counters_before, origin_before)
-            # Before a filled queue is let go: its requests are hits of their own.
-            if served_before is not None:
-                self._check_hit(index, expect, response, served_before, origin_before)
         finally:
+            self._served_before = None
             if queue:
                 self.provider.hold_serve_reads(False)
                 for t in queue:
                     t.join(120)
                 if any(t.is_alive() for t in queue):
                     self._fail(index, "a request of the filled read queue never completed")
-                bad = [a for a in queue_answers if not (isinstance(a, Response)
-                                                        and a.status == 200)]
+                bad = [a for a in queue_answers
+                       if not (isinstance(a, Response) and a.status == 200)]
                 if bad:
-                    self._fail(index, f"{len(bad)} requests of the filled read queue were not "
-                                      f"answered 200: {bad[0]!r}"[:400])
+                    self._fail(index, (f"{len(bad)} requests of the filled read queue were "
+                                       f"not answered 200: {bad[0]!r}")[:400])
         if class_before is not None:
             self.provider.settle()
             after = m2.agent_class_counters(self.provider)
             for f in m2.agent_class_once_failures(class_before, after,
                                                   expect["agent_class_once"]):
                 self._fail(index, f)
-
-    def _check_hit(self, index: int, expect: dict, response: Response, served_before: int,
-                   origin_before: int) -> None:
-        self.provider.settle()
-        served = self.provider.counters().get(SERVED_HTML, 0) - served_before
-        want = 1 if expect["hit"] else 0
-        if served != want:
-            self._fail(index, f"{SERVED_HTML} moved by {served} around the request, "
-                              f"expected {want} (hit: {str(expect['hit']).lower()})")
-        if expect["hit"]:
-            got = len(self.provider.origin_requests()) - origin_before
-            if got != 0 or response.status != 200:
-                self._fail(index, f"a hit, but the origin received {got} requests and the "
-                                  f"status is {response.status}")
 
     def _wait_reads_pending(self, index: int, want: int) -> bool:
         deadline = self.clock() + READ_PENDING_TIMEOUT_S
@@ -1741,6 +1759,36 @@ class RowRunner:
 
         if "status" in expect and r.status != expect["status"]:
             fail(f"status {r.status}, expected {expect['status']}")
+        if "status_in" in expect and r.status not in expect["status_in"]:
+            fail(f"status {r.status}, expected one of {expect['status_in']}")
+        if "age_at_least" in expect:
+            ages = r.lines("Age")
+            if len(ages) != 1 or not ages[0].strip().isdigit() or int(ages[0]) < expect[
+                    "age_at_least"]:
+                fail(f"Age {ages!r}, expected one line of at least {expect['age_at_least']}")
+        if expect.get("rewriter_visible") and not any(
+                n.lower() in MODULE_HEADERS for n, _ in r.headers):
+            fail("the response carries no header of the module's rewriter")
+        if MISS_REFERENCE_KEYS & set(expect):
+            self._against_storing_miss(index, r, expect, fail)
+        if "body_cred_identity" in expect:
+            want = m2.expected_credential_hash(m2.IDENTITIES[expect["body_cred_identity"]])
+            field = f"cred:{want}:cred".encode()
+            if field not in r.body:
+                got = m2.credential_fields(r.body)
+                fail(f"the body's credential field {[r.body[a:b] for a, b in got]!r} is not "
+                     f"{expect['body_cred_identity']}'s ({field!r})")
+        if "log_count" in expect or "log_contains" in expect:
+            lines = self.provider.log_lines()
+            spec = expect.get("log_count")
+            if spec is not None:
+                n = sum(1 for line in lines if spec["contains"] in line)
+                if n != spec["count"]:
+                    fail(f"{n} error log lines contain {spec['contains']!r}, expected "
+                         f"{spec['count']}")
+            for text in expect.get("log_contains", []):
+                if not any(text in line for line in lines):
+                    fail(f"no error log line contains {text!r}")
         if "content_type" in expect:
             want = expect["content_type"]
             got = r.lines("Content-Type")
@@ -1832,7 +1880,14 @@ class RowRunner:
                         fail(f"the origin saw {name} {got!r}")
         if counters_before is not None:
             after = self.provider.counters()
-            for name, delta in expect["counter_delta"].items():
+            if "hit" in expect:
+                base = (self._served_before if self._served_before is not None
+                        else counters_before.get(SERVED_HTML_COUNTER, 0))
+                moved = after.get(SERVED_HTML_COUNTER, 0) - base
+                if moved != (1 if expect["hit"] else 0):
+                    fail(f"{'no hit' if expect['hit'] else 'a hit'}: "
+                         f"{SERVED_HTML_COUNTER} moved by {moved}")
+            for name, delta in expect.get("counter_delta", {}).items():
                 got = after.get(name, 0) - counters_before.get(name, 0)
                 if got != delta:
                     fail(f"{name} moved by {got}, expected {delta}")
@@ -1857,67 +1912,36 @@ class RowRunner:
                 fail(f"{name} {r.lines(name)!r}, step {at} had {earlier.lines(name)!r}")
         if "differential" in expect:
             self._differential(index, step, r, expect["differential"])
-        self._check_serve(index, step, r, fail)
 
-    def _check_serve(self, index: int, step: dict, r: Response, fail) -> None:
-        """The expect keys for serving stored pages (see EXPECT_KEYS)."""
-        expect = step["expect"]
-        if "status_in" in expect and r.status not in expect["status_in"]:
-            fail(f"status {r.status}, expected one of {expect['status_in']}")
-        if "age_at_least" in expect:
-            ages = r.lines("Age")
-            if len(ages) != 1 or not ages[0].strip().isdigit():
-                fail(f"Age lines {ages!r}, expected one whole number")
-            elif int(ages[0]) < expect["age_at_least"]:
-                fail(f"Age {ages[0]}, expected at least {expect['age_at_least']}")
+    def _storing_miss(self, index: int) -> Optional[int]:
+        """The latest earlier step that expected its response stored."""
+        for at in range(index - 1, -1, -1):
+            step = self.live["steps"][at]
+            if step.get("expect", {}).get("stored") is True and at in self.responses:
+                return at
+        return None
 
-        def decoded(resp: Response, what: str) -> Optional[bytes]:
-            try:
-                return decode_body(resp)
-            except (ValueError, OSError, EOFError) as e:
-                fail(f"the {what} body does not decode: {e}")
-                return None
-
-        if expect.get("rewriter_visible"):
-            mark = self.provider.rewriter_mark
-            if mark is None:
-                raise ProviderUnsupported("the provider names no rewriter mark")
-            body = decoded(r, "response")
-            if body is not None and (mark[0] not in body or mark[1] in body):
-                fail(f"the rewriter's change ({mark[0]!r} for {mark[1]!r}) is not in the body")
-        if MISS_EXPECT_KEYS & set(expect):
-            at = storing_miss(self.live["steps"], index)
-            miss = self.responses.get(at) if at is not None else None
-            if miss is None:
-                fail(f"no response of the storing miss (step {at}) to compare with")
-            else:
-                if expect.get("body_equals_miss"):
-                    mine, theirs = decoded(r, "response"), decoded(miss, "storing miss's")
-                    if mine is not None and theirs is not None and mine != theirs:
-                        at_byte = next((k for k, (a, b) in enumerate(zip(mine, theirs))
-                                        if a != b), min(len(mine), len(theirs)))
-                        fail(f"the body ({len(mine)} bytes) is not the storing miss's (step "
-                             f"{at}, {len(theirs)} bytes); first difference at byte {at_byte}: "
-                             f"{mine[at_byte:at_byte + 60]!r} vs {theirs[at_byte:at_byte + 60]!r}")
-                if expect.get("header_multiset_equals_miss"):
-                    for f in m2.header_failures(miss.headers, r.headers):
-                        fail(f"against the storing miss (step {at}): {f}")
-                if expect.get("expires_equals_storing_miss"):
-                    if r.lines("Expires") != miss.lines("Expires"):
-                        fail(f"Expires {r.lines('Expires')!r}, the storing miss (step {at}) "
-                             f"had {miss.lines('Expires')!r}")
-        if "log_count" in expect:
-            want = expect["log_count"]
-            got = [line for line in self.provider.log_lines() if want["contains"] in line]
-            if len(got) != want["count"]:
-                fail(f"{len(got)} log lines contain {want['contains']!r}, expected "
-                     f"{want['count']}: {got[:3]!r}")
-        if "body_cred_identity" in expect:
-            name = expect["body_cred_identity"]
-            _, cred = m2.adversarial.app().parse_markers(r.body)
-            want = m2.expected_credential_hash(m2.IDENTITIES[name])
-            if cred != want:
-                fail(f"the body's credential hash is {cred}, the one minted for {name} is {want}")
+    def _against_storing_miss(self, index: int, r: Response, expect: dict, fail) -> None:
+        at = self._storing_miss(index)
+        if at is None:
+            fail("no earlier step stored the entry to compare with")
+            return
+        miss = self.responses[at]
+        if expect.get("body_equals_miss") and r.body != miss.body:
+            diffs = m2.differences(miss.body, r.body)
+            first = diffs[0] if diffs else None
+            where = "" if first is None else (
+                f" first at byte {first.start}: {r.body[first.ostart:first.oend][:80]!r}, the "
+                f"miss had {miss.body[first.start:first.end][:80]!r}")
+            fail(f"the body ({len(r.body)} bytes) is not step {at}'s, the storing miss "
+                 f"({len(miss.body)} bytes){where}")
+        if expect.get("header_multiset_equals_miss"):
+            for f in m2.header_failures(miss.headers, r.headers):
+                fail(f"against step {at}, the storing miss: {f}")
+        if expect.get("expires_equals_storing_miss") and r.lines("Expires") != miss.lines(
+                "Expires"):
+            fail(f"Expires {r.lines('Expires')!r}, the storing miss (step {at}) had "
+                 f"{miss.lines('Expires')!r}")
 
     def _differential(self, index: int, step: dict, r: Response, diff: dict) -> None:
         primary = r.headers

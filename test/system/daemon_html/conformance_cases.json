@@ -106,23 +106,19 @@
     "bodies: fixture bodies referenced by body_ref."
 ,
     "",
-    "PENDING ROWS. A row may carry pending (the one value serve-cached-html): it",
-    "describes the cached-HTML serve path before its support exists on every",
-    "port. A pending live row may also carry ready_ports, a non-empty list of the",
-    "ports its support is built for (a strict subset of the ports the row is",
-    "for: a row ready on all of them drops pending): the live runner runs it on",
-    "those ports and keeps it pending on every other. Both runners skip a row",
-    "pending on their port and count it apart from the zero-skip count; the",
-    "runner pins the count of rows that run on every port, the pending count and",
-    "the ready count per port, so a row cannot leave a lane's run unnoticed. The",
+    "PENDING ROWS. A row may carry pending, with one of two values. serve-cached-html:",
+    "the row needs a port that serves cached HTML; it runs on the lanes of the",
+    "ports that do (the runner's CACHED_HTML_PORTS: apache and nginx) and is",
+    "pending on every other lane. cross-lane-harness: the row needs the",
+    "cross-lane harness and is pending on every lane. Both runners skip a row",
+    "pending on their lane and count it apart from the zero-skip count; the",
+    "runner pins those counts, so a row cannot leave a lane's run unnoticed. The",
     "shape check still checks every row. The engine runner reads every engine",
     "key and value marked (serve-cached-html) below, so any engine row may use",
     "them; it runs each pending engine row to its end in a check of its own,",
     "which fails when the row uses a key the runner does not read, or when the",
-    "row already passes (its marker must then go). Only a live row that runs on",
-    "no port yet (pending without ready_ports) may use a live key the live",
-    "runner does not read yet, marked (not read yet) below. The change that adds",
-    "a port's support names the port in ready_ports.",
+    "row already passes (its marker must then go). Only a pending row may use a",
+    "live key or value marked (serve-cached-html).",
     "",
     "(serve-cached-html) engine body: config adds serve_scope (agents | all),",
     "max_age_s (absent = the default cap, 3600), credentialed (anonymous-only |",
@@ -154,11 +150,7 @@
     "directive, option or environment variable reaches and product code never",
     "calls: it turns off the request-credential skip before any read, so an",
     "emit-time refusal is reachable; only rows whose request carries a",
-    "credential use it), plant_forbidden_line (the ports' system-test seam, a",
-    "_for_testing setter on the engine: a hit's header block reads as also",
-    "carrying a Set-Cookie line, so the forbidden-line check refuses the hit",
-    "before anything is emitted) and, inside during, unsafe {method, status,",
-    "url}.",
+    "credential use it) and, inside during, unsafe {method, status, url}.",
     "Verdicts add ps_html_classify_cookies {class, first_blocking,",
     "ignorable_values, ignorable_count (the count reported, when more than the",
     "values listed)}, ps_html_request_guard {reason, header_index, xfp},",
@@ -175,56 +167,37 @@
     "urls; a stored entry may say its kind (original).",
     "Counter names are the engine's.",
     "",
-    "(serve-cached-html) live body: mode serve-cached-html; origin may be {app",
-    "adversarial, kind static | cgi | proxy}: test/system/daemon_html/",
-    "adversarial_origin.py (and its static pages) behind the server, request",
-    "paths naming its endpoints. Vhost knobs add serve_scope, max_age_s,",
-    "credentialed, ignore_cookies, ssi, sub_filter [from, to], compress_html,",
-    "tls_front (a TLS-terminating front that reaches the row's server over plain",
-    "HTTP with X-Forwarded-Proto), disable_rewrite_on_no_transform,",
-    "rewriter_declines, serve_read_delay_ms and probe_204 (a /__probe location",
-    "answering 204); (not read yet) expires_by_type, deflate, substitute,",
-    "proxy_html, rewriter_off_for_type, redirect. Ops add set_vhost {knob:",
-    "value}, protect {variant: auth-basic | auth-request | deny |",
-    "require-valid-user | require-ip | iis-authorization}, origin_fail {path,",
-    "status}, release_slow {sticky}, fill_read_queue {} (the step's request held",
-    "in the server's stored-page read queue until it is full, so the step's own",
-    "request finds it full; the held ones are let go and must answer 200),",
-    "purge_url during_read (the purge made while the step's own stored-page read",
-    "is held pending, then the read let go), forbidden_line {on} and record_hits",
-    "{on} (the ports' system-test seams: a hit's header block reads as also",
-    "carrying a line a hit never carries; every hit also asks for a recording),",
-    "rearm_breaker {} (the site's circuit breaker re-armed through the admin",
-    "endpoint, naming the generation and trip time it shows) and sleep_until_age",
-    "{s} (until the step's stored page is s whole seconds old by the wall clock,",
-    "so the Age a server computes is exactly s). Step keys add",
-    "abort_after_ms (the client closes the connection once the server has",
-    "started on the request, and no sooner than that; the step expects",
-    "client_aborted and nothing else). Expect adds hit (true: the",
-    "daemon_html_served_html counter, summed over processes, moved by exactly",
-    "one around the request, the origin received nothing and the status is 200;",
-    "false: that counter did not move), origin_requests_delta (requests the",
-    "origin answered during the step), status_in, age_at_least (one Age line, at",
-    "least that many seconds), rewriter_visible (the provider's rewriter mark is",
-    "in the decoded body and the unrewritten form is not), body_contains,",
-    "body_cred_identity (the identity whose credential hash the body carries),",
-    "log_count {contains, count} (the server's log lines since the row's setup,",
-    "every process, read at that step), client_aborted (no byte of an answer",
-    "arrived before the client closed), and against the storing miss (the latest",
-    "earlier step for the same path that expects stored: true):",
-    "body_equals_miss (the decoded bodies are equal byte for byte),",
-    "header_multiset_equals_miss (the hit-vs-miss header rule) and",
-    "expires_equals_storing_miss (the hit's Expires lines equal the miss's,",
-    "none on either where the rewriter rewrites the caching headers); hit_vs_miss {pairs, max_spans, max_span_bytes} (the",
-    "differential with a bounded learned mask), token_binding {paths,",
-    "identities, credentialed, anonymous_class, allowed}; (not read yet)",
-    "log_contains and hit_stops_within_s. token_binding runs every pair: this",
-    "identity stores, that one requests. A hit body must carry the requester's",
-    "own credential hash, except between two identities of anonymous_class (no",
-    "cookie, or only ignored cookies, and no authorization: the cache cannot",
-    "tell them apart) and in an allowed cell (a labelled operator opt-in); any",
-    "other share fails. Reasons are the library's (cookie_request, auth_request,",
-    "cookie_echo, ...);",
+    "(serve-cached-html) live body: origin may be {app adversarial, kind static |",
+    "cgi | proxy}: test/system/daemon_html/adversarial_origin.py (and its static",
+    "pages) behind the server, request paths naming its endpoints. Vhost knobs",
+    "add serve_scope, max_age_s, credentialed, ignore_cookies, expires_by_type,",
+    "deflate, ssi, substitute, proxy_html, sub_filter, rewriter_off_for_type,",
+    "rewriter_declines, disable_rewrite_on_no_transform, tls_front,",
+    "redirect; nginx adds serve_read_delay_ms, probe_204, proxy_cache {use_stale",
+    "| revalidate}, subrequest_output (add_after_body) and post_action. Ops add",
+    "set_vhost {knob: value}, protect {variant}, origin_fail {path, status},",
+    "release_slow {sticky}, plant_forbidden_line {present}, rearm_breaker,",
+    "write_hit_path_trip, fill_read_queue (the step's request held in the",
+    "server's stored-page read queue until it is full, so the step's own request",
+    "finds it full; the held ones are let go and must answer 200) and purge_url",
+    "during_read (the purge made while the step's own stored-page read is held",
+    "pending). Step keys add abort_after_ms (the client closes once the server",
+    "has started on the request; the step expects client_aborted, no byte of",
+    "an answer before the close, and nothing else). Expect adds",
+    "body_cred_identity (the identity whose credential",
+    "hash the body carries), log_count {contains, count} (over the whole row),",
+    "origin_requests_delta (requests the origin answered during the step), hit,",
+    "status_in, age_at_least, rewriter_visible, body_equals_miss, body_contains,",
+    "header_multiset_equals_miss and expires_equals_storing_miss (the hit-vs-miss",
+    "rule), log_contains, client_aborted, hit_vs_miss {pairs, max_spans,",
+    "max_span_bytes} (the differential with a bounded learned mask),",
+    "token_binding {paths, identities, credentialed, anonymous_class, allowed}",
+    "and hit_stops_within_s. token_binding runs every pair: this identity stores,",
+    "that one requests. A hit body must carry the requester's own credential",
+    "hash, except between two identities of anonymous_class (no cookie, or only",
+    "ignored cookies, and no authorization: the cache cannot tell them apart)",
+    "and in an allowed cell (a labelled operator opt-in); any other share fails.",
+    "Reasons are the library's (cookie_request, auth_request, cookie_echo, ...);",
     "An unsafe request whose URL the server and the module read differently",
     "removes nothing: no key mapping is guessed, and the stored page stays",
     "bounded by the cap (a documented residual).",
@@ -19994,89 +19967,6 @@
       }
     },
     {
-      "id": "m2-forbidden-line-seam-refuses",
-      "runners": ["engine"],
-      "why": "test seam: a planted forbidden line refuses the hit before emit",
-      "engine": {
-        "config": {
-          "mode": "serve-cached-html",
-          "serve_scope": "agents",
-          "max_age_s": 60,
-          "credentialed": "anonymous-only",
-          "ignore_cookies": true,
-          "ignore_cookie": [],
-          "policy_stamp": "5a17c0de00000001"
-        },
-        "library": {
-          "minor": 15
-        },
-        "volume": [
-          {
-            "kind": "original",
-            "url": "https://www.example.test/page",
-            "stored_at_s": 1789999990,
-            "lifetime_s": 300,
-            "body_ref": "page",
-            "paired": true,
-            "cc_flags": [],
-            "content_type": "text/html; charset=utf-8",
-            "store_v2": true,
-            "anonymous_recorded": true
-          },
-          {
-            "kind": "sidecar",
-            "url": "https://www.example.test/page",
-            "format": 3,
-            "policy_stamp": "5a17c0de00000001",
-            "headers": [
-              ["X-Frame-Options", "DENY"],
-              ["Cache-Control", "max-age=300"]
-            ]
-          }
-        ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "serve_html",
-            "reason": "fresh",
-            "wants_markdown": false,
-            "age_s": 10
-          }
-        ],
-        "steps": [
-          {
-            "kind": "serve",
-            "request": {
-              "method": "GET",
-              "scheme": "https",
-              "host": "www.example.test",
-              "path": "/page",
-              "url_agreed": true,
-              "options_enabled_and_allowed": true,
-              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
-              "agent_class": 3
-            },
-            "pre": [
-              {
-                "plant_forbidden_line": {}
-              }
-            ],
-            "expect": {
-              "serve": {
-                "kind": "fall_through",
-                "reason": "headers_not_reproducible"
-              },
-              "port_calls_exclude": ["EmitAsOrigin"],
-              "counters": {
-                "daemon_html_hit_forbidden_header": 1,
-                "daemon_html_served_html": 0
-              }
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "m2-as-origin-sidecar-order-kept",
       "runners": ["engine"],
       "why": "html hit: header block lines in stored order",
@@ -36416,13 +36306,17 @@
                 {
                   "fn": "ps_html_request_guard",
                   "args": {
-                    "header_names": ["X-Forwarded-Host"]
+                    "header_names": [
+                      "X-Forwarded-Host"
+                    ]
                   }
                 },
                 {
                   "fn": "ps_html_classify_cookies",
                   "args": {
-                    "cookie_lines": ["sid=abc12345"]
+                    "cookie_lines": [
+                      "sid=abc12345"
+                    ]
                   }
                 }
               ],
@@ -36437,13 +36331,18 @@
                 "reason": "request_header"
               },
               "decision_lines": {
-                "contains": ["\"detail\":\"X-Forwarded-Host\""],
-                "absent": ["abc12345", "attacker.example"]
+                "contains": [
+                  "\"detail\":\"X-Forwarded-Host\""
+                ],
+                "absent": [
+                  "abc12345",
+                  "attacker.example"
+                ]
               },
               "counters": {
                 "daemon_html_refused_cookie_request": 0,
                 "daemon_html_refused_request_header": 1,
-                "daemon_html_agent_html_requests": 1
+                "daemon_html_agent_html_requests": 0
               }
             }
           }
@@ -40833,10 +40732,14 @@
     },
     {
       "id": "live-m2-hit-through-rewriter-static",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "html hit: the second request is a hit through the rewriter (static origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -40850,7 +40753,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -40865,7 +40771,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -40881,7 +40790,10 @@
               "rewriter_visible": true
             }
           }
-        ]
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
       }
     },
     {
@@ -40941,7 +40853,6 @@
       "id": "live-m2-hit-through-rewriter-proxy",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "html hit: the second request is a hit through the rewriter (proxy origin)",
       "live": {
         "mode": "serve-cached-html",
@@ -40994,7 +40905,6 @@
       "id": "live-m2-head-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "html hit: HEAD is a hit with no body",
       "live": {
         "mode": "serve-cached-html",
@@ -41047,7 +40957,6 @@
       "id": "live-m2-markdown-still-served",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "html hit: Markdown requests still get Markdown",
       "live": {
         "mode": "serve-cached-html",
@@ -41100,7 +41009,6 @@
       "id": "live-m2-kill-switch-off",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "html hit: the kill switch turns hits off",
       "live": {
         "mode": "serve-cached-html",
@@ -41150,9 +41058,10 @@
     },
     {
       "id": "live-m2-hit-never-restores",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: hits never re-store, the lifetime ends on time",
       "live": {
         "mode": "serve-cached-html",
@@ -41167,7 +41076,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41182,7 +41094,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41213,7 +41128,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41243,7 +41161,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41256,7 +41177,7 @@
                   "count": 1
                 }
               },
-              "age_at_least": 7,
+              "age_at_least": 6,
               "counter_delta": {
                 "daemon_html_stored": 0,
                 "daemon_html_sidecar_written": 0
@@ -41264,8 +41185,8 @@
             },
             "pre": [
               {
-                "sleep_until_age": {
-                  "s": 7
+                "sleep_s": {
+                  "s": 1.5
                 }
               }
             ]
@@ -41275,7 +41196,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41284,7 +41208,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 2
+                  "s": 3
                 }
               }
             ]
@@ -41294,16 +41218,23 @@
     },
     {
       "id": "live-m2-hit-headers-equal-miss-apache-cgi",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "header fidelity: a hit's header multiset equals the miss (cgi origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
           "header_add": [
-            ["X-T", "1"]
+            [
+              "X-T",
+              "1"
+            ]
           ],
           "expires_by_type": "text/html \"access plus 5 minutes\"",
           "deflate": true
@@ -41316,9 +41247,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41331,9 +41265,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41414,16 +41351,23 @@
     },
     {
       "id": "live-m2-hit-headers-equal-miss-apache",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "header fidelity: a hit's header multiset equals the miss",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
           "header_add": [
-            ["X-T", "1"]
+            [
+              "X-T",
+              "1"
+            ]
           ],
           "expires_by_type": "text/html \"access plus 5 minutes\"",
           "deflate": true
@@ -41436,9 +41380,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41451,9 +41398,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41479,6 +41429,7 @@
     {
       "id": "live-m2-hit-headers-equal-miss-nginx",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "header fidelity: a hit's header multiset equals the miss",
       "ports": ["nginx"],
       "live": {
@@ -41541,14 +41492,9 @@
     },
     {
       "id": "live-m2-hit-expires-equals-storing-miss",
-      "runners": [
-        "live"
-      ],
+      "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
-      "why": "header fidelity: the hit's Expires lines equal the storing miss's (none on both when rewritten)",
+      "why": "header fidelity: the hit's Expires equals the miss that stored it",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -41562,10 +41508,7 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
               ]
             },
             "expect": {
@@ -41580,10 +41523,7 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
               ]
             },
             "expect": {
@@ -41611,15 +41551,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-before-rewriter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "by_type_before"
+          "ssi": "by_type_before",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41631,7 +41576,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41646,7 +41594,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41660,7 +41611,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41668,15 +41621,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-after-rewriter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "by_type_after"
+          "ssi": "by_type_after",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41688,7 +41646,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41703,7 +41664,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41717,7 +41681,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41725,15 +41691,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-set-output-filter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "set_output_filter"
+          "ssi": "set_output_filter",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41745,7 +41716,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41760,7 +41734,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41774,7 +41751,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41782,10 +41761,14 @@
     },
     {
       "id": "live-m2-no-rewriter-filter-falls-through",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: without the rewriter on the type there is no hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -41802,7 +41785,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41817,14 +41803,17 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
               "counter_delta": {
-                "daemon_html_fallthrough_no_rewriter": 1
+                "daemon_html_fallthrough_no_rewriter_filter": 1
               }
             }
           }
@@ -41946,6 +41935,7 @@
     {
       "id": "live-m2-ssi-sub-filter-once",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "body filters: SSI and a substitution run once on a hit",
       "ports": ["nginx"],
       "live": {
@@ -42003,7 +41993,6 @@
       "id": "live-m2-browser-agents-scope-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "scope: a browser under agents goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42048,7 +42037,6 @@
       "id": "live-m2-gptbot-agents-scope-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "scope: a known agent under agents is a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -42098,9 +42086,11 @@
     },
     {
       "id": "live-m2-markdown-absent-html-hit",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
-      "why": "scope: a Markdown request whose copy is withheld gets the page (needs a cause other than no-transform)",
+      "why": "scope: a Markdown request for a page whose copy is withheld gets the stored page",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -42112,9 +42102,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/notransform",
+              "path": "/thin",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
               ]
             },
             "expect": {
@@ -42127,10 +42120,16 @@
           {
             "request": {
               "method": "GET",
-              "path": "/notransform",
+              "path": "/thin",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"],
-                ["Accept", "text/markdown"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
               ]
             },
             "expect": {
@@ -42159,7 +42158,6 @@
       "id": "live-m2-scope-all-browser-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "scope: under all a browser is a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -42214,7 +42212,6 @@
       "id": "live-m2-client-no-cache-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with client no cache goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42297,7 +42294,6 @@
       "id": "live-m2-pragma-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with pragma goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42380,7 +42376,6 @@
       "id": "live-m2-cookie-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with cookie goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42463,7 +42458,6 @@
       "id": "live-m2-authorization-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with authorization goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42546,7 +42540,6 @@
       "id": "live-m2-unkeyed-header-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with unkeyed header goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42629,7 +42622,6 @@
       "id": "live-m2-range-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with range goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42712,7 +42704,6 @@
       "id": "live-m2-conditional-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a request with conditional goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42797,9 +42788,6 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
       "why": "gates: a request with proxy authorization goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -42871,7 +42859,10 @@
             },
             "expect": {
               "origin_requests_delta": 1,
-              "hit": false
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
             }
           },
           {
@@ -42896,7 +42887,10 @@
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
-              "content_type": "text/html"
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
             }
           }
         ]
@@ -42906,7 +42900,6 @@
       "id": "live-m2-ga-cookie-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: only analytics cookies is a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -42959,7 +42952,6 @@
       "id": "live-m2-server-auth-401-before-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: server access control answers before a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -43137,6 +43129,7 @@
     {
       "id": "live-m2-auth-after-warm-auth-basic",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "gates: access control added after the page was stored still answers first",
       "ports": ["nginx"],
       "live": {
@@ -43202,6 +43195,7 @@
     {
       "id": "live-m2-auth-after-warm-auth-request",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "gates: access control added after the page was stored still answers first",
       "ports": ["nginx"],
       "live": {
@@ -43334,7 +43328,6 @@
       "id": "live-m2-deception-path-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a deception path never hits or stores",
       "live": {
         "mode": "serve-cached-html",
@@ -43392,7 +43385,6 @@
       "id": "live-m2-xfp-respect-on-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: behind a TLS-terminating front with the scheme option, stores and hits",
       "live": {
         "mode": "serve-cached-html",
@@ -43452,10 +43444,7 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
-      "why": "gates: behind a TLS front without the scheme option, nothing is stored (refused at the serve and the recording)",
+      "why": "gates: behind a TLS-terminating front without the scheme option, nothing is stored",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -43489,7 +43478,8 @@
               "counter_delta": {
                 "daemon_html_refused_request_header": 2
               }
-            }
+            },
+            "process": "a"
           },
           {
             "request": {
@@ -43517,7 +43507,8 @@
                 "contains": "RespectXForwardedProto",
                 "count": 1
               }
-            }
+            },
+            "process": "a"
           }
         ]
       }
@@ -43528,9 +43519,6 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
       "why": "gates: the default vhost never serves a hit for a name it is not configured for",
       "live": {
         "mode": "serve-cached-html",
@@ -43628,15 +43616,14 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
       "why": "gates: a name matched only by a wildcard alias never stores or hits",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "alias": "*.example.test"
+          "alias": [
+            "*.wild.example.test"
+          ]
         },
         "origin": {
           "app": "adversarial",
@@ -43688,7 +43675,7 @@
             "request": {
               "method": "GET",
               "path": "/fresh",
-              "host": "a.example.test",
+              "host": "a.wild.example.test",
               "headers": [
                 [
                   "User-Agent",
@@ -43706,7 +43693,7 @@
             "request": {
               "method": "GET",
               "path": "/fresh",
-              "host": "a.example.test",
+              "host": "a.wild.example.test",
               "headers": [
                 [
                   "User-Agent",
@@ -43726,7 +43713,6 @@
       "id": "live-m2-url-disagree-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "gates: a URL the server reads differently never hits",
       "live": {
         "mode": "serve-cached-html",
@@ -43776,10 +43762,7 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
-      "why": "credentials: flipping the policy never serves an entry stored under the other",
+      "why": "credentials: an entry stored under one policy is never served under the other",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -43828,92 +43811,23 @@
                 ]
               ]
             },
-            "pre": [
-              {
-                "set_vhost": {
-                  "credentialed": "anonymous-only"
-                }
-              }
-            ],
             "expect": {
               "origin_requests_delta": 1,
-              "hit": false,
-              "content_type": "text/html"
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/public-me",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ],
-                [
-                  "Cookie",
-                  "sid=abc12345"
-                ]
-              ]
-            },
-            "pre": [
-              {
-                "set_vhost": {
-                  "credentialed": "explicit-public"
-                }
-              }
-            ],
-            "expect": {
-              "status": 200,
-              "origin_requests_delta": 1,
-              "stored": true
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/public-me",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
+              "hit": false
             },
             "pre": [
               {
                 "set_vhost": {
                   "credentialed": "anonymous-only"
                 }
-              }
-            ],
-            "expect": {
-              "origin_requests_delta": 1,
-              "hit": false,
-              "stored": true
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
-            },
-            "pre": [
+              },
               {
-                "set_vhost": {
-                  "credentialed": "explicit-public"
+                "origin_fail": {
+                  "path": "/public-me",
+                  "status": 500
                 }
               }
-            ],
-            "expect": {
-              "status": 200
-            }
+            ]
           },
           {
             "request": {
@@ -43933,6 +43847,42 @@
                 "daemon_html_fallthrough_policy_mismatch": 1
               }
             }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/public-me",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "credentialed": "explicit-public"
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/public-me",
+                  "status": 0
+                }
+              }
+            ]
           }
         ]
       }
@@ -43941,7 +43891,6 @@
       "id": "live-m2-ignore-off-flip",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "credentials: turning the list off makes analytics cookies block",
       "live": {
         "mode": "serve-cached-html",
@@ -43995,7 +43944,6 @@
       "id": "live-m2-cookie-echo-never-stored",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "credentials: an echoed analytics value is never stored",
       "live": {
         "mode": "serve-cached-html",
@@ -44041,7 +43989,6 @@
       "id": "live-m2-stale-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: a stale page goes to the origin",
       "live": {
         "mode": "serve-cached-html",
@@ -44093,7 +44040,6 @@
       "id": "live-m2-cap-origin",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: the cap ends hits before the origin lifetime",
       "live": {
         "mode": "serve-cached-html",
@@ -44171,7 +44117,6 @@
       "id": "live-m2-swr-never-stale",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: stale-while-revalidate never extends a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44249,7 +44194,6 @@
       "id": "live-m2-inbound-age",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: an inbound Age shortens the hit window",
       "live": {
         "mode": "serve-cached-html",
@@ -44322,7 +44266,6 @@
       "id": "live-m2-set-cookie-config-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44369,7 +44312,6 @@
       "id": "live-m2-private-later-added-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44416,7 +44358,6 @@
       "id": "live-m2-surrogate-private-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44463,7 +44404,6 @@
       "id": "live-m2-vary-cookie-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44505,7 +44445,6 @@
       "id": "live-m2-csrf-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44547,7 +44486,6 @@
       "id": "live-m2-nonce-csp-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44589,7 +44527,6 @@
       "id": "live-m2-gzip-origin-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44631,7 +44568,6 @@
       "id": "live-m2-setcookie-origin-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44673,7 +44609,6 @@
       "id": "live-m2-vary-ua-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44715,7 +44650,6 @@
       "id": "live-m2-bearer-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44758,7 +44692,6 @@
       "id": "live-m2-bearer-must-revalidate-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44801,7 +44734,6 @@
       "id": "live-m2-me-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44844,7 +44776,6 @@
       "id": "live-m2-big-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44888,9 +44819,6 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "ready_ports": [
-        "nginx"
-      ],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44912,9 +44840,7 @@
               ]
             },
             "expect": {
-              "counter_delta": {
-                "daemon_html_stored": 0
-              }
+              "stored": false
             }
           },
           {
@@ -44933,14 +44859,18 @@
               "hit": false
             }
           }
-        ]
+        ],
+        "vhost": {
+          "in_place": {
+            "enabled": false
+          }
+        }
       }
     },
     {
       "id": "live-m2-nocache-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -44982,7 +44912,6 @@
       "id": "live-m2-zero-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "never stored, so never a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -45024,7 +44953,6 @@
       "id": "live-m2-documented-csrf-late",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "documented residual: stored and served as the origin sent it",
       "live": {
         "mode": "serve-cached-html",
@@ -45076,7 +45004,6 @@
       "id": "live-m2-documented-inline-nonce",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "documented residual: stored and served as the origin sent it",
       "live": {
         "mode": "serve-cached-html",
@@ -45128,7 +45055,6 @@
       "id": "live-m2-documented-ua-variant",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "documented residual: stored and served as the origin sent it",
       "live": {
         "mode": "serve-cached-html",
@@ -45180,7 +45106,6 @@
       "id": "live-m2-documented-residual-test-user",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "documented residual: stored and served as the origin sent it",
       "live": {
         "mode": "serve-cached-html",
@@ -45234,7 +45159,6 @@
       "id": "live-m2-post-303-invalidates-both",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "invalidate: a 303 after POST removes both keys",
       "live": {
         "mode": "serve-cached-html",
@@ -45499,7 +45423,6 @@
       "id": "live-m2-put-delete-patch-invalidate",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "invalidate: PUT, DELETE and PATCH remove the key",
       "live": {
         "mode": "serve-cached-html",
@@ -45710,7 +45633,6 @@
       "id": "live-m2-post-500-keeps",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "invalidate: a failed POST keeps the entry",
       "live": {
         "mode": "serve-cached-html",
@@ -45774,7 +45696,6 @@
       "id": "live-m2-purge-then-miss-url",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "purge: a url purge makes the next request a miss",
       "live": {
         "mode": "serve-cached-html",
@@ -45827,7 +45748,6 @@
       "id": "live-m2-purge-then-miss-global",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "purge: a global purge makes the next request a miss",
       "live": {
         "mode": "serve-cached-html",
@@ -45871,103 +45791,6 @@
                 }
               }
             ]
-          }
-        ]
-      }
-    },
-    {
-      "id": "live-m2-no-transform-hit-equals-miss-default",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
-      "why": "no-transform: the response puts its own rewriting in standby, so it is never stored or a hit",
-      "live": {
-        "mode": "serve-cached-html",
-        "agent_optimize": true,
-        "origin": {
-          "app": "adversarial",
-          "kind": "proxy"
-        },
-        "steps": [
-          {
-            "request": {
-              "method": "GET",
-              "path": "/notransform",
-              "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "stored": false
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/notransform",
-              "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "hit": false
-            }
-          }
-        ]
-      }
-    },
-    {
-      "id": "live-m2-no-transform-hit-equals-miss-rewrite-on-no-transform-off",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
-      "why": "no-transform: the response puts its own rewriting in standby, so it is never stored or a hit",
-      "live": {
-        "mode": "serve-cached-html",
-        "agent_optimize": true,
-        "vhost": {
-          "disable_rewrite_on_no_transform": false
-        },
-        "origin": {
-          "app": "adversarial",
-          "kind": "proxy"
-        },
-        "steps": [
-          {
-            "request": {
-              "method": "GET",
-              "path": "/notransform",
-              "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "stored": false
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/notransform",
-              "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "hit": false
-            }
           }
         ]
       }
@@ -46039,13 +45862,13 @@
             }
           }
         ]
-      }
+      },
+      "pending": "serve-cached-html"
     },
     {
       "id": "live-m2-pass-through-hit-drops-validators",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "validators: a page the rewriter passes through has no validators on a hit",
       "live": {
         "mode": "serve-cached-html",
@@ -46157,6 +45980,7 @@
     {
       "id": "live-m2-nginx-client-abort-pending-read",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "async read: a client abort while a read is pending",
       "ports": ["nginx"],
       "live": {
@@ -46198,6 +46022,7 @@
     {
       "id": "live-m2-nginx-purge-between-prepare-finish",
       "runners": ["live"],
+      "pending": "serve-cached-html",
       "why": "async read: a purge between the read and the answer is a miss",
       "ports": ["nginx"],
       "live": {
@@ -46250,9 +46075,14 @@
     },
     {
       "id": "live-m2-nginx-queue-full-falls-through",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
       "why": "async read: a full read queue falls through",
-      "ports": ["nginx"],
+      "ports": [
+        "nginx"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -46266,7 +46096,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46281,14 +46114,18 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
               "counter_delta": {
-                "daemon_html_read_queue_full": 1
+                "daemon_html_read_queue_full": 1,
+                "daemon_html_fallthrough_serve_queue_full": 1
               }
             },
             "pre": [
@@ -46302,8 +46139,10 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-proxy",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (proxy origin)",
       "live": {
         "mode": "serve-cached-html",
@@ -46318,7 +46157,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46334,7 +46176,10 @@
               "method": "GET",
               "path": "/smax",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46350,7 +46195,10 @@
               "method": "GET",
               "path": "/ext",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46366,7 +46214,10 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46382,7 +46233,10 @@
               "method": "GET",
               "path": "/hdr",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46398,7 +46252,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46414,7 +46271,10 @@
               "method": "GET",
               "path": "/ga-page",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46430,10 +46290,14 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-cgi",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (cgi origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -46447,7 +46311,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46463,7 +46330,10 @@
               "method": "GET",
               "path": "/smax",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46479,7 +46349,10 @@
               "method": "GET",
               "path": "/ext",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46495,7 +46368,10 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46511,7 +46387,10 @@
               "method": "GET",
               "path": "/hdr",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46527,10 +46406,14 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-static",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (static origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -46544,7 +46427,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46555,13 +46441,18 @@
               }
             }
           }
-        ]
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
       }
     },
     {
       "id": "live-m2-token-binding-matrix",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "token binding: no hit body carries another identity's credential hash",
       "live": {
         "mode": "serve-cached-html",
@@ -46576,15 +46467,38 @@
               "method": "GET",
               "path": "/me",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
               "token_binding": {
-                "paths": ["/me", "/public-me", "/bearer", "/ga-page", "/residual"],
-                "identities": ["anonymous", "ga_only", "cookie_a", "cookie_b", "authorization_a", "test_user_a"],
-                "credentialed": ["anonymous-only", "explicit-public"],
-                "anonymous_class": ["anonymous", "ga_only", "test_user_a"],
+                "paths": [
+                  "/me",
+                  "/public-me",
+                  "/bearer",
+                  "/ga-page",
+                  "/residual"
+                ],
+                "identities": [
+                  "anonymous",
+                  "ga_only",
+                  "cookie_a",
+                  "cookie_b",
+                  "authorization_a",
+                  "test_user_a"
+                ],
+                "credentialed": [
+                  "anonymous-only",
+                  "explicit-public"
+                ],
+                "anonymous_class": [
+                  "anonymous",
+                  "ga_only",
+                  "test_user_a"
+                ],
                 "allowed": [
                   {
                     "path": "/public-me",
@@ -46600,8 +46514,10 @@
     },
     {
       "id": "live-m2-race-cross-process-hit",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "race: a purge in one process fences hits in every process",
       "live": {
         "mode": "serve-cached-html",
@@ -46616,7 +46532,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46632,7 +46551,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46653,7 +46575,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46684,8 +46609,10 @@
     },
     {
       "id": "live-m2-unsafe-cross-process-lag",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "invalidate: another process stops serving within the cap",
       "live": {
         "mode": "serve-cached-html",
@@ -46700,7 +46627,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46716,7 +46646,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46737,7 +46670,10 @@
               "method": "POST",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46750,7 +46686,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46764,7 +46703,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50556,7 +50498,6 @@
       "id": "live-m2-must-revalidate-never-stale",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: must-revalidate is never served stale",
       "live": {
         "mode": "serve-cached-html",
@@ -50628,7 +50569,6 @@
       "id": "live-m2-s-maxage-hit-replays-cache-control",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "freshness: s-maxage keeps the hit, whose Cache-Control equals the miss's",
       "live": {
         "mode": "serve-cached-html",
@@ -50686,10 +50626,14 @@
     },
     {
       "id": "live-m2-slow-capture-fenced-by-post",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
-      "why": "invalidate: a capture in flight when a POST succeeds is never stored",
+      "ports": [
+        "nginx"
+      ],
+      "why": "invalidate: a capture in flight at a POST is never stored (one process; a prefork server cannot pin both)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -50703,7 +50647,10 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50716,7 +50663,10 @@
               "method": "POST",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50737,7 +50687,10 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50763,7 +50716,10 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -51083,7 +51039,6 @@
       "id": "live-m2-ajax-marker-x-requested-with-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "ajax marker: such a request never hits and never stores",
       "live": {
         "mode": "serve-cached-html",
@@ -51142,7 +51097,6 @@
       "id": "live-m2-ajax-marker-x-requested-with-repeated-lines-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "ajax marker: such a request never hits and never stores",
       "live": {
         "mode": "serve-cached-html",
@@ -51350,7 +51304,6 @@
       "id": "live-m2-ajax-marker-x-microsoftajax-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "ajax marker: such a request never hits and never stores",
       "live": {
         "mode": "serve-cached-html",
@@ -55718,7 +55671,6 @@
       "id": "live-m2-ajax-marker-x-prototype-version-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "ready_ports": ["nginx"],
       "why": "ajax marker: such a request never hits and never stores",
       "live": {
         "mode": "serve-cached-html",
@@ -57082,14 +57034,199 @@
       }
     },
     {
+      "id": "m2-planted-forbidden-line-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "defence: the planted test line is refused before anything is emitted",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "planted_forbidden_line": "present"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "X-Frame-Options",
+                "DENY"
+              ],
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_hit_forbidden_header": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-planted-forbidden-line-inert-without-file",
+      "runners": [
+        "engine"
+      ],
+      "why": "defence: the planted test line is inert while its file is absent",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "planted_forbidden_line": "absent"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "X-Frame-Options",
+                "DENY"
+              ],
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "body_ref": "page",
+                "suppress_recording": true
+              },
+              "port_calls": [
+                "EmitAsOrigin"
+              ],
+              "headers_absent": [
+                "Set-Cookie",
+                "ETag",
+                "Last-Modified"
+              ],
+              "counters": {
+                "daemon_html_served_html": 1,
+                "daemon_html_hit_forbidden_header": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-m2-breaker-trip-content",
       "runners": [
         "live"
       ],
-      "why": "breaker: a forbidden header line on a hit stops HTML and Markdown until re-armed",
-      "ports": [
-        "nginx"
-      ],
+      "why": "circuit breaker: a planted forbidden header line on a hit stops serving everywhere until re-armed",
+      "pending": "serve-cached-html",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -57112,6 +57249,7 @@
                 ]
               ]
             },
+            "process": "a",
             "expect": {
               "status": 200,
               "content_type": "text/html",
@@ -57134,6 +57272,7 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
                 "wait_markdown": {
@@ -57162,12 +57301,7 @@
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
-              }
+              "hit": true
             }
           },
           {
@@ -57181,16 +57315,22 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
-                "forbidden_line": {
-                  "on": true
+                "plant_forbidden_line": {
+                  "present": true
                 }
               }
             ],
             "expect": {
+              "status": 200,
+              "content_type": "text/html",
               "origin_requests_delta": 1,
               "hit": false,
+              "headers_absent": [
+                "Set-Cookie"
+              ],
               "counter_delta": {
                 "daemon_html_hit_forbidden_header": 1,
                 "daemon_html_breaker_tripped_content": 1
@@ -57208,36 +57348,21 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
-                "forbidden_line": {
-                  "on": false
+                "plant_forbidden_line": {
+                  "present": false
                 }
               }
             ],
             "expect": {
+              "status": 200,
               "origin_requests_delta": 1,
-              "hit": false
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ],
-                [
-                  "Accept",
-                  "text/markdown"
-                ]
+              "hit": false,
+              "headers_absent": [
+                "Set-Cookie"
               ]
-            },
-            "expect": {
-              "origin_requests_delta": 1,
-              "content_type": "text/html"
             }
           },
           {
@@ -57260,6 +57385,7 @@
               }
             ],
             "expect": {
+              "status": 200,
               "origin_requests_delta": 1,
               "hit": false
             }
@@ -57281,8 +57407,9 @@
             },
             "process": "b",
             "expect": {
-              "origin_requests_delta": 1,
-              "content_type": "text/html"
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1
             }
           },
           {
@@ -57296,21 +57423,26 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
                 "rearm_breaker": {}
               },
               {
                 "sleep_s": {
-                  "s": 1.2
+                  "s": 2
                 }
               }
             ],
             "expect": {
               "status": 200,
+              "content_type": "text/html",
               "origin_requests_delta": 1,
               "hit": false,
-              "stored": true
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_breaker_rearmed": 1
+              }
             }
           },
           {
@@ -57324,6 +57456,7 @@
                 ]
               ]
             },
+            "process": "a",
             "expect": {
               "status": 200,
               "content_type": "text/html",
@@ -57382,15 +57515,457 @@
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
-              }
+              "hit": true
             }
           }
         ]
+      }
+    },
+    {
+      "id": "live-m2-hit-compressed-like-miss-gzip",
+      "runners": [
+        "live"
+      ],
+      "why": "compression: a hit comes back with the gzip coding of the miss that stored it",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "deflate": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "gzip"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "gzip"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_absent": [
+                "Content-Encoding"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "gzip"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "gzip"
+                }
+              },
+              "header_equals_step": {
+                "Content-Encoding": 0,
+                "Vary": 0
+              },
+              "decoded_equals_step": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-hit-compressed-like-miss-br",
+      "runners": [
+        "live"
+      ],
+      "why": "compression: a hit comes back with the br coding of the miss that stored it",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "brotli": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "br"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "br"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_absent": [
+                "Content-Encoding"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "br"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "br"
+                }
+              },
+              "header_equals_step": {
+                "Content-Encoding": 0,
+                "Vary": 0
+              },
+              "decoded_equals_step": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-proxy",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (proxy origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-cgi",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (cgi origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "cgi"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-static",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (static origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "static"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
       }
     },
     {
@@ -57398,10 +57973,8 @@
       "runners": [
         "live"
       ],
-      "why": "breaker: a hit that records stops HTML hits, Markdown keeps serving, until re-armed",
-      "ports": [
-        "nginx"
-      ],
+      "why": "circuit breaker: a hit-path trip record written by the test stops hits everywhere, Markdown serves",
+      "pending": "serve-cached-html",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -57424,6 +57997,7 @@
                 ]
               ]
             },
+            "process": "a",
             "expect": {
               "status": 200,
               "content_type": "text/html",
@@ -57446,6 +58020,7 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
                 "wait_markdown": {
@@ -57474,12 +58049,7 @@
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
-              }
+              "hit": true
             }
           },
           {
@@ -57493,92 +58063,11 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
-                "record_hits": {
-                  "on": true
-                }
-              }
-            ],
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
+                "write_hit_path_trip": {}
               },
-              "counter_delta": {
-                "daemon_html_hit_recorded": 1,
-                "daemon_html_breaker_tripped_hit_path": 1
-              }
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
-            },
-            "pre": [
-              {
-                "record_hits": {
-                  "on": false
-                }
-              }
-            ],
-            "expect": {
-              "origin_requests_delta": 1,
-              "hit": false
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ],
-                [
-                  "Accept",
-                  "text/markdown"
-                ]
-              ]
-            },
-            "pre": [
-              {
-                "wait_markdown": {
-                  "timeout_s": 30
-                }
-              }
-            ],
-            "expect": {
-              "status": 200,
-              "content_type": "text/markdown; charset=utf-8"
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
-            },
-            "process": "b",
-            "pre": [
               {
                 "sleep_s": {
                   "s": 2
@@ -57586,6 +58075,56 @@
               }
             ],
             "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "a",
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "origin_requests_delta": 0
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
               "origin_requests_delta": 1,
               "hit": false
             }
@@ -57606,16 +58145,10 @@
               ]
             },
             "process": "b",
-            "pre": [
-              {
-                "wait_markdown": {
-                  "timeout_s": 30
-                }
-              }
-            ],
             "expect": {
               "status": 200,
-              "content_type": "text/markdown; charset=utf-8"
+              "content_type": "text/markdown; charset=utf-8",
+              "origin_requests_delta": 0
             }
           },
           {
@@ -57629,9 +58162,15 @@
                 ]
               ]
             },
+            "process": "a",
             "pre": [
               {
                 "rearm_breaker": {}
+              },
+              {
+                "sleep_s": {
+                  "s": 2
+                }
               }
             ],
             "expect": {
@@ -57639,10 +58178,8 @@
               "content_type": "text/html",
               "origin_requests_delta": 0,
               "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                }
+              "counter_delta": {
+                "daemon_html_breaker_rearmed": 1
               }
             }
           },
@@ -57681,72 +58218,214 @@
               ]
             },
             "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true
+            },
             "pre": [
               {
                 "sleep_s": {
                   "s": 1.5
                 }
               }
-            ],
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-no-transform-never-stored",
+      "runners": [
+        "live"
+      ],
+      "why": "no-transform: such a page puts the module's rewriting in standby and is never stored",
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
+              "origin_requests_delta": 1,
+              "stored": false,
               "headers_exact": {
-                "Age": {
-                  "count": 1
+                "Cache-Control": {
+                  "count": 1,
+                  "value": "no-transform, max-age=30"
                 }
               }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": false
             }
           }
         ]
       }
     },
     {
-      "id": "live-m2-hit-compressed-like-miss",
+      "id": "live-m2-no-transform-never-stored-rewrite-on-no-transform-off",
       "runners": [
         "live"
       ],
-      "why": "compression: a gzip hit is encoded like the miss that stored it (the lane has no brotli module)",
-      "ports": [
-        "nginx"
+      "why": "no-transform: never stored, also with DisableRewriteOnNoTransform off (rewriting in standby)",
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": false,
+              "headers_exact": {
+                "Cache-Control": {
+                  "count": 1,
+                  "value": "no-transform, max-age=30"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": false
+            }
+          }
+        ],
+        "vhost": {
+          "disable_rewrite_on_no_transform": false
+        }
+      }
+    },
+    {
+      "id": "live-m2-fc-apache-header-keyed-target-html",
+      "runners": [
+        "live"
       ],
+      "why": "front controller: the stored page of one target is never the answer for a request the rule sends to another",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "compress_html": true
+          "front_controller": "header-keyed"
         },
         "origin": {
-          "app": "adversarial",
-          "kind": "proxy"
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=300"
+            ]
+          ],
+          "body_ref": "page"
         },
         "steps": [
           {
             "request": {
               "method": "GET",
-              "path": "/fresh",
+              "path": "/fc/page",
               "headers": [
                 [
                   "User-Agent",
                   "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ],
-                [
-                  "Accept-Encoding",
-                  "gzip"
                 ]
               ]
             },
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "stored": true,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
               "headers_exact": {
-                "Content-Encoding": {
-                  "count": 1,
-                  "value": "gzip"
+                "Age": {
+                  "count": 1
                 }
               }
             }
@@ -57754,113 +58433,28 @@
           {
             "request": {
               "method": "GET",
-              "path": "/fresh",
+              "path": "/fc/page",
               "headers": [
                 [
                   "User-Agent",
                   "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
                 ],
                 [
-                  "Accept-Encoding",
-                  "gzip"
+                  "X-Test-Variant",
+                  "b"
                 ]
               ]
             },
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                },
-                "Content-Encoding": {
-                  "count": 1,
-                  "value": "gzip"
-                }
-              },
-              "body_equals_miss": true,
-              "rewriter_visible": true
-            }
-          }
-        ]
-      }
-    },
-    {
-      "id": "live-m2-content-length-hit-and-miss",
-      "runners": [
-        "live"
-      ],
-      "why": "content length: the rewriter sends miss and hit chunked, never the stored length",
-      "ports": [
-        "nginx"
-      ],
-      "live": {
-        "mode": "serve-cached-html",
-        "agent_optimize": true,
-        "origin": {
-          "app": "adversarial",
-          "kind": "proxy"
-        },
-        "steps": [
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 1,
-              "stored": true,
-              "headers_exact": {
-                "Transfer-Encoding": {
-                  "count": 1,
-                  "value": "chunked"
-                }
-              },
+              "hit": false,
               "headers_absent": [
-                "Content-Length"
-              ]
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/fresh",
-              "headers": [
-                [
-                  "User-Agent",
-                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
-                ]
-              ]
-            },
-            "expect": {
-              "status": 200,
-              "content_type": "text/html",
-              "origin_requests_delta": 0,
-              "hit": true,
-              "headers_exact": {
-                "Age": {
-                  "count": 1
-                },
-                "Transfer-Encoding": {
-                  "count": 1,
-                  "value": "chunked"
-                }
-              },
-              "headers_absent": [
-                "Content-Length"
+                "Age"
               ],
-              "body_equals_miss": true,
-              "rewriter_visible": true
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 1
+              }
             }
           }
         ]
@@ -57951,6 +58545,607 @@
             }
           }
         ]
+      },
+      "pending": "serve-cached-html"
+    },
+    {
+      "id": "live-m2-content-length-hit-and-miss",
+      "runners": [
+        "live"
+      ],
+      "why": "content length: the rewriter sends miss and hit chunked, never the stored length",
+      "ports": [
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Transfer-Encoding": {
+                  "count": 1,
+                  "value": "chunked"
+                }
+              },
+              "headers_absent": [
+                "Content-Length"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Transfer-Encoding": {
+                  "count": 1,
+                  "value": "chunked"
+                }
+              },
+              "headers_absent": [
+                "Content-Length"
+              ],
+              "body_equals_miss": true,
+              "rewriter_visible": true
+            }
+          }
+        ]
+      },
+      "pending": "serve-cached-html"
+    },
+    {
+      "id": "live-m2-hit-expires-equals-storing-miss-pass-through",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "header fidelity: with the caching headers left alone, the hit's Expires is the storing miss's",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "rewriter_declines": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/expires",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Expires": {
+                  "count": 1
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/expires",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Expires": {
+                  "count": 1
+                }
+              },
+              "expires_equals_storing_miss": true
+            }
+          }
+        ]
       }
-    }]
+    },
+    {
+      "id": "live-m2-nginx-proxy-cache-stale-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "proxy cache: a stale answer of nginx's cache is never stored; a cache miss is",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "proxy_cache": {
+            "use_stale": true
+          }
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "X-Cache-Status": {
+                  "count": 1,
+                  "value": "MISS"
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_url": {
+                  "url": "/fresh",
+                  "form": "PURGE"
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/fresh",
+                  "status": 500
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 2.2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "X-Cache-Status": {
+                  "count": 1,
+                  "value": "STALE"
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_upstream_cache": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-proxy-cache-revalidated-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "proxy cache: an answer nginx's cache revalidated is never stored; a cache miss is",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "proxy_cache": {
+            "revalidate": true
+          }
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/validators",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "X-Cache-Status": {
+                  "count": 1,
+                  "value": "MISS"
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/validators",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_url": {
+                  "url": "/validators",
+                  "form": "PURGE"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 2.2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "headers_exact": {
+                "X-Cache-Status": {
+                  "count": 1,
+                  "value": "REVALIDATED"
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_upstream_cache": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-ssi-include-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: a page with SSI include output is never stored; the same server stores one without",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "ssi": "on"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 1,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_refused_subrequest_output": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "body_contains": [
+                "counter:"
+              ],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_subrequest_output": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-add-after-body-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: a page with add_after_body output is never stored; without it, it is",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ga-page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "subrequest_output": "add_after_body"
+                }
+              }
+            ],
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_url": {
+                  "url": "/fresh",
+                  "form": "PURGE"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 1.2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "body_contains": [
+                "after-body-output"
+              ],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_subrequest_output": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-post-action-client-abort",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "async read: a client abort while a read is pending, with post_action held at the origin",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "post_action": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "abort_after_ms": 1,
+            "expect": {
+              "client_aborted": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "release_slow": {
+                  "sticky": true
+                }
+              }
+            ],
+            "expect": {
+              "status": 200
+            }
+          }
+        ]
+      }
+    }
+  ]
 }

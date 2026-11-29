@@ -684,24 +684,39 @@ int FindMarkdownAccept(void* rec, const char* /*key*/, const char* value) {
 
 }  // namespace
 
-bool InstawebHandler::ServeDaemonHtmlMarkdown() {
+bool InstawebHandler::ServeDaemonHtml() {
   const ApacheConfig* config = server_context_->global_config();
   if (!DaemonHtmlCacheServes(config->daemon_html_cache()) ||
       !config->agent_optimize() || !ApacheDaemonHtmlMainRequest(request_)) {
     return false;
   }
-  bool asks_markdown = false;
-  apr_table_do(FindMarkdownAccept, &asks_markdown, request_->headers_in,
-               HttpAttributes::kAccept, nullptr);
-  if (!asks_markdown) return false;
   DaemonHtmlEngine* engine = server_context_->daemon_html_engine();
   if (engine == nullptr) return false;
+  // Below serve-cached-html (as configured, or as the library and the
+  // circuit breaker allow) only a Markdown request can be answered: the
+  // rest skip the engine without building their facts.
+  if (engine->effective_mode() < DaemonHtmlMode::kServeCachedHtml) {
+    bool asks_markdown = false;
+    apr_table_do(FindMarkdownAccept, &asks_markdown, request_->headers_in,
+                 HttpAttributes::kAccept, nullptr);
+    if (!asks_markdown) return false;
+  }
   DaemonHtmlRequestFacts facts;
   FillApacheDaemonHtmlRequestFacts(request_, server_context_, options_,
                                    stripped_gurl_, &facts);
   ApacheDaemonHtmlPort port(request_, engine,
                             server_context_->daemon_html_in_flight());
-  return engine->Serve(facts, &port).kind == DaemonHtmlServeResult::kFinal;
+  // The one serve point: a Markdown answer (kFinal), or the stored page
+  // replayed at the rewriter's input (kAsOrigin), both already sent.
+  // The whole serve, its counters and decision line included, runs inside
+  // the in-flight count, so the engine outlives it at child exit.
+  ApacheDaemonHtmlInFlight* in_flight =
+      server_context_->daemon_html_in_flight();
+  in_flight->Enter();
+  const DaemonHtmlServeResult::Kind kind = engine->Serve(facts, &port).kind;
+  in_flight->Leave();
+  return kind == DaemonHtmlServeResult::kFinal ||
+         kind == DaemonHtmlServeResult::kAsOrigin;
 }
 
 // Records ONE serve class against the peer's serve-stats mmap.  A no-op when
@@ -1032,6 +1047,9 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
 bool InstawebHandler::HandleAsInPlace() {
   bool handled = false;
 
+  // A page the HTML cache answered is never recorded again.
+  if (ApacheDaemonHtmlServedFromCache(request_)) return handled;
+
   // Requests with a non-NULL main pointer are internal requests created by
   // Apache or a module in it, such as a mod_include include; the HTML output
   // filter already declines them.  Declining is load-bearing here in a way it
@@ -1312,8 +1330,9 @@ bool InstawebHandler::handle_as_resource(ApacheServerContext* server_context,
     instaweb_handler.HandleAsPagespeedResource();
   } else if (instaweb_handler.HandleAsProxy() ||
              // Its own gate, ahead of in-place optimization's: a page's
-             // Markdown copy is answered with in-place optimization off too.
-             instaweb_handler.ServeDaemonHtmlMarkdown()) {
+             // Markdown copy or stored page is answered with in-place
+             // optimization off too.
+             instaweb_handler.ServeDaemonHtml()) {
     handled = true;
   } else if (options->in_place_rewriting_enabled() && options->enabled() &&
              options->IsAllowed(gurl->Spec())) {

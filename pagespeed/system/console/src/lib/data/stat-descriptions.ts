@@ -177,7 +177,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_served_html_unclassed:
     "Stored pages answered to a request that is none of the above, which happens with the scope set to all.",
   daemon_html_agent_html_requests:
-    "GET and HEAD HTML requests from an agent that do not prefer Markdown, evaluated in serve-cached-html mode, served from the cache or not. The denominator of the hit share.",
+    "GET and HEAD requests from a known agent, not preferring Markdown, that passed the URL and request checks in serve-cached-html mode, served or not. Images, styles and scripts count too (the type is known only once read). The hit-share denominator.",
   daemon_html_shadow_sampled:
     "One in 16 of the requests the scope kept from the cache, whose stored page was looked up, to learn what scope all would have served.",
   daemon_html_would_serve_html:
@@ -218,6 +218,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests that fell through because the stored page is older than the longest time pages are served (DaemonHtmlCacheMaxAge).",
   daemon_html_fallthrough_conditional:
     "Requests that fell through to the origin page because they are conditional (If-None-Match or If-Modified-Since).",
+  daemon_html_fallthrough_no_rewriter_filter:
+    "Requests whose stored page could have been answered but went to the origin, because the module's HTML rewriter is not in the request's filter chain under its own name (Apache).",
   daemon_html_fallthrough_path:
     "Requests that fell through to the origin page because of the request path's form, or the stored page's.",
   daemon_html_would_fallthrough_fresh:
