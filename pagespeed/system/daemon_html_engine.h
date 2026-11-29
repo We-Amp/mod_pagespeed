@@ -879,6 +879,15 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     credential_skip_disabled_ = v;
   }
   DaemonHtmlPurgeOracle* oracle() { return &oracle_; }
+  // Tests only (a system-test seam the port sets from its environment; no
+  // directive or option reaches it): while `planted()` is true, a stored
+  // page's header block is read as if it also carried
+  // "Set-Cookie: planted=1", so the check at emit refuses the hit before
+  // anything is sent and counts daemon_html_hit_forbidden_header (which
+  // trips the breaker).  The line is never emitted.  Unset: no effect.
+  void set_forbidden_line_for_testing(std::function<bool()> planted) {
+    forbidden_line_for_testing_ = std::move(planted);
+  }
 
  private:
   friend class DaemonHtmlRecording;
@@ -1055,6 +1064,7 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   std::map<GoogleString, std::pair<GoogleString, int64>> shadow_would_serve_;
   std::deque<GoogleString> shadow_order_;
   std::atomic<bool> credential_skip_disabled_{false};
+  std::function<bool()> forbidden_line_for_testing_;
   std::unique_ptr<DaemonHtmlBreaker> breaker_;
   std::atomic<int64> breaker_tick_ms_{0};
   // When the record was last read (tick or peek), and the peek's interval

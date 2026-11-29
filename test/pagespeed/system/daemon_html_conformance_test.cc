@@ -2167,6 +2167,10 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       budget_.set_capacity(arg["bytes"].asInt64());
     } else if (name == "disable_credential_skip") {
       DisableCredentialSkipOrFail();
+    } else if (name == "plant_forbidden_line") {
+      // The ports' system-test seam: the header block read as if it also
+      // held a Set-Cookie line.
+      engine_->set_forbidden_line_for_testing([] { return true; });
     } else if (name == "unsafe") {
       // Another request's unsafe method, answered while this step runs.
       Json::Value request(Json::objectValue);
@@ -3231,7 +3235,7 @@ class RunnerShape {
                              "create_engine", "advance_clock",
                              "make_visible",  "disable_recheck",
                              "budget",        "disable_credential_skip",
-                             "unsafe"};
+                             "unsafe",        "plant_forbidden_line"};
     for (const Json::Value& op : ops) {
       if (!op.isObject() || op.size() != 1 ||
           kOps.count(op.getMemberNames()[0]) == 0) {
@@ -3653,7 +3657,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(487, kRegisteredRows);
+  EXPECT_EQ(488, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);

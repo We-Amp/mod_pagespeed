@@ -28,6 +28,10 @@ AUTH_A = "Bearer token-alpha"
 USER_A = "user-alpha"
 
 
+def _text(body):
+    return body.decode("utf-8", "replace") if isinstance(body, bytes) else body
+
+
 class Origin:
     def __init__(self, **kw):
         self.server = ao.make_server(0, "127.0.0.1", **kw)
@@ -394,7 +398,7 @@ class AdversarialOriginTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertCommon(h)
         self.assertEqual(h.get("Cache-Control"), "max-age=30")
-        self.assertEqual(h.get("X-Origin-Slow"), "released")
+        self.assertIn("slow:released:slow", _text(body))
         self.assertIsNotNone(ao.parse_markers(body)[0])
         self._wait_waiting(self.o, 0)
 
@@ -402,9 +406,9 @@ class AdversarialOriginTest(unittest.TestCase):
         o = Origin(slow_timeout=0.3)
         try:
             start = time.monotonic()
-            st, h, _ = o.get("/slow")
+            st, h, body = o.get("/slow")
             self.assertEqual(st, 200)
-            self.assertEqual(h.get("X-Origin-Slow"), "timeout")
+            self.assertIn("slow:timeout:slow", _text(body))
             self.assertLess(time.monotonic() - start, 5)
         finally:
             o.close()
@@ -446,8 +450,8 @@ class AdversarialOriginTest(unittest.TestCase):
         st, _, _ = self.o.request("POST", "/_control/release?path=/slow&sticky=1")
         self.assertEqual(st, 200)
         start = time.monotonic()
-        st, h, _ = self.o.get("/slow")
-        self.assertEqual(h.get("X-Origin-Slow"), "released")
+        st, h, body = self.o.get("/slow")
+        self.assertIn("slow:released:slow", _text(body))
         self.assertLess(time.monotonic() - start, 2)
         self.o.request("POST", "/_control/reset")
 

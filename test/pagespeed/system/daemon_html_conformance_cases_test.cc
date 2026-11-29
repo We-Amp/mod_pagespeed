@@ -8,12 +8,14 @@
 // resolves. It runs no row: the engine runner and the live runner do.
 //
 // A pending row (marked with kPendingSupport) describes the cached-HTML serve
-// path before its support exists. Both runners skip it and count it apart;
-// this check still checks it, against the key and value sets that path adds.
-// The engine runner reads every engine addition, so any engine row may use
-// them, and the engine runner itself proves that each pending engine row
-// still fails; the live additions stay refused on a live row that is not
-// pending.
+// path before its support exists on every port. Both runners skip it and
+// count it apart; this check still checks it. A pending row's ready_ports
+// names the ports whose support is built: the live runner runs it there and
+// keeps it pending on the others. The engine runner reads every engine
+// addition, so any engine row may use them, and the engine runner itself
+// proves that each pending engine row still fails. The live additions the
+// live runner does not read yet stay refused on a live row that runs on any
+// port.
 
 #include <cstdio>
 #include <fstream>
@@ -66,7 +68,8 @@ const StringSet kEngineExpectKeys = {"calls",           "calls_exclude",
                                      "purge_set_added", "volume_epoch_s",
                                      "budget_in_use",   "port_calls_exclude"};
 const StringSet kServeKinds = {"fall_through", "final"};
-const StringSet kModes = {"off", "report-only", "serve-variants"};
+const StringSet kModes = {"off", "report-only", "serve-variants",
+                          "serve-cached-html"};
 const StringSet kLiveKeys = {"mode",  "agent_optimize", "worker",
                              "vhost", "origin",         "steps"};
 const StringSet kVhostKnobs = {"header_add",
@@ -89,11 +92,23 @@ const StringSet kVhostKnobs = {"header_add",
                                "trailer",
                                "gunzip",
                                "error_page",
-                               "credentialed"};
+                               "credentialed",
+                               "serve_scope",
+                               "max_age_s",
+                               "ignore_cookies",
+                               "ssi",
+                               "sub_filter",
+                               "compress_html",
+                               "tls_front",
+                               "disable_rewrite_on_no_transform",
+                               "rewriter_declines",
+                               "serve_read_delay_ms",
+                               "probe_204"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
-const StringSet kLiveStepKeys = {"request",    "pre",    "process",
-                                 "background", "expect", "window"};
+const StringSet kLiveStepKeys = {"request",       "pre",    "process",
+                                 "background",    "expect", "window",
+                                 "abort_after_ms"};
 const StringSet kLiveWindowKeys = {"stale_max_s", "margin_s", "observe_s",
                                    "every_s", "stale"};
 const StringSet kLiveRequestKeys = {"method", "path", "host", "headers"};
@@ -101,7 +116,8 @@ const StringSet kLiveOps = {
     "purge_url",        "purge_global", "wait_markdown",  "sleep_s",
     "origin_set",       "hold_origin",  "release_origin", "set_mode",
     "wait_origin_held", "wait_coded",   "restart_worker", "origin_fail",
-    "release_slow",     "set_vhost"};
+    "release_slow",     "set_vhost",    "protect",        "fill_read_queue",
+    "forbidden_line",   "record_hits",  "rearm_breaker",  "sleep_until_age"};
 const StringSet kLiveExpectKeys = {"status",
                                    "content_type",
                                    "headers_exact",
@@ -123,13 +139,24 @@ const StringSet kLiveExpectKeys = {"status",
                                    "origin_requests_delta",
                                    "agent_class_once",
                                    "hit_vs_miss",
-                                   "token_binding"};
+                                   "token_binding",
+                                   "hit",
+                                   "status_in",
+                                   "age_at_least",
+                                   "rewriter_visible",
+                                   "body_equals_miss",
+                                   "header_multiset_equals_miss",
+                                   "expires_equals_storing_miss",
+                                   "log_count",
+                                   "client_aborted",
+                                   "body_cred_identity"};
 
 // The sets above are what the live runner (pagespeed_test_framework/
 // daemon_html_conformance.py) acts on for a row it runs today; they must match
 // its VHOST_KNOBS, OPS, EXPECT_KEYS and origin forms.
 //
-// The one pending value, and what a pending row may add to the sets above.
+// The one pending value, and what a row that runs on no port yet may add to
+// the sets above: the keys the live runner does not read yet.
 const char kPendingSupport[] = "serve-cached-html";
 const StringSet kConfigKeysM2 = {"serve_scope",   "max_age_s",
                                  "credentialed",  "ignore_cookies",
@@ -140,7 +167,8 @@ const StringSet kStepKindsM2 = {"unsafe", "unsafe_many", "emit_fails",
                                 "begin_recording", "configure"};
 const StringSet kEngineStepKeysM2 = {"repeat", "count",
                                      "port_serves_as_origin"};
-const StringSet kEngineOpsM2 = {"disable_credential_skip", "unsafe"};
+const StringSet kEngineOpsM2 = {"disable_credential_skip", "unsafe",
+                                "plant_forbidden_line"};
 const StringSet kEngineExpectKeysM2 = {
     "headers_absent",       "classify_calls",     "decision_lines",
     "recording_started",    "config_error",       "fence_before_remove",
@@ -150,30 +178,10 @@ const StringSet kEngineExpectKeysM2 = {
 const StringSet kServeKindsM2 = {"as_origin"};
 const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
-const StringSet kModesM2 = {"serve-cached-html"};
 const StringSet kVhostKnobsM2 = {
-    "serve_scope",       "max_age_s",
-    "ignore_cookies",    "expires_by_type",
-    "deflate",           "ssi",
-    "substitute",        "proxy_html",
-    "sub_filter",        "rewriter_off_for_type",
-    "rewriter_declines", "disable_rewrite_on_no_transform",
-    "tls_front",         "redirect"};
-const StringSet kLiveOpsM2 = {"protect", "fill_read_queue"};
-const StringSet kLiveStepKeysM2 = {"abort_after_ms"};
-const StringSet kLiveExpectKeysM2 = {"hit",
-                                     "status_in",
-                                     "age_at_least",
-                                     "rewriter_visible",
-                                     "body_equals_miss",
-                                     "body_contains",
-                                     "header_multiset_equals_miss",
-                                     "expires_equals_storing_miss",
-                                     "log_contains",
-                                     "client_aborted",
-                                     "hit_stops_within_s",
-                                     "body_cred_identity",
-                                     "log_count"};
+    "expires_by_type",       "deflate", "substitute", "proxy_html",
+    "rewriter_off_for_type", "redirect"};
+const StringSet kLiveExpectKeysM2 = {"log_contains", "hit_stops_within_s"};
 const StringSet kOriginAppKinds = {"static", "cgi", "proxy"};
 
 // The set a row may use: the base set, plus the additions on a pending row.
@@ -310,9 +318,7 @@ void CheckEngine(Checker& c, const GoogleString& w, const Json::Value& e,
   if (e.isMember("config")) {
     c.Keys(w + " config", e["config"],
            For(kEngineAdditions, kConfigKeys, kConfigKeysM2), {});
-    c.OneOf(w + " config", e["config"], "mode",
-            For(kEngineAdditions, {"off", "report-only", "serve-variants"},
-                kModesM2));
+    c.OneOf(w + " config", e["config"], "mode", kModes);
   }
   if (e.isMember("library")) {
     c.Keys(w + " library", e["library"],
@@ -487,12 +493,14 @@ void CheckEngine(Checker& c, const GoogleString& w, const Json::Value& e,
   }
 }
 
+// `pending`: the row runs on no port yet, so it may use the keys the live
+// runner does not read yet.
 void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
                bool pending = false) {
   if (!c.Keys(w, l, kLiveKeys, {"mode", "agent_optimize", "origin", "steps"})) {
     return;
   }
-  c.OneOf(w, l, "mode", For(pending, kModes, kModesM2));
+  c.OneOf(w, l, "mode", kModes);
   if (l.isMember("vhost")) {
     c.Keys(w + " vhost", l["vhost"], For(pending, kVhostKnobs, kVhostKnobsM2),
            {});
@@ -519,8 +527,7 @@ void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
   for (Json::ArrayIndex i = 0; i < steps.size(); ++i) {
     const GoogleString sw = StrCat(w, " step ", IntegerToString(i));
     const Json::Value& s = steps[i];
-    if (!c.Keys(sw, s, For(pending, kLiveStepKeys, kLiveStepKeysM2),
-                {"request", "expect"})) {
+    if (!c.Keys(sw, s, kLiveStepKeys, {"request", "expect"})) {
       continue;
     }
     if (c.Keys(sw + " request", s["request"], kLiveRequestKeys,
@@ -528,7 +535,7 @@ void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
       c.HeaderList(sw + " request", s["request"], "headers");
     }
     if (s.isMember("pre")) {
-      c.Ops(sw + " pre", s["pre"], For(pending, kLiveOps, kLiveOpsM2));
+      c.Ops(sw + " pre", s["pre"], kLiveOps);
     }
     if (s.isMember("window") &&
         c.Keys(sw + " window", s["window"], kLiveWindowKeys, kLiveWindowKeys)) {
@@ -560,6 +567,41 @@ void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
       c.SubsetOf(sw + " differential", ex["differential"], "against", kModes,
                  true);
     }
+  }
+}
+
+// ready_ports: only on a pending live row, a non-empty list of distinct ports
+// the row's ports include, and never all of them (a row ready on every port
+// it is for is not pending: the marker goes).
+void CheckReadyPorts(Checker& c, const GoogleString& w,
+                     const Json::Value& row) {
+  if (!row.isMember("ready_ports")) return;
+  const Json::Value& ready = row["ready_ports"];
+  if (!row.isMember("pending") || !row.isMember("live")) {
+    c.Fail(w, "ready_ports on a row that is not a pending live row");
+    return;
+  }
+  if (!ready.isArray() || ready.empty()) {
+    c.Fail(w, "ready_ports is not a non-empty list");
+    return;
+  }
+  StringSet eligible = kPorts;
+  if (row.isMember("ports")) {
+    eligible.clear();
+    for (const Json::Value& p : row["ports"]) {
+      if (p.isString()) eligible.insert(p.asString());
+    }
+  }
+  StringSet seen;
+  for (const Json::Value& p : ready) {
+    if (!p.isString() || eligible.count(p.asString()) == 0) {
+      c.Fail(w, "ready_ports names a port the row is not for");
+    } else if (!seen.insert(p.asString()).second) {
+      c.Fail(w, "ready_ports names a port twice");
+    }
+  }
+  if (seen == eligible) {
+    c.Fail(w, "ready on every port it is for: not pending");
   }
 }
 
@@ -615,7 +657,8 @@ TEST(DaemonHtmlConformanceCasesTest, EveryRowHasTheDocumentedShape) {
     const GoogleString id = row["id"].isString() ? row["id"].asString() : "";
     const GoogleString w = StrCat("row '", id, "'");
     if (!c.Keys(w, row,
-                {"id", "runners", "why", "ports", "engine", "live", "pending"},
+                {"id", "runners", "why", "ports", "engine", "live", "pending",
+                 "ready_ports"},
                 {"id", "runners", "why"})) {
       continue;
     }
@@ -645,21 +688,12 @@ TEST(DaemonHtmlConformanceCasesTest, EveryRowHasTheDocumentedShape) {
       ++engine_rows;
       CheckEngine(c, w + " engine", row["engine"], pending);
     }
+    CheckReadyPorts(c, w, row);
+    const bool runs_nowhere = pending && !row.isMember("ready_ports");
     if (row.isMember("live")) {
       ++live_rows;
-      CheckLive(c, w + " live", row["live"], pending);
-    }
-    // A pending live row must need the marker: checked as a row the live
-    // runner runs today, it must use at least one key or value only a
-    // pending row may.  Otherwise a failing row could be hidden by marking
-    // it.  (A pending engine row must still fail on the engine runner,
-    // which checks that itself.)
-    if (pending && row.isMember("live")) {
-      Checker today(doc["bodies"]);
-      CheckLive(today, w, row["live"], false);
-      if (today.errors().empty()) {
-        c.Fail(w, "pending, but uses no key or value only a pending row may");
-      }
+      // A row that runs on some port uses only keys the live runner reads.
+      CheckLive(c, w + " live", row["live"], runs_nowhere);
     }
   }
   for (const GoogleString& e : c.errors()) ADD_FAILURE() << e;
@@ -672,7 +706,7 @@ TEST(DaemonHtmlConformanceCasesTest, RejectsMalformedRows) {
   bodies["page"] = "<html></html>";
   Checker c(bodies);
   Json::Value live(Json::objectValue);
-  live["mode"] = "serve-cached-html";  // not an M1 mode
+  live["mode"] = "serve-everything";  // no mode
   live["agent_optimize"] = true;
   live["origin"]["status"] = 200;
   live["origin"]["headers"] = Json::Value(Json::arrayValue);
@@ -690,10 +724,10 @@ TEST(DaemonHtmlConformanceCasesTest, RejectsMalformedRows) {
   EXPECT_TRUE(LabelIsPublicSafe("validator: 304 set (RFC 9110 15.4.5)"));
 }
 
-// The cached-HTML serve additions to the live body are accepted on a pending
-// row only: a row the live runner runs today must not carry a key it would
-// not act on.  The engine runner reads every engine addition, so an engine
-// row may use them whether or not it is pending.
+// The live additions the live runner does not read yet are accepted only on
+// a row that runs on no port: a row the live runner runs on some port must
+// not carry a key it would not act on.  The engine runner reads every engine
+// addition, so an engine row may use them whether or not it is pending.
 TEST(DaemonHtmlConformanceCasesTest, OnlyPendingRowsUseTheServeCachedHtmlKeys) {
   Json::Value bodies(Json::objectValue);
   bodies["page"] = "<html></html>";
@@ -703,17 +737,19 @@ TEST(DaemonHtmlConformanceCasesTest, OnlyPendingRowsUseTheServeCachedHtmlKeys) {
   live["origin"]["app"] = "adversarial";
   live["origin"]["kind"] = "proxy";
   live["vhost"]["serve_scope"] = "agents";
+  live["vhost"]["deflate"] = true;
   Json::Value step(Json::objectValue);
   step["request"]["method"] = "GET";
   step["request"]["path"] = "/fresh";
   step["request"]["headers"] = Json::Value(Json::arrayValue);
   step["expect"]["hit"] = true;
+  step["expect"]["hit_stops_within_s"] = 5;
   live["steps"].append(step);
   Checker today(bodies);
   CheckLive(today, "row", live, /*pending=*/false);
-  // The mode, the knob and the expect key (the adversarial origin form is
-  // accepted on any row: the live runner acts on it).
-  EXPECT_LE(3u, today.errors().size()) << JoinCollection(today.errors(), "\n");
+  // The knob and the expect key the runner does not read yet (the mode,
+  // serve_scope and hit are read: accepted on any row).
+  EXPECT_EQ(2u, today.errors().size()) << JoinCollection(today.errors(), "\n");
   Checker pending(bodies);
   CheckLive(pending, "row", live, /*pending=*/true);
   EXPECT_TRUE(pending.errors().empty())
@@ -769,6 +805,39 @@ TEST(DaemonHtmlConformanceCasesTest, RejectsAHeaderNamedUnderBothKeys) {
   Checker merged(bodies);
   CheckEngine(merged, "row", engine);
   EXPECT_TRUE(merged.errors().empty()) << JoinCollection(merged.errors(), "\n");
+}
+
+// ready_ports names the ports a pending row already runs on: a strict,
+// non-empty subset of the ports the row is for, on a pending live row only.
+TEST(DaemonHtmlConformanceCasesTest, ReadyPortsAreAStrictSubsetOnAPendingRow) {
+  Json::Value bodies(Json::objectValue);
+  Json::Value row(Json::objectValue);
+  row["live"] = Json::Value(Json::objectValue);
+  row["pending"] = kPendingSupport;
+  row["ready_ports"].append("nginx");
+  Checker ok(bodies);
+  CheckReadyPorts(ok, "row", row);
+  EXPECT_TRUE(ok.errors().empty()) << JoinCollection(ok.errors(), "\n");
+
+  // Ready on every port the row is for: the marker must go.
+  row["ports"].append("nginx");
+  Checker all(bodies);
+  CheckReadyPorts(all, "row", row);
+  EXPECT_EQ(1u, all.errors().size()) << JoinCollection(all.errors(), "\n");
+
+  // A port the row is not for.
+  row["ready_ports"][0] = "iis";
+  Checker other(bodies);
+  CheckReadyPorts(other, "row", row);
+  EXPECT_LE(1u, other.errors().size());
+
+  // On a row that is not pending.
+  Json::Value plain(Json::objectValue);
+  plain["live"] = Json::Value(Json::objectValue);
+  plain["ready_ports"].append("nginx");
+  Checker not_pending(bodies);
+  CheckReadyPorts(not_pending, "row", plain);
+  EXPECT_EQ(1u, not_pending.errors().size());
 }
 
 // Pending rows name the one support they wait for.

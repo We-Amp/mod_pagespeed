@@ -3932,6 +3932,12 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     result.headers.emplace_back(GoogleString(name, name_len),
                                 GoogleString(value, value_len));
   }
+  // The system-test seam: the block read as if it also held a Set-Cookie.
+  if (!forbidden && forbidden_line_for_testing_ &&
+      forbidden_line_for_testing_() &&
+      NameIn(StringPiece("Set-Cookie"), kForbiddenOnHit)) {
+    forbidden = true;
+  }
   if (forbidden) {
     // Must never happen: the store keeps none of these.  Never emitted.
     counters_->hit_forbidden_header->Add(1);

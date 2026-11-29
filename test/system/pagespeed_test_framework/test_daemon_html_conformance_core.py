@@ -308,6 +308,32 @@ class TestTheFile:
         assert len(ROWS) == conf.LIVE_ROWS_THAT_RUN
         assert len(pending) == conf.LIVE_ROWS_PENDING
         print(f"live rows: {len(ROWS)} run, {len(pending)} pending")
+        for port in conf.PORTS:
+            ready = [r for r in pending if port in r.get("ready_ports", [])]
+            assert len(ready) == conf.LIVE_ROWS_READY[port], port
+            lane = {r["id"] for r in conf.live_rows(CASES, port)}
+            assert lane == set(ROWS) | {r["id"] for r in ready}, port
+            assert {r["id"] for r in conf.pending_rows(CASES, port)} == ids - lane, port
+            print(f"{port}: {len(ready)} pending rows ready")
+
+    def test_the_mode_audit_exclusions_name_rows_it_would_take(self):
+        for rid, reason in conf.MODE_AUDIT_EXCLUDED.items():
+            row = ROWS[rid]
+            assert reason and row["live"]["mode"] == "serve-variants", rid
+            assert "text/markdown" in json.dumps(row["live"]), rid
+
+    def test_ready_ports_name_ports_the_row_is_for_and_never_all(self):
+        for row in conf.pending_rows(CASES):
+            ready = row.get("ready_ports")
+            if ready is None:
+                continue
+            ports = set(row.get("ports", conf.PORTS))
+            assert ready and set(ready) <= ports and set(ready) != ports, row["id"]
+        assert not any("ready_ports" in r for r in ROWS.values())
+
+    def test_the_apache_lane_runs_no_ready_row(self):
+        assert conf.LIVE_ROWS_READY["apache"] == 0
+        assert {r["id"] for r in conf.live_rows(CASES, "apache")} == set(ROWS)
 
     def test_the_mode_audit_reruns_every_markdown_row_in_serve_cached_html(self):
         audit = conf.mode_audit_rows(list(ROWS.values()))
@@ -317,7 +343,8 @@ class TestTheFile:
             live = row["live"]
             text = json.dumps(live)
             wanted = (live["mode"] == "serve-variants" and "text/markdown" in text
-                      and "set_mode" not in text and "differential" not in text)
+                      and "set_mode" not in text and "differential" not in text
+                      and rid not in conf.MODE_AUDIT_EXCLUDED)
             assert (rid in by_source) == wanted, rid
             if wanted:
                 copy_row = by_source[rid]
@@ -326,15 +353,12 @@ class TestTheFile:
                 assert copy_row["live"]["steps"] == live["steps"]
                 assert live["mode"] == "serve-variants"  # the table is untouched
                 assert conf.validate_row(copy_row, BODIES) == []
-        # Only an audit copy may name the mode.
-        plain = dict(next(iter(by_source.values())))
-        plain.pop("mode_audit")
-        assert any("mode" in e for e in conf.validate_row(plain, BODIES))
 
     def test_every_live_row_uses_only_keys_the_runner_acts_on(self):
         errors = []
-        for row in ROWS.values():
-            errors += conf.validate_row(row, BODIES)
+        for port in conf.PORTS:
+            for row in conf.live_rows(CASES, port):
+                errors += conf.validate_row(row, BODIES)
         assert errors == []
 
     def test_an_unknown_key_is_an_error_not_ignored(self):

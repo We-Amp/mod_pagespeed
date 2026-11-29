@@ -91,7 +91,7 @@ def main(argv):
     iis_rows = conf.load_cases(os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                             "iis_rows.json"))["rows"]
     conf.VHOST_KNOBS = conf.VHOST_KNOBS | iis.IIS_VHOST_KNOBS
-    for row in conf.live_rows(cases) + iis_rows:
+    for row in conf.live_rows(cases, provider.port) + iis_rows:
         if only and row["id"] not in only:
             continue
         reason = conf.skip_reason(row, provider.port)

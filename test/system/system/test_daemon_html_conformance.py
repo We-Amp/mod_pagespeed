@@ -14,7 +14,8 @@ A lane outside that set skips every row until its provider lands.
 
 The mode audit (test_live_row_mode_audit) runs every serve-variants row that
 asks for a Markdown copy again in serve-cached-html, which must answer it the
-same way (daemon_html_conformance.mode_audit_rows).
+same way (daemon_html_conformance.mode_audit_rows; the rows it leaves out,
+each with its reason, are in MODE_AUDIT_EXCLUDED).
 
 Skips (enforced by test/system/conftest.py once the lane provides the
 daemon_html_conformance fixture): the Apache lane collects only the rows
@@ -31,7 +32,9 @@ import pytest
 from pagespeed_test_framework import daemon_html_conformance as conf
 
 CASES = conf.load_cases()
-ROWS = conf.live_rows(CASES)
+# The rows this lane runs: every row that is not pending, and the pending rows
+# ready on the lane's port (daemon_html_conformance.ready_on).
+ROWS = conf.lane_live_rows(CASES)
 
 
 def _port(server_config):
@@ -51,10 +54,12 @@ PROVIDER_FIXTURES = {
 
 
 # The circuit breaker must stay armed through the whole live matrix: no row's
-# request input may reach a counter that correct code never moves. Read after
+# request input may reach a counter that correct code never moves. Read around
 # every row (the counters are summed over the server's processes), so a trip
 # names its row, and a trip record left behind cannot skew the rows after it
-# unnoticed.
+# unnoticed. Only a row that trips the breaker on purpose, through a port's
+# test seam (the forbidden_line or record_hits op), may move the trip
+# counters, and it must leave the record re-armed (rearm_breaker).
 BREAKER_COUNTERS = (
     "daemon_html_breaker_tripped_hit_path",
     "daemon_html_breaker_tripped_content",
@@ -71,10 +76,33 @@ def _volume_path(provider):
     return path if isinstance(path, str) else None
 
 
-def breaker_failures(provider):
+TRIP_OPS = ("forbidden_line", "record_hits")
+
+
+def trips_on_purpose(row):
+    return any(next(iter(op), None) in TRIP_OPS
+               for step in row["live"]["steps"] for op in step.get("pre", [])
+               if isinstance(op, dict))
+
+
+def breaker_counters(provider):
     counters = provider.counters()
-    failures = [f"{name} = {counters[name]} (the circuit breaker must stay armed)"
-                for name in BREAKER_COUNTERS if counters.get(name, 0) != 0]
+    return {name: counters.get(name, 0) for name in BREAKER_COUNTERS}
+
+
+def breaker_failures(provider, before=None, row=None):
+    """`before`: breaker_counters() read before the row ran (None: every
+    counter must be 0)."""
+    counters = provider.counters()
+    allowed = set()
+    if row is not None and trips_on_purpose(row):
+        allowed = {"daemon_html_breaker_tripped_hit_path", "daemon_html_breaker_tripped_content"}
+    base = before or {}
+    failures = [f"{name} moved by {counters.get(name, 0) - base.get(name, 0)} "
+                "(the circuit breaker must stay armed)"
+                for name in BREAKER_COUNTERS
+                # A restart may set a counter back; only a rise is a trip.
+                if name not in allowed and counters.get(name, 0) > base.get(name, 0)]
     # A process that only adopts a trip counts nothing, so the record beside
     # the volume is read too: none, or an armed one ("pshb1 <generation> 0 ...").
     volume = _volume_path(provider)
@@ -112,7 +140,8 @@ def test_live_row(provider, row):
             pytest.fail(f"{reason}: the {provider.port} lane runs no row for another port")
         pytest.skip(reason)
     runner = conf.RowRunner(provider, row, CASES["bodies"])
-    failures = runner.run() + breaker_failures(provider)
+    before = breaker_counters(provider)
+    failures = runner.run() + breaker_failures(provider, before, row)
     # What each window step saw, for the terminal summary (conftest).
     for w in runner.windows:
         conf.WINDOW_LOG.append(dict(w, row=row["id"]))
@@ -131,7 +160,8 @@ def test_live_row_mode_audit(provider, row):
     if reason is not None:
         pytest.skip(reason)
     runner = conf.RowRunner(provider, row, CASES["bodies"])
-    failures = runner.run() + breaker_failures(provider)
+    before = breaker_counters(provider)
+    failures = runner.run() + breaker_failures(provider, before, row)
     assert failures == [], "\n".join(failures)
 
 

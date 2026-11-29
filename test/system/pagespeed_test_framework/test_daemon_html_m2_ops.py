@@ -849,7 +849,7 @@ class TestAdversarialOrigin:
         assert origin.waiting() == 1
         origin.release_slow()
         t.join(5)
-        assert got["r"].status == 200 and got["r"].lines("X-Origin-Slow") == ["released"]
+        assert got["r"].status == 200 and b"slow:released:slow" in got["r"].body
 
     def test_the_client_drives_a_running_app(self, origin):
         client = adv.AdversarialOriginClient(origin.address, origin.port)
@@ -931,3 +931,289 @@ class TestApacheOriginKinds:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ---------------------------------------------------------------------------
+# The expect keys and ops for serving stored pages, against a port that
+# serves them (ServeFake): a hit replays the stored bytes and moves
+# daemon_html_served_html; a read of the stored page can be held, and the
+# port turns a read away once read_queue_capacity are pending.
+
+
+class ServeFake(Provider):
+    port = "nginx"
+    rewriter_mark = (b"<p id=t>", b'<p id="t">')
+    read_queue_capacity = 4
+
+    def __init__(self, defects=()) -> None:
+        self.defects = set(defects)
+
+    def setup(self, row_id, live, bodies):
+        self.store: Dict[str, Response] = {}
+        self.stats: Dict[str, int] = {}
+        self.origin_log: List[HeaderLines] = []
+        self.log: List[str] = []
+        self.lock = threading.Lock()
+        self.gate = threading.Event()
+        self.gate.set()
+        self.held = False
+        self.pending = 0
+        self.purges = 0
+        self.protected: Optional[str] = None
+        return {"mode", "agent_optimize", "origin.app", "origin.kind"} | set(
+            live.get("vhost", {}))
+
+    def teardown(self):
+        self.gate.set()
+
+    def settle(self):
+        pass
+
+    def _count(self, name, n=1):
+        with self.lock:
+            self.stats[name] = self.stats.get(name, 0) + n
+
+    def request(self, method, path, host, headers, process=None) -> Response:
+        if self.protected:
+            return Response(403, [("Content-Type", "text/html")], b"denied")
+        if method == "GET":
+            with self.lock:
+                full = self.held and self.pending >= self.read_queue_capacity
+                if full and "queue_never_full" not in self.defects:
+                    self.stats["daemon_html_read_queue_full"] = self.stats.get(
+                        "daemon_html_read_queue_full", 0) + 1
+                waits = self.held and not full
+                if waits:
+                    self.pending += 1
+                seq = self.purges
+                # The read sees the entry as it was when it started.
+                entry = None if (self.held and full) else self.store.get(path)
+            if waits:
+                self.gate.wait(30)
+                with self.lock:
+                    self.pending -= 1
+            if entry is not None and seq != self.purges and "read_ignores_purge" not in self.defects:
+                entry = None
+            if entry is not None and "never_hits" not in self.defects:
+                if "counts_no_hit" not in self.defects:
+                    self._count("daemon_html_served_html")
+                body = entry.body
+                if "hit_body_differs" in self.defects:
+                    body = body.replace(b"<p id=t>", b"<p id=t> ")
+                lines = list(entry.headers) + [("Age", "3")]
+                if "hit_expires_differs" in self.defects:
+                    lines = [(n, v) for n, v in lines if n != "Expires"] + [
+                        ("Expires", "Thu, 01 Jan 2099 00:00:00 GMT")]
+                return Response(200, lines, body)
+        self.origin_log.append(list(headers))
+        cred = m2.expected_credential_hash(headers)
+        mark = b'<p id="t">' if "rewriter_off" in self.defects else b"<p id=t>"
+        body = mark + b"origin-token:" + secrets.token_hex(16).upper().encode() + \
+            b":origin-token cred:" + cred.encode() + b":cred"
+        lines = [("Content-Type", "text/html"), ("Cache-Control", "max-age=60"),
+                 ("Expires", "Thu, 01 Jan 2037 00:00:00 GMT")]
+        r = Response(200, lines, body)
+        if method == "GET":
+            self.store[path] = r
+        if any(n.lower() == "x-forwarded-proto" for n, _ in headers):
+            self.log.append("warning: RespectXForwardedProto is off")
+        return r
+
+    def stored_entry(self, path, host):
+        return StoredEntry(60) if path in self.store else None
+
+    def counters(self):
+        with self.lock:
+            return dict(self.stats)
+
+    def origin_requests(self):
+        return list(self.origin_log)
+
+    def markdown_ready(self, path, host):
+        return False
+
+    def purge_url(self, url, form):
+        with self.lock:
+            self.purges += 1
+        self.store.pop(url, None)
+
+    def purge_global(self, via):
+        self.store.clear()
+
+    def set_origin_body(self, body):
+        raise ProviderUnsupported("adversarial")
+
+    def hold_origin(self):
+        raise ProviderUnsupported("adversarial")
+
+    def release_origin(self):
+        raise ProviderUnsupported("adversarial")
+
+    def set_mode(self, mode):
+        pass
+
+    def held_requests(self):
+        return []
+
+    def process_ids(self):
+        return {}
+
+    def protect(self, variant):
+        self.protected = variant
+
+    def hold_serve_reads(self, on):
+        self.held = on
+        if on:
+            self.gate.clear()
+        else:
+            self.gate.set()
+
+    def serve_reads_pending(self):
+        with self.lock:
+            return self.pending
+
+    def request_aborted(self, method, path, host, headers, after_ms, process=None):
+        return "answers_first" not in self.defects
+
+    def log_lines(self):
+        return list(self.log)
+
+
+GET_FRESH = {"method": "GET", "path": "/fresh", "headers": [["User-Agent", GPTBOT]]}
+
+
+def serve_row(steps, ports=("nginx",)) -> dict:
+    return {"id": "serve", "runners": ["live"], "why": "t", "ports": list(ports), "live": {
+        "mode": "serve-cached-html", "agent_optimize": True,
+        "origin": {"app": "adversarial", "kind": "proxy"}, "steps": steps}}
+
+
+WARM = {"request": GET_FRESH, "expect": {"status": 200, "origin_requests_delta": 1,
+                                         "stored": True}}
+
+
+def serve_run(steps, defects=()) -> List[str]:
+    return conf.run_row(ServeFake(defects), serve_row(steps), BODIES, sleep=lambda s: None)
+
+
+class TestServeKeys:
+    HIT = {"request": GET_FRESH, "expect": {
+        "hit": True, "rewriter_visible": True, "body_equals_miss": True,
+        "header_multiset_equals_miss": True, "expires_equals_storing_miss": True,
+        "age_at_least": 3, "status_in": [200], "body_cred_identity": "anonymous",
+        "headers_exact": {"Age": {"count": 1}}}}
+
+    def test_a_hit_passes(self):
+        assert serve_run([WARM, self.HIT]) == []
+
+    @pytest.mark.parametrize("defect, error", [
+        ("never_hits", "daemon_html_served_html moved by 0 around the request, expected 1"),
+        ("counts_no_hit", "daemon_html_served_html moved by 0"),
+        ("hit_body_differs", "is not the storing miss's (step 0"),
+        ("hit_expires_differs", "the storing miss (step 0) had"),
+    ])
+    def test_a_wrong_hit_fails(self, defect, error):
+        failures = serve_run([WARM, self.HIT], [defect])
+        assert any(error in f for f in failures), failures
+
+    def test_a_hit_that_reached_the_origin_fails(self):
+        failures = serve_run([WARM, {"request": GET_FRESH, "expect": {"hit": True}}],
+                             ["never_hits"])
+        assert any("a hit, but the origin received 1 requests" in f for f in failures), failures
+
+    def test_hit_false_fails_when_the_counter_moves(self):
+        failures = serve_run([WARM, {"request": GET_FRESH, "expect": {"hit": False}}])
+        assert any("moved by 1 around the request, expected 0" in f for f in failures), failures
+
+    def test_the_rewriter_mark_must_show(self):
+        failures = serve_run([dict(WARM, expect=dict(WARM["expect"], rewriter_visible=True))],
+                             ["rewriter_off"])
+        assert any("the rewriter's change" in f for f in failures), failures
+
+    def test_age_status_identity_and_log(self):
+        steps = [WARM, {"request": GET_FRESH, "expect": {
+            "age_at_least": 4, "status_in": [401, 403], "body_cred_identity": "cookie_a"}}]
+        failures = serve_run(steps)
+        assert any("Age 3, expected at least 4" in f for f in failures), failures
+        assert any("expected one of [401, 403]" in f for f in failures), failures
+        assert any("the one minted for cookie_a" in f for f in failures), failures
+        xfp = {"method": "GET", "path": "/x", "headers": [["X-Forwarded-Proto", "https"]]}
+        once = {"request": xfp, "expect": {"log_count": {"contains": "RespectXForwardedProto",
+                                                         "count": 1}}}
+        assert serve_run([once]) == []
+        other = {"request": dict(xfp, path="/y"), "expect": once["expect"]}
+        twice = serve_run([once, other])
+        assert any("2 log lines contain" in f for f in twice), twice
+
+    def test_protect_reaches_the_provider(self):
+        steps = [WARM, {"request": GET_FRESH, "pre": [{"protect": {"variant": "deny"}}],
+                        "expect": {"status_in": [401, 403], "hit": False}}]
+        assert serve_run(steps) == []
+
+    def test_an_aborted_request(self):
+        step = {"request": GET_FRESH, "abort_after_ms": 1, "expect": {"client_aborted": True}}
+        assert serve_run([step]) == []
+        failures = serve_run([step], ["answers_first"])
+        assert any("an answer arrived before the client closed" in f for f in failures)
+
+    def test_a_purge_during_the_read_is_a_miss(self):
+        steps = [WARM, {"request": GET_FRESH, "pre": [
+            {"purge_url": {"url": "/fresh", "form": "PURGE", "during_read": True}}],
+            "expect": {"hit": False, "origin_requests_delta": 1}}]
+        assert serve_run(steps) == []
+        failures = serve_run(steps, ["read_ignores_purge"])
+        assert any("expected 0 (hit: false)" in f for f in failures), failures
+
+    def test_a_full_read_queue_turns_the_request_away(self):
+        steps = [WARM, {"request": GET_FRESH, "pre": [{"fill_read_queue": {}}], "expect": {
+            "hit": False, "origin_requests_delta": 1,
+            "counter_delta": {"daemon_html_read_queue_full": 1}}}]
+        p = ServeFake()
+        assert conf.run_row(p, serve_row(steps), BODIES, sleep=lambda s: None) == []
+        # Every held request was let go and answered from the stored page.
+        assert p.counters()["daemon_html_served_html"] == 4
+        failures = serve_run(steps, ["queue_never_full"])
+        assert any("daemon_html_read_queue_full moved by 0" in f for f in failures), failures
+
+    def test_the_files_rows_name_a_storing_miss(self):
+        for port in conf.PORTS:
+            for row in conf.live_rows(CASES, port):
+                assert conf.validate_row(row, BODIES) == [], row["id"]
+
+    @pytest.mark.parametrize("step, error", [
+        ({"request": GET_FRESH, "expect": {"body_equals_miss": True}},
+         "no earlier step for its path expects stored: true"),
+        ({"request": GET_FRESH, "expect": {"client_aborted": True}},
+         "client_aborted needs abort_after_ms"),
+        ({"request": GET_FRESH, "abort_after_ms": 1, "expect": {"client_aborted": True,
+                                                                 "status": 200}},
+         "expects client_aborted and nothing else"),
+        ({"request": GET_FRESH, "pre": [{"protect": {"variant": "moat"}}],
+          "expect": {"status": 403}}, "protect names a variant"),
+        ({"request": GET_FRESH, "expect": {"hit": 1}}, "hit is true or false"),
+        ({"request": GET_FRESH, "expect": {"body_cred_identity": "nobody"}},
+         "body_cred_identity is one of"),
+        ({"request": GET_FRESH, "pre": [{"forbidden_line": {}}], "expect": {"status": 200}},
+         "forbidden_line names on"),
+        ({"request": GET_FRESH, "background": True, "expect": {"hit": True}},
+         "is a background step and cannot assert hit"),
+    ])
+    def test_validation(self, step, error):
+        errors = conf.validate_row(serve_row([step]), BODIES)
+        assert any(error in e for e in errors), errors
+
+
+class TestReadiness:
+    def test_a_pending_row_runs_only_where_it_is_ready(self):
+        row = {"pending": "serve-cached-html", "ready_ports": ["nginx"]}
+        assert conf.ready_on(row, "nginx")
+        assert not conf.ready_on(row, "apache")
+        assert not conf.ready_on(row, None)
+        assert not conf.ready_on({"pending": "serve-cached-html"}, "nginx")
+        assert conf.ready_on({}, "apache")
+
+    def test_the_whole_system_rows_stay_pending_everywhere(self):
+        for rid in ("live-m2-differential-hit-vs-miss-proxy", "live-m2-token-binding-matrix",
+                    "live-m2-race-cross-process-hit", "live-m2-unsafe-cross-process-lag"):
+            row = ALL_ROWS[rid]
+            assert "pending" in row and "ready_ports" not in row, rid

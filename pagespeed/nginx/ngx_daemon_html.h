@@ -20,6 +20,8 @@
 #ifndef PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 #define PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 
+#include <atomic>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -86,6 +88,95 @@ class NgxDaemonHtmlRunner : public DaemonHtmlBlockingRunner {
   Variable* finished_;
   Variable* dropped_;
   QueuedWorkerPool::Sequence* sequence_ = nullptr;
+};
+
+// THE SERVE READS (serve-cached-html, and the Markdown copies).  A serve's
+// volume reads (DaemonHtmlPendingServe::Read) never run on nginx's event
+// thread: the request is parked, its reads are posted to a queue of their
+// own, apart from the store's commits so a read never waits behind a store,
+// and the request resumes on the event thread once they are done.
+//
+// nginx-side counters: every read posted, every read that left the queue (run
+// or cancelled), and every read turned away because kDaemonHtmlServeReadsMax
+// were already pending in this process (that request goes to the origin).
+// posted == finished means no read is pending.  Registered by
+// NgxDaemonHtmlInitStats.
+extern const char kDaemonHtmlServeReadsPosted[];
+extern const char kDaemonHtmlServeReadsFinished[];
+extern const char kDaemonHtmlReadQueueFull[];
+// Serve reads that ran on the event thread: a pending serve decided while
+// its reads were still to do, which reads inline (FinishServe).  Must stay
+// 0: every read goes through the queue.
+extern const char kDaemonHtmlServeReadsInline[];
+// The most serve reads pending in one process (queued or running).
+constexpr int kDaemonHtmlServeReadsMax = 64;
+
+// A test seam, read once per process, like the commit hold: while the file
+// PAGESPEED_TEST_HTML_SERVE_READ_HOLD_FILE names exists, every serve read
+// waits on its thread (up to 60 s) before it reads, so a system test can
+// hold a request with its read pending.  Unset, it costs nothing.
+extern const char kDaemonHtmlServeReadHoldEnv[];
+const GoogleString& DaemonHtmlServeReadHoldFile();
+// A test seam, read once per process: PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS
+// delays every serve read on its thread by that many milliseconds (at most
+// 10 s), standing in for a slow disk.
+extern const char kDaemonHtmlServeReadDelayEnv[];
+int DaemonHtmlServeReadDelayMs();
+
+// A test seam, read once per process: while the file
+// PAGESPEED_TEST_HTML_RECORD_HITS_FILE names exists, a request answered from
+// the cache also asks the engine to record it.  The engine refuses every such
+// recording and counts it (daemon_html_hit_recorded), which trips the site's
+// circuit breaker; the seam lets a system test prove that path.  Unset, it
+// costs one string compare per answered request.
+extern const char kDaemonHtmlRecordHitsEnv[];
+const GoogleString& DaemonHtmlRecordHitsFile();
+// Whether that file exists now (false when the seam is unset).
+bool DaemonHtmlRecordHitsActive();
+
+// A test seam, read once per process: while the file
+// PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE names exists, the engine reads a
+// stored page's header block as if it also carried a Set-Cookie line
+// (DaemonHtmlEngine::set_forbidden_line_for_testing), so the hit is refused
+// before anything is sent and the breaker trips.  Unset, the engine gets no
+// hook at all.
+extern const char kDaemonHtmlForbiddenLineEnv[];
+const GoogleString& DaemonHtmlForbiddenLineFile();
+// Whether that file exists now (false when the seam is unset).
+bool DaemonHtmlForbiddenLineActive();
+
+// The queue the serve reads run on: one sequence of its own.
+class NgxDaemonHtmlServeReader {
+ public:
+  // The variables may be null.
+  NgxDaemonHtmlServeReader(Variable* posted, Variable* finished,
+                           Variable* queue_full);
+
+  // This process's serve-read sequence, or null where there is none; set
+  // once at worker start, before any request.
+  void set_sequence(QueuedWorkerPool::Sequence* sequence) {
+    sequence_ = sequence;
+  }
+
+  // Runs `read` and then `done` on the sequence's thread, in that order,
+  // never on the calling thread.  False when there is no sequence, or when
+  // kDaemonHtmlServeReadsMax reads are pending already (counted on
+  // kDaemonHtmlReadQueueFull): then neither runs.  A read's room is free
+  // again before `done` runs.  When the pool is shut down before the
+  // item ran, neither runs either: that happens only once the event loop has
+  // stopped, with nothing left to resume.
+  bool Post(std::function<void()> read, std::function<void()> done);
+
+  // Reads posted and not yet finished.
+  int pending() const { return pending_.load(); }
+
+ private:
+  class Task;
+  Variable* posted_;
+  Variable* finished_;
+  Variable* queue_full_;
+  QueuedWorkerPool::Sequence* sequence_ = nullptr;
+  std::atomic<int> pending_{0};
 };
 
 // One request header line as the port reads it.

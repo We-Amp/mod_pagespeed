@@ -225,14 +225,26 @@ class OriginState:
             self.cond.notify_all()
 
 
+# Fixed prose on every HTML page, so its Markdown copy clears the optimizer's
+# fidelity floor (a copy with too little text is withheld): the rows that
+# wait for a Markdown copy need one. Upper-case markers stay intact under a
+# lower-case substitution; this text has no marker shape.
+FILLER = ("This page is part of a synthetic test site. It describes nothing real "
+          "and exists only so that a server under test has an ordinary article to "
+          "store, to rewrite and to answer again. The sentences here stay the same "
+          "on every response, so any difference between two answers comes from the "
+          "markers above or from the endpoint's own paragraph below.")
+
+
 def _html(title, body_html, token, cred, head_extra=""):
     return ("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
             "<meta charset=\"utf-8\">\n"
             "<title>%s</title>\n%s</head>\n<body>\n<h1>%s</h1>\n"
             "<p id=\"origin-token\">origin-token:%s:origin-token</p>\n"
-            "<p id=\"cred\">cred:%s:cred</p>\n%s\n</body>\n</html>\n"
+            "<p id=\"cred\">cred:%s:cred</p>\n<p id=\"article\">%s</p>\n%s\n"
+            "</body>\n</html>\n"
             % (html.escape(title), head_extra, html.escape(title), token,
-               cred, body_html)).encode("utf-8")
+               cred, FILLER, body_html)).encode("utf-8")
 
 
 HTML_TYPE = "text/html; charset=utf-8"
@@ -566,16 +578,17 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                                        _new_token(), self._cred()))
 
     def _get_slow(self, query):
-        body = _html("slow", "<p>Held until released.</p>", _new_token(),
-                     self._cred())
         released = self.state.hold("/slow")
         if released is None:
             return self._send(503, [("Cache-Control", "no-store")],
                               b"too many held requests\n",
                               content_type="text/plain")
-        self._send(200, [("Cache-Control", "max-age=30"),
-                         ("X-Origin-Slow",
-                          "released" if released else "timeout")], body)
+        # How the hold ended is in the body ("slow:released:slow" or
+        # "slow:timeout:slow"), never in a header: a header the store does
+        # not carry would make the page one that is never stored.
+        self._page(200, "max-age=30", "slow",
+                   "<p id=\"slow\">slow:%s:slow</p>"
+                   % ("released" if released else "timeout"))
 
     def _get_big(self, query):
         head = _html("big", "<p>Large page follows.</p>", _new_token(),

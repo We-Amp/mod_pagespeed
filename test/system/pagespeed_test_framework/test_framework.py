@@ -1264,7 +1264,7 @@ class TestConformanceSkipGate:
         "import os\n"
         "import pytest\n"
         "from pagespeed_test_framework import daemon_html_conformance as conf\n"
-        "ROWS = conf.live_rows(conf.load_cases())\n"
+        "ROWS = conf.lane_live_rows(conf.load_cases())\n"
         "SKIP = set(os.environ.get('DHC_TEST_SKIP', '').split(','))\n"
         "@pytest.mark.parametrize('row', ROWS, ids=[r['id'] for r in ROWS])\n"
         "def test_live_row(row):\n"
