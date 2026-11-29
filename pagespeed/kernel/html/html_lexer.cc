@@ -1101,12 +1101,14 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     bool ignored_form_in_paragraph = open_keyword == HtmlName::kP &&
                                      next_keyword == HtmlName::kForm &&
                                      FormStartTagIgnored();
-    // Nor does any start tag close a paragraph marked as closed or possibly
-    // closed in browsers (see CloseParagraphForStartTag()): what this parser
-    // has open there, browsers may not have in scope.
-    bool marked_paragraph = open_keyword == HtmlName::kP &&
-                            (CurrentInfo().closed_in_browsers ||
-                             CurrentInfo().possibly_closed_in_browsers);
+    // Nor does any start tag close a paragraph that browsers have closed
+    // (closed_in_browsers; see CloseParagraphForStartTag()).  A paragraph
+    // that browsers only may have closed (possibly_closed_in_browsers) is
+    // still closed here when it is the direct parent, as before: for a page
+    // in quirks mode that is what browsers do, and otherwise this closes
+    // only the paragraph itself, never an element above it.
+    bool marked_paragraph =
+        open_keyword == HtmlName::kP && CurrentInfo().closed_in_browsers;
     if (!table_in_paragraph && !ignored_form_in_paragraph &&
         !marked_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {

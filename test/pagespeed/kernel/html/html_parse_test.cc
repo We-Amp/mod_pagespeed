@@ -2165,15 +2165,17 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInForeignObject) {
 
 // Browsers ignore a nested <html> start tag, so it is not on their stack:
 // the marking walk goes past it, and it bounds no scope for a block start
-// tag or a </p>.
+// tag or a </p>.  In the first input the paragraph is marked as possibly
+// closed; the <div>, once it is the direct parent's child, closes it by the
+// auto-close rules, as before.
 TEST_F(HtmlAnnotationTest, NestedHtmlElementAndParagraph) {
   ValidateNoChanges(
       "nested_html_around_brief_scope_boundary",
       "<p><span><html><object/></span><div></div></object><svg></span>"
       "<noscript/></svg>x");
   EXPECT_EQ(
-      "+p +span +html +object -object(b) -html(u) -span(e) +div -div(e) "
-      "'</object>' +svg '</span>' +noscript -noscript(b) -svg(e) 'x' -p(u)",
+      "+p +span +html +object -object(b) -html(u) -span(e) -p(a) +div "
+      "-div(e) '</object>' +svg '</span>' +noscript -noscript(b) -svg(e) 'x'",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("block_closes_paragraph_past_nested_html",
@@ -2185,6 +2187,30 @@ TEST_F(HtmlAnnotationTest, NestedHtmlElementAndParagraph) {
   ResetAnnotation();
   ValidateNoChanges("paragraph_end_tag_past_nested_html", "<p><html></p>x");
   EXPECT_EQ("+p +html -html(u) -p(e) 'x'", annotation());
+}
+
+// A paragraph that browsers only may have closed is closed by the
+// auto-close rules when it is the direct parent of a block, as before.
+TEST_F(HtmlAnnotationTest, PossiblyClosedParagraphAsDirectParent) {
+  const char* const kInputs[][2] = {
+      {"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"
+       "<p><table></table><div><span></p><svg></span><style><img src=x>"
+       "</style>",
+       "+p +table -table(e) -p(a) +div +span '</p>' +svg -svg(u) -span(e) "
+       "+style '<img src=x>' -style(e) -div(u)"},
+      {"<p><object/><div><span></p><svg></span><style><img src=x></style>",
+       "+p +object -object(b) -p(a) +div +span '</p>' +svg -svg(u) -span(e) "
+       "+style '<img src=x>' -style(e) -div(u)"},
+      {"<p><object/><div></div><span></p><svg></span><noscript/></svg>x",
+       "+p +object -object(b) -p(a) +div -div(e) +span '</p>' +svg -svg(u) "
+       "-span(e) +noscript '</svg>x' -noscript(u)"},
+  };
+  for (const auto& input : kInputs) {
+    SCOPED_TRACE(input[0]);
+    ResetAnnotation();
+    ValidateNoChanges("possibly_closed_paragraph_as_direct_parent", input[0]);
+    EXPECT_EQ(input[1], annotation());
+  }
 }
 
 // A table that browsers have closed (at a later <table> in its row) bounds

@@ -44,9 +44,9 @@
   },
   {
    "input": "seeds/block-closes-paragraph.html",
-   "input_sha256": "64f236493503989937ee2dca8a359f4d8e2c8fc4a10740d060aeef9b6c838575",
+   "input_sha256": "192060283536d2416485ddc2b3367855ca53c26d479c20f2a2f32de4430739f6",
    "status": "ok",
-   "output_sha256": "bb8af00819df6d027f8776293a82d122de3dc6956df4b567d7564f6998cc9a44"
+   "output_sha256": "d1479bee6701d2b9c4e2397b4b8cd6f3fbaa8a512bdc72e50a4efd791c6e09fb"
   },
   {
    "input": "seeds/bom-doctype-paragraph.html",
@@ -566,9 +566,9 @@
   },
   {
    "input": "seeds/unknown-doctype-paragraph.html",
-   "input_sha256": "a185a0758321baee055afa8744f98c059143257008232ca4709d3f5f1c87f7e9",
+   "input_sha256": "362e55938df42bf4c6aee28536e25fb1967249884d3bf98eca138c953fa8ec7c",
    "status": "ok",
-   "output_sha256": "8e6ce22b56e942eceacb899d46e5760f3a08acef3dadf9a5a1304fe2971c56ca"
+   "output_sha256": "b3a0ab8e51cbc7a7c84357c04a00605d228c775096efb82a49da8d3fc6fd830d"
   },
   {
    "input": "seeds/uppercase-names.html",
