@@ -34,6 +34,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string_writer.h"
@@ -210,10 +211,10 @@ size_t EndTagStart(std::string_view html, size_t begin, size_t end) {
 // strip would eat the page text in between on one side only.
 //
 // With `reference` (the stripped page without the filter), end tags directly
-// before a debug comment that the reference does not have there are stripped
-// too: an element left open at the end of the input has no end tag in the
-// page, and the writer writes it only when more output, such as a debug
-// comment, follows.
+// before a debug comment are stripped too when what is left is the whole
+// reference: an element left open at the end of the input has no end tag in
+// the page, and the writer writes it only when more output, such as a debug
+// comment, follows. Extra end tags anywhere before the end still differ.
 std::string StripPackComments(
     std::string_view html,
     std::optional<std::string_view> reference = std::nullopt) {
@@ -233,10 +234,16 @@ std::string StripPackComments(
     }
     const size_t begin = out.size();
     out.append(html.substr(at, start - at));
-    while (reference.has_value() && !reference->starts_with(out)) {
-      const size_t tag = EndTagStart(out, begin, out.size());
-      if (tag == std::string_view::npos) break;
-      out.resize(tag);
+    if (reference.has_value() && !reference->starts_with(out)) {
+      // Only end tags that the reference lacks at its very end: elsewhere an
+      // extra end tag is a change to the page.
+      std::string trimmed = out;
+      while (trimmed != *reference) {
+        const size_t tag = EndTagStart(trimmed, begin, trimmed.size());
+        if (tag == std::string_view::npos) break;
+        trimmed.resize(tag);
+      }
+      if (trimmed == *reference) out = std::move(trimmed);
     }
     at = stop + 1;
     from = at;
