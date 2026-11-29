@@ -2163,6 +2163,30 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInForeignObject) {
       annotation());
 }
 
+// Browsers ignore a nested <html> start tag, so it is not on their stack:
+// the marking walk goes past it, and it bounds no scope for a block start
+// tag or a </p>.
+TEST_F(HtmlAnnotationTest, NestedHtmlElementAndParagraph) {
+  ValidateNoChanges(
+      "nested_html_around_brief_scope_boundary",
+      "<p><span><html><object/></span><div></div></object><svg></span>"
+      "<noscript/></svg>x");
+  EXPECT_EQ(
+      "+p +span +html +object -object(b) -html(u) -span(e) +div -div(e) "
+      "'</object>' +svg '</span>' +noscript -noscript(b) -svg(e) 'x' -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("block_closes_paragraph_past_nested_html",
+                    "<p><span><html><div>x</div></span></p>");
+  EXPECT_EQ(
+      "+p +span +html -html(u) -span(u) -p(u) +div 'x' -div(e) "
+      "'</span></p>'",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("paragraph_end_tag_past_nested_html", "<p><html></p>x");
+  EXPECT_EQ("+p +html -html(u) -p(e) 'x'", annotation());
+}
+
 // A table that browsers have closed (at a later <table> in its row) bounds
 // nothing: the </p> closes the paragraph, as in browsers.
 TEST_F(HtmlAnnotationTest, ParagraphEndTagPastClosedTable) {

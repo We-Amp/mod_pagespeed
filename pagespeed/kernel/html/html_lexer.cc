@@ -1101,7 +1101,14 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     bool ignored_form_in_paragraph = open_keyword == HtmlName::kP &&
                                      next_keyword == HtmlName::kForm &&
                                      FormStartTagIgnored();
+    // Nor does any start tag close a paragraph marked as closed or possibly
+    // closed in browsers (see CloseParagraphForStartTag()): what this parser
+    // has open there, browsers may not have in scope.
+    bool marked_paragraph = open_keyword == HtmlName::kP &&
+                            (CurrentInfo().closed_in_browsers ||
+                             CurrentInfo().possibly_closed_in_browsers);
     if (!table_in_paragraph && !ignored_form_in_paragraph &&
+        !marked_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
@@ -1950,6 +1957,22 @@ bool HtmlLexer::FormStartTagIgnored() const {
   return form_element_pointer_ == FormPointer::kSet && !TemplateOpen();
 }
 
+bool HtmlLexer::IsButtonScopeBoundary(int i) const {
+  // An element browsers have already closed (a table closed at a later
+  // <table>) bounds nothing, and neither does an <html> other than the
+  // outermost element: browsers ignore a nested <html> start tag (they only
+  // copy its attributes), so it is not on their stack.
+  const OpenElementInfo& info = open_element_info_[i];
+  if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+    return false;
+  }
+  StringPiece name = element_stack_[i]->name_str();
+  if (StringCaseEqual(name, "html") && i > kStartStack) {
+    return false;
+  }
+  return NAME_IS_ONE_OF(name, kButtonScopeBoundaries);
+}
+
 void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
   // A button scope boundary (<button/>, <object/>, <select/>, ...) that this
   // parser closes at its "/>": browsers ignore the slash on these HTML
@@ -1975,8 +1998,7 @@ void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
     StringPiece open_name = element_stack_[i]->name_str();
     if (StringCaseEqual(open_name, "p")) {
       info.possibly_closed_in_browsers = true;
-    } else if (StringCaseEqual(open_name, "template") ||
-               StringCaseEqual(open_name, "html")) {
+    } else if (StringCaseEqual(open_name, "template")) {
       return;
     }
   }
@@ -2043,11 +2065,8 @@ void HtmlLexer::CloseParagraphForStartTag() {
       element_->set_parent(Parent());
       return;
     }
-    // An element browsers have already closed (a table closed at a later
-    // <table>) bounds nothing.
-    if (!info.closed_in_browsers &&
-        (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
-         NAME_IS_ONE_OF(open_name, kTextInBrowsersElements))) {
+    if (IsButtonScopeBoundary(i) ||
+        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
       return;
     }
     crossed_formatting =
@@ -2317,8 +2336,7 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
                HtmlKeywords::IsContained(keyword, element->keyword()) ||
                (template_end &&
                 NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) ||
-               (paragraph_end && !open_element_info_[i].closed_in_browsers &&
-                NAME_IS_ONE_OF(element->name_str(), kButtonScopeBoundaries))) {
+               (paragraph_end && IsButtonScopeBoundary(i))) {
       // Browsers parse </template> as text inside <noscript>, <noembed>,
       // <noframes> and <plaintext>.  (None of them is named template, so
       // testing this after the name match above changes nothing.)  A </p>

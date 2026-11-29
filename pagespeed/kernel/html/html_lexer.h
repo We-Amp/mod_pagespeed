@@ -272,6 +272,9 @@ class HtmlLexer {
   // For a button scope boundary element closed at its "/>" (the top of the
   // stack), marks the <p> in button scope possibly_closed_in_browsers.
   void MarkParagraphForBriefScopeBoundary();
+  // Whether the open element at stack index i bounds the button scope, as
+  // browsers have it (see the implementation for what is left out).
+  bool IsButtonScopeBoundary(int i) const;
   // Records that the document mode can no longer change: an element, an end
   // tag or text has been seen.
   void DecideDocumentMode();
