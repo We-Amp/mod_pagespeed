@@ -252,7 +252,7 @@ class HtmlLexer {
   // browsers close it too; -1 to leave the end tag to the usual matching.
   int FindTableEndTagTarget(StringPiece tag) const;
   // For </noembed>, </noframes> and </noscript>: the stack index of the
-  // outermost open HTML element of that name, which the end tag closes
+  // nearest open HTML element of that name, which the end tag closes
   // whatever lies above it; -1 when there is none.
   int FindRawTextElementTarget(StringPiece tag) const;
 

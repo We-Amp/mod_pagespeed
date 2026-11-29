@@ -292,6 +292,12 @@ const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
 const char* const kRawTextInBrowsersElements[] = {"noembed", "noframes",
                                                   "noscript"};
 
+// The same, with <plaintext>, whose content browsers parse as text to the
+// end of the input.  Another end tag inside one of these is text in
+// browsers, so it does not close anything past it.
+const char* const kTextInBrowsersElements[] = {"noembed", "noframes",
+                                               "noscript", "plaintext"};
+
 // HTML elements in the parser's 'special' category.
 const char* const kSpecialHtmlElements[] = {
     "address",    "applet",   "area",       "article",  "aside",   "base",
@@ -378,6 +384,7 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kTableSections);
   CHECK_NAME_SET_ORDERING(kTableRowAndSections);
   CHECK_NAME_SET_ORDERING(kRawTextInBrowsersElements);
+  CHECK_NAME_SET_ORDERING(kTextInBrowsersElements);
 #endif
 }
 
@@ -1136,14 +1143,16 @@ void HtmlLexer::FinishParse() {
   html_parse_->message_handler()->Check(element_stack_[0] == nullptr,
                                         "element_stack_[0] != NULL");
 
-  for (int i = element_stack_.size() - 1; i > 0; --i) {
-    HtmlElement* element = element_stack_.back();
-    token_.assign(element->name_str().data(), element->name_str().size());
-    // No end tag in the source.  The writer adds one only if a filter puts
-    // content after this element.
-    HtmlElement::Style style = skip_parsing_ ? HtmlElement::EXPLICIT_CLOSE
-                                             : HtmlElement::UNCLOSED_AT_EOF;
-    EmitTagClose(style);
+  // No end tag in the source.  The writer adds one only if a filter puts
+  // content after the element.  Each element is closed in turn from the top
+  // of the stack, not through end tag matching, which can close more than
+  // one element at a time.
+  HtmlElement::Style style = skip_parsing_ ? HtmlElement::EXPLICIT_CLOSE
+                                           : HtmlElement::UNCLOSED_AT_EOF;
+  while (static_cast<int>(element_stack_.size()) > kStartStack) {
+    HtmlElement* element = PopElement();
+    element->set_end_line_number(line_);
+    CloseElement(element, style);
     if (!HtmlKeywords::IsOptionallyClosedTag(element->keyword())) {
       html_parse_->Info(id_.c_str(), element->begin_line_number(),
                         "End-of-file with open tag: %s",
@@ -1152,6 +1161,9 @@ void HtmlLexer::FinishParse() {
   }
   DCHECK_EQ(1U, element_stack_.size());
   DCHECK_EQ(static_cast<HtmlElement*>(nullptr), element_stack_[0]);
+  token_.clear();
+  literal_.clear();
+  state_ = START;
   element_ = nullptr;
 }
 
@@ -1741,6 +1753,10 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
       continue;
     }
     StringPiece name = element_stack_[i]->name_str();
+    if (NAME_IS_ONE_OF(name, kTextInBrowsersElements)) {
+      // Browsers parse the end tag as text there.
+      return -1;
+    }
     if (open_table_element < 0 &&
         NAME_IS_ONE_OF(name, kTableStructureElements)) {
       open_table_element = i;
@@ -1763,7 +1779,10 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   }
 
   // Browsers drop a cell, row, section or caption start tag outside a
-  // table, so the element counts only with a table open around it.
+  // table, so the element counts only with a table open around it.  In
+  // template contents browsers do create one (the "in template" insertion
+  // mode), and an end tag for it there closes it; here that end tag stays
+  // text, as before, and what follows stays SVG or MathML content.
   bool in_table = false;
   for (int i = match; i >= kStartStack; --i) {
     const OpenElementInfo& info = open_element_info_[i];
@@ -1800,17 +1819,18 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
 int HtmlLexer::FindRawTextElementTarget(StringPiece tag) const {
   // Browsers parse the content of <noembed> and <noframes>, and of
   // <noscript> when they run scripts, as text up to the end tag (HTML
-  // Standard, "in body" and "in head"), template contents included, so
-  // nothing opens inside the outermost one; this parser parses that content
-  // as HTML.  The end tag closes that outermost element whatever this parser
-  // has open above it, templates and integration points included.  A
-  // noscript inside SVG or MathML is a foreign element and is left out.
+  // Standard, "in body" and "in head"), template contents included; this
+  // parser parses that content as HTML.  The end tag closes the nearest open
+  // element of that name whatever this parser has open above it, templates
+  // and integration points included.  A noscript inside SVG or MathML is a
+  // foreign element and is left out.
   //
-  // Not modelled: a <script>, <textarea> or comment inside such an element
-  // still hides its end tag here, and a client that does not run scripts
-  // parses a nested body <noscript> as HTML, where its end tag closes the
-  // inner one.
-  for (int i = kStartStack; i < static_cast<int>(element_stack_.size()); ++i) {
+  // Not modelled: a <script>, <textarea>, comment or attribute value inside
+  // such an element can hide an end tag here that browsers see.  With nested
+  // elements of the same name, browsers that run scripts close the outer one
+  // at the first end tag, where this closes the inner one and keeps the outer
+  // one open.
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
     if (open_element_info_[i].ns == ElementNamespace::kHtml &&
         StringCaseEqual(element_stack_[i]->name_str(), tag)) {
       return i;
@@ -1888,6 +1908,10 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
         return nullptr;
       }
       crossed_foreign = true;
+    } else if (template_end &&
+               NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) {
+      // Browsers parse </template> as text inside these elements.
+      return nullptr;
     } else if (StringCaseEqual(element->name_str(), tag)) {
       // In tag-matching we will do case-insensitive comparisons, despite
       // the fact that we have a keywords enum.  Note that the symbol
