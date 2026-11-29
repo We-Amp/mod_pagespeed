@@ -436,8 +436,9 @@ class HtmlElement : public HtmlNode {
 // nowhere). A declarative shadow root's content becomes only that shadow
 // tree: its scripts run as the page is parsed, but its stylesheets style
 // only the shadow tree, and the page's styles do not reach into it. So
-// rewriters must not move, combine or defer elements across that boundary. Parent pointers stay valid across flush windows, so this
-// may be called for any node the caller holds.
+// rewriters must not move, combine or defer elements across that boundary.
+// Parent pointers stay valid across flush windows, so this may be called for
+// any node the caller holds.
 const HtmlElement* NearestTemplateAncestor(const HtmlNode* node);
 
 }  // namespace net_instaweb

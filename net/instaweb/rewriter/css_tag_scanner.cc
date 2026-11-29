@@ -21,6 +21,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 #include "base/logging.h"
 #include "net/instaweb/rewriter/public/domain_rewrite_filter.h"
@@ -677,13 +679,14 @@ bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
   const StringPiece kScope("scope");
   const size_t npos = StringPiece::npos;
   // Two memos keep this linear on input such as "@scope /*@scope /*...":
-  // where the last search for a comment end started and what it found, and
-  // the last stretch [skipped_from, skipped_to) found to hold nothing but
-  // whitespace and complete comments.
+  // where the last search for a comment end started and what it found, and,
+  // for each position just after a comment end that a walk reached, where
+  // the walk from there stopped (a walk from a given position always stops
+  // at the same place).
   size_t comment_search_from = npos;
   size_t comment_end = npos;
-  size_t skipped_from = npos;
-  size_t skipped_to = npos;
+  std::unordered_map<size_t, size_t> walk_end;
+  std::vector<size_t> visited;
   size_t pos = -1;  // So that pos + 1 == 0 below.
   while ((pos = contents.find("@", pos + 1)) != npos) {
     StringPiece name_and_rest = contents.substr(pos + 1);
@@ -695,8 +698,8 @@ bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
     // Skip whitespace and comments. Anything but the "(" that opens a
     // scope-start selector ("{", "to", the end of the text) means the rule
     // has none.
-    const size_t walk_from = contents.size() - name_and_rest.size();
-    size_t at = walk_from;
+    size_t at = contents.size() - name_and_rest.size();
+    visited.clear();
     for (;;) {
       while (at < contents.size() && IsHtmlSpace(contents[at])) {
         ++at;
@@ -716,14 +719,15 @@ bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
         return true;  // An unclosed comment: there is no "(" after it.
       }
       at = comment_end + 2;
-      if (skipped_from != npos && skipped_from <= at && at <= skipped_to) {
-        at = skipped_to;  // Already skipped from an earlier @scope.
+      auto known = walk_end.find(at);
+      if (known != walk_end.end()) {
+        at = known->second;  // An earlier walk went on from here.
         break;
       }
+      visited.push_back(at);
     }
-    if (at > walk_from) {
-      skipped_from = walk_from;
-      skipped_to = at;
+    for (size_t v : visited) {
+      walk_end[v] = at;
     }
     if (at >= contents.size() || contents[at] != '(') {
       return true;

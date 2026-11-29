@@ -22,6 +22,7 @@
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
 
 #include <chrono>
+#include <cstdint>
 
 #include "net/instaweb/rewriter/public/css_util.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -242,6 +243,103 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRule) {
   // only keep a stylesheet where it is.
   EXPECT_TRUE(CssTagScanner::HasParentScopedRule("/* @scope { */ p{}"));
   EXPECT_TRUE(CssTagScanner::HasParentScopedRule("a{content:'@scope {'}"));
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleOverlappingComments) {
+  // "/*/" lets two scans starting at different places pair "/*" and "*/"
+  // differently; the second @scope here has no scope-start selector.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule(
+      "a{content:'@scope /*'} @scope /*//*/{p{}} */ ("));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule(
+      "a{content:'@scope /*'} @scope /*//*/ to (.b) {p{}} */ ("));
+}
+
+namespace {
+
+// A straightforward version of CssTagScanner::HasParentScopedRule, without
+// the memos that keep that one linear.
+bool ReferenceHasParentScopedRule(StringPiece s) {
+  for (size_t pos = s.find('@'); pos != StringPiece::npos;
+       pos = s.find('@', pos + 1)) {
+    // Decode the at-keyword name.
+    GoogleString name;
+    size_t i = pos + 1;
+    while (i < s.size()) {
+      char c = s[i];
+      if (c == '\\') {
+        if (i + 1 >= s.size() || s[i + 1] == '\n') {
+          break;
+        }
+        ++i;
+        int value = 0;
+        int digits = 0;
+        while (digits < 6 && i < s.size() && IsHexDigit(s[i])) {
+          value = value * 16 + (IsDecimalDigit(s[i]) ? s[i] - '0'
+                                                     : LowerChar(s[i]) - 'a' + 10);
+          ++i;
+          ++digits;
+        }
+        if (digits > 0) {
+          if (s.substr(i, 2) == "\r\n") {
+            i += 2;
+          } else if (i < s.size() && IsHtmlSpace(s[i])) {
+            ++i;
+          }
+          name.push_back(value < 0x80 ? LowerChar(static_cast<char>(value))
+                                      : '\x80');
+        } else {
+          name.push_back(LowerChar(s[i]));
+          ++i;
+        }
+      } else if (IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+                 static_cast<unsigned char>(c) >= 0x80) {
+        name.push_back(LowerChar(c));
+        ++i;
+      } else {
+        break;
+      }
+    }
+    if (name != "scope") {
+      continue;
+    }
+    for (;;) {
+      while (i < s.size() && IsHtmlSpace(s[i])) {
+        ++i;
+      }
+      if (s.substr(i, 2) != "/*") {
+        break;
+      }
+      size_t end = s.find("*/", i + 2);
+      i = (end == StringPiece::npos) ? s.size() : end + 2;
+    }
+    if (i >= s.size() || s[i] != '(') {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleMatchesReference) {
+  static const char* const kPieces[] = {
+      "@scope", " ", "/*", "*/", "/", "*", "(", ")", "{", "}", "'", "\"",
+      "\\", "to", "x", "@scoped", "@\\73 cope", "/*/", "@scope /*", "\r\n"};
+  const int kNumPieces = arraysize(kPieces);
+  uint32_t state = 12345;  // A fixed seed: the same inputs on every run.
+  auto next = [&state]() {
+    state = state * 1103515245u + 12345u;
+    return (state >> 16) & 0x7fff;
+  };
+  for (int n = 0; n < 5000; ++n) {
+    GoogleString css;
+    for (int len = 1 + next() % 16; len > 0; --len) {
+      css.append(kPieces[next() % kNumPieces]);
+    }
+    EXPECT_EQ(ReferenceHasParentScopedRule(css),
+              CssTagScanner::HasParentScopedRule(css))
+        << css;
+  }
 }
 
 TEST_F(CssTagScannerTest, TestHasParentScopedRuleIsLinear) {
