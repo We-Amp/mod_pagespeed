@@ -1206,6 +1206,404 @@ TEST_F(HtmlAnnotationTest, ClosedForeignObjectInTemplate) {
       annotation());
 }
 
+// A table end tag closes in table scope, which an SVG or MathML integration
+// point does not bound: browsers close the cell, row, section, caption or
+// table there, and the parser now does too.  The skipped elements close
+// without an end tag, so the output bytes do not change.
+TEST_F(HtmlAnnotationTest, CloseTdFromForeignObject) {
+  ValidateNoChanges("close_td_from_foreign_object",
+                    "<table><tr><td><svg><foreignObject><div><svg></td>"
+                    "<template>x</template></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(e) +template 'x' -template(e) -tr(e) "
+      "-table(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseThFromForeignObject) {
+  ValidateNoChanges("close_th_from_foreign_object",
+                    "<table><tr><th><svg><foreignObject><div><svg></th>"
+                    "<template>x</template></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -th(e) +template 'x' -template(e) -tr(e) "
+      "-table(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTrFromForeignObject) {
+  ValidateNoChanges("close_tr_from_foreign_object",
+                    "<table><tr><td><svg><foreignObject><div><svg></tr>"
+                    "<template>x</template></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(u) -tr(e) +template 'x' -template(e) "
+      "-table(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTableSectionsFromForeignObject) {
+  for (const char* section : {"tbody", "thead", "tfoot"}) {
+    SCOPED_TRACE(section);
+    ResetAnnotation();
+    ValidateNoChanges(
+        "close_table_section_from_foreign_object",
+        StrCat("<table><", section, "><tr><td><svg><foreignObject><div><svg>",
+               "</", section, "><template>x</template></table>"));
+    EXPECT_EQ(StrCat("+table +", section,
+                     " +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+                     "-foreignObject(u) -svg(u) -td(u) -tr(u) -",
+                     section, "(e) +template 'x' -template(e) -table(e)"),
+              annotation());
+  }
+}
+
+TEST_F(HtmlAnnotationTest, CloseRowAndSectionFromThInForeignObject) {
+  ValidateNoChanges("close_tr_from_th_in_foreign_object",
+                    "<table><tr><th><svg><foreignObject><div><svg></tr>"
+                    "<template>x</template></table>");
+  EXPECT_EQ(
+      "+table +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -th(u) -tr(e) +template 'x' -template(e) "
+      "-table(e)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("close_tbody_from_th_in_foreign_object",
+                    "<table><tbody><tr><th><svg><foreignObject><div><svg>"
+                    "</tbody><template>x</template></table>");
+  EXPECT_EQ(
+      "+table +tbody +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -th(u) -tr(u) -tbody(e) +template 'x' "
+      "-template(e) -table(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTableFromForeignObject) {
+  ValidateNoChanges("close_table_from_foreign_object",
+                    "<table><tr><td><svg><foreignObject><div><svg></table>"
+                    "<template>x</template>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(u) -tr(u) -table(e) +template 'x' "
+      "-template(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseCaptionFromForeignObject) {
+  ValidateNoChanges("close_caption_from_foreign_object",
+                    "<table><caption><svg><foreignObject><div><svg></caption>"
+                    "<template>x</template></table>");
+  EXPECT_EQ(
+      "+table +caption +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -caption(e) +template 'x' -template(e) "
+      "-table(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTdFromMathTextIntegrationPoint) {
+  ValidateNoChanges("close_td_from_math_text_integration_point",
+                    "<table><tr><td><math><mi><p></td>x</tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +math +mi +p -p(u) -mi(u) -math(u) -td(e) 'x' -tr(e) "
+      "-table(e)",
+      annotation());
+}
+
+// A table inside the integration point bounds the table scope: browsers
+// ignore the </td> in that inner table, and the parser keeps it as text.
+TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectStopsAtInnerTable) {
+  ValidateNoChanges("close_td_from_foreign_object_stops_at_inner_table",
+                    "<table><tr><td><svg><foreignObject><table><svg></td>x"
+                    "</svg></table></foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +table +svg '</td>x' -svg(e) "
+      "-table(e) -foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// So does a template.
+TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectStopsAtTemplate) {
+  ValidateNoChanges(
+      "close_td_from_foreign_object_stops_at_template",
+      "<table><tr><td><template><svg><foreignObject><div><svg></td>x</svg>"
+      "</div></foreignObject></svg></template></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +template +svg +foreignObject +div +svg '</td>x' "
+      "-svg(e) -div(e) -foreignObject(e) -svg(e) -template(e) -td(e) -tr(e) "
+      "-table(e)",
+      annotation());
+}
+
+// Browsers drop a <td> outside a table, so with no table open the </td>
+// stays text, as before.
+TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectOutsideTable) {
+  ValidateNoChanges("close_td_from_foreign_object_outside_table",
+                    "<div><td><svg><foreignObject><div><svg></td>x</svg>"
+                    "</div></foreignObject></svg></td></div>");
+  EXPECT_EQ(
+      "+div +td +svg +foreignObject +div +svg '</td>x' -svg(e) -div(e) "
+      "-foreignObject(e) -svg(e) -td(e) -div(e)",
+      annotation());
+}
+
+// A table start tag inside the integration point nests here, where browsers
+// close the cell (or row, section, caption or table) around it.  An end tag
+// for an element browsers have already closed stays text, as before.
+//
+// Browsers close the cell and the row at the inner <tr>; the </td> is then
+// ignored in the new row.
+TEST_F(HtmlAnnotationTest, CloseTdAfterRowStartInForeignObject) {
+  ValidateNoChanges(
+      "close_td_after_row_start_in_foreign_object",
+      "<table><tr><td><svg><foreignObject><tr><svg></td><template>x</template>"
+      "</svg></tr></foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +tr +svg '</td>' +template 'x' "
+      "-template(e) -svg(e) -tr(e) -foreignObject(e) -svg(e) -td(e) -tr(e) "
+      "-table(e)",
+      annotation());
+}
+
+// Browsers close the caption at the <td>; the </caption> is then ignored in
+// the cell.
+TEST_F(HtmlAnnotationTest, CloseCaptionAfterCellStart) {
+  ValidateNoChanges(
+      "close_caption_after_cell_start",
+      "<table><caption><td><svg><foreignObject><div><svg></caption>"
+      "<template>x</template></svg></div></foreignObject></svg></td>"
+      "</caption></table>");
+  EXPECT_EQ(
+      "+table +caption +td +svg +foreignObject +div +svg '</caption>' "
+      "+template 'x' -template(e) -svg(e) -div(e) -foreignObject(e) -svg(e) "
+      "-td(e) -caption(e) -table(e)",
+      annotation());
+}
+
+// Browsers close the cell at the <th>; the </td> is then ignored in the
+// header cell.
+TEST_F(HtmlAnnotationTest, CloseTdAfterThStartInForeignObject) {
+  ValidateNoChanges(
+      "close_td_after_th_start_in_foreign_object",
+      "<table><tr><td><svg><foreignObject><th><svg></td>x</svg></th>"
+      "</foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +th +svg '</td>x' -svg(e) -th(e) "
+      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// Browsers close the cell and the row at the <caption>; the </td> is then
+// ignored in the caption.
+TEST_F(HtmlAnnotationTest, CloseTdAfterCaptionStartInForeignObject) {
+  ValidateNoChanges(
+      "close_td_after_caption_start_in_foreign_object",
+      "<table><tr><td><svg><foreignObject><caption><svg></td>x</svg>"
+      "</caption></foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +caption +svg '</td>x' -svg(e) "
+      "-caption(e) -foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// The same, parsed and flushed one byte at a time: the elements close as when
+// the input is parsed at once.  Text may be split at the flushes, so only
+// the element events are compared (the input has no spaces in its text).
+TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectByteByByte) {
+  static const char kInput[] =
+      "<table><tr><td><svg><foreignObject><div><svg></td>"
+      "<template>x</template><td><svg><foreignObject><tr><svg></td>y</svg>"
+      "</tr></foreignObject></svg></td></tr></table>";
+  auto element_events = [](const GoogleString& annotation) {
+    StringPieceVector tokens;
+    SplitStringPieceToVector(annotation, " ", &tokens, true);
+    GoogleString out;
+    for (StringPiece token : tokens) {
+      if (!token.empty() && token[0] != '\'') {
+        StrAppend(&out, out.empty() ? "" : " ", token);
+      }
+    }
+    return out;
+  };
+  ValidateNoChanges("byte_by_byte_reference", kInput);
+  const GoogleString expected = element_events(annotation());
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(e) +template -template(e) +td +svg "
+      "+foreignObject +tr +svg -svg(e) -tr(e) -foreignObject(e) -svg(e) "
+      "-td(e) -tr(e) -table(e)",
+      expected);
+
+  ResetAnnotation();
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParse("http://test.com/byte_by_byte.html");
+  for (const char* c = kInput; *c != '\0'; ++c) {
+    html_parse_.ParseText(StringPiece(c, 1));
+    html_parse_.Flush();
+  }
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_EQ(expected, element_events(annotation()));
+}
+
+// The inner row is closed; the cell it closed in browsers stays open here.
+TEST_F(HtmlAnnotationTest, CloseTdAfterClosedRowInForeignObject) {
+  ValidateNoChanges("close_td_after_closed_row_in_foreign_object",
+                    "<table><tr><td><svg><foreignObject><tr></tr><svg></td>x"
+                    "</svg></foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +tr -tr(e) +svg '</td>x' -svg(e) "
+      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// Browsers close the cell, row and tbody at the <thead>; the </tbody> is
+// then ignored in the new cell.
+TEST_F(HtmlAnnotationTest, CloseTbodyAfterTheadStartInForeignObject) {
+  ValidateNoChanges(
+      "close_tbody_after_thead_start_in_foreign_object",
+      "<table><tbody><tr><td><svg><foreignObject><thead><td><svg></tbody>x"
+      "</svg></td></thead></foreignObject></svg></td></tr></tbody></table>");
+  EXPECT_EQ(
+      "+table +tbody +tr +td +svg +foreignObject +thead +td +svg '</tbody>x' "
+      "-svg(e) -td(e) -thead(e) -foreignObject(e) -svg(e) -td(e) -tr(e) "
+      "-tbody(e) -table(e)",
+      annotation());
+}
+
+// Browsers close the outer table at the inner <table>.  The first </table>
+// closes the inner one; the second is then ignored.
+TEST_F(HtmlAnnotationTest, CloseTableAfterTableStartInForeignObject) {
+  ValidateNoChanges("close_table_after_table_start_in_foreign_object",
+                    "<table><svg><foreignObject><table><svg></table><svg>"
+                    "</table>x</svg></foreignObject></svg></table>");
+  EXPECT_EQ(
+      "+table +svg +foreignObject +table +svg -svg(u) -table(e) +svg "
+      "'</table>x' -svg(e) -foreignObject(e) -svg(e) -table(e)",
+      annotation());
+}
+
+// A table that browsers closed at a later <table> does not bound the scope:
+// the second table nests in the cell, and once it is closed the </td>
+// closes the cell, in browsers and here.
+TEST_F(HtmlAnnotationTest, CloseTdPastClosedTableInForeignObject) {
+  ValidateNoChanges("close_td_past_closed_table_in_foreign_object",
+                    "<table><tr><td><table><svg><foreignObject><table></table>"
+                    "<svg></td><template>x</template></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +table +svg +foreignObject +table -table(e) +svg "
+      "-svg(u) -foreignObject(u) -svg(u) -table(u) -td(e) +template 'x' "
+      "-template(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// </noscript> keeps its usual matching: it does not close a noscript past a
+// template or an SVG or MathML integration point.  A </noscript> that this
+// parser does not see as an end tag (here inside a comment, where browsers
+// see it) can leave a noscript open here that browsers have closed; what
+// follows then stays inside the template or the SVG content, as before.
+TEST_F(HtmlAnnotationTest, CloseNoscriptStopsAtTemplate) {
+  ValidateNoChanges(
+      "close_noscript_stops_at_template",
+      "<noscript><!--</noscript>--><template></noscript><style>a</style>"
+      "</template>");
+  EXPECT_EQ(
+      "+noscript +template '</noscript>' +style 'a' -style(e) -template(e) "
+      "-noscript(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseNoscriptStopsAtForeignObject) {
+  ValidateNoChanges(
+      "close_noscript_stops_at_foreign_object",
+      "<noscript><!--</noscript>--><svg><foreignObject><div></noscript>"
+      "</foreignObject><style><img src=x></style>");
+  EXPECT_EQ(
+      "+noscript +svg +foreignObject +div '</noscript></foreignObject>' "
+      "+style '<img src=x>' -style(e) -div(u) -foreignObject(u) -svg(u) "
+      "-noscript(u)",
+      annotation());
+}
+
+// Inside an element whose content browsers parse as text, a table end tag
+// or </template> is text in browsers, and stays text here.
+TEST_F(HtmlAnnotationTest, CloseTdStopsAtNoscript) {
+  ValidateNoChanges("close_td_stops_at_noscript",
+                    "<table><tr><td><svg><foreignObject><noscript></td>"
+                    "</noscript></foreignObject></svg></td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +noscript '</td>' -noscript(e) "
+      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// A table start tag inside a noscript is text in browsers, so it does not
+// close the table around it there.  The </td> is ignored in the row, as
+// before.
+TEST_F(HtmlAnnotationTest, TableStartInNoscriptClosesNothing) {
+  ValidateNoChanges(
+      "table_start_in_noscript_closes_nothing",
+      "<table><tr><td><table><tr><svg><foreignObject><noscript><table>"
+      "</noscript></td>x</foreignObject></svg></tr></table></td></tr>"
+      "</table>");
+  EXPECT_EQ(
+      "+table +tr +td +table +tr +svg +foreignObject +noscript +table "
+      "-table(u) -noscript(e) '</td>x' -foreignObject(e) -svg(e) -tr(e) "
+      "-table(e) -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// The </table> closes the inner table, which browsers still have open, and
+// not the outer one.
+TEST_F(HtmlAnnotationTest, CloseTableAfterTableStartInNoscript) {
+  ValidateNoChanges(
+      "close_table_after_table_start_in_noscript",
+      "<table><tr><td><table><tr><svg><foreignObject><noscript><table>"
+      "</noscript></table>x</td></tr></table>");
+  EXPECT_EQ(
+      "+table +tr +td +table +tr +svg +foreignObject +noscript +table "
+      "-table(u) -noscript(e) -foreignObject(u) -svg(u) -tr(u) -table(e) 'x' "
+      "-td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// This parser treats <plaintext> as an ordinary element; browsers parse
+// everything after it as text.
+TEST_F(HtmlAnnotationTest, CloseTableStopsAtPlaintext) {
+  ValidateNoChanges("close_table_stops_at_plaintext",
+                    "<table><tr><td><svg><foreignObject><plaintext></table>x");
+  EXPECT_EQ(
+      "+table +tr +td +svg +foreignObject +plaintext '</table>x' "
+      "-plaintext(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoembed) {
+  ValidateNoChanges("close_template_stops_at_noembed",
+                    "<template><svg><foreignObject><noembed></template>x");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +noembed '</template>x' -noembed(u) "
+      "-foreignObject(u) -svg(u) -template(u)",
+      annotation());
+}
+
+// A noscript end tag hidden in a comment: browsers close the noscript there
+// and then the template; this parser keeps both open.
+TEST_F(HtmlAnnotationTest, CloseTemplateAfterHiddenNoscriptEndTag) {
+  ValidateNoChanges("close_template_after_hidden_noscript_end_tag",
+                    "<template><noscript><!--</noscript>--></template>");
+  EXPECT_EQ("+template +noscript '</template>' -noscript(u) -template(u)",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoscript) {
+  ValidateNoChanges("close_template_stops_at_noscript",
+                    "<template><noscript></template>x</noscript></template>");
+  EXPECT_EQ("+template +noscript '</template>x' -noscript(e) -template(e)",
+            annotation());
+}
+
 TEST_F(HtmlAnnotationTest, OverlappingStyleTags) {
   ValidateNoChanges("overlapping_style_tags", "n<b>b<i>bi</b>i</i>n");
 
@@ -4173,6 +4571,39 @@ TEST_F(HtmlEndTagAtEofTest, UnfinishedMarkupAtEof) {
   ValidateExpected("script", "<html><body><script><!--<script>a",
                    "<html><body><script><!--<script>a</script>"
                    "<script>s</script>");
+}
+
+// Elements open at the end of the input are closed one by one from the
+// innermost, even where an end tag for one of them would close several.
+TEST_F(HtmlEndTagAtEofTest, NestedElementsOfOneNameOpenAtEof) {
+  CheckAppend("<noscript><noscript>",
+              "<noscript><noscript></noscript></noscript><script>s</script>");
+  EXPECT_EQ("noscript(eof) noscript(eof)", append_.styles());
+  CheckAppend("<noscript><img src=a><noscript><img src=b>",
+              "<noscript><img src=a><noscript><img src=b></noscript>"
+              "</noscript><script>s</script>");
+  CheckAppend("<noembed><div><noembed>",
+              "<noembed><div><noembed></noembed></div></noembed>"
+              "<script>s</script>");
+  EXPECT_EQ("noembed(eof) div(eof) noembed(eof)", append_.styles());
+  CheckAppend("<noscript><svg><noscript>",
+              "<noscript><svg><noscript></noscript></svg></noscript>"
+              "<script>s</script>");
+  EXPECT_EQ("noscript(eof) svg(eof) noscript(eof)", append_.styles());
+}
+
+TEST_F(HtmlEndTagAtEofTest, NestedTablesInForeignObjectOpenAtEof) {
+  CheckAppend(
+      "<table><tr><td><svg><foreignObject><table><tr><svg>"
+      "<foreignObject><table>",
+      "<table><tr><td><svg><foreignObject><table><tr><svg>"
+      "<foreignObject><table></table></foreignObject></svg></tr>"
+      "</table></foreignObject></svg></td></tr></table>"
+      "<script>s</script>");
+  EXPECT_EQ(
+      "table(eof) foreignObject(eof) svg(eof) tr(eof) table(eof) "
+      "foreignObject(eof) svg(eof) td(eof) tr(eof) table(eof)",
+      append_.styles());
 }
 
 // Elements open at the end of the input, with no filter adding content: the
