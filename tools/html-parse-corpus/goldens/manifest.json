@@ -488,9 +488,9 @@
   },
   {
    "input": "seeds/raw-text-end-tags.html",
-   "input_sha256": "81052b1eb2b4ae95e8c2590d3026daefa40676c1e35f285fc9e93d6a13798268",
+   "input_sha256": "d9210cc22e6d56a940b4258dc1956e6d0f7742df45ac36c78c50c8dc118307d2",
    "status": "ok",
-   "output_sha256": "bc4359aa99efed3df145665489455a1a4f83e240ffc05d3c8a91d802a7111725"
+   "output_sha256": "08d2c8dbcc80f38f494a36e082bace329e7978fdbe891136ab41e60b7ba1e573"
   },
   {
    "input": "seeds/script-literal.html",

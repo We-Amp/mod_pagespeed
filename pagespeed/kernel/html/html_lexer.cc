@@ -286,15 +286,11 @@ const char* const kTableClosedByTableStartTag[] = {"table", "tbody", "tfoot",
 const char* const kTableSections[] = {"tbody", "tfoot", "thead"};
 const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
 
-// Elements whose content browsers parse as text up to their end tag (for
-// noscript, when scripts run), although this parser parses it as HTML (see
-// kSometimesLiteralTags).
-const char* const kRawTextInBrowsersElements[] = {"noembed", "noframes",
-                                                  "noscript"};
-
-// The same, with <plaintext>, whose content browsers parse as text to the
-// end of the input.  Another end tag inside one of these is text in
-// browsers, so it does not close anything past it.
+// Elements whose content browsers parse as text (for noscript, when scripts
+// run; for plaintext, to the end of the input), although this parser parses
+// it as HTML (see kSometimesLiteralTags) and treats <plaintext> as an
+// ordinary element.  A start or end tag inside one of these is text in
+// browsers, so it does not open, close or end anything around it.
 const char* const kTextInBrowsersElements[] = {"noembed", "noframes",
                                                "noscript", "plaintext"};
 
@@ -383,7 +379,6 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kTableClosedByTableStartTag);
   CHECK_NAME_SET_ORDERING(kTableSections);
   CHECK_NAME_SET_ORDERING(kTableRowAndSections);
-  CHECK_NAME_SET_ORDERING(kRawTextInBrowsersElements);
   CHECK_NAME_SET_ORDERING(kTextInBrowsersElements);
 #endif
 }
@@ -1675,6 +1670,10 @@ int HtmlLexer::TopmostOpenTableElement() const {
       continue;
     }
     StringPiece name = element_stack_[i]->name_str();
+    if (NAME_IS_ONE_OF(name, kTextInBrowsersElements)) {
+      // Browsers parse what follows as text, not in a table.
+      break;
+    }
     if (NAME_IS_ONE_OF(name, kTableStructureElements)) {
       return i;
     }
@@ -1716,7 +1715,22 @@ void HtmlLexer::MarkTableElementsClosedByStartTag(StringPiece name) {
   }
 
   // Browsers close these elements up to the current table; a template
-  // starts a separate fragment.
+  // starts a separate fragment.  Inside an element whose content browsers
+  // parse as text, the start tag is text there and closes nothing.
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    const OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+      return;
+    }
+    if (StringCaseEqual(open_name, "template") ||
+        StringCaseEqual(open_name, "table")) {
+      break;
+    }
+  }
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
     OpenElementInfo& info = open_element_info_[i];
     if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
@@ -1816,39 +1830,7 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   return closes ? match : -1;
 }
 
-int HtmlLexer::FindRawTextElementTarget(StringPiece tag) const {
-  // Browsers parse the content of <noembed> and <noframes>, and of
-  // <noscript> when they run scripts, as text up to the end tag (HTML
-  // Standard, "in body" and "in head"), template contents included; this
-  // parser parses that content as HTML.  The end tag closes the nearest open
-  // element of that name whatever this parser has open above it, templates
-  // and integration points included.  A noscript inside SVG or MathML is a
-  // foreign element and is left out.
-  //
-  // Not modelled: a <script>, <textarea>, comment or attribute value inside
-  // such an element can hide an end tag here that browsers see.  With nested
-  // elements of the same name, browsers that run scripts close the outer one
-  // at the first end tag, where this closes the inner one and keeps the outer
-  // one open.
-  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
-    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
-        StringCaseEqual(element_stack_[i]->name_str(), tag)) {
-      return i;
-    }
-  }
-  return -1;
-}
-
 HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
-  if (NAME_IS_ONE_OF(tag, kRawTextInBrowsersElements)) {
-    // Browsers close the element here, past any template or integration
-    // point this parser has open inside it.
-    int target = FindRawTextElementTarget(tag);
-    if (target >= 0) {
-      return PopElementsDownTo(target);
-    }
-  }
-
   if (InForeignContent()) {
     if (NAME_IS_ONE_OF(tag, kForeignBreakoutEndTags)) {
       // </br> and </p> end foreign content, then are handled as HTML below.

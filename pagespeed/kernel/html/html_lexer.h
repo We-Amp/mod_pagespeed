@@ -251,10 +251,6 @@ class HtmlLexer {
   // the element it closes past an SVG or MathML integration point, where
   // browsers close it too; -1 to leave the end tag to the usual matching.
   int FindTableEndTagTarget(StringPiece tag) const;
-  // For </noembed>, </noframes> and </noscript>: the stack index of the
-  // nearest open HTML element of that name, which the end tag closes
-  // whatever lies above it; -1 when there is none.
-  int FindRawTextElementTarget(StringPiece tag) const;
 
   // Minimal i18n analysis.  With utf-8 and gb2312 we can do this
   // context-free, and thus the method can be static.  If we add
