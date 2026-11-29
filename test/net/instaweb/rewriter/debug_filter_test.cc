@@ -92,8 +92,18 @@ class DebugFilterTest : public RewriteTestBase {
     AdvanceTimeUs(100000);  // 111111us elapsed so far.
     rewrite_driver()->FinishParse();
 
-    // The <token> elements are open at the end of the input; the end of
-    // document message follows them, so their end tags are written before it.
+    // The <token> elements are open at the end of the input; the debug
+    // messages of the last flush window follow them, so their end tags are
+    // written once, right after the last <token> and before those messages,
+    // and nowhere else.
+    const StringPiece kEndTags = "</token></token></token><!--";
+    const size_t end_tags = output_buffer_.find(kEndTags.data());
+    ASSERT_NE(GoogleString::npos, end_tags) << output_buffer_;
+    EXPECT_EQ(output_buffer_.rfind(kHtmlToken) + strlen(kHtmlToken), end_tags)
+        << output_buffer_;
+    EXPECT_EQ(end_tags, output_buffer_.find("</token>")) << output_buffer_;
+    EXPECT_EQ(end_tags + 16, output_buffer_.rfind("</token>"))
+        << output_buffer_;
     GlobalReplaceSubstring("</token>", "", &output_buffer_);
     ExtractFlushMessagesFromOutput(kHtmlToken, flush_messages);
   }
