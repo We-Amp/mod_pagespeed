@@ -451,6 +451,9 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     "capped",
     "conditional",
     "path",
+    // A server that reads off its event thread had no room to queue the
+    // serve's reads (the request went to the origin).
+    "serve_queue_full",
     nullptr,
 };
 

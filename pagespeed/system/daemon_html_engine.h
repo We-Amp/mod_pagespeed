@@ -821,6 +821,18 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // `all`, counted (daemon_html_shadow_sampled, daemon_html_would_serve_html
   // or daemon_html_would_fallthrough_<reason>) and still falls through.
   static constexpr uint64 kShadowSampleEvery = 16;
+  // A server that reads off its event thread (nginx) could not queue a
+  // pending serve's reads: the request goes to the origin as a fall-through
+  // with reason serve_queue_full (daemon_html_fallthrough_serve_queue_full),
+  // and the pending serve is dropped unread.
+  void NoteServeQueueFull(PendingServe pending);
+  // Runs on the reading thread at the start of every serve's volume reads
+  // (PendingServe::Read, and an inline read in FinishServe), for a port that
+  // proves where its reads run (nginx: never on the event thread).  Set
+  // once, before the engine serves.
+  void set_serve_read_observer(std::function<void()> observer) {
+    serve_read_observer_ = std::move(observer);
+  }
 
   // The response to an unsafe request (any method but GET, HEAD, OPTIONS and
   // TRACE, as the library's ps_html_unsafe_method_invalidates decides with
@@ -1128,6 +1140,7 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   std::deque<GoogleString> shadow_order_;
   std::atomic<bool> credential_skip_disabled_{false};
   std::function<bool()> forbidden_line_for_testing_;
+  std::function<void()> serve_read_observer_;
   std::unique_ptr<DaemonHtmlBreaker> breaker_;
   std::atomic<int64> breaker_tick_ms_{0};
   // When the record was last read (tick or peek), and the peek's interval

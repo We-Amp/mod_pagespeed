@@ -2517,6 +2517,9 @@ RewriteOptions* ps_determine_request_options(
 // for their experiment.
 //
 // See InstawebContext::SetExperimentStateAndCookie()
+// Defined with the HTML cache's serve point below.
+bool ps_daemon_html_serve_resumes(const ps_request_ctx_t* ctx);
+
 bool ps_set_experiment_state_and_cookie(ngx_http_request_t* r,
                                         RequestHeaders* request_headers,
                                         RewriteOptions* options,
@@ -2530,7 +2533,7 @@ bool ps_set_experiment_state_and_cookie(ngx_http_request_t* r,
   // A request that resumes after the HTML cache's serve reads passes here
   // twice: its cookie is set once.
   bool cookie_set = false;
-  {
+  if (need_cookie && ps_daemon_html_serve_resumes(ps_get_request_context(r))) {
     NgxListIterator it(&(r->headers_out.headers.part));
     for (ngx_table_elt_t* h = it.Next(); h != nullptr; h = it.Next()) {
       if (h->hash != 0 && STR_CASE_EQ_LITERAL(h->key, "Set-Cookie") &&
@@ -3014,6 +3017,13 @@ void ps_daemon_html_note_unsafe(ngx_http_request_t* r) {
                           location, content_location, nullptr);
 }
 
+// Adds one to an nginx-side HTML cache counter of `context`'s statistics.
+void ps_daemon_html_count(NgxServerContext* context, const char* name) {
+  Statistics* stats = context == nullptr ? nullptr : context->statistics();
+  Variable* v = stats == nullptr ? nullptr : stats->FindVariable(name);
+  if (v != nullptr) v->Add(1);
+}
+
 // Whether the cache answered this request with its stored page.
 bool ps_daemon_html_served(const ps_request_ctx_t* ctx) {
   return ctx != nullptr && ctx->daemon_html != nullptr &&
@@ -3438,16 +3448,14 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
   // The stored page, answered from the content phase as nginx's static
   // handler answers a file: its lines set as an upstream's are
   // (ps_daemon_html_set_origin_line), then the header filter chain from the
-  // top (its stages ran after the store view was taken on the miss) and the
-  // page as one last buffer into the module's HTML body filter, where it was
-  // captured (the body filters ahead of that one ran before the capture).  On the way down the chain runs as
-  // on a miss: the origin-lines filter (which takes no store view for a
-  // hit), nginx's headers filter (expires, add_header), then the module's
-  // HTML filter, which starts the rewrite and drops the input
-  // Content-Length (the rewritten page is sent chunked).  So every body
-  // filter runs once on the page: ssi and sub before the capture, on the
-  // miss that stored it; gzip and those below the module on the rewriter's
-  // output, here as on a miss.
+  // top, whose stages ran after the store view was taken on the miss: the
+  // origin-lines filter (which takes no store view for a hit), nginx's
+  // headers filter (expires, add_header), then the module's HTML filter,
+  // which starts the rewrite and drops the input Content-Length (the
+  // rewritten page is sent chunked).  The page goes as one last buffer into
+  // the module's HTML body filter, where a miss's body is captured: the body
+  // filters ahead of it (ssi, sub) ran on the miss before the capture, and
+  // gzip and those below it run on the rewriter's output, as on a miss.
   // Nothing that runs before the content phase on a miss runs again, and
   // nothing is recorded for the request.
   bool EmitAsOrigin(const DaemonHtmlServeResult& result) override {
@@ -3556,17 +3564,6 @@ ngx_int_t ps_daemon_html_finish_serve(ngx_http_request_t* r,
   state->serve_wait = nullptr;
   state->serve = PsDaemonHtmlRequest::Serve::kDone;
   if (wait == nullptr) return NGX_DECLINED;
-  if (wait->pending.needs_read()) {
-    // FinishServe would read here, on the event thread: never expected
-    // (every read goes through the queue), and counted if it happens.
-    DCHECK(false);
-    ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
-    Statistics* stats = cfg_s->server_context->statistics();
-    Variable* inline_reads =
-        stats == nullptr ? nullptr
-                         : stats->FindVariable(kDaemonHtmlServeReadsInline);
-    if (inline_reads != nullptr) inline_reads->Add(1);
-  }
   const DaemonHtmlServeResult result =
       wait->engine->FinishServe(std::move(wait->pending));
   if (result.kind == DaemonHtmlServeResult::kFallThrough) {
@@ -3591,6 +3588,7 @@ void ps_daemon_html_serve_wake(void* sender) {
   if (orphaned) {
     delete wait;
   } else {
+    // The context that owns the wait frees it, now or at its cleanup.
     wait->state->serve = PsDaemonHtmlRequest::Serve::kReady;
   }
   if (g_daemon_html_serve_reads_closed) {
@@ -3598,14 +3596,30 @@ void ps_daemon_html_serve_wake(void* sender) {
     return;
   }
   ngx_http_set_log_request(c->log, r);
+  // The context was released: only nginx's terminate does that while the
+  // request is blocked (its cleanup runs before it defers on the blocked
+  // count, on every nginx version), and it left the request to its
+  // finalizer, which the connection's write handler runs now.
+  if (orphaned) {
+    c->write->handler(c->write);
+    return;
+  }
+#if defined(nginx_version) && nginx_version >= 1025004
   if (r->main->terminated) {
     c->write->handler(c->write);
     return;
   }
-  if (orphaned) {
-    // Released without a termination: nothing else will end it.
-    ngx_http_finalize_request(r, NGX_ERROR);
-    ngx_http_run_posted_requests(c);
+#endif
+  if (r->done) {
+    // Finalized meanwhile (as nginx's own thread handlers do here).
+    c->write->handler(c->write);
+    return;
+  }
+  // The request moved on while it was parked (a post_action redirect after
+  // a client abort zeroes the module contexts without a cleanup): its own
+  // handlers drive it now, and the wait goes with the context that owns it.
+  const ps_request_ctx_t* ctx = ps_get_request_context(r);
+  if (ctx == nullptr || ctx->daemon_html != wait->state) {
     return;
   }
   r->read_event_handler = ngx_http_block_reading;
@@ -3687,15 +3701,23 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
     return ps_daemon_html_finish_serve(r, state);
   }
   PsDaemonHtmlServeWait* parked = wait.get();
+  auto read = [parked] { parked->pending.Read(); };
+  auto hand_back = [parked] {
+    // False only when the event channel is gone, which happens once the
+    // worker exits; otherwise the request would stay parked, so say so.
+    if (!NgxBaseFetch::PostServeRead(parked)) {
+      LOG(ERROR) << "pagespeed: a finished HTML cache read could not be "
+                    "handed back to the event loop";
+    }
+  };
   if (g_daemon_html_serve_reader == nullptr ||
-      !g_daemon_html_serve_reader->Post([parked] { parked->pending.Read(); },
-                                        [parked] {
-                                          // False only once the worker exits, with nothing to resume.
-                                          NgxBaseFetch::PostServeRead(parked);
-                                        })) {
-    // No room for the read: the origin answers (daemon_html_read_queue_full
-    // counts it); the reads are dropped unrun.
+      !g_daemon_html_serve_reader->Post(std::move(read),
+                                        std::move(hand_back))) {
+    // No room for the read: the origin answers, counted as the fall-through
+    // serve_queue_full (and daemon_html_read_queue_full); the reads are
+    // dropped unrun.
     state->serve = PsDaemonHtmlRequest::Serve::kDone;
+    engine->NoteServeQueueFull(std::move(wait->pending));
     return NGX_DECLINED;
   }
   // The read in flight owns it from here (ps_daemon_html_serve_wake).
@@ -5311,6 +5333,20 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   *unavailable = false;
   DaemonHtmlEngine* engine = context->daemon_html_engine();
   if (engine == nullptr) return nullptr;
+#if (NGX_HTTP_CACHE)
+  // nginx answered from its own cache (proxy_cache, fastcgi_cache, ...) with
+  // a copy that is not the origin's current answer: a stale one, one being
+  // updated, or one it revalidated without the body.  Never stored; a miss,
+  // a bypass, an expired entry fetched again and a fresh hit are judged by
+  // the normal rules.
+  if (r->upstream != nullptr &&
+      (r->upstream->cache_status == NGX_HTTP_CACHE_STALE ||
+       r->upstream->cache_status == NGX_HTTP_CACHE_UPDATING ||
+       r->upstream->cache_status == NGX_HTTP_CACHE_REVALIDATED)) {
+    ps_daemon_html_count(context, kDaemonHtmlRefusedUpstreamCache);
+    return nullptr;
+  }
+#endif
   DaemonHtmlRequestFacts facts;
   ps_daemon_html_request_facts(r, context, GoogleUrl(ps_determine_url(r)),
                                &facts);
@@ -5333,6 +5369,7 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   recording->SetOriginHeaders(state->has_origin_lines ? state->origin_lines
                                                       : final_lines);
   recording->NoteFinalHeaders(std::move(final_lines));
+  ctx->daemon_html_subrequests_at_start = r->main->subrequests;
   return recording;
 }
 ngx_http_output_header_filter_pt ngx_http_next_header_filter;
@@ -5476,6 +5513,20 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
 // (file buffers were read into memory above).
 void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
                              ngx_chain_t* in) {
+  // A subrequest made since the recording started (ssi include, the
+  // addition module's add_before_body and add_after_body) puts output into
+  // the response that never passes here: such a page is never stored, as a
+  // hit would lack that output.
+  if (static_cast<int>(r->main->subrequests) !=
+      ctx->daemon_html_subrequests_at_start) {
+    ctx->daemon_html_recording->Finish(true);
+    delete ctx->daemon_html_recording;
+    ctx->daemon_html_recording = nullptr;
+    ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
+    ps_daemon_html_count(cfg_s->server_context,
+                         kDaemonHtmlRefusedSubrequestOutput);
+    return;
+  }
   for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
     const ngx_buf_t* buf = cl->buf;
     if (ngx_buf_in_memory(buf)) {
@@ -6512,10 +6563,12 @@ ngx_int_t ps_phase_handler(ngx_http_request_t* r,
   }
 
   ngx_int_t rc = ps_content_handler(r);
-  // Warning: this requires ps_content_handler to always return NGX_DECLINED
-  // directly if it's not going to handle the request. It is not ok for
-  // ps_content_handler to asynchronously determine whether to handle the
-  // request, returning NGX_DONE here.
+  // Warning: ps_content_handler must return NGX_DECLINED directly when it
+  // is not going to handle the request; it never decides that later.  The
+  // one exception is the HTML cache's serve point, which returns NGX_DONE
+  // while the request is parked for its reads and, once they are done,
+  // runs the phases again from this handler (ps_daemon_html_serve_wake),
+  // where it either answers or returns NGX_DECLINED.
   if (rc == NGX_DECLINED) {
     r->write_event_handler = ngx_http_core_run_phases;
     r->phase_handler++;
@@ -7811,6 +7864,15 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
       if (engine != nullptr && !DaemonHtmlForbiddenLineFile().empty()) {
         engine->set_forbidden_line_for_testing(
             [] { return DaemonHtmlForbiddenLineActive(); });
+      }
+      // Where every serve's reads start: this thread (the event loop's) must
+      // never be one of them.
+      if (engine != nullptr) {
+        engine->set_serve_read_observer(NgxDaemonHtmlServeReadObserver(
+            pthread_self(),
+            stats == nullptr ? nullptr
+                             : stats->FindVariable(kDaemonHtmlServeReadsInline),
+            DaemonHtmlServeReadDelayMs()));
       }
     }
     // The serve reads: a queue of their own, wherever a volume can be read.

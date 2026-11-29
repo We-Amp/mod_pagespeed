@@ -253,14 +253,14 @@ const char* BaseFetchTypeToCStr(NgxBaseFetchType type) {
   return "can't get here";
 }
 
-// TODO(oschaaf): replace the ngx_log_error with VLOGS or pass in a
-// MessageHandler and use that.
 bool NgxBaseFetch::PostServeRead(void* sender) {
   NgxEventConnection* connection =
       event_connection.load(std::memory_order_acquire);
   return connection != nullptr && connection->WriteEvent(kServeRead, sender);
 }
 
+// TODO(oschaaf): replace the ngx_log_error with VLOGS or pass in a
+// MessageHandler and use that.
 void NgxBaseFetch::ReadCallback(const ps_event_data& data) {
   if (data.type == kServeRead) {
     if (serve_read_handler_ != nullptr) serve_read_handler_(data.sender);

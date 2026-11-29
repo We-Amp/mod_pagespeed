@@ -20,6 +20,8 @@
 #ifndef PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 #define PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 
+#include <pthread.h>
+
 #include <atomic>
 #include <functional>
 #include <utility>
@@ -104,10 +106,16 @@ class NgxDaemonHtmlRunner : public DaemonHtmlBlockingRunner {
 extern const char kDaemonHtmlServeReadsPosted[];
 extern const char kDaemonHtmlServeReadsFinished[];
 extern const char kDaemonHtmlReadQueueFull[];
-// Serve reads that ran on the event thread: a pending serve decided while
-// its reads were still to do, which reads inline (FinishServe).  Must stay
-// 0: every read goes through the queue.
+// Serve reads that ran on the event thread, counted where every serve's
+// volume reads start (NgxDaemonHtmlServeReadObserver).  Must stay 0: every
+// read goes through the queue.
 extern const char kDaemonHtmlServeReadsInline[];
+// Pages not stored because nginx answered them from its own cache in a state
+// that is not the origin's current answer (proxy_cache and the like: STALE,
+// UPDATING, REVALIDATED), and pages not stored because a subrequest added
+// output the recording cannot see (ssi include, add_before_body).
+extern const char kDaemonHtmlRefusedUpstreamCache[];
+extern const char kDaemonHtmlRefusedSubrequestOutput[];
 // The most serve reads pending in one process (queued or running).
 constexpr int kDaemonHtmlServeReadsMax = 64;
 
@@ -118,8 +126,8 @@ constexpr int kDaemonHtmlServeReadsMax = 64;
 extern const char kDaemonHtmlServeReadHoldEnv[];
 const GoogleString& DaemonHtmlServeReadHoldFile();
 // A test seam, read once per process: PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS
-// delays every serve read on its thread by that many milliseconds (at most
-// 10 s), standing in for a slow disk.
+// delays every serve's volume reads by that many milliseconds (at most
+// 10 s), on whatever thread they run, standing in for a slow disk.
 extern const char kDaemonHtmlServeReadDelayEnv[];
 int DaemonHtmlServeReadDelayMs();
 
@@ -178,6 +186,14 @@ class NgxDaemonHtmlServeReader {
   QueuedWorkerPool::Sequence* sequence_ = nullptr;
   std::atomic<int> pending_{0};
 };
+
+// The engine's serve-read observer for nginx (DaemonHtmlEngine::
+// set_serve_read_observer): counts a read that starts on `event_thread` on
+// `inline_reads` (may be null), and then waits `delay_ms` (the delay seam;
+// 0: none), so a read on the event thread both counts and stalls the loop.
+std::function<void()> NgxDaemonHtmlServeReadObserver(pthread_t event_thread,
+                                                     Variable* inline_reads,
+                                                     int delay_ms);
 
 // One request header line as the port reads it.
 using NgxHeaderLine = std::pair<StringPiece, StringPiece>;

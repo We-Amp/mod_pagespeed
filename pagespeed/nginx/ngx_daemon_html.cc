@@ -3,6 +3,7 @@
 
 #include "pagespeed/nginx/ngx_daemon_html.h"
 
+#include <pthread.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -27,6 +28,10 @@ const char kDaemonHtmlServeReadsPosted[] = "daemon_html_serve_reads_posted";
 const char kDaemonHtmlServeReadsFinished[] = "daemon_html_serve_reads_finished";
 const char kDaemonHtmlReadQueueFull[] = "daemon_html_read_queue_full";
 const char kDaemonHtmlServeReadsInline[] = "daemon_html_serve_reads_inline";
+const char kDaemonHtmlRefusedUpstreamCache[] =
+    "daemon_html_refused_upstream_cache";
+const char kDaemonHtmlRefusedSubrequestOutput[] =
+    "daemon_html_refused_subrequest_output";
 const char kDaemonHtmlServeReadHoldEnv[] =
     "PAGESPEED_TEST_HTML_SERVE_READ_HOLD_FILE";
 const char kDaemonHtmlServeReadDelayEnv[] =
@@ -44,6 +49,8 @@ void NgxDaemonHtmlInitStats(Statistics* statistics) {
   statistics->AddVariable(kDaemonHtmlServeReadsFinished);
   statistics->AddVariable(kDaemonHtmlReadQueueFull);
   statistics->AddVariable(kDaemonHtmlServeReadsInline);
+  statistics->AddVariable(kDaemonHtmlRefusedUpstreamCache);
+  statistics->AddVariable(kDaemonHtmlRefusedSubrequestOutput);
 }
 
 const GoogleString& DaemonHtmlCommitHoldFile() {
@@ -195,10 +202,6 @@ class NgxDaemonHtmlServeReader::Task : public Function {
 
   void Run() override {
     WaitWhileFileExists(DaemonHtmlServeReadHoldFile());
-    if (DaemonHtmlServeReadDelayMs() > 0) {
-      std::this_thread::sleep_for(
-          std::chrono::milliseconds(DaemonHtmlServeReadDelayMs()));
-    }
     read_();
     // The room is released before the hand-back, so the counts agree once
     // the request can resume, and a request that posts again on resuming
@@ -242,6 +245,19 @@ bool NgxDaemonHtmlServeReader::Post(std::function<void()> read,
   Add(posted_);
   sequence_->Add(new Task(std::move(read), std::move(done), this));
   return true;
+}
+
+std::function<void()> NgxDaemonHtmlServeReadObserver(pthread_t event_thread,
+                                                     Variable* inline_reads,
+                                                     int delay_ms) {
+  return [event_thread, inline_reads, delay_ms] {
+    if (pthread_equal(pthread_self(), event_thread)) {
+      if (inline_reads != nullptr) inline_reads->Add(1);
+    }
+    if (delay_ms > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+    }
+  };
 }
 
 bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify) {

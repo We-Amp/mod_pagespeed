@@ -3,7 +3,10 @@
 
 #include "pagespeed/nginx/ngx_daemon_html.h"
 
+#include <pthread.h>
+
 #include <atomic>
+#include <functional>
 #include <chrono>
 #include <memory>
 #include <thread>
@@ -265,6 +268,20 @@ TEST_F(NgxDaemonHtmlTest, TheTestSeamsAreInertWhenUnset) {
 
 // A client certificate the client presented is a credential, verified or
 // not; none, or no TLS at all, is not.
+// The serve-read observer counts a read that starts on the event thread
+// (the thread it was made for) and no read on any other thread.
+TEST_F(NgxDaemonHtmlTest, TheReadObserverCountsReadsOnTheEventThreadOnly) {
+  Variable* inline_reads = stats_.FindVariable(kDaemonHtmlServeReadsInline);
+  ASSERT_NE(nullptr, inline_reads);
+  std::function<void()> observer =
+      NgxDaemonHtmlServeReadObserver(pthread_self(), inline_reads, 0);
+  observer();
+  EXPECT_EQ(1, inline_reads->Get());
+  std::thread other([&observer] { observer(); });
+  other.join();
+  EXPECT_EQ(1, inline_reads->Get());
+}
+
 TEST_F(NgxDaemonHtmlTest, AClientCertificateIsACredential) {
   EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential("SUCCESS"));
   EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential(
