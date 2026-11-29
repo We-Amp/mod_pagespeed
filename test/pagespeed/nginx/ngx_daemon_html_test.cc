@@ -263,6 +263,16 @@ TEST_F(NgxDaemonHtmlTest, TheTestSeamsAreInertWhenUnset) {
   EXPECT_FALSE(DaemonHtmlForbiddenLineActive());
 }
 
+// A client certificate the client presented is a credential, verified or
+// not; none, or no TLS at all, is not.
+TEST_F(NgxDaemonHtmlTest, AClientCertificateIsACredential) {
+  EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential("SUCCESS"));
+  EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential(
+      "FAILED:certificate has expired"));
+  EXPECT_FALSE(DaemonHtmlClientCertificateIsCredential("NONE"));
+  EXPECT_FALSE(DaemonHtmlClientCertificateIsCredential(""));
+}
+
 TEST_F(NgxDaemonHtmlTest, RequestFactsCountEveryLine) {
   const std::vector<NgxHeaderLine> lines = {
       {"Accept", "text/html;q=0.5"},

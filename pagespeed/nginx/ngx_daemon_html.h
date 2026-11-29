@@ -182,6 +182,14 @@ class NgxDaemonHtmlServeReader {
 // One request header line as the port reads it.
 using NgxHeaderLine = std::pair<StringPiece, StringPiece>;
 
+// Whether a TLS client certificate counts as a credential for the HTML
+// cache, from nginx's own reading of it (ngx_ssl_get_client_verify, as the
+// $ssl_client_verify variable shows it): "SUCCESS" or "FAILED:<reason>" when
+// the client presented one, "NONE" when it did not, empty without TLS.  Any
+// certificate the client presented counts, verified or not: the origin may
+// answer by it, so the request is neither stored nor served from the cache.
+bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify);
+
 // What the Web Bot Auth verifier says about a request when its agent class
 // is computed (pagespeed/system/daemon_html_agent_class.h).  `enabled`:
 // WebBotAuth is on for the server.  `verdict`: the $x_verified_bot value the

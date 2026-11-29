@@ -2929,6 +2929,18 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
       r == r->main && !r->internal && host_agreed && url.IsWebValid() &&
       raw_path == str_to_string_piece(r->uri) && ps_in_place_url_agrees(r, url);
   facts->authenticated_user = r->headers_in.user.len != 0;
+#if (NGX_HTTP_SSL)
+  // A TLS client certificate is a credential too (nginx's own reading, as
+  // $ssl_client_verify shows it): such a request is never stored or served.
+  if (!facts->authenticated_user && r->connection->ssl != nullptr) {
+    ngx_str_t verify = ngx_null_string;
+    if (ngx_ssl_get_client_verify(r->connection, r->pool, &verify) != NGX_OK ||
+        DaemonHtmlClientCertificateIsCredential(str_to_string_piece(verify))) {
+      // A reading that failed counts as one (fail closed).
+      facts->authenticated_user = true;
+    }
+  }
+#endif
   std::vector<NgxHeaderLine> lines;
   NgxListIterator it(&r->headers_in.headers.part);
   for (ngx_table_elt_t* h = it.Next(); h != nullptr; h = it.Next()) {

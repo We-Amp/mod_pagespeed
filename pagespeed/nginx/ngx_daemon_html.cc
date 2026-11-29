@@ -244,6 +244,10 @@ bool NgxDaemonHtmlServeReader::Post(std::function<void()> read,
   return true;
 }
 
+bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify) {
+  return !client_verify.empty() && client_verify != "NONE";
+}
+
 DaemonHtmlAgentSignature NgxDaemonHtmlAgentSignature(
     bool enabled, const StringPiece* verdict, StringPiece verified_bot_suffix) {
   if (!enabled) return DaemonHtmlAgentSignature::kNone;
