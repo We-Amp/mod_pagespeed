@@ -1046,6 +1046,7 @@ TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedAcrossFlush) {
                    GenerateRewrittenImageTag("img", "2.jpg", ""),
                    GetLazyloadPostscriptHtml(), "</body>"),
             output_buffer_);
+}
 
 class LazyloadImagesFilterNoHtmlTagsTest : public LazyloadImagesFilterTest {
  protected:
