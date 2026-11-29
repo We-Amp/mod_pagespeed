@@ -2148,6 +2148,21 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInsideScopeBoundary) {
       annotation());
 }
 
+// The same inside an integration point: browsers keep the <object> open, so
+// they ignore the </foreignObject> and </svg>; the paragraph outside the SVG
+// is marked, and the <div> closes nothing past it.
+TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInForeignObject) {
+  ValidateNoChanges(
+      "brief_scope_boundary_in_foreign_object",
+      "<p><span><svg><foreignObject><object/></foreignObject></svg><div>"
+      "</div></object></foreignObject></svg><svg></span><noscript/></svg>x");
+  EXPECT_EQ(
+      "+p +span +svg +foreignObject +object -object(b) -foreignObject(e) "
+      "-svg(e) +div -div(e) '</object></foreignObject></svg>' +svg -svg(u) "
+      "-span(e) +noscript '</svg>x' -noscript(u) -p(u)",
+      annotation());
+}
+
 // A table that browsers have closed (at a later <table> in its row) bounds
 // nothing: the </p> closes the paragraph, as in browsers.
 TEST_F(HtmlAnnotationTest, ParagraphEndTagPastClosedTable) {

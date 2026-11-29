@@ -1956,10 +1956,10 @@ void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
   // elements and keep them open, so the paragraph around them is out of
   // their scope for what follows.  The paragraph may thus still be open in
   // browsers, out of reach: a later block start tag closes nothing past it,
-  // and its end tag matches as before.  Every paragraph down to a template,
-  // an integration point or the root is marked: an end tag here can close an
-  // enclosing boundary that browsers keep open (it is out of their scope
-  // while this element is open).
+  // and its end tag matches as before.  Every paragraph down to a template
+  // or the root is marked, past other boundaries and integration points: an
+  // end tag here can close an enclosing element that browsers keep open (it
+  // is out of their scope while this element is open).
   if (content_type_.IsXmlLike() ||
       static_cast<int>(element_stack_.size()) <= kStartStack ||
       CurrentInfo().ns != ElementNamespace::kHtml ||
@@ -1970,9 +1970,6 @@ void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
   for (int i = element_stack_.size() - 2; i >= kStartStack; --i) {
     OpenElementInfo& info = open_element_info_[i];
     if (info.ns != ElementNamespace::kHtml) {
-      if (info.special) {
-        return;
-      }
       continue;
     }
     StringPiece open_name = element_stack_[i]->name_str();
