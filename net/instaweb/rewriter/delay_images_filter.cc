@@ -115,6 +115,14 @@ void DelayImagesFilter::MaybeAddImageOnloadJsSnippet(HtmlElement* element) {
 void DelayImagesFilter::EndDocument() { low_res_data_map_.clear(); }
 
 void DelayImagesFilter::EndElementImpl(HtmlElement* element) {
+  if (NearestTemplateAncestor(element) != nullptr) {
+    // Images inside a <template> keep their src: the scripts that swap in
+    // the high-resolution image look for images in the main document only,
+    // and a script inserted inside a plain template never runs. A <body>
+    // inside a template is no place for the page's scripts either.
+    element->DeleteAttribute(HtmlName::kDataPagespeedLowResSrc);
+    return;
+  }
   if (element->keyword() == HtmlName::kBody) {
     InsertLowResImagesAndJs(element, /* insert_after_element */ false);
     InsertHighResJs(element);
