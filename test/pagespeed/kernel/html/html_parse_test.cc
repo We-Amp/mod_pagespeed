@@ -1761,6 +1761,123 @@ TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoscript) {
             annotation());
 }
 
+// A block-level start tag closes an open paragraph through inline elements,
+// as browsers do ("close a p element").  The elements it closes get no end
+// tag; their end tags later in the input match nothing and stay text, so
+// the output bytes do not change.
+TEST_F(HtmlAnnotationTest, BlockClosesParagraphThroughSpan) {
+  ValidateNoChanges("block_closes_paragraph_through_span",
+                    "<p><span><div>x</div></span></p>");
+  EXPECT_EQ("+p +span -span(u) -p(u) +div 'x' -div(e) '</span></p>'",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, BlockClosesParagraphThroughTwoElements) {
+  ValidateNoChanges("block_closes_paragraph_through_two_elements",
+                    "<p><span><label><ul><li>x</ul>y");
+  EXPECT_EQ(
+      "+p +span +label -label(u) -span(u) -p(u) +ul +li 'x' -li(u) -ul(e) 'y'",
+      annotation());
+}
+
+// The page shape: the paragraph closes at the <div>, so the </span> inside
+// the SVG matches nothing, the SVG stays open, and <noscript/> is an SVG
+// element closed by its "/>".  The content after the SVG is page content.
+TEST_F(HtmlAnnotationTest, BlockClosesParagraphBeforeSvg) {
+  ValidateNoChanges(
+      "block_closes_paragraph_before_svg",
+      "<p><span><div>X</div><svg width=10 height=10></span><noscript/></svg>"
+      "<div class=hero>HERO</div>");
+  EXPECT_EQ(
+      "+p +span -span(u) -p(u) +div 'X' -div(e) +svg:width=10,height=10 "
+      "'</span>' +noscript -noscript(b) -svg(e) +div:class=hero 'HERO' "
+      "-div(e)",
+      annotation());
+}
+
+// Each boundary of the button scope stops the search; the block nests, as
+// before.
+TEST_F(HtmlAnnotationTest, BlockDoesNotCloseParagraphPastScopeBoundary) {
+  const char* const kInputs[][2] = {
+      {"<p><button><div>x</div></button></p>",
+       "+p +button +div 'x' -div(e) -button(e) -p(e)"},
+      {"<p><object><div>x</div></object></p>",
+       "+p +object +div 'x' -div(e) -object(e) -p(e)"},
+      {"<p><template><div>x</div></template></p>",
+       "+p +template +div 'x' -div(e) -template(e) -p(e)"},
+      {"<p><span><table><tr><td><div>x</div></td></tr></table></span></p>",
+       "+p +span +table +tr +td +div 'x' -div(e) -td(e) -tr(e) -table(e) "
+       "-span(e) -p(e)"},
+      {"<p><svg><foreignObject><div>x</div></foreignObject></svg></p>",
+       "+p +svg +foreignObject +div 'x' -div(e) -foreignObject(e) -svg(e) "
+       "-p(e)"},
+      {"<p><math><mi><div>x</div></mi></math></p>",
+       "+p +math +mi +div 'x' -div(e) -mi(e) -math(e) -p(e)"},
+      {"<p><span><noscript><div>x</div></noscript></span></p>",
+       "+p +span +noscript +div 'x' -div(e) -noscript(e) -span(e) -p(e)"},
+  };
+  for (const auto& input : kInputs) {
+    SCOPED_TRACE(input[0]);
+    ResetAnnotation();
+    ValidateNoChanges("block_does_not_close_paragraph_past_boundary", input[0]);
+    EXPECT_EQ(input[1], annotation());
+  }
+}
+
+// Past a formatting element browsers close the paragraph and then reopen the
+// formatting element inside the block, which this parser does not model:
+// the tree stays as before.
+TEST_F(HtmlAnnotationTest, BlockDoesNotCloseParagraphPastFormatting) {
+  ValidateNoChanges("block_past_b", "<p><b><div>x</div></b></p>");
+  EXPECT_EQ("+p +b +div 'x' -div(e) -b(e) -p(e)", annotation());
+  ResetAnnotation();
+  ValidateNoChanges("block_past_a_span",
+                    "<p><a href=x><span><div>y</div></span></a></p>");
+  EXPECT_EQ("+p +a:href=x +span +div 'y' -div(e) -span(e) -a(e) -p(e)",
+            annotation());
+}
+
+// A block directly inside the paragraph closes it as before.
+TEST_F(HtmlAnnotationTest, BlockDirectlyInParagraph) {
+  ValidateNoChanges("block_directly_in_paragraph", "<p>a<div>b</div>");
+  EXPECT_EQ("+p 'a' -p(a) +div 'b' -div(e)", annotation());
+}
+
+// <table> closes the paragraph only outside quirks mode, which the parser
+// knows from <!DOCTYPE html>.
+TEST_F(HtmlAnnotationTest, TableClosesParagraphOnlyInStandardsMode) {
+  ValidateNoChanges("table_in_quirks",
+                    "<p><span><table><tr><td>x</td></tr></table>");
+  EXPECT_EQ(
+      "+p +span +table +tr +td 'x' -td(e) -tr(e) -table(e) -span(u) -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("table_in_standards",
+                    "<!DOCTYPE html><p><span><table><tr><td>x</td></tr>"
+                    "</table>");
+  EXPECT_EQ(
+      "+p +span -span(u) -p(u) +table +tr +td 'x' -td(e) -tr(e) -table(e)",
+      annotation());
+}
+
+// The stray end tags stay text, also with a flush at any position.
+TEST_F(HtmlAnnotationTest, BlockClosesParagraphAcrossFlushes) {
+  static const char kInput[] =
+      "<p><span><div>X</div><svg width=10 height=10></span><noscript/></svg>"
+      "<div class=hero>HERO</div></span></p>";
+  ValidateNoChanges("block_closes_paragraph_across_flushes", kInput);
+  const StringPiece input(kInput);
+  for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+    output_buffer_.clear();
+    html_parse_.StartParse(absl::StrFormat("http://test.com/p%d.html", i));
+    html_parse_.ParseText(input.substr(0, i));
+    html_parse_.Flush();
+    html_parse_.ParseText(input.substr(i));
+    html_parse_.FinishParse();
+    EXPECT_EQ(kInput, output_buffer_) << "flush at " << i;
+  }
+}
+
 TEST_F(HtmlAnnotationTest, OverlappingStyleTags) {
   ValidateNoChanges("overlapping_style_tags", "n<b>b<i>bi</b>i</i>n");
 

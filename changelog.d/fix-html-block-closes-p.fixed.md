@@ -1,0 +1,10 @@
+- **A block-level start tag now closes an open paragraph through inline
+  elements, as browsers do.** In `<p><span><div>`, the parser kept the
+  paragraph and the `<span>` open around the `<div>`, so a later `</span>`
+  could close an element that browsers still have open, such as an
+  `<svg>`, and what followed was parsed in the wrong context and left
+  unoptimized. The `<div>` (and the other block-level elements that close a
+  paragraph) now closes the `<p>` and the inline elements inside it; their
+  end tags later in the page are kept as text. A formatting element such as
+  `<b>` or `<a>` in between, and `<table>` without `<!DOCTYPE html>`, keep
+  the paragraph open as before. The HTML written out is unchanged.

@@ -675,6 +675,32 @@ TEST_F(ScanFilterTest, BaseAfterRawTextElementWithSlashIsNotThePageBase) {
   }
 }
 
+// A <div> closes the open paragraph through the <span>, as browsers do, so
+// the </span> in the SVG matches nothing and <noscript/> is an SVG element.
+// In each of these pages the <base> after <noscript/> is not the page's: it
+// is an SVG element, or inside an HTML <noscript>.
+TEST_F(ScanFilterTest, BaseAfterNoscriptSlashNearParagraphIsNotThePageBase) {
+  const char* const kPages[] = {
+      "<p><span><div>X</div><svg width=10 height=10></span><noscript/>"
+      "<base href=\"http://other.example.org/\"></svg>",
+      "<p><span><div>X</div></span><noscript/>"
+      "<base href=\"http://other.example.org/\">",
+      "<p><b><div>X<svg></b><noscript/>"
+      "<base href=\"http://other.example.org/\"></svg></div></b></p>",
+      "<p><span><div><svg></p><noscript/>"
+      "<base href=\"http://other.example.org/\">",
+      "<p><span><noscript/><div><base href=\"http://other.example.org/\">",
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString name = StrCat("noscript_slash_p_", IntegerToString(n++));
+    ValidateNoChanges(name, page);
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << page;
+  }
+}
+
 // In a <template> with no table of its own, a cell end tag reached from
 // inside foreign content must not end the template: the <base> stays in the
 // template's content.

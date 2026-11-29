@@ -294,6 +294,29 @@ const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
 const char* const kTextInBrowsersElements[] = {"noembed", "noframes",
                                                "noscript", "plaintext"};
 
+// Start tags that close an open <p> in button scope (HTML Standard, "in
+// body": "If the stack of open elements has a p element in button scope,
+// then close a p element").  <form> is left out: browsers ignore a nested
+// <form> start tag, and this parser does not track the form element
+// pointer.  <table> closes the paragraph only outside quirks mode; see
+// CloseParagraphForStartTag().
+const char* const kParagraphClosingStartTags[] = {
+    "address",  "article",    "aside",     "blockquote", "center", "dd",
+    "details",  "dialog",     "dir",       "div",        "dl",     "dt",
+    "fieldset", "figcaption", "figure",    "footer",     "h1",     "h2",
+    "h3",       "h4",         "h5",        "h6",         "header", "hgroup",
+    "hr",       "li",         "listing",   "main",       "menu",   "nav",
+    "ol",       "p",          "plaintext", "pre",        "search", "section",
+    "summary",  "ul",         "xmp",
+};
+
+// HTML elements that bound the button scope; the MathML and SVG integration
+// points and annotation-xml bound it too.
+const char* const kButtonScopeBoundaries[] = {
+    "applet", "button", "caption", "html",     "marquee", "object",
+    "select", "table",  "td",      "template", "th",
+};
+
 // HTML elements in the parser's 'special' category.
 const char* const kSpecialHtmlElements[] = {
     "address",    "applet",   "area",       "article",  "aside",   "base",
@@ -381,6 +404,8 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kTableSections);
   CHECK_NAME_SET_ORDERING(kTableRowAndSections);
   CHECK_NAME_SET_ORDERING(kTextInBrowsersElements);
+  CHECK_NAME_SET_ORDERING(kParagraphClosingStartTags);
+  CHECK_NAME_SET_ORDERING(kButtonScopeBoundaries);
 #endif
 }
 
@@ -1054,6 +1079,9 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     } else {
       break;
     }
+  }
+  if (ns == ElementNamespace::kHtml && !content_type_.IsXmlLike()) {
+    CloseParagraphForStartTag();
   }
 
   // Guard against pathologically deep nesting (e.g. <div> x 50,000), which
@@ -1783,6 +1811,46 @@ HtmlLexer::OpenElementInfo HtmlLexer::MakeOpenElementInfo(
     info.special = info.annotation_xml || info.mathml_text_integration_point;
   }
   return info;
+}
+
+void HtmlLexer::CloseParagraphForStartTag() {
+  StringPiece name = element_->name_str();
+  // A <table> start tag closes the paragraph only outside quirks mode; the
+  // parser knows the mode for certain only from <!DOCTYPE html>.  (A <table>
+  // directly inside a <p> is closed by the auto-close rules, as before.)
+  if (!NAME_IS_ONE_OF(name, kParagraphClosingStartTags) &&
+      !(StringCaseEqual(name, "table") && doctype_.IsVersion5())) {
+    return;
+  }
+  // Search for a <p> in button scope.  Browsers then pop the elements above
+  // it.  Past a formatting element (<b>, <a>, ...) they also reopen that
+  // element inside the new block, which this parser cannot; there the tree
+  // is left as before.  Inside an element whose content browsers parse as
+  // text, the start tag is text there and closes nothing.
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    const OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml) {
+      if (info.special) {
+        return;
+      }
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (StringCaseEqual(open_name, "p")) {
+      // The elements above it close without an end tag; their end tags,
+      // later in the input, match nothing and stay text, so the output
+      // bytes do not change.
+      HtmlElement* paragraph = PopElementsDownTo(i);
+      CloseElement(paragraph, HtmlElement::UNCLOSED);
+      element_->set_parent(Parent());
+      return;
+    }
+    if (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
+        NAME_IS_ONE_OF(open_name, kFormattingElements) ||
+        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+      return;
+    }
+  }
 }
 
 int HtmlLexer::TopmostOpenTableElement() const {

@@ -251,6 +251,10 @@ class HtmlLexer {
   // For an HTML start tag named name, sets closed_in_browsers on the open
   // table elements that browsers close when they see it.
   void MarkTableElementsClosedByStartTag(StringPiece name);
+  // For an HTML start tag that closes an open paragraph (a block such as
+  // <div>, <ul> or <h1>), closes the <p> in button scope and the elements
+  // above it, without end tags, unless a formatting element lies between.
+  void CloseParagraphForStartTag();
   // For a table end tag (</caption>, </table>, </tbody>, </td>, </tfoot>,
   // </th>, </thead> or </tr>) handled by the HTML rules, the stack index of
   // the element it closes past an SVG or MathML integration point, where
