@@ -117,6 +117,20 @@ void JsDisableFilter::InsertMetaTagForIE(HtmlElement* element) {
 }
 
 void JsDisableFilter::StartElementImpl(HtmlElement* element) {
+  const HtmlName::Keyword keyword = element->keyword();
+  if ((keyword == HtmlName::kHead || keyword == HtmlName::kBody ||
+       keyword == HtmlName::kScript ||
+       element->FindAttribute(HtmlName::kOnload) != nullptr) &&
+      NearestTemplateAncestor(element) != nullptr) {
+    // Template content is left as it is: the deferJs runtime finds deferred
+    // scripts and onload handlers only in the main document, so a script or
+    // handler disabled inside a <template> would never run. A plain
+    // template's scripts are inert anyway. Scripts in a declarative shadow
+    // root (<template shadowrootmode>) run as the page is parsed, so they
+    // now run before the page's deferred scripts; one that depends on a
+    // deferred script runs too early, which is still better than never.
+    return;
+  }
   if (element->keyword() == HtmlName::kHead) {  // NOLINT(bugprone-branch-clone)
     if (!ie_meta_tag_written_) {
       InsertMetaTagForIE(element);

@@ -953,4 +953,99 @@ TEST_F(LazyloadImagesFilterTest, AuthorLoadingAttributeRespectedNativeMode) {
   EXPECT_EQ(0, StatValue(LazyloadImagesFilter::kLazyloadImagesNativeApplied));
 }
 
+// Images inside a <template> are left as they are in js mode: the loader
+// looks for images in the main document only. The first rewritable image
+// being inside a template does not put the loader there, and the
+// override-attributes script is not written before a script inside a
+// template either; </body> gets it instead.
+TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedJsMode) {
+  InitLazyloadImagesFilter(false);
+  ValidateExpected(
+      "template_js",
+      "<body>"
+      "<template><img src=\"1.jpg\"/></template>"
+      "<my-card><template shadowrootmode=\"open\"><img src=\"2.jpg\"/>"
+      "</template></my-card>"
+      "<img src=\"3.jpg\"/>"
+      "<template shadowrootmode=\"open\"><script></script></template>"
+      "</body>",
+      StrCat("<body>"
+             "<template><img src=\"1.jpg\"/></template>"
+             "<my-card><template shadowrootmode=\"open\"><img src=\"2.jpg\"/>"
+             "</template></my-card>",
+             GetLazyloadScriptHtml(),
+             GenerateRewrittenImageTag("img", "3.jpg", ""),
+             "<template shadowrootmode=\"open\"><script></script></template>",
+             GetLazyloadPostscriptHtml(), "</body>"));
+  EXPECT_EQ(1, StatValue(LazyloadImagesFilter::kLazyloadImagesApplied));
+}
+
+// Native mode leaves images inside templates alone too: the critical-image
+// beacon does not see them, so even an above-the-fold one would be marked
+// loading="lazy". They also do not use up the skip-first slots.
+TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedNativeMode) {
+  options()->set_lazyload_images_mode(
+      RewriteOptions::kLazyloadImagesModeNative);
+  InitLazyloadImagesFilterWithSkipFirst(false, 1);
+  ValidateExpected(
+      "template_native",
+      "<body>"
+      "<template shadowrootmode=\"open\"><img src=\"1.jpg\"/></template>"
+      "<template><img src=\"2.jpg\"/></template>"
+      "<img src=\"3.jpg\"/>"
+      "<img src=\"4.jpg\"/>"
+      "</body>",
+      "<body>"
+      "<template shadowrootmode=\"open\"><img src=\"1.jpg\"/></template>"
+      "<template><img src=\"2.jpg\"/></template>"
+      "<img src=\"3.jpg\"/>"
+      "<img src=\"4.jpg\" loading=\"lazy\" decoding=\"async\"/>"
+      "</body>");
+  EXPECT_EQ(1, StatValue(LazyloadImagesFilter::kLazyloadImagesNativeApplied));
+}
+
+// A slider script inside a template still stops lazyloading for the rest of
+// the page, but the script that loads the images already deferred is written
+// after the template, not inside it (with the override-attributes script
+// before it, as for any abort script).
+TEST_F(LazyloadImagesFilterTest, AbortScriptNotInsideTemplate) {
+  InitLazyloadImagesFilter(false);
+  ValidateExpected(
+      "template_abort",
+      "<body>"
+      "<img src=\"1.jpg\"/>"
+      "<template><script src=\"jquery.sexyslider.js\"></script></template>"
+      "<img src=\"2.jpg\"/>"
+      "</body>",
+      StrCat("<body>", GetLazyloadScriptHtml(),
+             GenerateRewrittenImageTag("img", "1.jpg", ""),
+             "<template><script src=\"jquery.sexyslider.js\"></script>"
+             "</template>",
+             GetLazyloadPostscriptHtml(), "<script type=\"text/javascript\">",
+             LazyloadImagesFilter::kLoadAllImages,
+             "</script>"
+             "<img src=\"2.jpg\"/>"
+             "</body>"));
+}
+
+// The template check holds across a flush between the <template> start and
+// its image.
+TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedAcrossFlush) {
+  InitLazyloadImagesFilter(false);
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText("<body><template shadowrootmode=\"open\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<img src=\"1.jpg\"/></template><img src=\"2.jpg\"/></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(StrCat("<body><template shadowrootmode=\"open\">"
+                   "<img src=\"1.jpg\"/></template>",
+                   GetLazyloadScriptHtml(),
+                   GenerateRewrittenImageTag("img", "2.jpg", ""),
+                   GetLazyloadPostscriptHtml(), "</body>"),
+            output_buffer_);
+}
+
 }  // namespace net_instaweb

@@ -857,8 +857,13 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
   // actual execution.
 
   // If our current script may be inside a noscript, which means
-  // we should not be making it runnable.
-  if (noscript_element() != nullptr) {
+  // we should not be making it runnable. A script inside a <template> is a
+  // barrier too: in a plain template it is inert, and in a declarative shadow
+  // root it runs as part of that shadow tree. Combining it would make it run
+  // with the page's scripts, or would write the combined script inside the
+  // template, where the page's scripts would never run.
+  if (noscript_element() != nullptr ||
+      NearestTemplateAncestor(element) != nullptr) {
     NextCombination();
     return;
   }

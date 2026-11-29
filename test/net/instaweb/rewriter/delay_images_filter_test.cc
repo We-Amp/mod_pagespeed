@@ -727,6 +727,112 @@ TEST_F(DelayImagesFilterTest, TestMaxInlinedPreviewImagesIndexFlag) {
   MatchOutputAndCountBytes(input_html, output_html);
 }
 
+// Images inside a <template> keep their src: the scripts that swap in the
+// high-resolution image look only in the main document. The first image being
+// inside a template does not put the onload script there.
+TEST_F(DelayImagesFilterTest, DelayImageInsideTemplate) {
+  AddFilter(RewriteOptions::kDelayImages);
+  AddFileToMockFetcher("http://test.com/1.webp", kSampleWebpFile,
+                       kContentTypeWebp, 100);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeJpeg, 100);
+  const char kTemplates[] =
+      "<template><img src=\"http://test.com/1.webp\"/></template>"
+      "<my-card><template shadowrootmode=\"open\">"
+      "<img src=\"http://test.com/1.jpeg\"/>"
+      "</template></my-card>";
+  GoogleString input_html =
+      StrCat("<head></head><body>", kTemplates,
+             "<img src=\"http://test.com/1.webp\"/></body>");
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(), kTemplates,
+      GetImageOnloadScriptBlock(),
+      GenerateRewrittenImageTag("http://test.com/1.webp", kSampleWebpData),
+      "</body>");
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
+// The template check holds across a flush between the <template> start and
+// its image.
+TEST_F(DelayImagesFilterTest, DelayImageInsideTemplateAcrossFlush) {
+  AddFilter(RewriteOptions::kDelayImages);
+  AddFileToMockFetcher("http://test.com/1.webp", kSampleWebpFile,
+                       kContentTypeWebp, 100);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeJpeg, 100);
+  SetupWriter();
+  html_parse()->StartParse("http://test.com/inline_preview_images.html");
+  html_parse()->ParseText(
+      "<head></head><body><template shadowrootmode=\"open\">");
+  html_parse()->Flush();
+  html_parse()->ParseText(
+      "<img src=\"http://test.com/1.webp\"/></template>"
+      "<img src=\"http://test.com/1.jpeg\"/></body>");
+  html_parse()->FinishParse();
+
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<template shadowrootmode=\"open\">"
+      "<img src=\"http://test.com/1.webp\"/></template>",
+      GetImageOnloadScriptBlock(),
+      GenerateRewrittenImageTag("http://test.com/1.jpeg", kSampleJpegData),
+      "</body>");
+  EXPECT_TRUE(Wildcard(output_html).Match(output_buffer_))
+      << "Expected:\n"
+      << output_html << "\n\nGot:\n"
+      << output_buffer_;
+}
+
+// When the previews are not written in place, the script with the preview
+// data goes right after the last image that has a preview. An image inside a
+// template gets no preview, so it is not counted: the script still goes right
+// after the image outside, not at </body>.
+TEST_F(DelayImagesFilterTest, TemplateImageNotCountedAsPreview) {
+  options()->set_enable_aggressive_rewriters_for_mobile(true);
+  AddFilter(RewriteOptions::kDelayImages);
+  SetupUserAgentTest(UserAgentMatcherTestBase::kAndroidICSUserAgent);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeWebp, 100);
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<template><img src=\"http://test.com/1.jpeg\"/></template>"
+      "<img src=\"http://test.com/1.jpeg\"/>"
+      "<div></div>"
+      "</body>";
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<template><img src=\"http://test.com/1.jpeg\"/></template>"
+      "<img data-pagespeed-high-res-src=\"http://test.com/1.jpeg\"/>",
+      GetInlineScript(),
+      GenerateAddLowResScript("http://test.com/1.jpeg", kSampleJpegData),
+      "<div></div>", GetHighResScript(), "</body>");
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
+// A <body> inside a template gets none of the page's scripts.
+TEST_F(DelayImagesFilterTest, BodyInsideTemplateGetsNoScripts) {
+  options()->set_enable_aggressive_rewriters_for_mobile(true);
+  AddFilter(RewriteOptions::kDelayImages);
+  SetupUserAgentTest(UserAgentMatcherTestBase::kAndroidICSUserAgent);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeWebp, 100);
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<img src=\"http://test.com/1.jpeg\"/>"
+      "<template><body><p>t</p></body></template>"
+      "</body>";
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<img data-pagespeed-high-res-src=\"http://test.com/1.jpeg\"/>",
+      GetInlineScript(),
+      GenerateAddLowResScript("http://test.com/1.jpeg", kSampleJpegData),
+      "<template><body><p>t</p></body></template>", GetHighResScript(),
+      "</body>");
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
 TEST_F(DelayImagesFilterTest, DelayMultipleSameImage) {
   options()->set_enable_aggressive_rewriters_for_mobile(true);
   AddFilter(RewriteOptions::kDelayImages);

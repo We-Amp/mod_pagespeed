@@ -260,7 +260,12 @@ void LazyloadImagesFilter::StartElementImpl(HtmlElement* element) {
         return;
       }
     }
-    InsertOverrideAttributesScript(element, true);
+    // Not before a script inside a <template>: there the override script
+    // would not run (plain template) or would run inside a shadow tree. The
+    // next script outside, or </body>, gets it instead.
+    if (NearestTemplateAncestor(element) == nullptr) {
+      InsertOverrideAttributesScript(element, true);
+    }
   }
 }
 
@@ -269,6 +274,18 @@ void LazyloadImagesFilter::EndElementImpl(HtmlElement* element) {
     if (skip_rewrite_ == element) {
       skip_rewrite_ = nullptr;
     }
+    return;
+  }
+  if (NearestTemplateAncestor(element) != nullptr) {
+    // Images inside a <template> are left as they are, in both modes. The
+    // loader and its restore functions look for images in the main document
+    // only, and a script inserted inside a plain template never runs, so in
+    // js mode a deferred image there would stay blank and a loader anchored
+    // there would break lazyloading for the whole page. The critical-image
+    // beacon does not see images in a shadow root either, so native mode
+    // would mark even an above-the-fold one loading="lazy". Nothing is
+    // inserted inside a template: the abort script and the override script
+    // go after the next element outside it.
     return;
   }
   if (abort_rewrite_) {
