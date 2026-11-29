@@ -120,6 +120,13 @@ class HtmlForeignContentTest : public HtmlParseTestBase {
            GoogleString::npos;
   }
 
+  // Whether the parse of html, written back unchanged, passes the input
+  // through as text from some point on.
+  bool PassesThrough(StringPiece html) {
+    Parse(html);
+    return html_parse_.passing_through();
+  }
+
   ForeignAnnotatingFilter annotation_;
 };
 
@@ -296,8 +303,8 @@ TEST_F(HtmlForeignContentTest, FontWithAttributesEndsForeignContent) {
 TEST_F(HtmlForeignContentTest, EndTagsPAndBrEndForeignContent) {
   EXPECT_EQ("+p +~svg +~g -~g(u) -~svg(u) -p(e) +style 'a<rect>b' -style(e)",
             Parse("<p><svg><g></p><style>a<rect>b</style>"));
-  EXPECT_TRUE(HasHtmlStyle("<svg><g></br><style>a<rect>b</style>"));
-  EXPECT_TRUE(HasHtmlStyle("<math><mrow></P><style>a<rect>b</style>"));
+  EXPECT_TRUE(PassesThrough("<svg><g></br><style>a<rect>b</style>"));
+  EXPECT_TRUE(PassesThrough("<math><mrow></P><style>a<rect>b</style>"));
 }
 
 TEST_F(HtmlForeignContentTest, ForeignEndTagClosesNearestMatch) {
@@ -305,22 +312,24 @@ TEST_F(HtmlForeignContentTest, ForeignEndTagClosesNearestMatch) {
             Parse("<svg><g><rect></G><style>x</style></svg>",
                   "<svg><g><rect></g><style>x</style></svg>"));
   // An end tag with no open element of that name is kept as text.
-  EXPECT_EQ("+~svg '</circle>' +~style 'x' -~style(e) -~svg(e)",
+  // The rest of the input is passed through as text.
+  EXPECT_EQ("+~svg '</circle><style>x</style></svg>' -~svg(u)",
             Parse("<svg></circle><style>x</style></svg>"));
 }
 
 TEST_F(HtmlForeignContentTest, HtmlEndTagClosesForeignContent) {
-  EXPECT_EQ(
-      "+div +~svg +~g -~g(u) -~svg(u) -div(e) +style 'a<rect>b' -style(e)",
-      Parse("<div><svg><g></div><style>a<rect>b</style>"));
+  // The rest of the input is passed through as text.
+  EXPECT_EQ("+div +~svg +~g -~g(u) -~svg(u) -div(e) '<style>a<rect>b</style>'",
+            Parse("<div><svg><g></div><style>a<rect>b</style>"));
 }
 
 TEST_F(HtmlForeignContentTest, HtmlEndTagStopsAtIntegrationPoint) {
-  // Inside foreignObject an end tag for an element outside it is ignored, so
-  // the style element is still inside the integration point.
+  // Inside foreignObject an end tag for an element outside it is ignored;
+  // the rest of the input is passed through as text.
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+~svg +~foreignObject +div '</svg>' +style 'a<rect>b' -style(e) "
-      "-div(u) -~foreignObject(u) -~svg(u)",
+      "+~svg +~foreignObject +div '</svg><style>a<rect>b</style>' -div(u) "
+      "-~foreignObject(u) -~svg(u)",
       Parse("<svg><foreignObject><div></svg><style>a<rect>b</style>"));
   EXPECT_EQ(
       "+~svg +~foreignObject +span '</foreignObject>' -span(u) "
@@ -357,9 +366,10 @@ TEST_F(HtmlForeignContentTest, CdataInForeignContent) {
 // the HTML Standard's "in body" rules for it.  </body>, </html>, </head> and
 // </form> do not close the foreign content.
 TEST_F(HtmlForeignContentTest, BodyEndTagKeepsForeignContentOpen) {
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+body +~svg +~g '</body>' +~style 'a' +~rect 'b' -~rect(u) -~style(e) "
-      "-~g(u) -~svg(u) -body(u)",
+      "+body +~svg +~g '</body><style>a<rect>b</style>' -~g(u) -~svg(u) "
+      "-body(u)",
       Parse("<body><svg><g></body><style>a<rect>b</style>"));
   EXPECT_FALSE(HasHtmlStyle("<html><svg><g></html><style>a<rect>b</style>"));
   EXPECT_FALSE(HasHtmlStyle("<head><svg><g></head><style>a<rect>b</style>"));
@@ -371,10 +381,10 @@ TEST_F(HtmlForeignContentTest, BodyEndTagKeepsForeignContentOpen) {
 // A formatting end tag closes the foreign content only when no special
 // element lies between it and the foreign content.
 TEST_F(HtmlForeignContentTest, FormattingEndTagAcrossForeignContent) {
-  EXPECT_TRUE(HasHtmlStyle("<b><svg><g></b><style>a<rect>b</style>"));
+  EXPECT_TRUE(PassesThrough("<b><svg><g></b><style>a<rect>b</style>"));
   EXPECT_TRUE(
-      HasHtmlStyle("<a><span><math><mrow></a><style>a<rect>b"
-                   "</style>"));
+      PassesThrough("<a><span><math><mrow></a><style>a<rect>b"
+                    "</style>"));
   EXPECT_FALSE(HasHtmlStyle("<b><div><svg><g></b><style>a<rect>b</style>"));
   EXPECT_FALSE(HasHtmlStyle("<i><p><math><mrow></i><style>a<rect>b</style>"));
 }
@@ -382,13 +392,14 @@ TEST_F(HtmlForeignContentTest, FormattingEndTagAcrossForeignContent) {
 // End tags with in-scope rules close through foreign content and through
 // special elements, as before.
 TEST_F(HtmlForeignContentTest, InScopeEndTagAcrossForeignContent) {
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+div +p +~svg +~g -~g(u) -~svg(u) -p(u) -div(e) +style 'a<rect>b' "
-      "-style(e)",
+      "+div +p +~svg +~g -~g(u) -~svg(u) -p(u) -div(e) "
+      "'<style>a<rect>b</style>'",
       Parse("<div><p><svg><g></div><style>a<rect>b</style>"));
   EXPECT_TRUE(
-      HasHtmlStyle("<ul><li><span><math></li><style>a<rect>b"
-                   "</style>"));
+      PassesThrough("<ul><li><span><math></li><style>a<rect>b"
+                    "</style>"));
 }
 
 // Past foreign content, an end tag with in-scope rules stops at a scope
@@ -402,22 +413,25 @@ TEST_F(HtmlForeignContentTest, InScopeEndTagStopsAtScopeBoundary) {
   EXPECT_FALSE(
       HasHtmlStyle("<ul><li><ol><svg><g></li><style>a<rect>b</style>"));
   EXPECT_TRUE(
-      HasHtmlStyle("<ul><li><div><svg><g></li><style>a<rect>b</style>"));
+      PassesThrough("<ul><li><div><svg><g></li><style>a<rect>b</style>"));
   // Table end tags keep their matching.
   EXPECT_TRUE(
-      HasHtmlStyle("<table><tr><td><svg><g></table><style>a<rect>b</style>"));
+      PassesThrough("<table><tr><td><svg><g></table><style>a<rect>b</style>"));
 }
 
 // Any other end tag stops at a special element.
 TEST_F(HtmlForeignContentTest, OtherEndTagAcrossForeignContent) {
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+span +div +~svg '</span>' +~style 'a' +~rect 'b' -~rect(u) "
-      "-~style(e) -~svg(u) -div(u) -span(u)",
+      "+span +div +~svg '</span><style>a<rect>b</style>' -~svg(u) -div(u) "
+      "-span(u)",
       Parse("<span><div><svg></span><style>a<rect>b</style>"));
   EXPECT_FALSE(HasHtmlStyle("<span><div><math></span><style>a<rect>b</style>"));
-  EXPECT_EQ("+span +~svg -~svg(u) -span(e) +style 'a<rect>b' -style(e)",
+  // The rest of the input is passed through as text.
+  EXPECT_EQ("+span +~svg -~svg(u) -span(e) '<style>a<rect>b</style>'",
             Parse("<span><svg></span><style>a<rect>b</style>"));
-  EXPECT_TRUE(HasHtmlStyle("<span><math><mrow></span><style>a<rect>b</style>"));
+  EXPECT_TRUE(
+      PassesThrough("<span><math><mrow></span><style>a<rect>b</style>"));
 }
 
 // Without foreign content in between, end tags behave as they always have.

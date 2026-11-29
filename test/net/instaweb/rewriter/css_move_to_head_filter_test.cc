@@ -292,21 +292,17 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
   EXPECT_EQ(1, moved->Get());
 }
 
-// A </td> inside SVG <foreignObject> closes the cell: browsers close it
-// there, and the parser now does too.  The <template> after it is then a
-// template, whose style stays where it is, and the style after the table is
-// page CSS again, moved to head.
+// A </td> inside SVG <foreignObject> closes the cell, and the SVG elements
+// open inside it.  Browsers close it there too, but from that end tag on the
+// page is passed through as it came in: neither the template's style nor
+// the style after the table is moved.
 TEST_F(CssMoveToHeadFilterTest, TemplateAfterCellEndInForeignObject) {
   AddFilter(RewriteOptions::kMoveCssToHead);
-  ValidateExpected(
+  ValidateNoChanges(
       "template_after_cell_end_in_foreign_object",
       "<head></head><body><table><tr><td><svg><foreignObject><div><svg></td>"
       "<template><style>p {color: blue}</style></template></tr></table>"
-      "<style>i {color: gray}</style></body>",
-      "<head><style>i {color: gray}</style></head><body><table><tr><td><svg>"
-      "<foreignObject><div><svg></td>"
-      "<template><style>p {color: blue}</style></template></tr></table>"
-      "</body>");
+      "<style>i {color: gray}</style></body>");
 }
 
 // A </noscript> inside a template does not close the noscript around it, so

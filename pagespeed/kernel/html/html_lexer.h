@@ -21,7 +21,6 @@
 #define PAGESPEED_KERNEL_HTML_HTML_LEXER_H_
 
 #include <cstdint>
-#include <set>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -195,9 +194,9 @@ class HtmlLexer {
   // The tag name should be interned.
   // TODO(jmarantz): use type system
   //
-  // Inside SVG or MathML content, an end tag that matches nothing here but
-  // that browsers may match to an element this parser has closed early
-  // stops the parse after it (see PassThroughAfterToken()).
+  // With SVG or MathML content open, an end tag that matches nothing, or
+  // that closes SVG or MathML elements by the HTML rules, stops the parse
+  // after it (see PassThroughAfterToken()).
   HtmlElement* PopElementMatchingTag(const StringPiece& tag);
   // The search itself, for PopElementMatchingTag().
   HtmlElement* FindAndPopElementMatchingTag(const StringPiece& tag);
@@ -307,11 +306,17 @@ class HtmlLexer {
   // Whether an SVG or MathML element is open below stack index i.  With
   // stop_at_template, the search ends at an HTML <template>.
   bool ForeignElementBelow(int i, bool stop_at_template) const;
-  // Records that the open HTML element at stack index i is closed here
-  // without an end tag of its own, while browsers may keep it open (see
-  // names_closed_early_).  For a formatting element inside SVG or MathML
-  // content, the parse also stops after the current token.
+  // Called for the open element at stack index i when it is closed here
+  // without an end tag of its own.  For an HTML formatting element inside
+  // SVG or MathML content, the parse stops after the current token.
   void NoteClosedWithoutEndTag(int i);
+  // Stops the parse after the current token when an SVG or MathML element
+  // is open above stack index i.
+  void PassThroughIfForeignElementAbove(int i);
+  // For an HTML start tag named name, while SVG or MathML content is open:
+  // whether browsers ignore it, convert it, or close other elements for it
+  // in a way this parser does not follow.
+  bool StartTagHandledOtherwiseInBrowsers(StringPiece name) const;
   // Stops the parse once the current token is done: from there on the input
   // is passed through as text, as at the nesting cap.  For where this parser
   // and browsers may no longer agree on the tree.
@@ -445,11 +450,6 @@ class HtmlLexer {
   // current token is done.
   bool pass_through_after_token_ = false;
   int64 pass_through_after_;
-  // The names of the HTML elements closed without an end tag of their own
-  // (at a "/>" browsers ignore, by another element's start tag, or skipped
-  // by an end tag), lowercased.  Browsers may still have such an element
-  // open, so its end tag later in foreign content may close it there.
-  std::set<GoogleString> names_closed_early_;
   // The number of SVG and MathML elements on the stack.
   int foreign_open_count_ = 0;
 
