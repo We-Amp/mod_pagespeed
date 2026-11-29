@@ -66,7 +66,7 @@ void CssResourceSlot::Render() {
 
     // TODO(sligocki): Remove URL trimming code from CSS path?
     GoogleString trimmed_url;
-    if (options_->trim_urls_in_css() &&
+    if (trim_allowed_ && options_->trim_urls_in_css() &&
         options_->Enabled(RewriteOptions::kLeftTrimUrls) &&
         UrlLeftTrimFilter::Trim(
             trim_url_, url, &trimmed_url,

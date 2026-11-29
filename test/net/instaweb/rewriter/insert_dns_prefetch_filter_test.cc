@@ -119,7 +119,7 @@ class InsertDnsPrefetchFilterTest : public RewriteTestBase {
     GoogleString html = "<head><script></script></head><body>";
     for (int i = 1; i <= num_scripts; ++i) {
       StrAppend(&html, "<script src=\"http://", IntegerToString(i),
-                ".com/\"/>");
+                ".com/\"></script>");
     }
     StrAppend(&html, "</body>");
     return html;
@@ -140,7 +140,7 @@ class InsertDnsPrefetchFilterTest : public RewriteTestBase {
     StrAppend(&html, "</head><body>");
     for (int i = 1; i <= num_scripts; ++i) {
       StrAppend(&html, "<script src=\"http://", IntegerToString(i),
-                ".com/\"/>");
+                ".com/\"></script>");
     }
     html += "</body>";
     return html;
@@ -171,7 +171,7 @@ TEST_F(InsertDnsPrefetchFilterTest, IgnoreDomainsInHead) {
   GoogleString html =
       "<head>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<link rel=\"dns-prefetch\" href=\"http://c.com\">"
       "</head><body></body>";
   Parse("ignore_domains_in_head", html);
@@ -184,7 +184,7 @@ TEST_F(InsertDnsPrefetchFilterTest, StoreDomainsInBody) {
       "<head></head>"
       "<body>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<img src=\"http://c.com/\"/>"
       "</body>";
   Parse("store_domains_in_body", html);
@@ -218,7 +218,7 @@ TEST_F(InsertDnsPrefetchFilterTest,
       "<head></head>"
       "<body>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<img src=\"http://c.com/\"/>"
       "</body>";
   Parse("store_domains_in_body", html);
@@ -230,11 +230,11 @@ TEST_F(InsertDnsPrefetchFilterTest,
 TEST_F(InsertDnsPrefetchFilterTest, StoreDomainsOnlyInBody) {
   GoogleString html =
       "<head>"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "</head>"
       "<body>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<img src=\"http://c.com/\"/>"
       "</body>";
   Parse("store_domains_in_body", html);
@@ -270,17 +270,17 @@ TEST_F(InsertDnsPrefetchFilterTest, LinkTagTest) {
       "<link rel=\"stylesheet\" href=\"http://k.com\">"
       "</head>"
       "<body>"
-      "<script src=\"http://a.com/\"/>"
-      "<script src=\"http://b.com/\"/>"
-      "<script src=\"http://c.com/\"/>"
-      "<script src=\"http://d.com/\"/>"
-      "<script src=\"http://e.com/\"/>"
-      "<script src=\"http://f.com/\"/>"
-      "<script src=\"http://g.com/\"/>"
-      "<script src=\"http://h.com/\"/>"
-      "<script src=\"http://i.com/\"/>"
-      "<script src=\"http://j.com/\"/>"
-      "<script src=\"http://k.com/\"/>"
+      "<script src=\"http://a.com/\"></script>"
+      "<script src=\"http://b.com/\"></script>"
+      "<script src=\"http://c.com/\"></script>"
+      "<script src=\"http://d.com/\"></script>"
+      "<script src=\"http://e.com/\"></script>"
+      "<script src=\"http://f.com/\"></script>"
+      "<script src=\"http://g.com/\"></script>"
+      "<script src=\"http://h.com/\"></script>"
+      "<script src=\"http://i.com/\"></script>"
+      "<script src=\"http://j.com/\"></script>"
+      "<script src=\"http://k.com/\"></script>"
       "</body>";
   Parse("test_different_link_tags", html);
   EXPECT_EQ(AddHtmlBody(html), output_);
@@ -444,9 +444,10 @@ TEST_F(InsertDnsPrefetchFilterTest, PreconnectCarriesResourceScheme) {
   GoogleString html_input =
       "<head></head>"
       "<body>"
-      "<script src=\"https://secure.com/script.js\"/>"
+      "<script src=\"https://secure.com/script.js\"></script>"
       "<img src=\"http://img.com/i.png\"/>"
-      "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://css.com/s.css\">"
+      "<link type=\"text/css\" rel=\"stylesheet\" "
+      "href=\"http://css.com/s.css\">"
       "</body>";
   Parse("store_3_domains", html_input);
   EXPECT_EQ(AddHtmlBody(html_input), output_);
@@ -466,9 +467,10 @@ TEST_F(InsertDnsPrefetchFilterTest, PreconnectCarriesResourceScheme) {
       "<link rel=\"dns-prefetch\" href=\"//css.com\">"
       "</head>"
       "<body>"
-      "<script src=\"https://secure.com/script.js\"/>"
+      "<script src=\"https://secure.com/script.js\"></script>"
       "<img src=\"http://img.com/i.png\"/>"
-      "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://css.com/s.css\">"
+      "<link type=\"text/css\" rel=\"stylesheet\" "
+      "href=\"http://css.com/s.css\">"
       "</body>";
   Parse("stable_list_scheme_aware_preconnect", html_input);
   EXPECT_EQ(AddHtmlBody(html_output), output_);
@@ -483,7 +485,7 @@ TEST_F(InsertDnsPrefetchFilterTest, SchemeRelativeResourceUsesPageScheme) {
   GoogleString html_input =
       "<head></head>"
       "<body>"
-      "<script src=\"//cdn.com/script.js\"/>"
+      "<script src=\"//cdn.com/script.js\"></script>"
       "</body>";
   Parse("store_scheme_relative_domain", html_input);
   EXPECT_EQ(AddHtmlBody(html_input), output_);
@@ -495,7 +497,7 @@ TEST_F(InsertDnsPrefetchFilterTest, SchemeRelativeResourceUsesPageScheme) {
       "<link rel=\"preconnect\" href=\"http://cdn.com\">"
       "</head>"
       "<body>"
-      "<script src=\"//cdn.com/script.js\"/>"
+      "<script src=\"//cdn.com/script.js\"></script>"
       "</body>";
   Parse("stable_list_page_scheme_fallback", html_input);
   EXPECT_EQ(AddHtmlBody(html_output), output_);
@@ -511,7 +513,7 @@ TEST_F(InsertDnsPrefetchFilterTest, PreconnectPreservesNonDefaultPort) {
   GoogleString html_input =
       "<head></head>"
       "<body>"
-      "<script src=\"https://cdn.com:8443/script.js\"/>"
+      "<script src=\"https://cdn.com:8443/script.js\"></script>"
       "<img src=\"http://img.com:80/i.png\"/>"
       "</body>";
   Parse("store_port_domains", html_input);
@@ -525,7 +527,7 @@ TEST_F(InsertDnsPrefetchFilterTest, PreconnectPreservesNonDefaultPort) {
       "<link rel=\"preconnect\" href=\"http://img.com\">"
       "</head>"
       "<body>"
-      "<script src=\"https://cdn.com:8443/script.js\"/>"
+      "<script src=\"https://cdn.com:8443/script.js\"></script>"
       "<img src=\"http://img.com:80/i.png\"/>"
       "</body>";
   Parse("stable_list_port_aware_preconnect", html_input);
@@ -559,8 +561,8 @@ TEST_F(InsertDnsPrefetchFilterTest, OriginPreconnectInHeadIgnored) {
       "<link rel=\"preconnect\" href=\"//b.com\">"
       "</head>"
       "<body>"
-      "<script src=\"http://a.com/\"/>"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://a.com/\"></script>"
+      "<script src=\"http://b.com/\"></script>"
       "</body>";
   Parse("origin_preconnect_in_head_ignored", html);
   EXPECT_EQ(AddHtmlBody(html), output_);
@@ -575,8 +577,8 @@ TEST_F(InsertDnsPrefetchFilterTest, MultiTokenRelHintInHeadIgnored) {
       "<link rel=\"preconnect dns-prefetch\" href=\"//cdn.x.com\">"
       "</head>"
       "<body>"
-      "<script src=\"http://a.com/\"/>"
-      "<script src=\"http://cdn.x.com/\"/>"
+      "<script src=\"http://a.com/\"></script>"
+      "<script src=\"http://cdn.x.com/\"></script>"
       "</body>";
   Parse("multi_token_rel_hint_in_head_ignored", html);
   EXPECT_EQ(AddHtmlBody(html), output_);
@@ -593,8 +595,8 @@ TEST_F(InsertDnsPrefetchFilterTest, CaseVariantRelTokenInHeadIgnored) {
       "<link rel=\"PreConnect DNS-PREFETCH\" href=\"//b.com\">"
       "</head>"
       "<body>"
-      "<script src=\"http://a.com/\"/>"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://a.com/\"></script>"
+      "<script src=\"http://b.com/\"></script>"
       "</body>";
   Parse("case_variant_rel_token_in_head_ignored", html);
   EXPECT_EQ(AddHtmlBody(html), output_);
@@ -616,11 +618,11 @@ TEST_F(InsertDnsPrefetchFilterTest,
   GoogleString html =
       "<head>"
       "<link rel=\"preconnect\" href=\"//b.com\">"
-      "<script src=\"http://d.com/\"/>"
+      "<script src=\"http://d.com/\"></script>"
       "</head>"
       "<body>"
-      "<script src=\"http://a.com/\"/>"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://a.com/\"></script>"
+      "<script src=\"http://b.com/\"></script>"
       "</body>";
   Parse("flush_early_flow_ignores_origin_hint_domains", html);
   EXPECT_EQ(AddHtmlBody(html), output_);
@@ -651,11 +653,11 @@ TEST_F(InsertDnsPrefetchFilterTest, InsertDnsPrefetchFilterWithOtherFilters) {
   server_context()->ComputeSignature(options());
   GoogleString html =
       "<head>"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "</head>"
       "<body>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<img src=\"http://c.com/\"/>"
       "</body>";
   Parse("store_domains_in_body", html);
@@ -673,12 +675,12 @@ TEST_F(InsertDnsPrefetchFilterTest,
   server_context()->ComputeSignature(options());
   GoogleString html =
       "<head>"
-      "<script src=\"http://b.com/\"/>"
-      "<script src=\"http://d.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
+      "<script src=\"http://d.com/\"></script>"
       "</head>"
       "<body>"
       "<link type=\"text/css\" rel=\"stylesheet\" href=\"http://a.com/\">"
-      "<script src=\"http://b.com/\"/>"
+      "<script src=\"http://b.com/\"></script>"
       "<img src=\"http://c.com/\"/>"
       "</body>";
   Parse("store_domains_in_body", html);

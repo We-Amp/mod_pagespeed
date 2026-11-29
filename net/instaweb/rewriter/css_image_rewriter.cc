@@ -128,6 +128,11 @@ bool CssImageRewriter::RewriteImage(int64 image_inline_max_bytes,
 
   CssResourceSlotPtr slot(root_context_->slot_factory()->GetSlot(
       resource, trim_url, options, values, value_index));
+  // The trim URL of CSS in the page is the page's base URL; when that is not
+  // known, a trimmed URL could resolve elsewhere in a browser.
+  if (driver()->other_base_problem()) {
+    slot->set_trim_allowed(false);
+  }
   if (options->image_preserve_urls()) {
     slot->set_preserve_urls(true);
   }

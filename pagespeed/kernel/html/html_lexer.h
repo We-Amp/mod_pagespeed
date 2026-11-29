@@ -63,6 +63,9 @@ class HtmlLexer {
   // Determines whether a tag should be terminated in HTML.
   bool IsImplicitlyClosedTag(HtmlName::Keyword keyword) const;
 
+  // Whether a "/>" ending the start tag of element leaves it open.
+  bool StartTagSlashIsIgnored(const HtmlElement& element) const;
+
   // Determines whether a tag should be interpreted as a 'literal'
   // tag. That is, a tag whose contents are not parsed until a
   // corresponding matching end tag is encountered.

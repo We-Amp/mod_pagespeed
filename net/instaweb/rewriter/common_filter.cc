@@ -85,9 +85,11 @@ void CommonFilter::StartElement(HtmlElement* element) {
     }
   }
   // If this is a base tag with an href attribute, then we've seen the base, and
-  // any url references after this point are relative to that base.
+  // any url references after this point are relative to that base, unless
+  // browsers ignore this <base>.
   if (element->keyword() == HtmlName::kBase &&
-      element->FindAttribute(HtmlName::kHref) != nullptr) {
+      element->FindAttribute(HtmlName::kHref) != nullptr &&
+      !BrowsersIgnoreBase(element)) {
     seen_base_ = true;
   }
 
@@ -220,6 +222,11 @@ ResourcePtr CommonFilter::CreateInputResourceOrInsertDebugComment(
     }
   }
   return input_resource;
+}
+
+bool CommonFilter::BrowsersIgnoreBase(const HtmlElement* base) {
+  return NearestTemplateAncestor(base) != nullptr ||
+         IsInsideSometimesLiteralElement(base);
 }
 
 bool CommonFilter::IsInsideSometimesLiteralElement(const HtmlElement* element) {

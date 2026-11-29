@@ -1272,10 +1272,18 @@ void HtmlLexer::FinishAttribute(char c, bool has_value, bool brief_close) {
     if (!attr_name_.empty()) {
       MakeAttribute(has_value);
     }
+    HtmlElement* element =
+        discard_until_start_state_for_error_recovery_ ? nullptr : element_;
     EmitTagOpen(!brief_close);
     // When the nesting cap refused the element there is nothing to close.
     if (brief_close && !passing_through_) {
-      EmitTagBriefClose();
+      if (element != nullptr && StartTagSlashIsIgnored(*element)) {
+        // The element stays open, as in a browser; the writer writes the
+        // slash back so the output matches the input.
+        element->set_start_tag_has_ignored_slash(true);
+      } else {
+        EmitTagBriefClose();
+      }
     }
 
     has_attr_value_ = false;
@@ -1540,6 +1548,37 @@ void HtmlLexer::Parse(const char* text, int size) {
 // mime-type.  The internet is full of lies.  See Issue 252:
 //   http://github.com/apache/incubator-pagespeed-mod/issues/252
 
+// An HTML parser ignores the "/" of "/>" on a start tag unless the element is
+// void or foreign (SVG, MathML). For most elements the lexer still closes the
+// element at once, as it always has; for these, closing it would put what
+// follows outside an element that a browser keeps open: the content of a
+// <template> is not part of the page, and the text after <title/>, <script/>,
+// <style/>, <textarea/>, <xmp/> or <iframe/> is that element's text, as is the
+// content of <noscript/> (when scripts run), <noembed/> and <noframes/>. An
+// XML parser (an XHTML document served as XML) does honor the slash.
+// EmitTagOpen() has already given a foreign element a keywordless name, so
+// only HTML elements match here.
+bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
+  if (content_type_.IsXmlLike()) {
+    return false;
+  }
+  switch (element.keyword()) {
+    case HtmlName::kIframe:
+    case HtmlName::kNoembed:
+    case HtmlName::kNoframes:
+    case HtmlName::kNoscript:
+    case HtmlName::kScript:
+    case HtmlName::kStyle:
+    case HtmlName::kTemplate:
+    case HtmlName::kTextarea:
+    case HtmlName::kTitle:
+    case HtmlName::kXmp:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool HtmlLexer::IsImplicitlyClosedTag(HtmlName::Keyword keyword) const {
   return IS_IN_SET(kImplicitlyClosedHtmlTags, keyword);
 }
@@ -1798,9 +1837,12 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   // Browsers drop a cell, row, section or caption start tag outside a
   // table, so the element counts only with a table open around it.  In
   // template contents browsers do create one (the "in template" insertion
-  // mode), and an end tag for it there closes it; here that end tag stays
-  // text, as before, and what follows stays SVG or MathML content.
+  // mode) when only table elements lie between it and the template, and an
+  // end tag for it there closes it, as in a table.  Under any other element
+  // in a template (<template><div><td>) browsers drop it, so the end tag
+  // stays text, as before, and what follows stays SVG or MathML content.
   bool in_table = false;
+  bool only_table_elements = true;
   for (int i = match; i >= kStartStack; --i) {
     const OpenElementInfo& info = open_element_info_[i];
     if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
@@ -1812,7 +1854,11 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
       break;
     }
     if (StringCaseEqual(name, "template")) {
+      in_table = only_table_elements;
       break;
+    }
+    if (!NAME_IS_ONE_OF(name, kTableStructureElements)) {
+      only_table_elements = false;
     }
   }
   if (!in_table) {

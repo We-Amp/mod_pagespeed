@@ -140,6 +140,24 @@ void ScanFilter::StartElement(HtmlElement* element) {
   }
   // <base>
   if (element->keyword() == HtmlName::kBase) {
+    // Browsers ignore some <base> elements; see
+    // CommonFilter::BrowsersIgnoreBase.
+    if (CommonFilter::BrowsersIgnoreBase(element)) {
+      // Inside a <template> a <base> is never the page's. Inside a <noscript>,
+      // <noembed> or <noframes> it is not either, but a browser may still see
+      // it as the page's: one that runs no scripts, or one that ends that
+      // element at a point this parser does not. So the page's base URL is
+      // not known, and URLs are not made relative to it.
+      if (NearestTemplateAncestor(element) == nullptr &&
+          element->FindAttribute(HtmlName::kHref) != nullptr) {
+        driver_->InsertDebugComment(
+            "A base inside a noscript, noembed or noframes element may be "
+            "the page's base, proceeding conservatively.",
+            element);
+        driver_->set_other_base_problem();
+      }
+      return;
+    }
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
     // See http://www.whatwg.org/specs/web-apps/current-work/multipage
     // /semantics.html#the-base-element
@@ -262,6 +280,7 @@ void ScanFilter::StartElement(HtmlElement* element) {
 
 void ScanFilter::EndElement(HtmlElement* element) {
   if (element->keyword() == HtmlName::kBase &&
+      !CommonFilter::BrowsersIgnoreBase(element) &&
       !driver_->options()->domain_lawyer()->proxy_suffix().empty()) {
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
     if (href != nullptr) {

@@ -188,17 +188,17 @@ TEST_F(DomainRewriteFilterTest, RewriteHyperlinks) {
                           "2.html\"/>"
                           "<iframe src=\"",
                           kFrom1Domain,
-                          "iframe.html\"/>"
+                          "iframe.html\"></iframe>"
                           "<iframe id=\"psmob-iframe\""
                           " src=\"",
-                          kFrom1Domain, "iframe.html\"/>"),
+                          kFrom1Domain, "iframe.html\"></iframe>"),
                    "<a href=\"http://to1.test.com/link.html\"/>"
                    "<form action=\"http://to1.test.com/blank\"/>"
                    "<a href=\"https://from1.test.com/1.html\"/>"
                    "<area href=\"http://to1.test.com/2.html\"/>"
-                   "<iframe src=\"http://to1.test.com/iframe.html\"/>"
+                   "<iframe src=\"http://to1.test.com/iframe.html\"></iframe>"
                    "<iframe id=\"psmob-iframe\""
-                   " src=\"http://to1.test.com/iframe.html\"/>");
+                   " src=\"http://to1.test.com/iframe.html\"></iframe>");
 }
 
 // An SVG a or script element is not an HTML link or script, so its URL is

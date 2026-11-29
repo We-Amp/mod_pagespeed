@@ -362,6 +362,14 @@ class HtmlElement : public HtmlNode {
     return data_->begins_in_first_1024_bytes_;
   }
 
+  // Whether the start tag ended in "/>" although the element stayed open.
+  // An HTML parser ignores that slash on an element that is neither void nor
+  // foreign, so <template/> opens a template and <script/> a script; the
+  // writer writes the slash back. False for an element no parse created.
+  bool start_tag_has_ignored_slash() const {
+    return data_->start_tag_has_ignored_slash_;
+  }
+
  protected:
   void SynthesizeEvents(const HtmlEventListIterator& iter,
                         HtmlEventList* queue) override;
@@ -393,8 +401,9 @@ class HtmlElement : public HtmlNode {
     // deleting element->data_.  Flushing an ElementClose deletes
     // data_ but HtmlElement knows that null data_ implies !live().
     unsigned begin_line_number_ : 24;
-    unsigned live_ : 7;
+    unsigned live_ : 6;
     unsigned begins_in_first_1024_bytes_ : 1;
+    unsigned start_tag_has_ignored_slash_ : 1;
     unsigned end_line_number_ : 24;
     Style style_ : 8;
 
@@ -413,6 +422,9 @@ class HtmlElement : public HtmlNode {
   void set_begin_line_number(int line) { data_->begin_line_number_ = line; }
   void set_begins_in_first_1024_bytes(bool x) {
     data_->begins_in_first_1024_bytes_ = x;
+  }
+  void set_start_tag_has_ignored_slash(bool x) {
+    data_->start_tag_has_ignored_slash_ = x;
   }
   void set_end_line_number(int line) { data_->end_line_number_ = line; }
 

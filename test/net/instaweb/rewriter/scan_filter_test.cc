@@ -447,4 +447,257 @@ TEST_F(ScanFilterTest, CspBaseSelfStillBails) {
   EXPECT_TRUE(rewrite_driver()->other_base_problem());
 }
 
+// A <base> inside a <template> is not part of the document: browsers ignore
+// it when they compute the page's base URL, so the base stays the page URL.
+TEST_F(ScanFilterTest, BaseInsideTemplateIsNotThePageBase) {
+  const char kTestName[] = "template_base";
+  ValidateNoChanges(kTestName,
+                    "<head>"
+                    "<template><base href=\"http://other.example.org/\">"
+                    "</template>"
+                    "<a href=\"help.html\">link</a>"
+                    "</head>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->refs_before_base());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+  // No browser uses it, so the page's base URL is known.
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// References before a <base> inside a <template> do not mark the page as
+// having references before its base: the page has no base.
+TEST_F(ScanFilterTest, RefsBeforeBaseInsideTemplateAreNotRefsBeforeBase) {
+  const char kTestName[] = "refs_before_template_base";
+  ValidateNoChanges(kTestName,
+                    "<head>"
+                    "<a href=\"help.html\">link</a>"
+                    "<template><base href=\"http://other.example.org/\">"
+                    "</template>"
+                    "</head>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->refs_before_base());
+}
+
+// A real <base> after one inside a <template> is the page's base.
+TEST_F(ScanFilterTest, BaseAfterBaseInsideTemplateIsThePageBase) {
+  const char kTestName[] = "base_after_template_base";
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges(kTestName,
+                    StrCat("<head>"
+                           "<template><base href=\"http://other.example.org/\">"
+                           "</template>"
+                           "<base href=\"",
+                           kNewBase,
+                           "\">"
+                           "</head>"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->refs_before_base());
+}
+
+// References before the real <base> still count, wherever a <base> inside a
+// <template> sits between them.
+TEST_F(ScanFilterTest, RefsBeforeRealBaseCountPastBaseInsideTemplate) {
+  const char kTestName[] = "refs_template_base_real_base";
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges(kTestName,
+                    StrCat("<head>"
+                           "<template><base href=\"http://other.example.org/\">"
+                           "</template>"
+                           "<a href=\"help.html\">link</a>"
+                           "<base href=\"",
+                           kNewBase,
+                           "\">"
+                           "</head>"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_TRUE(rewrite_driver()->refs_before_base());
+}
+
+// A declarative shadow root is a <template> too: its <base> is not the page's.
+TEST_F(ScanFilterTest, BaseInsideShadowRootTemplateIsNotThePageBase) {
+  const char kTestName[] = "shadow_root_base";
+  ValidateNoChanges(kTestName,
+                    "<body><div>"
+                    "<template shadowrootmode=\"open\">"
+                    "<base href=\"http://other.example.org/\">"
+                    "</template></div>"
+                    "<img src=\"a.png\">"
+                    "</body>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// A <base> deep inside nested templates is not the page's either.
+TEST_F(ScanFilterTest, BaseInsideNestedTemplateIsNotThePageBase) {
+  const char kTestName[] = "nested_template_base";
+  ValidateNoChanges(kTestName,
+                    "<head><template><div><template>"
+                    "<base href=\"http://other.example.org/\">"
+                    "</template></div></template></head>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
+// The <template> and its <base> may arrive in different flush windows.
+TEST_F(ScanFilterTest, BaseInsideTemplateSplitByAFlushIsNotThePageBase) {
+  SetupWriter();
+  const GoogleString url = StrCat(kTestDomain, "flushed_template_base.html");
+  html_parse()->StartParse(url);
+  html_parse()->ParseText("<head><template><div>");
+  html_parse()->Flush();
+  html_parse()->ParseText(
+      "<base href=\"http://other.example.org/\"></div></template>");
+  html_parse()->Flush();
+  html_parse()->ParseText("<a href=\"help.html\">link</a></head>");
+  html_parse()->FinishParse();
+  EXPECT_STREQ(url, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->refs_before_base());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// A <base> inside a <template> is ignored even under a CSP base-uri, which
+// governs only the page's own <base>.
+TEST_F(ScanFilterTest, BaseInsideTemplateIsIgnoredUnderCspBaseUri) {
+  rewrite_driver()->AddFilters();
+  const char kTestName[] = "csp_template_base";
+  static const char kCsp[] =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"base-uri 'self'\">";
+  ValidateNoChanges(kTestName,
+                    StrCat("<head>", kCsp,
+                           "<template><base href=\"http://other.example.org/\">"
+                           "</template></head>"));
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// A <base> after a closed <template> is the page's base, as usual.
+TEST_F(ScanFilterTest, BaseAfterAClosedTemplateIsThePageBase) {
+  const char kTestName[] = "base_after_template";
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges(kTestName, StrCat("<head><template><p>x</p></template>"
+                                      "<base href=\"",
+                                      kNewBase, "\"></head>"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+}
+
+// A <template/> start tag opens a template: an HTML parser ignores the slash.
+// So a <base> after it is inside the template, and not the page's.
+TEST_F(ScanFilterTest, BaseAfterTemplateWithSlashIsNotThePageBase) {
+  const char kTestName[] = "template_slash_base";
+  ValidateNoChanges(kTestName,
+                    "<head><template/><base href=\"http://other.example.org/\">"
+                    "</template><a href=\"help.html\">link</a></head>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->refs_before_base());
+}
+
+// The same when the template is never closed.
+TEST_F(ScanFilterTest, BaseInUnclosedTemplateWithSlashIsNotThePageBase) {
+  const char kTestName[] = "unclosed_template_slash_base";
+  ValidateNoChanges(kTestName,
+                    "<template/><base href=\"http://other.example.org/\">"
+                    "<a href=\"help.html\">link</a>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
+// A browser that runs scripts reads the content of <noscript>, <noembed> and
+// <noframes> as text, so a <base> there is not the page's.
+TEST_F(ScanFilterTest, BaseInsideNoscriptLikeElementIsNotThePageBase) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    GoogleString name = StrCat("base_in_", tag);
+    ValidateNoChanges(
+        name,
+        StrCat("<head><", tag, "><base href=\"http://other.example.org/\"></",
+               tag, "><a href=\"help.html\">link</a></head>"));
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << tag;
+    EXPECT_FALSE(rewrite_driver()->refs_before_base()) << tag;
+  }
+  // A browser that runs no scripts may use such a <base>, so the base
+  // is not known.
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+}
+
+// A <base> in SVG or MathML is not the HTML <base> element.
+TEST_F(ScanFilterTest, ForeignBaseIsNotThePageBase) {
+  for (const char* tag : {"svg", "math"}) {
+    GoogleString name = StrCat("foreign_base_in_", tag);
+    ValidateNoChanges(
+        name,
+        StrCat("<body><", tag, "><base href=\"http://other.example.org/\"/></",
+               tag, "><img src=\"a.png\"></body>"));
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << tag;
+  }
+}
+
+// Under a proxy suffix the page's <base> is rewritten to the page's base URL;
+// a <base> browsers ignore is left as written.
+TEST_F(ScanFilterTest, ProxySuffixLeavesBaseInsideTemplateAlone) {
+  options()->ClearSignatureForTesting();
+  options()->WriteableDomainLawyer()->set_proxy_suffix(".suffix");
+  rewrite_driver()->AddFilters();
+  const GoogleString url = "http://www.example.com.suffix/index.html";
+  const char kTemplateBase[] =
+      "<template><base href=\"http://other.example.org/\"></template>";
+  ValidateExpectedUrl(url, StrCat("<head>", kTemplateBase, "</head>"),
+                      StrCat("<head>", kTemplateBase, "</head>"));
+  ValidateExpectedUrl(url,
+                      StrCat("<head>", kTemplateBase,
+                             "<base href=\"http://www.example.com/\"></head>"),
+                      StrCat("<head>", kTemplateBase,
+                             "<base href=\"http://www.example.com.suffix/\">"
+                             "</head>"));
+}
+
+// A browser ignores the "/" of "/>" on these elements, so the <base> after
+// one is that element's text (or, for <noscript/>, <noembed/> and
+// <noframes/>, its content), not the page's <base>.
+TEST_F(ScanFilterTest, BaseAfterRawTextElementWithSlashIsNotThePageBase) {
+  for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
+                          "noscript", "noembed", "noframes", "title"}) {
+    GoogleString name = StrCat("slash_", tag);
+    ValidateNoChanges(
+        name,
+        StrCat("<head><", tag, "/><base href=\"http://other.example.org/\"></",
+               tag, "><a href=\"help.html\">link</a></head>"));
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << tag;
+  }
+}
+
+// In a <template> with no table of its own, a cell end tag reached from
+// inside foreign content must not end the template: the <base> stays in the
+// template's content.
+TEST_F(ScanFilterTest,
+       BaseAfterCellEndInTemplateForeignContentIsNotThePageBase) {
+  const char kTestName[] = "template_cell_foreign";
+  ValidateNoChanges(kTestName,
+                    "<template><td><svg><foreignObject><div><svg></td>"
+                    "<template><div></template>"
+                    "<base href=\"http://other.example.org/\">");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
+// With a table open and its row end tag omitted, the parser stays in SVG, so
+// the <base> is an SVG element, not the HTML <base>.
+TEST_F(ScanFilterTest, BaseAfterRowEndInTableForeignContentIsNotThePageBase) {
+  const char kTestName[] = "table_row_foreign";
+  ValidateNoChanges(kTestName,
+                    "<table><td><svg><foreignObject><div><svg></tr>"
+                    "<template><base href=\"http://other.example.org/\">");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
 }  // namespace net_instaweb
