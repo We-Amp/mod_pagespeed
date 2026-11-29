@@ -43,6 +43,18 @@
    "output_sha256": "1602a30227911787297e7fb6c1cd85df96852054fae073127874aa4efed89dfa"
   },
   {
+   "input": "seeds/block-closes-paragraph.html",
+   "input_sha256": "192060283536d2416485ddc2b3367855ca53c26d479c20f2a2f32de4430739f6",
+   "status": "ok",
+   "output_sha256": "d1479bee6701d2b9c4e2397b4b8cd6f3fbaa8a512bdc72e50a4efd791c6e09fb"
+  },
+  {
+   "input": "seeds/bom-doctype-paragraph.html",
+   "input_sha256": "ebfedd1aa40a27fce1f27cf21d35a1a8db994f0829690a87a627dd38fa903038",
+   "status": "ok",
+   "output_sha256": "1f2af5a2fd9d3039bcccf8f13c726441437b83c0747f164fd884d03b24e1325f"
+  },
+  {
    "input": "seeds/brief-close.html",
    "input_sha256": "8737bef6d458ae9706f4567c131ec08d597340d5d4a339a5fd1d97c174f4de52",
    "status": "ok",
@@ -451,6 +463,12 @@
    "output_sha256": "3bad8fe303cff2fcd6077c2c273d2a39c01e13db9e51b5da69a0ad632cbf99b8"
   },
   {
+   "input": "seeds/late-doctype-quirks.html",
+   "input_sha256": "ad67ae8c3e57736b8ecbc88d91729f8f9f131025e863d9b4fb73ce6476dbca32",
+   "status": "ok",
+   "output_sha256": "09be5c87eb54eba5fc9e30415c0850677813215db27c818aad64107043e7d8f9"
+  },
+  {
    "input": "seeds/malformed-tags.html",
    "input_sha256": "78cec7475738eb8378c2708bc70befe180400ae6091b51ca67e3c489f1d4cc7f",
    "status": "ok",
@@ -517,10 +535,16 @@
    "output_sha256": "e80d51355f13b30076f50c5714259e8705e1a740baf9a6d10cae132c1edd564e"
   },
   {
+   "input": "seeds/table-closes-paragraph-standards.html",
+   "input_sha256": "fb45c08236e6ee06614647ad87c68cc49869e87892963e4e5adf4f2462195399",
+   "status": "ok",
+   "output_sha256": "0a0fbe504ce9d15752ba5afe1240a7bf5139160e3fb45d4e5f3f4ba397794ca1"
+  },
+  {
    "input": "seeds/table-end-tags-foreign.html",
    "input_sha256": "6e0706db5c237de52cd806ae80525db7dbb11364e73b05c609037a12a8df3fc1",
    "status": "ok",
-   "output_sha256": "f0a9a12dfb4937b9e6c6dd29c724b651ee9145fcb8ca80a021eb4598b7e982e5"
+   "output_sha256": "833deb2ea06da5c0ec30a8314a4d33722ef04da430a1db12c95e171682180774"
   },
   {
    "input": "seeds/template-title-slash.html",
@@ -539,6 +563,12 @@
    "input_sha256": "361e01df0382208457cecf7597c56daa0b5fe852ff892d18023007e953da94b6",
    "status": "ok",
    "output_sha256": "df8176ad7183a98bc40ff8f9e92e579ca91351d369aede4150672d90532a5d3d"
+  },
+  {
+   "input": "seeds/unknown-doctype-paragraph.html",
+   "input_sha256": "362e55938df42bf4c6aee28536e25fb1967249884d3bf98eca138c953fa8ec7c",
+   "status": "ok",
+   "output_sha256": "b3a0ab8e51cbc7a7c84357c04a00605d228c775096efb82a49da8d3fc6fd830d"
   },
   {
    "input": "seeds/uppercase-names.html",

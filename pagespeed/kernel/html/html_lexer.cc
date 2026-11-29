@@ -294,6 +294,30 @@ const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
 const char* const kTextInBrowsersElements[] = {"noembed", "noframes",
                                                "noscript", "plaintext"};
 
+// Start tags that close an open <p> in button scope (HTML Standard, "in
+// body": "If the stack of open elements has a p element in button scope,
+// then close a p element").  <form> and <table> are handled apart; see
+// CloseParagraphForStartTag().  For <li>, <dd> and <dt>, the loop that first
+// closes an open list item or definition is not modelled here (the
+// auto-close rules close one only when it is the parent), so in
+// <li><span><li> the second item still nests.
+const char* const kParagraphClosingStartTags[] = {
+    "address",  "article",    "aside",     "blockquote", "center", "dd",
+    "details",  "dialog",     "dir",       "div",        "dl",     "dt",
+    "fieldset", "figcaption", "figure",    "footer",     "h1",     "h2",
+    "h3",       "h4",         "h5",        "h6",         "header", "hgroup",
+    "hr",       "li",         "listing",   "main",       "menu",   "nav",
+    "ol",       "p",          "plaintext", "pre",        "search", "section",
+    "summary",  "ul",         "xmp",
+};
+
+// HTML elements that bound the button scope; the MathML and SVG integration
+// points and annotation-xml bound it too.
+const char* const kButtonScopeBoundaries[] = {
+    "applet", "button", "caption", "html",     "marquee", "object",
+    "select", "table",  "td",      "template", "th",
+};
+
 // HTML elements in the parser's 'special' category.
 const char* const kSpecialHtmlElements[] = {
     "address",    "applet",   "area",       "article",  "aside",   "base",
@@ -381,6 +405,8 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kTableSections);
   CHECK_NAME_SET_ORDERING(kTableRowAndSections);
   CHECK_NAME_SET_ORDERING(kTextInBrowsersElements);
+  CHECK_NAME_SET_ORDERING(kParagraphClosingStartTags);
+  CHECK_NAME_SET_ORDERING(kButtonScopeBoundaries);
 #endif
 }
 
@@ -390,6 +416,7 @@ void HtmlLexer::EvalStart(char c) {
   if (c == '<') {
     literal_.resize(literal_.size() - 1);
     EmitLiteral();
+    document_start_ = false;
     literal_ += c;
     state_ = TAG;
     discard_until_start_state_for_error_recovery_ = false;
@@ -516,6 +543,11 @@ void HtmlLexer::EvalTagCloseNoName(char c) {
   } else if (c == '>') {
     SyntaxError("Invalid tag syntax: </>");
     token_.clear();
+    if (!document_mode_known_) {
+      // Browsers drop "</>".  It stays in the output as text, but it does
+      // not fix the document mode before a doctype.
+      EmitLiteral(false /* is_text */);
+    }
     EvalStart(c);
   } else {
     // Anything else after </ is handled as bogus comment.
@@ -585,7 +617,7 @@ void HtmlLexer::StartBogusComment(char c) {
 
 void HtmlLexer::EvalBogusComment(char c) {
   if (c == '>') {
-    EmitLiteral();
+    EmitLiteral(false /* is_text */);
     state_ = START;
   }
 }
@@ -948,8 +980,27 @@ void HtmlLexer::PassThrough(const char* text, int size) {
 }
 
 // Emits raw uninterpreted characters.
-void HtmlLexer::EmitLiteral() {
+void HtmlLexer::EmitLiteral(bool is_text) {
+  // Text other than whitespace fixes the document mode (as quirks, before a
+  // doctype).  A leading byte order mark is not text, and neither is a bogus
+  // comment ("<?xml ...?>", "<!x>", "</1>"), which browsers read as a
+  // comment.
+  if (is_text && !document_mode_known_) {
+    StringPiece text(literal_);
+    static const char kByteOrderMark[] = "\xEF\xBB\xBF";
+    if (document_start_ && text.starts_with(kByteOrderMark)) {
+      // Only at the very start of the input.
+      text.remove_prefix(sizeof(kByteOrderMark) - 1);
+    }
+    for (char c : text) {
+      if (!IsHtmlSpace(c)) {
+        DecideDocumentMode();
+        break;
+      }
+    }
+  }
   if (!literal_.empty()) {
+    document_start_ = false;
     html_parse_->AddEvent(new HtmlCharactersEvent(
         html_parse_->NewCharactersNode(Parent(), literal_), tag_start_line_));
     literal_.clear();
@@ -988,6 +1039,7 @@ void HtmlLexer::EmitCdata() {
 // does not require an explicit termination in HTML, then we will
 // automatically emit a matching 'element close' event.
 void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
+  DecideDocumentMode();
   if (discard_until_start_state_for_error_recovery_) {
     if (end_tag_with_attributes_) {
       EmitEndTagWithAttributes();
@@ -1040,7 +1092,26 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     // TODO(jmarantz): this is a hack -- we should make a more elegant
     // structure of open/new tag combinations that we should auto-close.
     HtmlName::Keyword open_keyword = open_element->keyword();
-    if (HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
+    // In quirks mode, and when the mode is not known, a <table> does not
+    // close the paragraph; CloseParagraphForStartTag() handles it.
+    bool table_in_paragraph = open_keyword == HtmlName::kP &&
+                              next_keyword == HtmlName::kTable &&
+                              document_mode_ != DocumentMode::kNoQuirks;
+    // Nor does a nested <form> start tag that browsers ignore.
+    bool ignored_form_in_paragraph = open_keyword == HtmlName::kP &&
+                                     next_keyword == HtmlName::kForm &&
+                                     FormStartTagIgnored();
+    // Nor does any start tag close a paragraph that browsers have closed
+    // (closed_in_browsers; see CloseParagraphForStartTag()).  A paragraph
+    // that browsers only may have closed (possibly_closed_in_browsers) is
+    // still closed here when it is the direct parent, as before: for a page
+    // in quirks mode that is what browsers do, and otherwise this closes
+    // only the paragraph itself, never an element above it.
+    bool marked_paragraph =
+        open_keyword == HtmlName::kP && CurrentInfo().closed_in_browsers;
+    if (!table_in_paragraph && !ignored_form_in_paragraph &&
+        !marked_paragraph &&
+        HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
 
@@ -1054,6 +1125,9 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     } else {
       break;
     }
+  }
+  if (ns == ElementNamespace::kHtml && !content_type_.IsXmlLike()) {
+    CloseParagraphForStartTag();
   }
 
   // Guard against pathologically deep nesting (e.g. <div> x 50,000), which
@@ -1083,7 +1157,20 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   if (ns == ElementNamespace::kHtml) {
     MarkTableElementsClosedByStartTag(element_->name_str());
   }
+  // Checked before the push: the new element may itself be a template.  A
+  // <form> that the nesting cap refused above never gets here, so it does
+  // not set the pointer: the input from there on passes through as text.
+  bool form_outside_template = ns == ElementNamespace::kHtml &&
+                               element_->keyword() == HtmlName::kForm &&
+                               !TemplateOpen();
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
+  if (form_outside_template) {
+    // Inside a noscript, noembed, noframes or plaintext element, browsers
+    // that read the content as text do not see the <form>, and others (a
+    // noscript with scripting off) do: the pointer is then not known.
+    form_element_pointer_ =
+        TextInBrowsersOpen() ? FormPointer::kUnknown : FormPointer::kSet;
+  }
   if (IsLiteralTag(element_->keyword())) {
     state_ =
         (element_->keyword() == HtmlName::kScript) ? SCRIPT_TAG : LITERAL_TAG;
@@ -1109,6 +1196,7 @@ void HtmlLexer::EmitEndTagWithAttributes() {
   end_tag_with_attributes_ = false;
   GoogleString end_tag;
   end_tag.swap(literal_);
+  NoteEndTag(end_tag_name_);
   HtmlElement* element = PopElementMatchingTag(end_tag_name_);
   if (element != nullptr) {
     element->set_end_line_number(line_);
@@ -1181,6 +1269,10 @@ void HtmlLexer::StartParse(const StringPiece& id,
   discard_until_start_state_for_error_recovery_ = false;
   end_tag_with_attributes_ = false;
   end_tag_name_.clear();
+  document_mode_known_ = false;
+  document_mode_ = DocumentMode::kQuirks;
+  form_element_pointer_ = FormPointer::kUnset;
+  document_start_ = true;
   // clear buffers
 }
 
@@ -1362,6 +1454,9 @@ void HtmlLexer::FinishAttribute(char c, bool has_value, bool brief_close) {
         // slash back so the output matches the input.
         element->set_start_tag_has_ignored_slash(true);
       } else {
+        if (element != nullptr && element == Parent()) {
+          MarkParagraphForBriefScopeBoundary();
+        }
         EmitTagBriefClose();
       }
     }
@@ -1419,7 +1514,20 @@ void HtmlLexer::EvalAttrValSq(char c) {
   }
 }
 
+void HtmlLexer::NoteEndTag(StringPiece name) {
+  DecideDocumentMode();
+  // HTML Standard, "in body": </form> outside template contents clears the
+  // form element pointer, whether or not it closes anything.  Inside an
+  // element whose content browsers may parse as text, the pointer is then
+  // not known.
+  if (StringCaseEqual(name, "form") && !TemplateOpen()) {
+    form_element_pointer_ =
+        TextInBrowsersOpen() ? FormPointer::kUnknown : FormPointer::kUnset;
+  }
+}
+
 void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
+  NoteEndTag(token_);
   HtmlElement* element = PopElementMatchingTag(token_);
   if (element != nullptr) {
     DCHECK(StringCaseEqual(token_, element->name_str()));
@@ -1449,8 +1557,19 @@ void HtmlLexer::EmitDirective() {
   html_parse_->AddEvent(new HtmlDirectiveEvent(
       html_parse_->NewDirectiveNode(Parent(), token_), line_));
   // Update the doctype; note that if this is not a doctype directive, Parse()
-  // will return false and not alter doctype_.
-  doctype_.Parse(token_, content_type_);
+  // will return false and not alter doctype_.  Browsers take the document
+  // mode only from a doctype that comes before any element or text; without
+  // one the page is in quirks mode.  Each doctype that DocType recognizes
+  // (HTML5, and HTML 4.01 and XHTML 1.x with a system identifier) puts the
+  // page in no-quirks or limited-quirks mode, where a <table> closes a
+  // paragraph.  For another doctype the mode is not worked out here.
+  if (doctype_.Parse(token_, content_type_) && !document_mode_known_) {
+    document_mode_ =
+        (doctype_ == DocType::kUnknown || DoctypeMayForceQuirks(token_))
+            ? DocumentMode::kUnknown
+            : DocumentMode::kNoQuirks;
+    DecideDocumentMode();
+  }
   token_.clear();
   state_ = START;
 }
@@ -1785,6 +1904,178 @@ HtmlLexer::OpenElementInfo HtmlLexer::MakeOpenElementInfo(
   return info;
 }
 
+void HtmlLexer::DecideDocumentMode() { document_mode_known_ = true; }
+
+bool HtmlLexer::DoctypeMayForceQuirks(StringPiece directive) {
+  // The directive ends at the first '>', also inside a quoted identifier,
+  // where browsers set the doctype's force-quirks flag ("abrupt doctype
+  // public/system identifier").
+  char quote = '\0';
+  for (char c : directive) {
+    if (quote != '\0') {
+      if (c == quote) {
+        quote = '\0';
+      }
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+    }
+  }
+  if (quote != '\0') {
+    return true;
+  }
+  // A system identifier that browsers treat as quirks whatever the public
+  // identifier is (HTML Standard, "the initial insertion mode").
+  static const char kIbmSystemId[] =
+      "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd";
+  GoogleString lower(directive.data(), directive.size());
+  LowerString(&lower);
+  return lower.find(kIbmSystemId) != GoogleString::npos;
+}
+
+bool HtmlLexer::TemplateOpen() const {
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+        element_stack_[i]->keyword() == HtmlName::kTemplate) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HtmlLexer::TextInBrowsersOpen() const {
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+        NAME_IS_ONE_OF(element_stack_[i]->name_str(),
+                       kTextInBrowsersElements)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HtmlLexer::FormStartTagIgnored() const {
+  // HTML Standard, "in body": a <form> start tag while the form element
+  // pointer is set, outside template contents, is ignored.
+  return form_element_pointer_ == FormPointer::kSet && !TemplateOpen();
+}
+
+bool HtmlLexer::IsButtonScopeBoundary(int i) const {
+  // An element browsers have already closed (a table closed at a later
+  // <table>) bounds nothing, and neither does an <html> other than the
+  // outermost element: browsers ignore a nested <html> start tag (they only
+  // copy its attributes), so it is not on their stack.
+  const OpenElementInfo& info = open_element_info_[i];
+  if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+    return false;
+  }
+  StringPiece name = element_stack_[i]->name_str();
+  if (StringCaseEqual(name, "html") && i > kStartStack) {
+    return false;
+  }
+  return NAME_IS_ONE_OF(name, kButtonScopeBoundaries);
+}
+
+void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
+  // A button scope boundary (<button/>, <object/>, <select/>, ...) that this
+  // parser closes at its "/>": browsers ignore the slash on these HTML
+  // elements and keep them open, so the paragraph around them is out of
+  // their scope for what follows.  The paragraph may thus still be open in
+  // browsers, out of reach: a later block start tag closes nothing past it,
+  // and its end tag matches as before.  Every paragraph down to a template
+  // or the root is marked, past other boundaries and integration points: an
+  // end tag here can close an enclosing element that browsers keep open (it
+  // is out of their scope while this element is open).
+  if (content_type_.IsXmlLike() ||
+      static_cast<int>(element_stack_.size()) <= kStartStack ||
+      CurrentInfo().ns != ElementNamespace::kHtml ||
+      !NAME_IS_ONE_OF(element_stack_.back()->name_str(),
+                      kButtonScopeBoundaries)) {
+    return;
+  }
+  for (int i = element_stack_.size() - 2; i >= kStartStack; --i) {
+    OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml) {
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (StringCaseEqual(open_name, "p")) {
+      info.possibly_closed_in_browsers = true;
+    } else if (StringCaseEqual(open_name, "template")) {
+      return;
+    }
+  }
+}
+
+void HtmlLexer::CloseParagraphForStartTag() {
+  StringPiece name = element_->name_str();
+  bool table = StringCaseEqual(name, "table");
+  bool form = StringCaseEqual(name, "form");
+  if (!table && !form && !NAME_IS_ONE_OF(name, kParagraphClosingStartTags)) {
+    return;
+  }
+  if (form && form_element_pointer_ != FormPointer::kUnset && !TemplateOpen()) {
+    // With the pointer set, browsers ignore this start tag, so the paragraph
+    // stays open.  When the pointer is not known, the <form> closes no
+    // paragraph past other elements, as before; one that is its direct
+    // parent is still closed by the auto-close rules.
+    return;
+  }
+  // Search for a <p> in button scope.  Inside an element whose content
+  // browsers parse as text, the start tag is text there and closes nothing.
+  bool crossed_formatting = false;
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml) {
+      if (info.special) {
+        return;
+      }
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (StringCaseEqual(open_name, "p")) {
+      if (info.closed_in_browsers || info.possibly_closed_in_browsers) {
+        // Browsers closed (or may have closed) this paragraph at an earlier
+        // start tag; what lies above it here they opened after it, so
+        // nothing is closed.
+        return;
+      }
+      if (table && document_mode_ == DocumentMode::kQuirks) {
+        // In quirks mode browsers keep the paragraph open around a table.
+        return;
+      }
+      if (crossed_formatting) {
+        // Browsers close the paragraph here and reopen the formatting
+        // element inside the new block, which this parser does not model, so
+        // it leaves the paragraph open.  Its end tag then matches nothing,
+        // and a later block start tag closes nothing past it.
+        info.closed_in_browsers = true;
+        return;
+      }
+      if (table && document_mode_ == DocumentMode::kUnknown) {
+        // Under a doctype whose mode this parser does not work out, browsers
+        // close the paragraph unless the page is in quirks mode.  A later
+        // block start tag closes nothing past it; its end tag still matches,
+        // as browsers in quirks mode would have it.
+        info.possibly_closed_in_browsers = true;
+        return;
+      }
+      // The elements above it close without an end tag; their end tags,
+      // later in the input, match nothing and stay text, so the output
+      // bytes do not change.
+      HtmlElement* paragraph = PopElementsDownTo(i);
+      CloseElement(paragraph, HtmlElement::UNCLOSED);
+      element_->set_parent(Parent());
+      return;
+    }
+    if (IsButtonScopeBoundary(i) ||
+        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+      return;
+    }
+    crossed_formatting =
+        crossed_formatting || NAME_IS_ONE_OF(open_name, kFormattingElements);
+  }
+}
+
 int HtmlLexer::TopmostOpenTableElement() const {
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
     const OpenElementInfo& info = open_element_info_[i];
@@ -2013,6 +2304,9 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
   // template wherever it is on the stack: no scope or special element,
   // including an integration point, stops the search for it.
   bool template_end = StringCaseEqual(tag, "template");
+  // </p> closes a paragraph in button scope only ("in body"); past a scope
+  // boundary browsers insert an empty paragraph instead.
+  bool paragraph_end = StringCaseEqual(tag, "p");
 
   // Search the stack from top to bottom.
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
@@ -2029,18 +2323,27 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       // In tag-matching we will do case-insensitive comparisons, despite
       // the fact that we have a keywords enum.  Note that the symbol
       // table is case sensitive.
-      if (crossed_foreign &&
-          (do_not_pop || (formatting && crossed_special_html))) {
+      //
+      // An element that browsers have already closed (closed_in_browsers:
+      // a <p> or a table element) is no match: browsers do not close the
+      // elements above it here.  For </p> they insert an empty paragraph,
+      // so the end tag stays text here.
+      if (open_element_info_[i].closed_in_browsers ||
+          (crossed_foreign &&
+           (do_not_pop || (formatting && crossed_special_html)))) {
         return nullptr;
       }
       return PopElementsDownTo(i);
     } else if (element->keyword() == HtmlName::kTemplate ||
                HtmlKeywords::IsContained(keyword, element->keyword()) ||
                (template_end &&
-                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements))) {
+                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) ||
+               (paragraph_end && IsButtonScopeBoundary(i))) {
       // Browsers parse </template> as text inside <noscript>, <noembed>,
       // <noframes> and <plaintext>.  (None of them is named template, so
-      // testing this after the name match above changes nothing.)
+      // testing this after the name match above changes nothing.)  A </p>
+      // past a button scope boundary (a <table> the paragraph stays open
+      // around in quirks mode, a <button>, ...) matches nothing in browsers.
       //
       // Not modelled: an end tag for the element that this parser does not
       // see as one, as in <template><noscript><!--</noscript>--></template>.

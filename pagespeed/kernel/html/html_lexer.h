@@ -169,7 +169,9 @@ class HtmlLexer {
   void EmitComment();
   // Emits text, and any text not yet emitted, as characters, unparsed.
   void PassThrough(const char* text, int size);
-  void EmitLiteral();
+  // Emits literal_ as characters.  is_text is false for a bogus comment,
+  // which does not fix the document mode.
+  void EmitLiteral(bool is_text = true);
   void EmitTagOpen(bool allow_implicit_close);  // expects element_ != NULL.
   void EmitTagClose(HtmlElement::Style style);
   void EmitTagBriefClose();
@@ -224,7 +226,15 @@ class HtmlLexer {
     // browsers close the cell, row, section, caption or table around it.
     // Set by MarkTableElementsClosedByStartTag(); it changes no event, and
     // only keeps FindTableEndTagTarget() from closing such an element.
+    // Also set on a <p> that browsers closed at a block start tag this
+    // parser left it open for (see CloseParagraphForStartTag()).  An end tag
+    // does not match an element with this bit set.
     bool closed_in_browsers = false;
+    // A <p> that browsers may have closed (a <table> start tag under a
+    // doctype whose mode is not worked out), or that may be out of their
+    // scope (a button scope boundary closed at its "/>" here): a later block
+    // start tag closes nothing past it, but its end tag still matches.
+    bool possibly_closed_in_browsers = false;
   };
 
   // Pushes element onto the stack, with its namespace information.
@@ -251,6 +261,37 @@ class HtmlLexer {
   // For an HTML start tag named name, sets closed_in_browsers on the open
   // table elements that browsers close when they see it.
   void MarkTableElementsClosedByStartTag(StringPiece name);
+  // For an HTML start tag that closes an open paragraph (a block such as
+  // <div>, <ul> or <h1>, or <table> in no-quirks mode), closes the
+  // <p> in button scope and the elements above it, without end tags.  Where
+  // browsers close it but this parser cannot follow (a formatting element in
+  // between, <table> when the mode is not known), marks the
+  // <p> closed_in_browsers instead, and a later start tag closes nothing
+  // past it.
+  void CloseParagraphForStartTag();
+  // For a button scope boundary element closed at its "/>" (the top of the
+  // stack), marks the <p> in button scope possibly_closed_in_browsers.
+  void MarkParagraphForBriefScopeBoundary();
+  // Whether the open element at stack index i bounds the button scope, as
+  // browsers have it (see the implementation for what is left out).
+  bool IsButtonScopeBoundary(int i) const;
+  // Records that the document mode can no longer change: an element, an end
+  // tag or text has been seen.
+  void DecideDocumentMode();
+  // Whether a doctype directive may set the force-quirks flag, or names a
+  // system identifier that browsers treat as quirks.
+  static bool DoctypeMayForceQuirks(StringPiece directive);
+  // Whether an HTML <template> is open.
+  bool TemplateOpen() const;
+  // Whether browsers ignore a <form> start tag here (the form element
+  // pointer is known to be set, outside template contents).
+  bool FormStartTagIgnored() const;
+  // Whether an HTML noscript, noembed, noframes or plaintext element is
+  // open, whose content browsers parse as text.
+  bool TextInBrowsersOpen() const;
+  // Bookkeeping for an end tag named name, from either end tag path: fixes
+  // the document mode and clears the form element pointer for </form>.
+  void NoteEndTag(StringPiece name);
   // For a table end tag (</caption>, </table>, </tbody>, </td>, </tfoot>,
   // </th>, </thead> or </tr>) handled by the HTML rules, the stack index of
   // the element it closes past an SVG or MathML integration point, where
@@ -349,6 +390,21 @@ class HtmlLexer {
 
   ContentType content_type_;
   DocType doctype_;
+  // Whether the document mode is fixed (an element, end tag or text has been
+  // seen), and the mode: quirks without a leading doctype, no-quirks (or
+  // limited-quirks) for a doctype DocType recognizes, unknown otherwise.
+  enum class DocumentMode : std::uint8_t { kQuirks, kNoQuirks, kUnknown };
+  bool document_mode_known_ = false;
+  DocumentMode document_mode_ = DocumentMode::kQuirks;
+  // The HTML Standard's form element pointer, as a state: set at a <form>
+  // start tag outside template contents, cleared at </form>; not known after
+  // a <form> or </form> inside an element whose content browsers may parse
+  // as text (noscript, noembed, noframes, plaintext).
+  enum class FormPointer : std::uint8_t { kUnset, kSet, kUnknown };
+  FormPointer form_element_pointer_ = FormPointer::kUnset;
+  // True until the first byte of the input has been handled, for a leading
+  // byte order mark.
+  bool document_start_ = true;
 
   std::vector<HtmlElement*> element_stack_;
   std::vector<OpenElementInfo> open_element_info_;  // parallel to the above
