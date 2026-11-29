@@ -70,7 +70,7 @@ KNOBS = frozenset([
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
 # with the row's origin body, alt.html with page_v2), served by httpd itself
-# with max-age=300, reached through the named shape:
+# with a 300 s lifetime (mod_expires), reached through the named shape:
 #   vhost-rewrite      a server-level RewriteRule to a local path (/fc/page)
 #   vhost-rewrite-pt   the same with [PT] (/fc/page)
 #   header-keyed       X-Test-Variant: b sends /fc/page to alt.html, any other
@@ -388,7 +388,10 @@ class ApacheProvider(conf.Provider):
             '  ProxyPassMatch "^/fc(/|$)" !',
             f'  <Directory "{root}/fc">',
             "    Require all granted",
-            '    Header set Cache-Control "max-age=300"',
+            # mod_expires, which runs ahead of the store snapshot (a Header
+            # line would run after it, and the page would have no lifetime).
+            "    ExpiresActive On",
+            '    ExpiresDefault "access plus 300 seconds"',
             "    AcceptPathInfo On",
         ]
         if shape == "fallbackresource":
