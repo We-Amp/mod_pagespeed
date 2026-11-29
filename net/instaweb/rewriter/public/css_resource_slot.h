@@ -59,7 +59,8 @@ class CssResourceSlot : public ResourceSlot {
   bool DirectSetUrl(const StringPiece& url) override;
   bool CanDirectSetUrl() override { return true; }
 
-  // When false, the URL is never trimmed against the trim URL.
+  // When false, the URL is written absolute: never trimmed or made relative
+  // to the trim URL.
   void set_trim_allowed(bool allowed) { trim_allowed_ = allowed; }
 
  protected:

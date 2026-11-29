@@ -700,4 +700,60 @@ TEST_F(ScanFilterTest, BaseAfterRowEndInTableForeignContentIsNotThePageBase) {
                rewrite_driver()->base_url().Spec());
 }
 
+
+// A browser reads everything after a <plaintext> start tag as text, so a
+// <base> after one is not the page's; to a browser that runs no scripts a
+// <plaintext> inside a <noscript> is an element, so the base is not known.
+TEST_F(ScanFilterTest, BaseAfterPlaintextIsNotThePageBase) {
+  const char* const kPages[] = {
+      "<plaintext><base href=\"http://other.example.org/\">",
+      "<plaintext></plaintext><base href=\"http://other.example.org/\">",
+      "<plaintext/><base href=\"http://other.example.org/\">",
+      "<noscript><plaintext></noscript><base href=\"http://other.example.org/\">",
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString name = StrCat("plaintext_", IntegerToString(n++));
+    ValidateNoChanges(name, page);
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << page;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << page;
+  }
+}
+
+// A <base> before a <plaintext>, and a <plaintext> in SVG, change nothing.
+TEST_F(ScanFilterTest, BaseBeforePlaintextOrSvgPlaintextIsThePageBase) {
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges("base_before_plaintext",
+                    StrCat("<base href=\"", kNewBase, "\"><plaintext>x"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+  ValidateNoChanges("svg_plaintext",
+                    StrCat("<svg><plaintext></plaintext></svg><base href=\"",
+                           kNewBase, "\">"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// What follows an end tag's name, up to the '>', is that end tag's: the
+// <base> there is not an element.
+TEST_F(ScanFilterTest, BaseInsideAnEndTagIsNotThePageBase) {
+  const char kTestName[] = "base_inside_end_tag";
+  ValidateNoChanges(kTestName,
+                    "<p>x</p <base href=\"http://other.example.org/\">");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
+// The same after a tag name with a character such as '&' in it: the <base>
+// is an attribute name of that tag.
+TEST_F(ScanFilterTest, BaseAfterTagNameCharactersIsNotThePageBase) {
+  const char kTestName[] = "base_after_tag_name_characters";
+  ValidateNoChanges(kTestName,
+                    "<a& <base href=\"http://other.example.org/\">x</a&>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
 }  // namespace net_instaweb

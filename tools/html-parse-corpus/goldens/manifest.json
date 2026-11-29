@@ -520,7 +520,7 @@
    "input": "seeds/table-end-tags-foreign.html",
    "input_sha256": "6e0706db5c237de52cd806ae80525db7dbb11364e73b05c609037a12a8df3fc1",
    "status": "ok",
-   "output_sha256": "0d8fdec1b47bd900638a0b3ee0d783e8e7488dad3b2e26543a4a95b14758ec99"
+   "output_sha256": "f0a9a12dfb4937b9e6c6dd29c724b651ee9145fcb8ca80a021eb4598b7e982e5"
   },
   {
    "input": "seeds/template-title-slash.html",

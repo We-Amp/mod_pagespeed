@@ -73,6 +73,10 @@ void CssResourceSlot::Render() {
             resource()->server_context()->message_handler())) {
       // TODO(sligocki): Make sure this is the correct (final) URL of the CSS.
       DirectSetUrl(trimmed_url);
+    } else if (!trim_allowed_) {
+      // The trim URL (the page's base URL for CSS in the page) is not known,
+      // so the URL is written absolute.
+      DirectSetUrl(url);
     } else {
       DirectSetUrl(
           RelativizeOrPassthrough(options_, url, url_relativity_, trim_url_));

@@ -1171,6 +1171,51 @@ TEST_F(HtmlAnnotationTest, CellEndOutsideTablePastForeignObject) {
       annotation());
 }
 
+// Inside SVG or MathML HTML content is parsed "in body", where browsers drop
+// a cell start tag, also in a template: the cell end tag is text, and what
+// follows stays SVG content.
+TEST_F(HtmlAnnotationTest, CellUnderForeignObjectInTemplateIsNotACell) {
+  ValidateNoChanges("cell_under_foreign_object_in_template",
+                    "<template><svg><foreignObject><td><svg><foreignObject>"
+                    "<svg><g></td><style><img src=x></style>");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +td +svg +foreignObject +svg +g "
+      "'</td>' +style -style(u) -g(u) -svg(u) +img:src=x -img(i) '</style>' "
+      "-foreignObject(u) -svg(u) -td(u) -foreignObject(u) -svg(u) "
+      "-template(u)",
+      annotation());
+}
+
+// Browsers read attributes after an end tag's name and ignore them: the end
+// tag ends the element, and its bytes are kept as they were.
+TEST_F(HtmlAnnotationTest, EndTagWithAttributes) {
+  ValidateNoChanges("end_tag_with_attributes",
+                    "<p>a</p <base href=\"x\">b<p>c</p title=\">\">d"
+                    "<p>e</p/>f");
+  EXPECT_EQ(
+      "+p 'a' -p(u) '</p <base href=\"x\">b' +p 'c' -p(u) "
+      "'</p title=\">\">d' +p 'e' -p(u) '</p/>f'",
+      annotation());
+}
+
+// An end tag with attributes that matches no open element is text, as before.
+TEST_F(HtmlAnnotationTest, UnmatchedEndTagWithAttributes) {
+  ValidateNoChanges("unmatched_end_tag_with_attributes", "<div>a</q x>b</div>");
+  EXPECT_EQ(
+      "+div 'a</q x>b' -div(e)",
+      annotation());
+}
+
+// After its first letter a tag name runs to whitespace, '/' or '>'.
+TEST_F(HtmlAnnotationTest, TagNameCharacters) {
+  ValidateNoChanges("tag_name_characters",
+                    "<a& <base href=\"x\">t</a&><b.c>u</b.c><d\"e>v");
+  EXPECT_EQ(
+      "+a&:<base,href=\"x\" 't' -a&(e) +b.c 'u' -b.c(e) +d\"e 'v' "
+      "-d\"e(u)",
+      annotation());
+}
+
 // Past SVG inside a template, an end tag still stops at the template.
 TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
   ValidateNoChanges("stray_close_table_in_template_past_svg",
@@ -1827,9 +1872,11 @@ TEST_F(HtmlAnnotationTest, DivNbsp) {
                     "<div&nbsp &nbsp style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\url("
                     "//business\\i\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss)"
                     ">");
+  // A tag name runs to whitespace, '/' or '>', as in browsers, so this is
+  // an element named "div&nbsp", not text.
   EXPECT_EQ(
-      "'<div&nbsp &nbsp style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\"
-      "url(//business\\i\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss)>'",
+      "+div&nbsp:&nbsp,style=\\-\\mo\\z\\-b\\i\\nd\\in\\g:\\url(//business\\i"
+      "\\nfo.co.uk\\/labs\\/xbl\\/xbl\\.xml\\#xss) -div&nbsp(u)",
       annotation());
 }
 
@@ -4921,6 +4968,14 @@ TEST_F(HtmlIgnoredSlashTest, CellEndInTemplateForeignContent) {
       "template td(t) svg(t) foreignObject(t) div(t) svg(t) template(t) "
       "div(t) base(t)",
       recorder_.starts());
+}
+
+
+TEST_F(HtmlIgnoredSlashTest, EndTagWithAttributesAcrossFlushes) {
+  const char kInput[] =
+      "<p>a</p <base href=\"x\">b<p>c</p title=\">\">d<a& x>e</a&>";
+  ValidateNoChanges("end_tag_attributes_flushes", kInput);
+  CheckFlushes(kInput, kInput);
 }
 
 }  // namespace net_instaweb

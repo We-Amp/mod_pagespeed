@@ -67,6 +67,7 @@ class ScanFilter : public EmptyHtmlFilter {
   bool seen_any_nodes_;
   bool seen_refs_;
   bool seen_base_;
+  bool seen_plaintext_ = false;  // an HTML <plaintext> start tag was seen
   bool seen_meta_tag_charset_;
   bool detect_hydration_ = false;
 };

@@ -74,6 +74,7 @@ void CommonFilter::StartDocument() {
   // Reset whether or not we've seen the base tag yet, because we're starting
   // back at the top of the document.
   seen_base_ = false;
+  seen_plaintext_ = false;
   // Run the actual filter's StartDocumentImpl.
   StartDocumentImpl();
 }
@@ -84,11 +85,15 @@ void CommonFilter::StartElement(HtmlElement* element) {
       noscript_element_ = element;  // Record top-level <noscript>
     }
   }
+  // Browsers read everything after an HTML <plaintext> start tag as text.
+  if (element->keyword() == HtmlName::kPlaintext) {
+    seen_plaintext_ = true;
+  }
   // If this is a base tag with an href attribute, then we've seen the base, and
   // any url references after this point are relative to that base, unless
   // browsers ignore this <base>.
   if (element->keyword() == HtmlName::kBase &&
-      element->FindAttribute(HtmlName::kHref) != nullptr &&
+      element->FindAttribute(HtmlName::kHref) != nullptr && !seen_plaintext_ &&
       !BrowsersIgnoreBase(element)) {
     seen_base_ = true;
   }

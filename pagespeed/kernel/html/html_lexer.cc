@@ -345,6 +345,7 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
       tag_start_line_(-1),
       script_escape_state_(HtmlCommentEscapeState::kNone),
       discard_until_start_state_for_error_recovery_(false),
+      end_tag_with_attributes_(false),
       content_type_(kContentTypeXml),  // Not HTML until StartParse().
       size_limit_exceeded_(false),
       skip_parsing_(false),
@@ -422,6 +423,13 @@ bool HtmlLexer::IsLegalTagChar(char c) {
           (c == '<') || (c == '-') || (c == '#') || (c == '_') || (c == ':'));
 }
 
+// After its first letter, a tag name runs to whitespace, '/' or '>' (HTML
+// Standard, "Tag name state"); any other character, '&', '.' or '"'
+// included, is part of the name.  A NUL is left out, as before.
+bool HtmlLexer::IsTagNameChar(char c) {
+  return (c != '\0') && (c != '/') && (c != '>') && !IsHtmlSpace(c);
+}
+
 // TODO(morlovich): This is even more bogus, since it's true for
 // anything that's not =, >, / or whitespace.
 bool HtmlLexer::IsLegalAttrNameChar(char c) {
@@ -453,7 +461,7 @@ void HtmlLexer::EvalTag(char c) {
 // state as long as we keep seeing legal tag characters, appending to
 // token_ for each character.
 void HtmlLexer::EvalTagOpen(char c) {
-  if (IsLegalTagChar(c)) {
+  if (IsTagNameChar(c)) {
     token_ += c;
   } else if (c == '>') {
     MakeElement();
@@ -517,8 +525,20 @@ void HtmlLexer::EvalTagCloseNoName(char c) {
 // is also called for "</a ", in which case state will be TAG_CLOSE_TERMINATE.
 // We distinguish that case to report an error on "</a b>".
 void HtmlLexer::EvalTagClose(char c) {
-  if ((state_ != TAG_CLOSE_TERMINATE) && IsLegalTagChar(c)) {  // "</x"
+  if ((state_ != TAG_CLOSE_TERMINATE) && IsTagNameChar(c)) {  // "</x"
     token_ += c;
+  } else if (!token_.empty() && c != '\0' && c != '>' && !IsHtmlSpace(c) &&
+             (state_ == TAG_CLOSE_TERMINATE || c == '/')) {
+    // "</a b" or "</a/": browsers read attributes after an end tag's name and
+    // ignore them; the end tag ends at the '>' that ends them.  They are read
+    // here as for a start tag and dropped; EmitEndTagWithAttributes() then
+    // ends the element and keeps the end tag's bytes as they were.
+    end_tag_name_ = token_;
+    token_.clear();
+    end_tag_with_attributes_ = true;
+    discard_until_start_state_for_error_recovery_ = true;
+    state_ = TAG_ATTRIBUTE;
+    EvalAttribute(c);
   } else if (IsHtmlSpace(c)) {
     if (token_.empty()) {  // e.g. "</ a>"
       // just ignore the whitespace.  Wait for
@@ -945,6 +965,10 @@ void HtmlLexer::EmitCdata() {
 // automatically emit a matching 'element close' event.
 void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   if (discard_until_start_state_for_error_recovery_) {
+    if (end_tag_with_attributes_) {
+      EmitEndTagWithAttributes();
+      return;
+    }
     state_ = START;
     literal_.clear();
     return;
@@ -1053,6 +1077,26 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   element_ = nullptr;
 }
 
+// Ends the element an end tag with attributes ("</p class=x>") names, as
+// browsers do, and writes the end tag as it was in the input: the element is
+// closed without an end tag of its own, and the end tag's bytes follow it as
+// text, so the output bytes match the input.
+void HtmlLexer::EmitEndTagWithAttributes() {
+  end_tag_with_attributes_ = false;
+  GoogleString end_tag;
+  end_tag.swap(literal_);
+  HtmlElement* element = PopElementMatchingTag(end_tag_name_);
+  if (element != nullptr) {
+    element->set_end_line_number(line_);
+    CloseElement(element, HtmlElement::UNCLOSED);
+  }
+  end_tag_name_.clear();
+  literal_.swap(end_tag);
+  EmitLiteral();
+  token_.clear();
+  state_ = START;
+}
+
 void HtmlLexer::EmitTagBriefClose() {
   if (!discard_until_start_state_for_error_recovery_) {
     HtmlElement* element = PopElement();
@@ -1111,6 +1155,8 @@ void HtmlLexer::StartParse(const StringPiece& id,
   passing_through_ = false;
   script_escape_state_ = HtmlCommentEscapeState::kNone;
   discard_until_start_state_for_error_recovery_ = false;
+  end_tag_with_attributes_ = false;
+  end_tag_name_.clear();
   // clear buffers
 }
 
@@ -1845,7 +1891,13 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   bool only_table_elements = true;
   for (int i = match; i >= kStartStack; --i) {
     const OpenElementInfo& info = open_element_info_[i];
-    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+    if (info.ns != ElementNamespace::kHtml) {
+      // Inside SVG or MathML HTML content is parsed "in body", where browsers
+      // drop a cell start tag, also in a template.
+      only_table_elements = false;
+      continue;
+    }
+    if (info.closed_in_browsers) {
       continue;
     }
     StringPiece name = element_stack_[i]->name_str();

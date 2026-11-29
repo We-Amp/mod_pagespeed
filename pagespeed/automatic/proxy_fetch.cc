@@ -580,9 +580,17 @@ bool ProxyFetch::StartParse() {
     sequence_ = driver_->html_worker();
   }
 
-  // Start parsing.
+  // Start parsing, with the response's content type: an XHTML document served
+  // as XML is parsed by XML rules (e.g. "/>" closes any element).
   // TODO(sligocki): Allow calling StartParse with GoogleUrl.
-  if (!driver_->StartParse(url_)) {
+  const ContentType* content_type =
+      (response_headers() != nullptr)
+          ? response_headers()->DetermineContentType()
+          : nullptr;
+  bool started = (content_type != nullptr)
+                     ? driver_->StartParseWithType(url_, *content_type)
+                     : driver_->StartParse(url_);
+  if (!started) {
     // We don't expect this to ever fail.
     LOG(ERROR) << "StartParse failed for URL: " << url_;
     return false;

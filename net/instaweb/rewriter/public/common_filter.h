@@ -234,6 +234,7 @@ class CommonFilter : public EmptyHtmlFilter {
   // These are private.
   HtmlElement* end_body_point_;
   bool seen_base_;
+  bool seen_plaintext_ = false;  // an HTML <plaintext> start tag was seen
 
   CommonFilter(const CommonFilter&) = delete;
   CommonFilter& operator=(const CommonFilter&) = delete;

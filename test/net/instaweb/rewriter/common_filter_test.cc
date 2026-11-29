@@ -484,6 +484,23 @@ TEST_F(CommonFilterTest, BaseInsideNoscriptLeavesTheBaseUnknown) {
   driver->FinishParse();
 }
 
+
+// After a <plaintext> the base stays unknown, also after a later <base>.
+TEST_F(CommonFilterTest, BaseAfterPlaintextLeavesTheBaseUnknown) {
+  GoogleUrl out;
+  GoogleString doc_url = "http://www.example.com/";
+  RewriteDriver* driver = rewrite_driver();
+  driver->AddFilters();
+  driver->StartParse(doc_url);
+  driver->ParseText("<html><plaintext>");
+  driver->Flush();
+  driver->ParseText("<base href='https://www.example.org/'>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  EXPECT_FALSE(out.IsAnyValid());
+  driver->FinishParse();
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

@@ -173,6 +173,7 @@ class HtmlLexer {
   void EmitTagOpen(bool allow_implicit_close);  // expects element_ != NULL.
   void EmitTagClose(HtmlElement::Style style);
   void EmitTagBriefClose();
+  void EmitEndTagWithAttributes();
   void EmitDirective();
   void Restart(char c);
 
@@ -264,6 +265,8 @@ class HtmlLexer {
   static inline bool IsLegalTagFirstChar(char c);
   // ... or subsequent char.
   static inline bool IsLegalTagChar(char c);
+  // Whether c can be part of a tag name after its first letter.
+  static bool IsTagNameChar(char c);
 
   // Determines whether a character can be used in an attribute name.
   static inline bool IsLegalAttrNameChar(char c);
@@ -339,6 +342,9 @@ class HtmlLexer {
   // in some cases we have to drop what looks like attributes on a closing
   // tag as part of error recovery.
   bool discard_until_start_state_for_error_recovery_;
+  // Set while the attributes of an end tag are read (see EvalTagClose).
+  bool end_tag_with_attributes_;
+  GoogleString end_tag_name_;
 
   ContentType content_type_;
   DocType doctype_;

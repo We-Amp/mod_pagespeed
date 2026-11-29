@@ -52,6 +52,7 @@ void ScanFilter::StartDocument() {
   seen_any_nodes_ = false;
   seen_refs_ = false;
   seen_base_ = false;
+  seen_plaintext_ = false;
   seen_meta_tag_charset_ = false;
 
   // Set the driver's containing charset to whatever the headers set it to; if
@@ -138,21 +139,33 @@ void ScanFilter::StartElement(HtmlElement* element) {
   if (detect_hydration_ && HydrationSignalInElement(*element)) {
     LatchHydratedDocument();
   }
+  // A browser reads everything after an HTML <plaintext> start tag as text,
+  // up to the end of the input.  (An SVG or MathML one has no keyword.)
+  if (element->keyword() == HtmlName::kPlaintext) {
+    seen_plaintext_ = true;
+  }
   // <base>
   if (element->keyword() == HtmlName::kBase) {
     // Browsers ignore some <base> elements; see
     // CommonFilter::BrowsersIgnoreBase.
-    if (CommonFilter::BrowsersIgnoreBase(element)) {
+    if (seen_plaintext_ || CommonFilter::BrowsersIgnoreBase(element)) {
       // Inside a <template> a <base> is never the page's. Inside a <noscript>,
-      // <noembed> or <noframes> it is not either, but a browser may still see
-      // it as the page's: one that runs no scripts, or one that ends that
-      // element at a point this parser does not. So the page's base URL is
-      // not known, and URLs are not made relative to it.
-      if (NearestTemplateAncestor(element) == nullptr &&
+      // <noembed> or <noframes>, or after a <plaintext>, it is not either, but
+      // a browser may still see it as the page's: one that runs no scripts
+      // (to which a <plaintext> inside a <noscript> is an element), or one
+      // that ends that element at a point this parser does not. So the
+      // page's base URL is not known, and URLs are not made relative to it.
+      // Like a late <base>, this affects only what the rewriter has not yet
+      // written: a <base> in a later flush window does not change the URLs
+      // of earlier windows.
+      if ((seen_plaintext_ || NearestTemplateAncestor(element) == nullptr) &&
           element->FindAttribute(HtmlName::kHref) != nullptr) {
         driver_->InsertDebugComment(
-            "A base inside a noscript, noembed or noframes element may be "
-            "the page's base, proceeding conservatively.",
+            seen_plaintext_
+                ? "A base after a plaintext element may be the page's base, "
+                  "proceeding conservatively."
+                : "A base inside a noscript, noembed or noframes element may "
+                  "be the page's base, proceeding conservatively.",
             element);
         driver_->set_other_base_problem();
       }
@@ -279,7 +292,7 @@ void ScanFilter::StartElement(HtmlElement* element) {
 }
 
 void ScanFilter::EndElement(HtmlElement* element) {
-  if (element->keyword() == HtmlName::kBase &&
+  if (element->keyword() == HtmlName::kBase && !seen_plaintext_ &&
       !CommonFilter::BrowsersIgnoreBase(element) &&
       !driver_->options()->domain_lawyer()->proxy_suffix().empty()) {
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
