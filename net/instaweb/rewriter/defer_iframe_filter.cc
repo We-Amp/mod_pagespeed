@@ -58,7 +58,12 @@ bool DeferIframeFilter::SkippedOnHydratedPages() const {
 void DeferIframeFilter::StartDocumentImpl() { script_inserted_ = false; }
 
 void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr) {
+  // An iframe inside a <template> is left as it is: the conversion runtime
+  // looks for deferred iframes in the main document only, and the runtime
+  // script would be inserted inside the template, where it does not run
+  // (plain template).
+  if (noscript_element() != nullptr ||
+      NearestTemplateAncestor(element) != nullptr) {
     return;
   }
   if (element->keyword() == HtmlName::kIframe) {
@@ -89,7 +94,8 @@ void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void DeferIframeFilter::EndElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr) {
+  if (noscript_element() != nullptr ||
+      NearestTemplateAncestor(element) != nullptr) {
     return;
   }
   if (element->keyword() == HtmlName::kPagespeedIframe) {

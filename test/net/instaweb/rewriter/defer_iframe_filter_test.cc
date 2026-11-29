@@ -180,4 +180,44 @@ TEST(InlineScriptGuardTest, SeparateScriptsAreGuarded) {
   }
 }
 
+// An iframe inside a <template> is left as it is: the conversion runtime
+// looks only in the main document. The first iframe being inside a template
+// does not put the runtime script there.
+TEST_F(DeferIframeFilterTest, TestIframeInTemplate) {
+  StringPiece defer_iframe_js_code =
+      server_context()->static_asset_manager()->GetAsset(
+          StaticAssetEnum::DEFER_IFRAME, options());
+  const char kTemplates[] =
+      "<template><iframe src=\"http://test.com/1.html\"></iframe></template>"
+      "<my-card><template shadowrootmode=\"open\">"
+      "<iframe src=\"http://test.com/2.html\"></iframe>"
+      "</template></my-card>";
+  GoogleString input_html = StrCat("<head></head><body>", kTemplates,
+                                   "<iframe src=\"http://test.com/3.html\"/>"
+                                   "</body>");
+  GoogleString output_html =
+      StrCat("<head></head><body>", kTemplates,
+             "<script type=\"text/javascript\">", defer_iframe_js_code,
+             "pagespeed.deferIframeInit();</script>",
+             GeneratePagespeedIframeTag("http://test.com/3.html"), "</body>");
+  ValidateExpected("defer_iframe_template", input_html, output_html);
+}
+
+// The template check holds across a flush between the <template> start and
+// its iframe.
+TEST_F(DeferIframeFilterTest, TestIframeInTemplateAcrossFlush) {
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText("<body><template shadowrootmode=\"open\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<iframe src=\"http://test.com/1.html\"></iframe></template></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      "<body><template shadowrootmode=\"open\">"
+      "<iframe src=\"http://test.com/1.html\"></iframe></template></body>",
+      output_buffer_);
+}
+
 }  // namespace net_instaweb
