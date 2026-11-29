@@ -67,16 +67,22 @@ void InsertAmpLinkFilter::DetermineEnabled(GoogleString* disabled_reason) {
 }
 
 void InsertAmpLinkFilter::StartElementImpl(HtmlElement* element) {
+  // An amphtml link inside a <template> is not the page's: it does not
+  // count as one being present.
   if (element->keyword() == HtmlName::kLink &&
       StringCaseEqual(element->AttributeValue(HtmlName::kRel),
-                      kAmpHtmlAttributeName)) {
+                      kAmpHtmlAttributeName) &&
+      NearestTemplateAncestor(element) == nullptr) {
     amp_link_found_ = true;
   }
 }
 
 void InsertAmpLinkFilter::EndElementImpl(HtmlElement* element) {
+  // A <head> inside a <template> is template content, not the page's head:
+  // the link would have no effect there.
   if (is_enabled() && !amp_link_found_ &&
-      element->keyword() == HtmlName::kHead) {
+      element->keyword() == HtmlName::kHead &&
+      NearestTemplateAncestor(element) == nullptr) {
     HtmlElement* linkAmphtml = driver()->NewElement(element, HtmlName::kLink);
     driver()->AddAttribute(linkAmphtml, HtmlName::kRel, kAmpHtmlAttributeName);
     driver()->AddAttribute(linkAmphtml, HtmlName::kHref, GetAmpUrl());

@@ -378,6 +378,62 @@ TEST_F(InsertDnsPrefetchFilterTest, AllPreconnectWhenListSmall) {
                  RewriterApplication::APPLIED_OK, 2);
 }
 
+// A <head> inside a <template> is not the page's head: the hint tags go into
+// the page's own <head>, and the template is left as it is.
+TEST_F(InsertDnsPrefetchFilterTest, TemplateHeadBeforePageHead) {
+  const char kTemplates[] =
+      "<template><head></head></template>"
+      "<my-card><template shadowrootmode=\"open\"><head></head></template>"
+      "</my-card>";
+  GoogleString html_input = StrCat(kTemplates, CreateHtml(2));
+  Parse("store_2_domains", html_input);
+  EXPECT_EQ(AddHtmlBody(html_input), output_);
+  CheckPrefetchInfo(2, 0, 2, CreateDomainsVector(2));
+  output_.clear();
+
+  Parse("stable_list", html_input);
+  EXPECT_EQ(AddHtmlBody(StrCat(kTemplates, CreateHtmlWithHintTags(2, 2, 2))),
+            output_);
+  output_.clear();
+}
+
+// A template's <head> ends before the page's <head> that holds it.
+TEST_F(InsertDnsPrefetchFilterTest, TemplateHeadInsidePageHead) {
+  const char kTemplate[] =
+      "<head><template shadowrootmode=\"open\"><head></head></template>";
+  GoogleString html_input = CreateHtml(2);
+  GlobalReplaceSubstring("<head>", kTemplate, &html_input);
+  Parse("store_2_domains", html_input);
+  EXPECT_EQ(AddHtmlBody(html_input), output_);
+  CheckPrefetchInfo(2, 0, 2, CreateDomainsVector(2));
+  output_.clear();
+
+  GoogleString html_output = CreateHtmlWithHintTags(2, 2, 2);
+  GlobalReplaceSubstring("<head>", kTemplate, &html_output);
+  Parse("stable_list", html_input);
+  EXPECT_EQ(AddHtmlBody(html_output), output_);
+  output_.clear();
+}
+
+// The template check holds across a flush between the <template> start and
+// its <head>.
+TEST_F(InsertDnsPrefetchFilterTest, TemplateHeadAcrossFlush) {
+  const GoogleString rest = StrCat("<head></head></template>", CreateHtml(2));
+  Parse("store_2_domains", StrCat("<template>", rest));
+  output_.clear();
+
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "stable_list.html"));
+  rewrite_driver()->ParseText("<template>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(rest);
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(StrCat("<template><head></head></template>",
+                   CreateHtmlWithHintTags(2, 2, 2)),
+            output_);
+  output_.clear();
+}
+
 TEST_F(InsertDnsPrefetchFilterTest, PreconnectCarriesResourceScheme) {
   // The page is served over http, but secure.com's resource URL is explicitly
   // https. A preconnect hint opens a scheme-specific connection (TCP, plus
