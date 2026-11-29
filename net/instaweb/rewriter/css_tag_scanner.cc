@@ -19,9 +19,9 @@
 
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <unordered_map>
 #include <vector>
 
 #include "base/logging.h"
@@ -676,17 +676,35 @@ GoogleString ConsumeAtKeywordName(StringPiece* rest, size_t max_size) {
 }  // namespace
 
 bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
+  return HasParentScopedRuleWithMemoLimit(contents, kParentScopedRuleMemoLimit,
+                                          nullptr);
+}
+
+bool CssTagScanner::HasParentScopedRuleWithMemoLimit(
+    const StringPiece& contents, size_t memo_limit, size_t* memo_bytes) {
   const StringPiece kScope("scope");
   const size_t npos = StringPiece::npos;
   // Two memos keep this linear on input such as "@scope /*@scope /*...":
-  // where the last search for a comment end started and what it found, and,
-  // for each position just after a comment end that a walk reached, where
-  // the walk from there stopped (a walk from a given position always stops
-  // at the same place).
+  // where the last search for a comment end started and what it found, and
+  // one bit for each position just after a comment end that a walk went
+  // through. A walk from a given position always stops at the same place,
+  // and a walk that stops anywhere but at a "(" ends the scan, so a set bit
+  // means the walk from there reaches a "(". The bits are allocated once,
+  // for the positions from the first one needed up to the end of the text,
+  // but for no more than memo_limit positions; a walk past them makes the
+  // scan answer true. The limit counts from the first comment skipped, so on
+  // a style over 8 MiB a walk that gets further than that past it answers
+  // true even for a rule with a scope-start selector (conservative: the
+  // stylesheet stays in place).
   size_t comment_search_from = npos;
   size_t comment_end = npos;
-  std::unordered_map<size_t, size_t> walk_end;
-  std::vector<size_t> visited;
+  std::vector<uint64_t> reaches_paren;
+  bool memo_allocated = false;
+  size_t memo_base = 0;
+  size_t memo_positions = 0;
+  if (memo_bytes != nullptr) {
+    *memo_bytes = 0;
+  }
   size_t pos = -1;  // So that pos + 1 == 0 below.
   while ((pos = contents.find("@", pos + 1)) != npos) {
     StringPiece name_and_rest = contents.substr(pos + 1);
@@ -699,7 +717,7 @@ bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
     // scope-start selector ("{", "to", the end of the text) means the rule
     // has none.
     size_t at = contents.size() - name_and_rest.size();
-    visited.clear();
+    bool joined_earlier_walk = false;
     for (;;) {
       while (at < contents.size() && IsHtmlSpace(contents[at])) {
         ++at;
@@ -719,17 +737,33 @@ bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
         return true;  // An unclosed comment: there is no "(" after it.
       }
       at = comment_end + 2;
-      auto known = walk_end.find(at);
-      if (known != walk_end.end()) {
-        at = known->second;  // An earlier walk went on from here.
+      if (!memo_allocated) {
+        memo_allocated = true;
+        memo_base = at;
+        memo_positions = std::min(contents.size() - at + 1, memo_limit);
+        reaches_paren.assign((memo_positions + 63) / 64, 0);
+        if (memo_bytes != nullptr) {
+          *memo_bytes = reaches_paren.size() * sizeof(uint64_t);
+        }
+      }
+      // Walks reach positions in increasing order, and a later @scope starts
+      // after an earlier one, so 'at' is not below memo_base; if it were, the
+      // difference would wrap around and be past the memo too.
+      const size_t index = at - memo_base;
+      if (index >= memo_positions) {
+        return true;  // Past the memo: answer conservatively.
+      }
+      uint64_t& word = reaches_paren[index / 64];
+      const uint64_t bit = uint64_t{1} << (index % 64);
+      if ((word & bit) != 0) {
+        joined_earlier_walk = true;  // An earlier walk went on from here.
         break;
       }
-      visited.push_back(at);
+      // Set now; if this walk does not reach a "(", the scan ends below.
+      word |= bit;
     }
-    for (size_t v : visited) {
-      walk_end[v] = at;
-    }
-    if (at >= contents.size() || contents[at] != '(') {
+    if (!joined_earlier_walk &&
+        (at >= contents.size() || contents[at] != '(')) {
       return true;
     }
   }

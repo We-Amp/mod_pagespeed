@@ -363,6 +363,81 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRuleIsLinear) {
   EXPECT_FALSE(CssTagScanner::HasParentScopedRule(long_name));
 }
 
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleMemoLimit) {
+  // Below the limit the answer is the reference's; past it, true.
+  GoogleString css = "@scope";
+  for (int i = 0; i < 1000; ++i) {
+    css.append("/**/");
+  }
+  css.append("(.a) {p{}}");
+  ASSERT_FALSE(ReferenceHasParentScopedRule(css));
+  size_t memo_bytes = 0;
+  EXPECT_FALSE(
+      CssTagScanner::HasParentScopedRuleWithMemoLimit(css, 4000, &memo_bytes));
+  EXPECT_LE(memo_bytes, size_t{504});  // 4000 positions, up to 64-bit words.
+  EXPECT_TRUE(
+      CssTagScanner::HasParentScopedRuleWithMemoLimit(css, 3000, &memo_bytes));
+
+  // A small limit never loses a true answer.
+  static const char* const kPieces[] = {
+      "@scope", " ",       "/*",         "*/",  "/",         "*",   "(",
+      ")",      "{",       "}",          "'",   "\"",        "\\",  "to",
+      "x",      "@scoped", "@\\73 cope", "/*/", "@scope /*", "\r\n"};
+  const int kNumPieces = arraysize(kPieces);
+  uint32_t state = 54321;  // A fixed seed: the same inputs on every run.
+  auto next = [&state]() {
+    state = state * 1103515245u + 12345u;
+    return (state >> 16) & 0x7fff;
+  };
+  for (int n = 0; n < 5000; ++n) {
+    GoogleString random_css;
+    for (int len = 1 + next() % 16; len > 0; --len) {
+      random_css.append(kPieces[next() % kNumPieces]);
+    }
+    const bool expected = ReferenceHasParentScopedRule(random_css);
+    for (size_t limit : {0, 1, 8, 64}) {
+      bool result = CssTagScanner::HasParentScopedRuleWithMemoLimit(
+          random_css, limit, nullptr);
+      if (expected) {
+        EXPECT_TRUE(result) << random_css << " limit " << limit;
+      } else if (limit > random_css.size()) {
+        EXPECT_FALSE(result) << random_css << " limit " << limit;
+      }
+    }
+  }
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleMemoryIsBounded) {
+  // Many comments between "@scope" and its scope-start selector: the walk
+  // remembers every position after a comment end.
+  auto many_comments = [](int count) {
+    GoogleString css = "@scope";
+    for (int i = 0; i < count; ++i) {
+      css.append("/**/");
+    }
+    css.append("(.a) {p{}}");
+    return css;
+  };
+
+  // About 4 MB: below the limit, one bit per position, the reference's answer.
+  GoogleString css = many_comments(1000000);
+  ASSERT_FALSE(ReferenceHasParentScopedRule(css));
+  size_t memo_bytes = 0;
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRuleWithMemoLimit(
+      css, CssTagScanner::kParentScopedRuleMemoLimit, &memo_bytes));
+  EXPECT_LE(memo_bytes, css.size() / 8 + 8);
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(css));
+
+  // About 10 MB: more positions than the limit, so the scan stops there and
+  // answers true (the reference says false), having used 1 MiB.
+  css = many_comments(2500000);
+  ASSERT_FALSE(ReferenceHasParentScopedRule(css));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRuleWithMemoLimit(
+      css, CssTagScanner::kParentScopedRuleMemoLimit, &memo_bytes));
+  EXPECT_LE(memo_bytes, CssTagScanner::kParentScopedRuleMemoLimit / 8);
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule(css));
+}
+
 TEST_F(CssTagScannerTest, TestHasImport) {
   // Should work.
   EXPECT_TRUE(CssTagScanner::HasImport("@import", &message_handler_));
