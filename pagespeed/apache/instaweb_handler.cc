@@ -503,8 +503,8 @@ void InstawebHandler::HandleAsPagespeedResource() {
     } else if (!fetch_->response_committed()) {
       // Nothing was sent to the client: with handle_error disabled,
       // ApacheFetch suppresses all output for error responses.  Count the
-      // 404 (resource_404_count) and let the handler return HTTP_NOT_FOUND,
-      // so the site's ErrorDocument applies.
+      // 404 (resource_404_count), log it at info, and let the handler return
+      // HTTP_NOT_FOUND, so the site's ErrorDocument applies.
       server_context_->ReportResourceNotFound(original_url_, request_);
       apr_table_set(request_->notes, kPagespeedNotFoundNote, "1");
     } else {
@@ -1450,8 +1450,8 @@ bool InstawebHandler::instaweb_static_handler(
     write_handler_response(file_contents, request, content_type, cache_header);
   } else {
     // A name under the static asset prefix the module does not know: count
-    // the 404 (resource_404_count) and let the handler return HTTP_NOT_FOUND,
-    // so the site's ErrorDocument applies.
+    // the 404 (resource_404_count), log it at info, and let the handler
+    // return HTTP_NOT_FOUND, so the site's ErrorDocument applies.
     server_context->ReportResourceNotFound(request->parsed_uri.path, request);
     apr_table_set(request->notes, kPagespeedNotFoundNote, "1");
   }

@@ -353,12 +353,6 @@ ApacheRequestContext* ApacheServerContext::NewApacheRequestContext(
                                   request);
 }
 
-void ApacheServerContext::ReportResourceNotFound(StringPiece /*message*/,
-                                                 request_rec* request) {
-  rewrite_stats()->resource_404_count()->Add(1);
-  request->status = HttpStatus::kNotFound;
-}
-
 void ApacheServerContext::ReportNotFoundHelper(MessageType message_type,
                                                StringPiece error_message,
                                                request_rec* request,
