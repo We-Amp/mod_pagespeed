@@ -277,7 +277,7 @@ class HtmlLexer {
   // Whether an HTML <template> is open.
   bool TemplateOpen() const;
   // Whether browsers ignore a <form> start tag here (the form element
-  // pointer is set, outside template contents).
+  // pointer is known to be set, outside template contents).
   bool FormStartTagIgnored() const;
   // Whether an HTML noscript, noembed, noframes or plaintext element is
   // open, whose content browsers parse as text.
@@ -389,9 +389,12 @@ class HtmlLexer {
   enum class DocumentMode : std::uint8_t { kQuirks, kNoQuirks, kUnknown };
   bool document_mode_known_ = false;
   DocumentMode document_mode_ = DocumentMode::kQuirks;
-  // The HTML Standard's form element pointer, as a flag: set at a <form>
-  // start tag outside template contents, cleared at </form>.
-  bool form_element_pointer_set_ = false;
+  // The HTML Standard's form element pointer, as a state: set at a <form>
+  // start tag outside template contents, cleared at </form>; not known after
+  // a <form> or </form> inside an element whose content browsers may parse
+  // as text (noscript, noembed, noframes, plaintext).
+  enum class FormPointer : std::uint8_t { kUnset, kSet, kUnknown };
+  FormPointer form_element_pointer_ = FormPointer::kUnset;
   // True until the first byte of the input has been handled, for a leading
   // byte order mark.
   bool document_start_ = true;

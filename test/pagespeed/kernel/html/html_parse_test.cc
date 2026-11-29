@@ -2047,11 +2047,20 @@ TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
   }
 }
 
-// An end tag with attributes clears the form element pointer too, and a
-// <form> or </form> inside a noscript, whose content browsers parse as text,
-// leaves it as it is.
+// An end tag with attributes clears the form element pointer too.  After a
+// <form> or </form> inside a noscript, which browsers read as text when they
+// run scripts and as HTML when they do not, the pointer is not known, and a
+// <form> closes no paragraph past other elements, as before.
 TEST_F(HtmlAnnotationTest, FormElementPointer) {
   const char* const kInputs[][2] = {
+      {"<noscript><form></noscript><p><span><form></form><svg></span>"
+       "<style><img src=x></style>",
+       "+noscript +form -form(u) -noscript(e) +p +span +form -form(e) +svg "
+       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)"},
+      {"<noscript><!--</noscript>--><form></noscript><p><span><form></form>"
+       "<svg></span><style><img src=x></style>",
+       "+noscript +form -form(u) -noscript(e) +p +span +form -form(e) +svg "
+       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)"},
       {"<form></form x><p><form></form><span><section></section><svg></span>"
        "<style><img src=x></style>",
        "+form -form(u) '</form x>' +p -p(a) +form -form(e) +span +section "

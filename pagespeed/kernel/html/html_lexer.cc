@@ -1151,12 +1151,16 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   // Checked before the push: the new element may itself be a template.  A
   // <form> that the nesting cap refused above never gets here, so it does
   // not set the pointer: the input from there on passes through as text.
-  bool sets_form_pointer = ns == ElementNamespace::kHtml &&
-                           element_->keyword() == HtmlName::kForm &&
-                           !TemplateOpen() && !TextInBrowsersOpen();
+  bool form_outside_template = ns == ElementNamespace::kHtml &&
+                               element_->keyword() == HtmlName::kForm &&
+                               !TemplateOpen();
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
-  if (sets_form_pointer) {
-    form_element_pointer_set_ = true;
+  if (form_outside_template) {
+    // Inside a noscript, noembed, noframes or plaintext element, browsers
+    // that read the content as text do not see the <form>, and others (a
+    // noscript with scripting off) do: the pointer is then not known.
+    form_element_pointer_ =
+        TextInBrowsersOpen() ? FormPointer::kUnknown : FormPointer::kSet;
   }
   if (IsLiteralTag(element_->keyword())) {
     state_ =
@@ -1258,7 +1262,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   end_tag_name_.clear();
   document_mode_known_ = false;
   document_mode_ = DocumentMode::kQuirks;
-  form_element_pointer_set_ = false;
+  form_element_pointer_ = FormPointer::kUnset;
   document_start_ = true;
   // clear buffers
 }
@@ -1502,10 +1506,11 @@ void HtmlLexer::NoteEndTag(StringPiece name) {
   DecideDocumentMode();
   // HTML Standard, "in body": </form> outside template contents clears the
   // form element pointer, whether or not it closes anything.  Inside an
-  // element whose content browsers parse as text it is text there.
-  if (StringCaseEqual(name, "form") && !TemplateOpen() &&
-      !TextInBrowsersOpen()) {
-    form_element_pointer_set_ = false;
+  // element whose content browsers may parse as text, the pointer is then
+  // not known.
+  if (StringCaseEqual(name, "form") && !TemplateOpen()) {
+    form_element_pointer_ =
+        TextInBrowsersOpen() ? FormPointer::kUnknown : FormPointer::kUnset;
   }
 }
 
@@ -1939,7 +1944,7 @@ bool HtmlLexer::TextInBrowsersOpen() const {
 bool HtmlLexer::FormStartTagIgnored() const {
   // HTML Standard, "in body": a <form> start tag while the form element
   // pointer is set, outside template contents, is ignored.
-  return form_element_pointer_set_ && !TemplateOpen();
+  return form_element_pointer_ == FormPointer::kSet && !TemplateOpen();
 }
 
 void HtmlLexer::CloseParagraphForStartTag() {
@@ -1949,8 +1954,11 @@ void HtmlLexer::CloseParagraphForStartTag() {
   if (!table && !form && !NAME_IS_ONE_OF(name, kParagraphClosingStartTags)) {
     return;
   }
-  if (form && FormStartTagIgnored()) {
-    // Browsers ignore this start tag, so the paragraph stays open.
+  if (form && form_element_pointer_ != FormPointer::kUnset && !TemplateOpen()) {
+    // With the pointer set, browsers ignore this start tag, so the paragraph
+    // stays open.  When the pointer is not known, the <form> closes no
+    // paragraph past other elements, as before; one that is its direct
+    // parent is still closed by the auto-close rules.
     return;
   }
   // Search for a <p> in button scope.  Inside an element whose content
