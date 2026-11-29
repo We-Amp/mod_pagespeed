@@ -22,6 +22,7 @@
 
 #include "pagespeed/kernel/html/html_parse.h"
 
+#include <clocale>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -1224,6 +1225,23 @@ TEST_F(HtmlAnnotationTest, EndTagOpenWithoutALetterIsABogusComment) {
   EXPECT_EQ(
       "'</1 a='>' '</1 a='>' +template ''>' +base:href=\"x\" -base(i) "
       "-template(e) +p 'a</1/>b</-x>c</\xE9x>d' -p(e)",
+      annotation());
+}
+
+// After "<!", anything but a comment, a directive or a CDATA section starts a
+// bogus comment that ends at the first '>', as in browsers. An IE
+// downlevel-revealed conditional is one too, and what follows it is markup.
+TEST_F(HtmlAnnotationTest, MarkupDeclarationMismatchIsABogusComment) {
+  ValidateNoChanges("markup_declaration_bogus_comments",
+                    "<!<base href=\"x\">a<! <base href=\"x\">b"
+                    "<!-<base href=\"x\">c<![<base href=\"x\">d"
+                    "<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+                    "<![CDATA<base href=\"x\">g<!>h"
+                    "<![if !IE]><p>i</p><![endif]>");
+  EXPECT_EQ(
+      "'<!<base href=\"x\">a<! <base href=\"x\">b<!-<base href=\"x\">c"
+      "<![<base href=\"x\">d<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+      "<![CDATA<base href=\"x\">g<!>h<![if !IE]>' +p 'i' -p(e) '<![endif]>'",
       annotation());
 }
 
@@ -5013,6 +5031,35 @@ TEST_F(HtmlIgnoredSlashTest, EndTagOpenWithoutALetterAcrossFlushes) {
   // The only <base> element is the one in the template.
   EXPECT_EQ("template base(t) p", recorder_.starts());
   CheckFlushes(kInput, kInput);
+}
+
+TEST_F(HtmlIgnoredSlashTest, MarkupDeclarationMismatchAcrossFlushes) {
+  const char kInput[] =
+      "<!<base href=\"x\">a<! <base href=\"x\">b<!-<base href=\"x\">c"
+      "<![<base href=\"x\">d<!-x<base href=\"x\">e<![C<base href=\"x\">f"
+      "<![CDATA<base href=\"x\">g<!>h<![if !IE]><p>i</p><![endif]>";
+  ValidateNoChanges("markup_declaration_flushes", kInput);
+  EXPECT_EQ("p", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+}
+
+// Only ASCII letters start a tag name, also under a C locale that classifies
+// bytes above 0x7f as letters.
+TEST_F(HtmlIgnoredSlashTest, NonAsciiByteDoesNotStartATagName) {
+  const char* const kLocales[] = {"en_US.ISO-8859-1", "de_DE.ISO-8859-1",
+                                  "en_US.iso88591", "C.UTF-8", "C"};
+  const GoogleString saved = std::setlocale(LC_CTYPE, nullptr);
+  const char kInput[] =
+      "</\xe9x a='><!--'><base href=\"x\">--><\xe9x a='><!--'><base "
+      "href=\"x\">-->";
+  for (const char* locale : kLocales) {
+    if (std::setlocale(LC_CTYPE, locale) == nullptr) {
+      continue;
+    }
+    ValidateNoChanges("non_ascii_tag_start", kInput);
+    EXPECT_EQ("", recorder_.starts()) << locale;
+  }
+  std::setlocale(LC_CTYPE, saved.c_str());
 }
 
 }  // namespace net_instaweb

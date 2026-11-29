@@ -174,6 +174,7 @@ class HtmlLexer {
   void EmitTagClose(HtmlElement::Style style);
   void EmitTagBriefClose();
   void EmitEndTagWithAttributes();
+  void StartBogusComment(char c);
   void EmitDirective();
   void Restart(char c);
 

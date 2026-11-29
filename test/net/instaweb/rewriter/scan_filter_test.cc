@@ -821,4 +821,53 @@ TEST_F(ScanFilterTest, BaseAfterABogusCommentEndTagIsNotThePageBase) {
   }
 }
 
+// After "<!", a mismatch starts a bogus comment that ends at the first '>':
+// the <base> after "<!", "<! ", "<!-" or a partial "<![CDATA[" is in it.
+// Also with a flush at every position.
+TEST_F(ScanFilterTest,
+       BaseInABogusCommentAfterMarkupDeclarationIsNotThePageBase) {
+  const GoogleString kInputs[] = {
+      "<!<base href=\"http://other.example.org/\">",
+      "<! <base href=\"http://other.example.org/\">",
+      "<!-<base href=\"http://other.example.org/\">",
+      "<![<base href=\"http://other.example.org/\">",
+      "<!-x<base href=\"http://other.example.org/\">",
+      "<![C<base href=\"http://other.example.org/\">",
+      "<![CDATA<base href=\"http://other.example.org/\">",
+  };
+  for (const GoogleString& input : kInputs) {
+    const char kTestName[] = "markup_declaration_bogus_comment";
+    ValidateNoChanges(kTestName, input);
+    EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << input;
+    SetupWriter();
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      const GoogleString url =
+          StrCat(kTestDomain, "markup_flush_", IntegerToString(i), ".html");
+      output_buffer_.clear();
+      html_parse()->StartParse(url);
+      html_parse()->ParseText(StringPiece(input).substr(0, i));
+      html_parse()->Flush();
+      html_parse()->ParseText(StringPiece(input).substr(i));
+      html_parse()->FinishParse();
+      EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+      EXPECT_STREQ(url, rewrite_driver()->base_url().Spec())
+          << input << " flush at " << i;
+    }
+  }
+}
+
+// A <base> in a <template> inside a <noscript> may be the page's to a browser
+// that runs scripts (the <noscript> ends at its first end tag), so the base is
+// not known; one in a <template> elsewhere is never the page's.
+TEST_F(ScanFilterTest, BaseInTemplateInsideNoscriptLeavesTheBaseUnknown) {
+  ValidateNoChanges("noscript_template_base",
+                    "<noscript><template></noscript>"
+                    "<base href=\"http://other.example.org/\">");
+  EXPECT_STREQ(StrCat(kTestDomain, "noscript_template_base.html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+}
+
 }  // namespace net_instaweb

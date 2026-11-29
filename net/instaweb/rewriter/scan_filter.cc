@@ -158,13 +158,12 @@ void ScanFilter::StartElement(HtmlElement* element) {
       // Like a late <base>, this affects only what the rewriter has not yet
       // written: a <base> in a later flush window does not change the URLs
       // of earlier windows.
-      //
-      // Not handled: a <base> this parser sees inside a <template> that is
+      // This includes a <base> this parser sees inside a <template> that is
       // itself inside a <noscript>, as in <noscript><template></noscript>
-      // <base>. A browser that runs scripts ends the <noscript> at that end
-      // tag (its content is text) and uses the <base>; this parser keeps it
-      // in the template and ignores it, without marking the base unknown.
-      if ((seen_plaintext_ || NearestTemplateAncestor(element) == nullptr) &&
+      // <base>: a browser that runs scripts ends the <noscript> at that end
+      // tag (its content is text) and uses the <base>.
+      if ((seen_plaintext_ ||
+           CommonFilter::IsInsideSometimesLiteralElement(element)) &&
           element->FindAttribute(HtmlName::kHref) != nullptr) {
         driver_->InsertDebugComment(
             seen_plaintext_

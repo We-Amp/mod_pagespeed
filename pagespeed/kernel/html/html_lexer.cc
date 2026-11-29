@@ -402,12 +402,10 @@ void HtmlLexer::EvalStart(char c) {
 
 // Browsers only allow letters for first char in tag name --- see
 // HTML5 "Tag open state"
-// TODO(morlovich): Use an ASCII method rather than isalpha
 bool HtmlLexer::IsLegalTagFirstChar(char c) {
-  // The lexer processes arbitrary bytes; passing a negative char to isalpha
-  // is undefined behavior, so cast to unsigned char first.
-  // Required by MSVC 10.0: warning C4800 :-(
-  return (isalpha(static_cast<unsigned char>(c)) != 0);
+  // An ASCII letter, whatever the C library's locale: under a locale such as
+  // ISO-8859-1 isalpha() would also take bytes above 0x7f.
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
 // ... and letters, digits, unicode and some symbols for subsequent chars.
@@ -419,7 +417,7 @@ bool HtmlLexer::IsLegalTagFirstChar(char c) {
 // to parse all HTML on the web.
 // TODO(morlovich): It's completely bogus for HTML.
 bool HtmlLexer::IsLegalTagChar(char c) {
-  return (IsI18nChar(c) || (isalnum(static_cast<unsigned char>(c)) != 0) ||
+  return (IsI18nChar(c) || IsLegalTagFirstChar(c) || (c >= '0' && c <= '9') ||
           (c == '<') || (c == '-') || (c == '#') || (c == '_') || (c == ':'));
 }
 
@@ -576,6 +574,15 @@ void HtmlLexer::EvalDirective(char c) {
 // HTML5 handles things like <?foo> and </?foo> as a special kind of messed up
 // comments, terminated by >. We do likewise, but also pass the bytes along
 // HTML5 state name: Bogus comment state
+// After "<!", anything but "--", DOCTYPE or another directive (and "[CDATA["
+// for a CDATA section) starts a bogus comment that ends at the first '>'
+// (HTML Standard, "Markup declaration open state").  c is the character that
+// did not match; it may be that '>'.
+void HtmlLexer::StartBogusComment(char c) {
+  state_ = BOGUS_COMMENT;
+  EvalBogusComment(c);
+}
+
 void HtmlLexer::EvalBogusComment(char c) {
   if (c == '>') {
     EmitLiteral();
@@ -615,7 +622,7 @@ void HtmlLexer::EvalCommentStart1(char c) {
     EvalDirective(c);
   } else {
     SyntaxError("Invalid comment syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -625,7 +632,7 @@ void HtmlLexer::EvalCommentStart2(char c) {
     state_ = COMMENT_BODY;
   } else {
     SyntaxError("Invalid comment syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -705,16 +712,16 @@ void HtmlLexer::EvalCommentEndBang(char c) {
 
 // Handle the case where "<![" was recently parsed.
 void HtmlLexer::EvalCdataStart1(char c) {
-  // TODO(mdsteele): What about IE downlevel-revealed conditional comments?
-  //   Those look like e.g. <![if foo]> and <![endif]>.  This will treat those
-  //   as syntax errors and emit them verbatim (which is usually harmless), but
-  //   ideally we'd identify them as HtmlIEDirectiveEvents.
+  // IE downlevel-revealed conditional comments, <![if foo]> and <![endif]>,
+  // are bogus comments to browsers: they end at the first '>' and are emitted
+  // verbatim, as text, and what follows them is markup.  Ideally we'd identify
+  // them as HtmlIEDirectiveEvents.
   //   See http://msdn.microsoft.com/en-us/library/ms537512(VS.85).aspx
   if (c == 'C') {
     state_ = CDATA_START2;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -724,7 +731,7 @@ void HtmlLexer::EvalCdataStart2(char c) {
     state_ = CDATA_START3;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -734,7 +741,7 @@ void HtmlLexer::EvalCdataStart3(char c) {
     state_ = CDATA_START4;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -744,7 +751,7 @@ void HtmlLexer::EvalCdataStart4(char c) {
     state_ = CDATA_START5;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -754,7 +761,7 @@ void HtmlLexer::EvalCdataStart5(char c) {
     state_ = CDATA_START6;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -764,7 +771,7 @@ void HtmlLexer::EvalCdataStart6(char c) {
     state_ = CDATA_BODY;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
