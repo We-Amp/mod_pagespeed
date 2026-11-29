@@ -25,7 +25,9 @@ py_library(
         "__init__.py",
         "assertions.py",
         "client.py",
+        "daemon_html_adversarial.py",
         "daemon_html_conformance.py",
+        "daemon_html_m2_ops.py",
         "daemon_html_provider_apache.py",
         "daemon_html_provider_iis.py",
         "daemon_html_provider_nginx.py",
@@ -39,16 +41,34 @@ py_library(
     # `from pagespeed_test_framework import ...` (without this, only the
     # workspace root is importable and every dependent py_test fails at
     # import with ModuleNotFoundError).
-    # The HTML cache conformance cases the live runner core loads.
-    data = ["//test/system/daemon_html:conformance_cases.json"],
+    # The HTML cache conformance cases the live runner core loads, and the
+    # static pages the adversarial origin harness (daemon_html_adversarial.py)
+    # copies for the static origin kind; the app itself is a dep.
+    data = [
+        "//test/system/daemon_html:conformance_cases.json",
+        "//test/system/daemon_html:static_pages",
+    ],
     imports = [".."],
     visibility = ["//visibility:public"],
+    deps = ["//test/system/daemon_html:adversarial_origin"],
 )
 
 # The HTML cache live runner core, driven through a fake provider.
 py_test(
     name = "test_daemon_html_conformance_core",
     srcs = ["test_daemon_html_conformance_core.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
+# The live ops for serving cached HTML (hit versus miss with the bounded
+# mask, token binding, the agent class of one request) and the adversarial
+# origin harness, against a provider fake in front of the real origin app.
+py_test(
+    name = "test_daemon_html_m2_ops",
+    srcs = ["test_daemon_html_m2_ops.py"],
+    # The C++ schema check whose key sets the parity test compares.
+    data = ["//test/pagespeed/system:daemon_html_conformance_cases_test.cc"],
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )

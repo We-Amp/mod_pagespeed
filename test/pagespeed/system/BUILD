@@ -14,6 +14,12 @@ exports_files(
     visibility = ["//test/pagespeed/iis:__pkg__"],
 )
 
+# The live runner's tests compare its key sets with this schema check's.
+exports_files(
+    ["daemon_html_conformance_cases_test.cc"],
+    visibility = ["//test/system/pagespeed_test_framework:__pkg__"],
+)
+
 cc_binary(
     name = "redis_cache_cluster_setup",
     testonly = True,

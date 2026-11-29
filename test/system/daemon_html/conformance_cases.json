@@ -19545,6 +19545,47 @@
       }
     },
     {
+      "id": "live-m2-class-once-error-page",
+      "runners": ["live"],
+      "why": "agent class: a request re-routed by error_page is classified once",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"error_page": true},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "headers_exact": {"X-Lane-Rerouted": {"count": 1, "value": "error_page"}},
+              "origin_requests_delta": 1,
+              "agent_class_once": "c3"
+            }
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"]]},
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "headers_exact": {"X-Lane-Rerouted": {"count": 1, "value": "error_page"}},
+              "origin_requests_delta": 1,
+              "agent_class_once": "c4"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-escaped-query-never-stored",
       "runners": ["live"],
       "why": "request: a percent-escaped path is never stored",

@@ -961,6 +961,31 @@ void CacheExtenderTest::TestCanonicalOnFallback(
       headers.Lookup1(HttpAttributes::kLink));
 }
 
+// Fetching a cache-extended URL for an input that already has a long
+// lifetime serves the input. That is a decline, not a failed rewrite, and is
+// logged once, at info, as one.
+TEST_F(CacheExtenderTest, FetchOfLongLivedInputLogsADeclineAtInfo) {
+  InitTest(kLongTtlSec);
+  GoogleString out_jpeg_url(
+      Encode(kTestDomain, kFilterId, "0", "b.jpg", "jpg"));
+  GoogleString content;
+  ResponseHeaders headers;
+  const int warnings_before = message_handler()->MessagesOfType(kWarning);
+  EXPECT_TRUE(
+      RewriteTestBase::FetchResourceUrl(out_jpeg_url, &content, &headers));
+  EXPECT_EQ(warnings_before, message_handler()->MessagesOfType(kWarning));
+  GoogleString logged;
+  StringWriter writer(&logged);
+  message_handler()->Dump(&writer);
+  EXPECT_NE(GoogleString::npos,
+            logged.find(StrCat(kTestDomain,
+                               "b.jpg not cache-extended: already "
+                               "has a long lifetime; serving the "
+                               "original for ")))
+      << logged;
+  EXPECT_EQ(GoogleString::npos, logged.find("failed while fetching")) << logged;
+}
+
 TEST_F(CacheExtenderTest, CanonicalOnFallbackToOtherPageSpeed) {
   TestCanonicalOnFallback(true);
 }

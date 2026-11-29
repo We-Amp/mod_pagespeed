@@ -154,6 +154,120 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Notifications sent to the optimizer about a stored HTML response, including a repeat request for a Markdown copy that was missing or out of date.",
   daemon_html_notify_limited:
     "Notifications to the optimizer held back by the per-URL rate limit.",
+  daemon_html_serve_cached_html_unavailable:
+    "HTML responses and Markdown requests seen in serve-cached-html mode while the optimizer library is below C API 1.15; the mode runs as serve-variants at most. Counts since start; a warning.",
+  daemon_html_agent_class_c1:
+    "Classified requests from a signed or verified agent (class 1).",
+  daemon_html_agent_class_c3:
+    "Classified requests whose User-Agent names a known agent product token (class 3).",
+  daemon_html_agent_class_c4:
+    "Classified requests that are neither signed nor a known agent (class 4).",
+  daemon_html_agent_class_c1_not_ready:
+    "Requests treated as unsigned because the signature check was not ready yet. Part of the class 3 or class 4 count.",
+  daemon_html_agent_class_signature_failed:
+    "Requests that carried a signature which did not verify. Part of the class 3 or class 4 count.",
+  daemon_html_served_html:
+    "Stored pages answered to a request, after the page's own rewriting (serve-cached-html). The four counts by class add up to this.",
+  daemon_html_served_html_c1:
+    "Stored pages answered to a signed or verified agent.",
+  daemon_html_served_html_c3:
+    "Stored pages answered to a request whose User-Agent names a known agent product token.",
+  daemon_html_served_html_markdown_preference:
+    "Stored pages answered to a request that prefers Markdown but for which no Markdown copy could be sent.",
+  daemon_html_served_html_unclassed:
+    "Stored pages answered to a request that is none of the above, which happens with the scope set to all.",
+  daemon_html_agent_html_requests:
+    "GET and HEAD HTML requests from an agent that do not prefer Markdown, evaluated in serve-cached-html mode, served from the cache or not. The denominator of the hit share.",
+  daemon_html_shadow_sampled:
+    "One in 16 of the requests the scope kept from the cache, whose stored page was looked up, to learn what scope all would have served.",
+  daemon_html_would_serve_html:
+    "Sampled requests that scope all would have answered from the stored page. Inside the sample count.",
+  daemon_html_would_serve_body_differs:
+    "Sampled would-serve pages for which the origin then answered with another body while the sampled page would still have been fresh. Expected near zero; read it before widening the scope. Shown as a warning.",
+  daemon_html_fresh_body_changed:
+    "A page stored again within its lifetime with another body. Information only: it points at pages that vary in ways the policy did not see.",
+  daemon_html_hit_recorded:
+    "A recording started for a request the stored page answered. Expected to stay at zero; shown as a warning.",
+  daemon_html_hit_forbidden_header:
+    "A stored header block held a line a hit never carries, and the hit was refused. Expected to stay at zero; shown as a warning.",
+  daemon_html_unexpected_validate:
+    "A validation was asked for although the request ruled it out. Expected to stay at zero; shown as a warning.",
+  daemon_html_invalidated_unsafe:
+    "Unsafe requests (POST, PUT, DELETE and similar) answered with a 2xx or 3xx status that fenced the page they name, and any page in Location or Content-Location, and asked for its removal.",
+  daemon_html_invalidate_failed:
+    "Removals after an unsafe request that failed. Shown as a warning.",
+  daemon_html_fallthrough_legacy_entry:
+    "Requests that fell through because the stored page was written before C API 1.15 and carries no credential record. It is stored again on its next miss.",
+  daemon_html_fallthrough_policy_mismatch:
+    "Requests that fell through because the stored page was written under other cookie settings than the ones in force now.",
+  daemon_html_fallthrough_credentialed:
+    "Requests that fell through because the stored page's record forbids answering this request under the credentialed option.",
+  daemon_html_fallthrough_scope:
+    "Requests that fell through to the origin page because the scope does not admit them (for example, not an agent, with scope agents).",
+  daemon_html_fallthrough_capped:
+    "Requests that fell through because the stored page is older than the longest time pages are served (DaemonHtmlCacheMaxAge).",
+  daemon_html_fallthrough_conditional:
+    "Requests that fell through to the origin page because they are conditional (If-None-Match or If-Modified-Since).",
+  daemon_html_fallthrough_path:
+    "Requests that fell through to the origin page because of the request path's form, or the stored page's.",
+  daemon_html_would_fallthrough_fresh:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason fresh, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_mode:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason mode, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_auth_request:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason auth request, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_cookie_request:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason cookie request, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_client_no_cache:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason client no cache, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_needs_validation:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason needs validation, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_stale:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason stale, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_headers_not_reproducible:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason headers not reproducible, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_sidecar_missing:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason sidecar missing, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_purged:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason purged, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_absent:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason absent, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_binding_stale:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason binding stale, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_parent_stale:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason parent stale, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_method:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason method, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_range:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason range, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_cors:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason cors, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_no_transform:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason no transform, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_withheld:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason withheld, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_skew:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason skew, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_scope:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason scope, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_capped:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason capped, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_conditional:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason conditional, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_credentialed:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason credentialed, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_legacy_entry:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason legacy entry, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_policy_mismatch:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason policy mismatch, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_request_header:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason request header, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_path:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason path, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_no_acceptable_encoding:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason no acceptable encoding, had the scope admitted them. Nothing was served because of it.",
+  daemon_html_would_fallthrough_other:
+    "Shadow sample: sampled requests that would have fallen through to the origin page for the reason other, had the scope admitted them. Nothing was served because of it.",
   daemon_markdown_served:
     "Requests answered with a Markdown copy of the page (200).",
   daemon_markdown_not_modified:
@@ -227,7 +341,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_upgrade_restores:
     "Pages stored before C API 1.15 that were stored again on their next miss.",
   daemon_html_served_credentialed_refused:
-    "Markdown answers the credential policy forbids, refused at the last step. Expected to stay at zero.",
+    "Answers (Markdown or a stored page) the credential policy forbids, refused at the last step. Expected to stay at zero; shown as a warning.",
   daemon_markdown_fallthrough_other:
     "Markdown requests that fell through because the optimizer library could not classify the request, the answer could not be sent, or for a reason this module has no counter for.",
 
@@ -599,7 +713,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   curl_fetch_time_duration_ms:
     "Total milliseconds spent on completed outgoing fetches. Divide by the request count for average origin latency; it grows faster than requests when origins slow down.",
   curl_fetch_cancel_count:
-    "Would count fetches abandoned by an explicit bulk cancel, but nothing in this release performs one: shutdown finishes each in-flight fetch instead, so a flat zero is expected.",
+    "Outgoing fetches cancelled before they finished, most often fetches still queued or in flight when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
   curl_fetch_active_count:
     "Outgoing fetches in flight right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
   curl_fetch_timeout_count:

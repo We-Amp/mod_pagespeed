@@ -77,14 +77,18 @@ class CacheExtender : public RewriteFilter {
   class Context;
   friend class Context;
 
+  // `declined_long_lifetime`, when not null, is set to whether the resource
+  // was left alone because it already has a long lifetime and its domain
+  // does not change, so there is nothing to extend.
   RewriteResult RewriteLoadedResource(const ResourcePtr& input_resource,
                                       const OutputResourcePtr& output_resource,
-                                      CachedResult* result);
+                                      CachedResult* result,
+                                      bool* declined_long_lifetime = nullptr);
 
   bool ShouldRewriteResource(const ResponseHeaders* headers, int64 now_ms,
                              const ResourcePtr& input_resource,
-                             const StringPiece& url,
-                             CachedResult* result) const;
+                             const StringPiece& url, CachedResult* result,
+                             bool* declined_long_lifetime = nullptr) const;
 
   Variable* extension_count_;
   Variable* not_cacheable_count_;

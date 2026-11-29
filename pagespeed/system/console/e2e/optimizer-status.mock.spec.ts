@@ -238,6 +238,7 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
         daemon_html_epoch_write_failed: 1,
         daemon_markdown_served: 6,
         daemon_markdown_fallthrough_stale: 2,
+        daemon_html_fallthrough_policy_mismatch: 1,
       },
       maxlength: 60,
       timestamp_ms: 1_790_000_000_000,
@@ -255,7 +256,61 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await expect(page.getByTestId("html-cache-log")).toContainText("LogDir/daemon-html");
   await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_epoch_write_failed");
   await expect(page.getByTestId("html-cache-engine")).toContainText("Markdown answers (200): 6");
-  await expect(panel.getByRole("table", { name: /Fall-throughs/ })).toContainText("stale");
+  await expect(panel.getByRole("table", { name: /Fall-throughs to the origin page/ })).toContainText("stale");
+  await expect(panel.getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("policy_mismatch");
+  await expect(page.getByTestId("html-cache-cookie-names")).toContainText("cookie_request");
+});
+
+test("serve-cached-html: settings, served by class, shadow sample, reasons and the below-1.15 state", async ({ page }) => {
+  const config = [
+    "Version: 15: on",
+    "",
+    "Options",
+    "  DaemonHtmlCache (dhc)   serve-cached-html",
+    "  DaemonHtmlCacheServeScope (dhcss)   all",
+    "  DaemonHtmlCacheMaxAge (dhcma)   600",
+    "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
+    "  DaemonHtmlCacheIgnoreCookies (dhcics)   False",
+    "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_*",
+    "",
+  ].join("\n");
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config, effective_config: config }),
+    stats_json: F.ok({
+      variables: {
+        daemon_html_evaluated: 10,
+        daemon_html_stored: 4,
+        daemon_html_served_html: 30,
+        daemon_html_served_html_c3: 24,
+        daemon_html_served_html_unclassed: 6,
+        daemon_html_agent_html_requests: 40,
+        daemon_html_shadow_sampled: 200,
+        daemon_html_would_serve_html: 50,
+        daemon_html_would_serve_body_differs: 1,
+        daemon_html_fallthrough_scope: 4,
+        daemon_html_invalidated_unsafe: 2,
+        daemon_html_fresh_body_changed: 5,
+        daemon_html_hit_recorded: 1,
+        daemon_html_serve_cached_html_unavailable: 3,
+      },
+      maxlength: 60,
+      timestamp_ms: 1_790_000_000_000,
+    }),
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-mode")).toContainText("serve-cached-html");
+  const settings = page.getByTestId("html-cache-settings");
+  await expect(settings).toContainText("600 s");
+  await expect(settings).toContainText("explicit-public");
+  await expect(settings).toContainText("trk_*");
+  await expect(settings).toContainText("Built-in ignore list of analytics cookies: off");
+  await expect(page.getByTestId("html-cache-served")).toContainText("60%");
+  await expect(page.getByTestId("html-cache-shadow")).toContainText("25% of 200 sampled");
+  await expect(page.getByTestId("html-cache-variants-only-history")).toContainText("below 1.15");
+  await expect(page.getByTestId("html-cache-warnings")).toContainText("daemon_html_hit_recorded");
+  await expect(page.locator("#optimizer-html-cache").getByRole("table", { name: /Fall-throughs on the stored entry/ })).toContainText("scope");
 });
 
 test("a tripped circuit breaker: what tripped it, when, the mode and generation, and re-arm names that trip", async ({ page }) => {

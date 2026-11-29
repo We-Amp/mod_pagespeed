@@ -15,39 +15,48 @@
   import {
     HTML_CACHE_TEXT as text,
     HTML_CACHE_BREAKER_TEXT as breakerText,
-    breakerWanted,
     configRetryDelayMs,
     htmlCacheBreakerView,
     htmlCacheMode,
     htmlCacheServeUnavailable,
+    htmlCacheSettings,
+    htmlCacheVariantsOnly,
     htmlCacheView,
     rearmMessage,
     type HtmlCacheBreakerView,
+    servesFromStore,
     type HtmlCacheMode,
+    type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
 
   const { api } = useConsole();
   let mode: HtmlCacheMode = null;
+  let settings: HtmlCacheSettings | null = null;
   let configFailures = 0;
   let configRetryAt = 0;
   // daemon_html_serve_unavailable at the previous poll: it only grows, so a
   // rise between two polls is what says serving is blocked now.
   let previousServeUnavailable: number | null = null;
+  // The same for daemon_html_serve_cached_html_unavailable (library below 1.15).
+  let previousVariantsOnly: number | null = null;
   const poll = usePolling(async () => {
     if (mode === null && Date.now() >= configRetryAt) {
-      mode = await api.getConfig().then(htmlCacheMode, () => null);
+      const config = await api.getConfig().then((c) => c, () => null);
+      mode = htmlCacheMode(config);
+      settings = htmlCacheSettings(config);
       if (mode === null) {
         configFailures += 1;
         configRetryAt = Date.now() + configRetryDelayMs(configFailures);
       }
     }
     const variables = (await api.getStats()).variables;
-    const result = htmlCacheView(variables, mode, previousServeUnavailable);
+    const result = htmlCacheView(variables, mode, previousServeUnavailable, previousVariantsOnly, settings);
     previousServeUnavailable = htmlCacheServeUnavailable(variables);
+    previousVariantsOnly = htmlCacheVariantsOnly(variables);
     // The circuit breaker, by the configured mode alone (not by what the
     // counters show yet); a server without the leaf, or a failed read, shows
     // no breaker section.
-    const breaker = breakerWanted(mode)
+    const breaker = servesFromStore(mode)
       ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
       : null;
     return { result, breaker };
@@ -104,15 +113,24 @@
     {:else}
       <p class="note" data-testid="html-cache-mode">
         {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}{view.modeInferred ? ` ${text.inferred}` : ""}.
-        {view.mode === "serve-variants" ? text.introServe : text.intro}
+        {view.mode === "serve-cached-html" ? text.introCached : view.mode === "serve-variants" ? text.introServe : text.intro}
       </p>
-      {#if view.mode === "serve-variants"}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
+      {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
       {@render breakerSection()}
+      {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}
+        <div data-testid={view.variantsOnlyNow ? "html-cache-variants-only" : "html-cache-variants-only-history"}>
+          {#if view.variantsOnlyNow}
+            <p class="note"><strong>{text.variantsOnly}.</strong> {text.variantsOnlyIntro}</p>
+          {:else}
+            <p class="note">{formatCount(view.variantsOnlyTotal)} {text.variantsOnlyHistory}</p>
+          {/if}
+        </div>
+      {/if}
       {#if view.servingBlocked || view.servingUnavailableTotal > 0}
         <div data-testid={view.servingBlocked ? "html-cache-degraded" : "html-cache-degraded-history"}>
           {#if view.servingBlocked}
-            <p class="note"><strong>{text.degraded}.</strong> {text.degradedIntro}</p>
+            <p class="note"><strong>{text.degraded}.</strong> {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}. {text.degradedIntro}</p>
           {:else}
             <p class="note">{formatCount(view.servingUnavailableTotal)} {text.unavailableSince}. {text.degradedHistory}</p>
           {/if}
@@ -129,7 +147,58 @@
           </ul>
         </div>
       {/if}
-      {#if view.mode === "serve-variants" || view.stored > 0}
+      {#if view.settings}
+        {@const st = view.settings}
+        <ul data-testid="html-cache-settings" aria-label={text.settings}>
+          {#if view.mode === "serve-cached-html"}
+            <li>{text.settingScope}: <code>{st.scope}</code>{#if st.scope === "agents" || st.scope === "all"} ({text.settingScopeNote[st.scope]}){/if}</li>
+            <li>{text.settingCap}: {st.maxAgeS === null ? text.settingUnknown : st.maxAgeS === 0 ? text.settingCapNone : `${formatCount(st.maxAgeS)} s`}</li>
+          {/if}
+          <li>{text.settingCredentialed}: <code>{st.credentialed}</code>{#if st.credentialed === "anonymous-only" || st.credentialed === "explicit-public"} ({text.settingCredentialedNote[st.credentialed]}){/if}</li>
+          <li>{text.settingIgnoreList}: {st.ignoreList === null ? text.settingUnknown : st.ignoreList ? text.settingIgnoreOn : text.settingIgnoreOff}</li>
+          <li>{text.settingAdditions}: {#if st.additions.length === 0}{text.settingNone}{:else}{#each st.additions as name, i (name)}{i > 0 ? ", " : ""}<code>{name}</code>{/each}{/if}</li>
+        </ul>
+        <p class="note">{text.settingsLibrary}</p>
+      {/if}
+      {#if view.mode === "serve-cached-html" || view.servedHtml + view.agentHtmlRequests + view.shadowSampled > 0}
+        <ul data-testid="html-cache-served">
+          <li>{text.served}: {formatCount(view.servedHtml)}
+            ({text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)})</li>
+          <li>{text.agentRequests}: {formatCount(view.agentHtmlRequests)}</li>
+          <li>{text.hitShare}: {view.hitSharePercent === null ? "n/a" : `${view.hitSharePercent}%`}. <span class="note">{text.hitShareNote}</span></li>
+          <li>{text.invalidated}: {formatCount(view.invalidatedUnsafe)}. <span class="note">{text.invalidatedNote}</span></li>
+          <li>{text.freshBodyChanged}: {formatCount(view.freshBodyChanged)}. <span class="note">{text.freshBodyChangedNote}</span></li>
+        </ul>
+        <ul data-testid="html-cache-shadow" aria-label={text.shadow}>
+          <li>{text.shadowSampled}: {formatCount(view.shadowSampled)}</li>
+          <li>{text.shadowWouldServe}: {formatCount(view.wouldServeHtml)}{#if view.wouldServePercent !== null} ({view.wouldServePercent}% of {formatCount(view.shadowSampled)} sampled){/if}</li>
+          <li>{text.shadowDiffers}: {formatCount(view.wouldServeBodyDiffers)}</li>
+        </ul>
+        {#if view.wouldFallthroughs.length > 0}
+          <table aria-label={text.shadowReasons}>
+            <thead><tr><th scope="col">{text.shadowReasons}</th><th scope="col">{text.count}</th></tr></thead>
+            <tbody>
+              {#each view.wouldFallthroughs as row (row.name)}
+                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+      {/if}
+      {#if servesFromStore(view.mode)}
+        {#if view.htmlFallthroughs.length > 0}
+          <table aria-label={text.htmlFallthroughs}>
+            <thead><tr><th scope="col">{text.htmlFallthroughs}</th><th scope="col">{text.count}</th></tr></thead>
+            <tbody>
+              {#each view.htmlFallthroughs as row (row.name)}
+                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        {/if}
+        <p class="note" data-testid="html-cache-cookie-names">{text.blockingCookies}</p>
+      {/if}
+      {#if servesFromStore(view.mode) || view.stored > 0}
         <ul data-testid="html-cache-engine">
           <li>{text.stored}: {formatCount(view.stored)}. <span class="note">{text.storedNote}</span></li>
           <li>{text.removed}: {formatCount(view.removed)} ({text.removedOnRefusal}: {formatCount(view.removedOnRefusal)})</li>

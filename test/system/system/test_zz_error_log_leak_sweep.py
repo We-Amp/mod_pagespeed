@@ -113,9 +113,10 @@ STARTUP_LINE = "PageSpeed optimization threads:"
 # signal ..."; AH00050/AH00051 cover the other child losses), the signal text
 # itself so a crash is caught independent of the AH code, and the module's
 # own fatal lines (base/logging.h LOG(FATAL) and CHECK). The bare word
-# "aborted" is deliberately NOT matched: the benign fetch-cancellation
-# message "Fetch failed (Operation was aborted by an application callback)"
-# -- logged when a graceful restart cancels a start-up fetch -- contains it.
+# "aborted" is deliberately NOT matched: a benign fetch abort outside
+# fetcher shutdown is still logged as "Fetch failed (Operation was aborted by
+# an application callback)", which contains it. (A fetch the shutdown
+# cancels is logged at info as "Fetch cancelled: fetcher shutting down".)
 CRASH_LINE = re.compile(r"AH0005[012]|exit signal|\[FATAL\]|Check failed:")
 
 # Half-width of the fork-time window every child must fall into, measured

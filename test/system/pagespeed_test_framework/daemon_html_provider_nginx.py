@@ -982,6 +982,21 @@ class NginxProvider(conf.Provider):
         }}"""]
             os.makedirs(os.path.join(self.dir, "empty-root"), exist_ok=True)
             applied.add("named_location")
+        elif vhost.get("error_page"):
+            # The page comes through error_page: the static handler finds no
+            # file and answers 404, which error_page re-routes to @app; the
+            # response says it took that route.
+            locations = [f"""
+        location / {{
+            root {self.dir}/empty-root;
+            error_page 404 = @app;
+        }}
+        location @app {{
+            add_header X-Lane-Rerouted error_page;
+            {proxy}
+        }}"""]
+            os.makedirs(os.path.join(self.dir, "empty-root"), exist_ok=True)
+            applied.add("error_page")
         else:
             locations = [f"""
         location / {{
