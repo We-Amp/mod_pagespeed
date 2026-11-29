@@ -1142,12 +1142,22 @@ void HtmlLexer::FinishParse() {
   // content after the element.  Each element is closed in turn from the top
   // of the stack, not through end tag matching, which can close more than
   // one element at a time.
+  //
+  // When the rest of the document was passed through as text, these elements
+  // were open where that text began, not at the end of the input: their end
+  // tags, if any, are in that text, and what is open at its end is not known.
+  // They close with UNCLOSED, so no end tag is written for them, whatever a
+  // filter adds after the text.
   while (static_cast<int>(element_stack_.size()) > kStartStack) {
     // Chosen for each element: once the size limit is exceeded,
     // CloseElement() sets skip_parsing_, and the elements after that close
     // with EXPLICIT_CLOSE.
-    HtmlElement::Style style = skip_parsing_ ? HtmlElement::EXPLICIT_CLOSE
-                                             : HtmlElement::UNCLOSED_AT_EOF;
+    HtmlElement::Style style = HtmlElement::UNCLOSED_AT_EOF;
+    if (skip_parsing_) {
+      style = HtmlElement::EXPLICIT_CLOSE;
+    } else if (passing_through_) {
+      style = HtmlElement::UNCLOSED;
+    }
     HtmlElement* element = PopElement();
     element->set_end_line_number(line_);
     CloseElement(element, style);

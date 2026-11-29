@@ -4642,6 +4642,39 @@ TEST_F(HtmlEndTagAtEofTest, RoundTripsWithoutAddedContent) {
   }
 }
 
+// Past the parse limit the rest of the page is passed through as text. The
+// elements open where it begins (<p>, <body>, <html>) have their end tags in
+// that text, so none are written for them: the text is the end of the page as
+// it came in, with or without content added after it.
+TEST_F(HtmlEndTagAtEofTest, PassedThroughTailGetsNoEndTags) {
+  const GoogleString head = StrCat(
+      "<html><head><title>t</title></head><body><p>", GoogleString(64, 'x'));
+  const GoogleString tail =
+      StrCat(GoogleString(16, 'y'), "</p><p>after</p></body></html>");
+  const GoogleString input = StrCat(head, tail);
+  SetupWriter();
+  for (bool append : {false, true}) {
+    append_.set_enabled(append);
+    for (size_t piece :
+         {static_cast<size_t>(1), static_cast<size_t>(7), input.size()}) {
+      output_buffer_.clear();
+      // Switch inside the run of 'x', where all that is pending is text.
+      html_parse_.set_pass_through_after(head.size() - 10);
+      html_parse_.StartParse("http://test.com/pass_through.html");
+      for (size_t at = 0; at < input.size(); at += piece) {
+        html_parse_.ParseText(StringPiece(input).substr(at, piece));
+        html_parse_.Flush();
+      }
+      html_parse_.FinishParse();
+      EXPECT_TRUE(html_parse_.passing_through());
+      EXPECT_EQ(append ? StrCat(input, "<script>s</script>") : input,
+                output_buffer_)
+          << "append " << append << " piece " << piece;
+    }
+  }
+  html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
+}
+
 // Coverage: html_lexer.cc Restart() empty-literal release-mode guard.
 // Parse() normally guarantees literal_ is non-empty when Restart runs; if
 // that invariant is ever violated, the guard degrades gracefully instead of
