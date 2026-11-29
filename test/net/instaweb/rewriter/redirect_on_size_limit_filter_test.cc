@@ -201,6 +201,49 @@ TEST_F(RedirectOnSizeLimitFilterTest, TestFlushBeforeLimit) {
   CheckOutput(150, 160, true, input, input);
 }
 
+// Whatever the limit, the redirect script is never put inside a <template>,
+// where it would not run: the </template> end gets it instead.
+TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTemplate) {
+  const GoogleString input =
+      "<html><div>a</div>"
+      "<template><p>bbbbbbbbbb</p><p>cc</p></template>"
+      "<my-card><template shadowrootmode=\"open\"><p>dddddddddd</p>"
+      "</template></my-card><div>e</div></html>";
+  SetupDriver(-1);
+  Parse("in", input);
+  EXPECT_EQ(input, output_);
+
+  int redirects = 0;
+  for (bool flush : {false, true}) {
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      ClearAndResetDriver(i);
+      if (flush && i > 2) {
+        html_parse()->StartParse("http://test.com/in.html");
+        int split = std::min(static_cast<int>(input.size()) - 1, i);
+        html_parse()->ParseText(input.substr(0, split));
+        html_parse()->Flush();
+        html_parse()->ParseText(input.substr(split));
+        html_parse()->FinishParse();
+      } else {
+        Parse("in", input);
+      }
+      const size_t redirect = output_.find("window.location");
+      if (redirect == GoogleString::npos) {
+        continue;
+      }
+      ++redirects;
+      // The redirect is not between a <template> and its </template>.
+      const size_t open = output_.rfind("<template", redirect);
+      if (open != GoogleString::npos) {
+        const size_t close = output_.find("</template>", open);
+        EXPECT_TRUE(close != GoogleString::npos && close < redirect)
+            << "limit " << i << (flush ? " with flush: " : ": ") << output_;
+      }
+    }
+  }
+  EXPECT_LT(0, redirects);
+}
+
 TEST_F(RedirectOnSizeLimitFilterTest, TestEscapingAndFlush) {
   SetupDriver(100);
   static const char kOutput[] =
