@@ -139,6 +139,16 @@ class CssCombineFilter::CssCombiner : public ResourceCombiner {
       return false;
     }
 
+    // An @scope rule without a scope-start selector is scoped to the parent
+    // of the stylesheet's <link>. The combination is written where the first
+    // link stood, so only the first stylesheet keeps its parent; such a
+    // stylesheet cannot be appended to others.
+    if ((num_urls() != 0) && CssTagScanner::HasParentScopedRule(
+                                 resource->ExtractUncompressedContents())) {
+      *failure_reason = "Can't move a parent-scoped @scope rule";
+      return false;
+    }
+
     return true;
   }
 

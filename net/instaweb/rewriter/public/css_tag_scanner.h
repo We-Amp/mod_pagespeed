@@ -107,6 +107,14 @@ class CssTagScanner {
   // previous CSS files. This may give false-positives, but no false-negatives.
   static bool HasImport(const StringPiece& contents, MessageHandler* handler);
 
+  // Does this CSS contain an @scope rule without a scope-start selector
+  // ("@scope { ... }" or "@scope to (...) { ... }")? Such a rule is scoped to
+  // the parent element of the <style> or <link> that holds the stylesheet,
+  // so the stylesheet must stay under that parent. Escapes in the at-keyword
+  // are decoded. This may give false-positives (in strings, for example),
+  // but no false-negatives.
+  static bool HasParentScopedRule(const StringPiece& contents);
+
   // Detemines whether this CSS contains a URI value (aka URL).
   static bool HasUrl(const StringPiece& contents);
 

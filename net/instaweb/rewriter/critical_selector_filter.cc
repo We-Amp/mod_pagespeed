@@ -457,6 +457,15 @@ void CriticalSelectorFilter::Summarize(Css::Stylesheet* stylesheet,
     CssMinify::Stylesheet(*stylesheet, &whole_writer, &handler);
   }
 
+  // An @scope rule without a scope-start selector is scoped to the parent of
+  // the stylesheet's <link>. Its rules in the inline subset and in the
+  // deferred copy would be scoped to the parents of those elements instead;
+  // keep the stylesheet as it is.
+  if (CssTagScanner::HasParentScopedRule(whole)) {
+    *out = kKeepBlockingSummary;
+    return;
+  }
+
   // What is left of imports here is not honoured by browsers (nested in a
   // media block, or placed after a rule) or carries conditions. The first
   // kind is dropped; a conditioned layered import keeps its region verbatim,

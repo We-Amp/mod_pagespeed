@@ -291,6 +291,46 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
   EXPECT_EQ(1, moved->Get());
 }
 
+// "@scope { ... }" without a scope-start selector styles only the subtree of
+// the <style>'s parent, so moving that <style> to head would make it style
+// the whole page. It stays; the styles around it still move.
+TEST_F(CssMoveToHeadFilterTest, DoesntMoveParentScopedStyle) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<style>div {color: green}</style>"
+      "<div class='card'><style>@scope {p {color: red}}</style><p>x</p></div>"
+      "<style>a {color: blue}</style>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><style>div {color: green}</style>"
+      "<style>a {color: blue}</style></head>"
+      "<body>"
+      "<div class='card'><style>@scope {p {color: red}}</style><p>x</p></div>"
+      "</body>";
+  ValidateExpected("parent_scoped", input_html, expected_html);
+}
+
+TEST_F(CssMoveToHeadFilterTest, MovesSelectorScopedStyle) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  // With a scope-start selector the rule does not depend on where the
+  // <style> is.
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<div><style>@scope (.card) {p {color: red}}</style></div>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><style>@scope (.card) {p {color: red}}</style></head>"
+      "<body>"
+      "<div></div>"
+      "</body>";
+  ValidateExpected("selector_scoped", input_html, expected_html);
+}
+
 TEST_F(CssMoveToHeadFilterTest, MovePastScopedDiv) {
   AddFilter(RewriteOptions::kMoveCssToHead);
 

@@ -212,6 +212,31 @@ TEST_F(CssTagScannerTest, RelCaseInsensitiveOK) {
   EXPECT_EQ(0, nonstandard_attributes_.size());
 }
 
+TEST_F(CssTagScannerTest, TestHasParentScopedRule) {
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope{p{color:red}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@SCOPE /* */ {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("a{} @scope\n{p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope to (.end) {p{}}"));
+  EXPECT_TRUE(
+      CssTagScanner::HasParentScopedRule("@scope (.a) {} @scope {p{}}"));
+  // An escaped at-keyword may spell @scope.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\73 cope {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope"));
+
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(""));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("p {color: red}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope (.a) {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope(.a){p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope /* x */ (.a) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope (.a) to (.b) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scoped {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@sc\\6f pe {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\53 COPE{p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 upports (a) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 coped {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@media screen {p{}}"));
+}
+
 TEST_F(CssTagScannerTest, TestHasImport) {
   // Should work.
   EXPECT_TRUE(CssTagScanner::HasImport("@import", &message_handler_));

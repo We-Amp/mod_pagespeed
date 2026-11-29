@@ -487,6 +487,23 @@ TEST_F(CriticalSelectorFilterTest, Template) {
   ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
 }
 
+TEST_F(CriticalSelectorFilterTest, ParentScopedRuleKeepsTheStylesheet) {
+  // An @scope rule without a scope-start selector is scoped to the parent of
+  // the stylesheet's link; neither an inline subset nor a deferred copy
+  // elsewhere would keep that. The stylesheet is left as it is.
+  SetResponseWithDefaultHeaders("s.css", kContentTypeCss,
+                                "@scope {div {display: block}} i {x: y}", 100);
+  GoogleString html = StrCat("<head></head><body><div class=card>",
+                             CssLinkHref("s.css"), "<div>Stuff</div></div>",
+                             CssLinkHref("b.css"), "</body>");
+  ValidateExpected(
+      "parent_scoped", html,
+      StrCat("<head></head><body><div class=card>", CssLinkHref("s.css"),
+             "<div>Stuff</div></div>",
+             "<style>@media screen{*{margin:0}}</style>",  // b.css
+             LoadRestOfCss(CssLinkHref("b.css")), "</body>"));
+}
+
 TEST_F(CriticalSelectorFilterTest, Alternate) {
   // An alternate stylesheet does not block rendering; it is left alone.
   GoogleString alternate = "<link rel=\"alternate stylesheet\" href=\"a.css\">";

@@ -25,6 +25,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/html/html_element.h"
 #include "pagespeed/kernel/html/html_name.h"
+#include "pagespeed/kernel/html/html_node.h"
 
 namespace {
 
@@ -41,7 +42,8 @@ CssMoveToHeadFilter::CssMoveToHeadFilter(RewriteDriver* driver)
           driver->options()->Enabled(RewriteOptions::kMoveCssToHead)),
       move_css_above_scripts_(
           driver->options()->Enabled(RewriteOptions::kMoveCssAboveScripts)),
-      element_is_head_(false) {
+      element_is_head_(false),
+      parent_scoped_style_(nullptr) {
   Statistics* stats = driver->statistics();
   css_elements_moved_ = stats->GetVariable(kCssElementsMoved);
 }
@@ -55,6 +57,15 @@ void CssMoveToHeadFilter::InitStats(Statistics* statistics) {
 void CssMoveToHeadFilter::StartDocumentImpl() {
   move_to_element_ = nullptr;
   element_is_head_ = false;
+  parent_scoped_style_ = nullptr;
+}
+
+void CssMoveToHeadFilter::CharactersImpl(HtmlCharactersNode* characters) {
+  HtmlElement* parent = characters->parent();
+  if (parent != nullptr && parent->keyword() == HtmlName::kStyle &&
+      CssTagScanner::HasParentScopedRule(characters->contents())) {
+    parent_scoped_style_ = parent;
+  }
 }
 
 void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
@@ -96,7 +107,13 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
       // <style scoped> elements.  These act as a barrier preventing subsequent
       // styles from moving to head.
       move_to_element_ = nullptr;
-    } else {
+    } else if (element != parent_scoped_style_) {
+      // (A <style> holding an @scope rule without a scope-start selector
+      // styles only the subtree of its parent; moving it would make it style
+      // the whole page, so it stays. It is no barrier: styles after it still
+      // move, as a scoped rule wins over an unscoped one of equal specificity
+      // whatever their order. A <link> to such a stylesheet cannot be told
+      // apart here, since its content is not known yet; it is moved.)
       css_elements_moved_->Add(1);
       // MoveCurrent* methods will check that that we are allowed to move these
       // elements into the approriate places.

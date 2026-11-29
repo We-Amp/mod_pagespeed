@@ -1273,6 +1273,39 @@ TEST_F(CssCombineFilterTest, CombineCssWithImportInSecond) {
   EXPECT_EQ(2, css_out.size());
 }
 
+// "@scope { ... }" without a scope-start selector is scoped to the parent of
+// the stylesheet's <link>. The combination is written where the first link
+// stood, so such a stylesheet may lead a combination but not join one.
+TEST_F(CssCombineFilterTest, CombineCssWithParentScopedRuleInFirst) {
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", "@scope {p {color: red}}", "", true);
+  css_in.Add("2.css", kYellow, "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope1", css_in, &css_out);
+  EXPECT_EQ(1, css_out.size());
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithParentScopedRuleInSecond) {
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", kYellow, "", true);
+  css_in.Add("2.css", "@scope to (.end) {p {color: red}}", "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope2", css_in, &css_out);
+  ASSERT_EQ(2, css_out.size());
+  EXPECT_EQ("1.css", css_out[0]->url_);
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithSelectorScopedRuleInSecond) {
+  // An @scope rule with its own scope-start selector does not depend on
+  // where the stylesheet is linked from.
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", kYellow, "", true);
+  css_in.Add("2.css", "@scope (.card) {p {color: red}}", "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope3", css_in, &css_out);
+  EXPECT_EQ(1, css_out.size());
+}
+
 TEST_F(CssCombineFilterTest, StripBom) {
   GoogleString html_url = StrCat(kDomain, "bom.html");
   GoogleString a_css_url = StrCat(kDomain, kCssA);

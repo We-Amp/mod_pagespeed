@@ -618,6 +618,90 @@ bool CssTagScanner::HasImport(const StringPiece& contents,
   return false;
 }
 
+namespace {
+
+bool IsCssIdentChar(char c) {
+  return IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+         static_cast<unsigned char>(c) >= 0x80;
+}
+
+// Reads the at-keyword name at the start of *rest, decoding CSS escapes and
+// lowering ASCII letters, and removes it from *rest. A non-ASCII character
+// (written or escaped) is kept as a byte that matches no ASCII name.
+GoogleString ConsumeAtKeywordName(StringPiece* rest) {
+  GoogleString name;
+  while (!rest->empty()) {
+    char c = (*rest)[0];
+    if (c == '\\') {
+      if (rest->size() < 2 || (*rest)[1] == '\n') {
+        break;  // Not a valid escape: the name ends here.
+      }
+      rest->remove_prefix(1);
+      int value = 0;
+      int digits = 0;
+      while (digits < 6 && !rest->empty() && IsHexDigit((*rest)[0])) {
+        char h = (*rest)[0];
+        value = value * 16 +
+                (IsDecimalDigit(h) ? h - '0' : LowerChar(h) - 'a' + 10);
+        rest->remove_prefix(1);
+        ++digits;
+      }
+      if (digits > 0) {
+        if (!rest->empty() && IsHtmlSpace((*rest)[0])) {
+          rest->remove_prefix(1);  // One whitespace ends a hex escape.
+        }
+        name.push_back(value < 0x80 ? LowerChar(static_cast<char>(value))
+                                    : '\x80');
+      } else {
+        name.push_back(LowerChar((*rest)[0]));
+        rest->remove_prefix(1);
+      }
+    } else if (IsCssIdentChar(c)) {
+      name.push_back(LowerChar(c));
+      rest->remove_prefix(1);
+    } else {
+      break;
+    }
+  }
+  return name;
+}
+
+}  // namespace
+
+bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
+  size_t pos = -1;  // So that pos + 1 == 0 below.
+  while ((pos = contents.find("@", pos + 1)) != StringPiece::npos) {
+    StringPiece rest = contents.substr(pos + 1);
+    // The name is decoded, so an escaped "@\73 cope" counts, and "@scoped"
+    // and the like are other at-rules.
+    if (ConsumeAtKeywordName(&rest) != "scope") {
+      continue;
+    }
+    // Skip whitespace and comments. Anything but the "(" that opens a
+    // scope-start selector ("{", "to", the end of the text) means the rule
+    // has none.
+    for (;;) {
+      while (!rest.empty() && IsHtmlSpace(rest[0])) {
+        rest.remove_prefix(1);
+      }
+      if (rest.starts_with("/*")) {
+        size_t end = rest.find("*/", 2);
+        if (end == StringPiece::npos) {
+          rest = StringPiece();
+        } else {
+          rest.remove_prefix(end + 2);
+        }
+        continue;
+      }
+      break;
+    }
+    if (rest.empty() || rest[0] != '(') {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool CssTagScanner::HasUrl(const StringPiece& contents) {
   return (FindIgnoreCase(contents, CssTagScanner::kUriValue) !=
           StringPiece::npos);

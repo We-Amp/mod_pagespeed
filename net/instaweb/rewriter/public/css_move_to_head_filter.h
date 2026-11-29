@@ -27,6 +27,7 @@
 
 namespace net_instaweb {
 
+class HtmlCharactersNode;
 class Statistics;
 class Variable;
 
@@ -42,6 +43,7 @@ class CssMoveToHeadFilter : public CommonFilter {
   void StartDocumentImpl() override;
   void StartElementImpl(HtmlElement* element) override {}
   void EndElementImpl(HtmlElement* element) override;
+  void CharactersImpl(HtmlCharactersNode* characters) override;
 
   bool SkippedOnHydratedPages() const override { return true; }
   const char* Name() const override { return "CssMoveToHead"; }
@@ -55,6 +57,10 @@ class CssMoveToHeadFilter : public CommonFilter {
 
   HtmlElement* move_to_element_;
   bool element_is_head_;
+  // The last <style> whose text holds an @scope rule scoped to the style's
+  // parent (see CssTagScanner::HasParentScopedRule), or null. Only compared,
+  // never dereferenced.
+  const HtmlElement* parent_scoped_style_;
 
   Variable* css_elements_moved_;
 
