@@ -25,13 +25,16 @@ out.
 
 import glob
 import os
+import subprocess
 
 import pytest
 
 from pagespeed_test_framework import daemon_html_conformance as conf
 
 CASES = conf.load_cases()
-ROWS = conf.live_rows(CASES)
+# The rows this lane runs: a row pending on its port is not collected.
+LANE_PORT = conf.lane_port(os.environ.get("PAGESPEED_SERVER_TYPE", "auto"))
+ROWS = conf.live_rows(CASES, LANE_PORT)
 
 
 def _port(server_config):
@@ -51,10 +54,13 @@ PROVIDER_FIXTURES = {
 
 
 # The circuit breaker must stay armed through the whole live matrix: no row's
-# request input may reach a counter that correct code never moves. Read after
-# every row (the counters are summed over the server's processes), so a trip
-# names its row, and a trip record left behind cannot skew the rows after it
-# unnoticed.
+# request input may reach a counter that correct code never moves. Read
+# around every row (the counters are summed over the server's processes), so
+# a trip names its row, and a trip record left behind cannot skew the rows
+# after it unnoticed. A row that trips the breaker on purpose (a
+# live-m2-breaker-trip-* row, through the test equipment) names each breaker
+# counter it moves in a counter_delta, which the row itself asserts, and
+# re-arms before it ends: its record is read like every other row's.
 BREAKER_COUNTERS = (
     "daemon_html_breaker_tripped_hit_path",
     "daemon_html_breaker_tripped_content",
@@ -71,21 +77,47 @@ def _volume_path(provider):
     return path if isinstance(path, str) else None
 
 
-def breaker_failures(provider):
+def _read_record(path):
+    """The record's bytes. The server's user owns it (mode 0660), so a lane
+    whose test user is another reads it through sudo."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(128)
+    except PermissionError:
+        out = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
+        if out.returncode != 0:
+            raise
+        return out.stdout[:128]
+
+
+def allowed_breaker_moves(row):
+    """The breaker counters the row's own counter_delta expectations name."""
+    names = set()
+    for step in row.get("live", {}).get("steps", []):
+        names |= set(step.get("expect", {}).get("counter_delta", {})) & set(BREAKER_COUNTERS)
+    return names
+
+
+def breaker_failures(provider, before=None, allowed=frozenset()):
     counters = provider.counters()
-    failures = [f"{name} = {counters[name]} (the circuit breaker must stay armed)"
-                for name in BREAKER_COUNTERS if counters.get(name, 0) != 0]
+    before = before or {}
+    # Summed over the server's live processes: a process that ends takes its
+    # counts with it, so only a rise is a trip.
+    failures = [f"{name} moved by {counters.get(name, 0) - before.get(name, 0)} "
+                "(the circuit breaker must stay armed)"
+                for name in BREAKER_COUNTERS
+                if name not in allowed and counters.get(name, 0) > before.get(name, 0)]
     # A process that only adopts a trip counts nothing, so the record beside
     # the volume is read too: none, or an armed one ("pshb1 <generation> 0 ...").
     volume = _volume_path(provider)
     if volume is not None:
         for record in glob.glob(glob.escape(volume) + ".html-trip.*"):
             try:
-                with open(record, "rb") as f:
-                    fields = f.read(128).decode("ascii", "replace").split(" ")
+                data = _read_record(record)
             except OSError as e:
                 failures.append(f"{record}: unreadable ({e}); the breaker runs tripped")
                 continue
+            fields = data[:128].decode("ascii", "replace").split(" ")
             if len(fields) < 3 or fields[0] != "pshb1" or fields[2] != "0":
                 failures.append(f"{record}: {' '.join(fields[:4])!r} (the circuit breaker tripped)")
     return failures
@@ -111,8 +143,9 @@ def test_live_row(provider, row):
         if provider.port in conf.ZERO_SKIP_PORTS:
             pytest.fail(f"{reason}: the {provider.port} lane runs no row for another port")
         pytest.skip(reason)
+    before = provider.counters()
     runner = conf.RowRunner(provider, row, CASES["bodies"])
-    failures = runner.run() + breaker_failures(provider)
+    failures = runner.run() + breaker_failures(provider, before, allowed_breaker_moves(row))
     # What each window step saw, for the terminal summary (conftest).
     for w in runner.windows:
         conf.WINDOW_LOG.append(dict(w, row=row["id"]))
@@ -122,7 +155,7 @@ def test_live_row(provider, row):
 # The mode audit: the serve-variants Markdown rows again with DaemonHtmlCache
 # serve-cached-html. Outside the table's own accounting (conftest counts
 # test_live_row only); a row for another port is skipped here as there.
-AUDIT_ROWS = conf.mode_audit_rows(ROWS)
+AUDIT_ROWS = conf.mode_audit_rows(ROWS, LANE_PORT)
 
 
 @pytest.mark.parametrize("row", AUDIT_ROWS, ids=[r["id"] for r in AUDIT_ROWS])
@@ -130,8 +163,9 @@ def test_live_row_mode_audit(provider, row):
     reason = conf.skip_reason(row, provider.port)
     if reason is not None:
         pytest.skip(reason)
+    before = provider.counters()
     runner = conf.RowRunner(provider, row, CASES["bodies"])
-    failures = runner.run() + breaker_failures(provider)
+    failures = runner.run() + breaker_failures(provider, before, allowed_breaker_moves(row))
     assert failures == [], "\n".join(failures)
 
 

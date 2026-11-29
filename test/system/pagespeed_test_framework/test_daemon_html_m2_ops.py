@@ -731,9 +731,17 @@ class TestSchemaParity:
         assert os.path.exists(CASES_TEST_CC), CASES_TEST_CC
         with open(CASES_TEST_CC, encoding="utf-8") as f:
             text = f.read()
-        assert _cc_set(text, "kVhostKnobs") == set(conf.VHOST_KNOBS)
-        assert _cc_set(text, "kLiveOps") == set(conf.OPS)
-        assert _cc_set(text, "kLiveExpectKeys") == set(conf.EXPECT_KEYS)
+        # Every key a row may name today is the runner's; the keys of the
+        # serving-cached-HTML rows (the M2 additions, allowed on a pending
+        # row) the runner acts on are a subset of the schema's: the ones a
+        # port still has to build (nginx's async read, the cross-lane
+        # harness) are left out until it does.
+        for base, m2_set, runner in (("kVhostKnobs", "kVhostKnobsM2", conf.VHOST_KNOBS),
+                                     ("kLiveOps", "kLiveOpsM2", conf.OPS),
+                                     ("kLiveExpectKeys", "kLiveExpectKeysM2",
+                                      conf.EXPECT_KEYS)):
+            assert _cc_set(text, base) <= set(runner), base
+            assert set(runner) <= _cc_set(text, base) | _cc_set(text, m2_set), base
         assert _cc_set(text, "kOriginKeys") == set(conf.ORIGIN_KEYS)
         assert _cc_set(text, "kOriginAppKinds") == set(conf.ORIGIN_KINDS)
 
@@ -849,7 +857,7 @@ class TestAdversarialOrigin:
         assert origin.waiting() == 1
         origin.release_slow()
         t.join(5)
-        assert got["r"].status == 200 and got["r"].lines("X-Origin-Slow") == ["released"]
+        assert got["r"].status == 200 and b"slow:released:slow" in got["r"].body
 
     def test_the_client_drives_a_running_app(self, origin):
         client = adv.AdversarialOriginClient(origin.address, origin.port)
@@ -888,6 +896,15 @@ class TestApacheOriginKinds:
                     "GET /pagespeed_admin/cache -\nGET /static.html?x=1 default-handler\n")
         assert adv.read_static_requests(k.request_log) == [
             ("GET", "/static.html", "-"), ("GET", "/static.html?x=1", "default-handler")]
+
+    def test_static_origin_requests_leave_out_answers_from_the_cache(self, tmp_path):
+        k = adv.apache_origin("static", "127.0.0.1", 8099, str(tmp_path))
+        assert f"%{{{adv.SERVED_FROM_CACHE_NOTE}}}n" in "\n".join(k.directives)
+        with open(k.request_log, "w") as f:
+            f.write("GET /static.html - -\nGET /static.html - 1\nPURGE /static.html - -\n"
+                    "GET /pagespeed_admin/cache - -\nHEAD /ssi-literal.shtml - -\n")
+        assert adv.read_static_origin_requests(k.request_log) == [
+            ("GET", "/static.html"), ("HEAD", "/ssi-literal.shtml")]
 
     def test_cgi_leaves_the_servers_paths_alone(self, tmp_path):
         k = adv.apache_origin("cgi", "127.0.0.1", 8099, str(tmp_path))

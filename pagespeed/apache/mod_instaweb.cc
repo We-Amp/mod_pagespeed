@@ -796,8 +796,11 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
     // body: a recording of anything else, a HEAD included, is not started.
     // serve-variants records the same responses and, until this server
     // stores and serves, only reports them.
+    // A page the HTML cache answered (served_from_cache) is never recorded:
+    // its bytes are the stored page's, not the origin's.
     const bool report = report_context->global_config()->daemon_html_cache() !=
                             RewriteOptions::kDaemonHtmlCacheOff &&
+                        !ApacheDaemonHtmlServedFromCache(request) &&
                         request->main == nullptr &&
                         request->status == HTTP_OK && !request->header_only &&
                         is_html_like(request);
@@ -1491,6 +1494,10 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
 // Here log transaction will wait for all the asynchronous resource fetchers to
 // finish.
 apr_status_t pagespeed_log_transaction(request_rec* request) {
+  // The HTML cache's unsafe-method invalidation, as a backstop for a
+  // response its filter did not see; once per request
+  // (ApacheDaemonHtmlNoteUnsafeRequest).
+  ApacheDaemonHtmlNoteUnsafeRequest(request);
   return DECLINED;
 }
 
@@ -1599,6 +1606,16 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
                         nullptr, APR_HOOK_MIDDLE);
   ap_hook_insert_error_filter(instaweb_insert_strip_option_token_filter,
                               nullptr, nullptr, APR_HOOK_MIDDLE);
+  // The HTML cache's unsafe-method filter, on the normal chain and on the
+  // error chain (a 3xx from ap_die: mod_alias, mod_rewrite [R], a CGI
+  // Location), after mod_headers (apache_daemon_html.h).
+  ap_register_output_filter(
+      kApacheDaemonHtmlUnsafeFilterName, ApacheDaemonHtmlUnsafeFilter, nullptr,
+      static_cast<ap_filter_type>(kApacheDaemonHtmlUnsafeFilterType));
+  ap_hook_insert_filter(ApacheDaemonHtmlInsertUnsafeFilter, nullptr, nullptr,
+                        APR_HOOK_MIDDLE);
+  ap_hook_insert_error_filter(ApacheDaemonHtmlInsertUnsafeFilter, nullptr,
+                              nullptr, APR_HOOK_MIDDLE);
 
   // DaemonHtmlCache reads the final view here: mod_expires, mod_headers and
   // mod_deflate have run, instaweb_fix_headers_filter has not.  Added per

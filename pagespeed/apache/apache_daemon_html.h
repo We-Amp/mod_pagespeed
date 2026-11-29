@@ -27,6 +27,35 @@
 // A 304 is built the same way; httpd's core header filter then writes only
 // its fixed list for a 304 (ETag, Cache-Control and Vary among it).
 //
+// SERVE, THE STORED PAGE (serve-cached-html).  In the same handler slot, a
+// request the engine answers from the stored origin page is replayed at the
+// rewriter's input: the stored header lines go into headers_out, the type
+// and length are set as a handler sets them, and the page is passed, with
+// its end, to the rewriter's own filter instance in the request's chain
+// (MOD_PAGESPEED_OUTPUT_FILTER, added directly or through mod_filter's
+// by-type harness).  Every filter before that one was already run on the
+// miss that stored the page and is not run again; every filter after it
+// (mod_expires, mod_headers, mod_deflate, ...) runs as on a miss.  No filter
+// is removed and compression is not turned off.  Without that filter in the
+// chain there is no answer from the stored page: the request goes to the
+// origin (daemon_html_fallthrough_no_rewriter_filter).  A request answered
+// this way carries a request note (ApacheDaemonHtmlServedFromCache) that
+// keeps the HTML cache recording, the in-place recording and the report from
+// starting for it, so a served page is never recorded or stored again.
+//
+// A HEAD answered from the stored page passes no body, so the stages after
+// the rewriter add no Content-Encoding and no Content-Length, where a HEAD
+// sent to the origin runs the origin's body through them (both are allowed
+// for HEAD, RFC 9110 9.3.2).
+//
+// UNSAFE METHODS.  A main request whose method is not GET, HEAD, OPTIONS or
+// TRACE gets a small output filter, on the normal chain and on the error
+// chain (an ap_die redirect: mod_alias, mod_rewrite [R], a CGI Location),
+// that hands the final status and the Location and Content-Location lines
+// to the engine at its first brigade, before the body leaves
+// (ApacheDaemonHtmlNoteUnsafeRequest).  The log_transaction hook calls the
+// same function as a backstop; it runs once per request.
+//
 // Main requests only: never a subrequest (r->main) and never an internal
 // redirect (r->prev; an ErrorDocument or a rewrite's internal redirect
 // answers for another URL than the one it is keyed on).  A DirectoryIndex
@@ -53,6 +82,11 @@ class RewriteOptions;
 
 // The output filter that applies the Markdown header set a last time.
 extern const char kApacheMarkdownHeadersFilterName[];
+// The output filter that reports an unsafe method's answer to the engine.
+extern const char kApacheDaemonHtmlUnsafeFilterName[];
+// Its place: after mod_headers (AP_FTYPE_CONTENT_SET), so the Location and
+// Content-Location lines are the ones the client receives.
+constexpr int kApacheDaemonHtmlUnsafeFilterType = AP_FTYPE_CONTENT_SET + 2;
 // Its place: after every content filter, ahead of the core header filter.
 constexpr int kApacheMarkdownHeadersFilterType = AP_FTYPE_PROTOCOL - 1;
 
@@ -123,6 +157,45 @@ const DaemonHtmlAgentClassCounters* ApacheDaemonHtmlAgentClassCounters(
 // lines, or empty.
 GoogleString ApacheDaemonHtmlAjaxMarker(const apr_table_t* headers_in);
 
+// Whether the client presented a TLS client certificate on `r`'s
+// connection (mod_ssl's SSL_CLIENT_VERIFY is anything but NONE): a credential
+// like an authenticated user, so the request is never stored or served from
+// the HTML cache.  False without mod_ssl.
+bool ApacheDaemonHtmlClientCertificate(request_rec* r);
+// Tests only: the lookup ApacheDaemonHtmlClientCertificate uses in place of
+// mod_ssl's ssl_var_lookup (null: mod_ssl's).
+void SetApacheDaemonHtmlSslVarLookupForTesting(
+    char* (*lookup)(apr_pool_t*, server_rec*, conn_rec*, request_rec*, char*));
+
+// Whether the HTML cache answered `r` from a stored page (EmitAsOrigin):
+// nothing is recorded or stored for it.
+bool ApacheDaemonHtmlServedFromCache(const request_rec* r);
+
+// The rewriter's own filter instance in `r`'s output chain: the HTML output
+// filter added directly, or mod_filter's by-type harness for it (names
+// compared ignoring case).  Null when the chain has neither, for example when
+// the filter sits inside an operator-named FilterChain.
+ap_filter_t* ApacheDaemonHtmlRewriterFilter(request_rec* r);
+
+// Whether `method` is one an answer to may invalidate the stored page of its
+// target: anything but GET, HEAD, OPTIONS and TRACE, compared
+// case-sensitively (RFC 9110 9.1), and a null or empty method.
+bool ApacheDaemonHtmlUnsafeMethod(const char* method);
+
+// insert_filter and insert_error_filter: adds the unsafe-method filter to a
+// main request with an unsafe method on a server whose HTML cache serves.
+void ApacheDaemonHtmlInsertUnsafeFilter(request_rec* r);
+
+// The unsafe-method filter (kApacheDaemonHtmlUnsafeFilterName).
+apr_status_t ApacheDaemonHtmlUnsafeFilter(ap_filter_t* filter,
+                                          apr_bucket_brigade* bb);
+
+// Hands `r`'s final status and its Location and Content-Location lines to
+// the engine (DaemonHtmlEngine::OnUnsafeRequest), once per request: the
+// filter above calls it before the body leaves, and the log_transaction hook
+// calls it again as a backstop, which then does nothing.
+void ApacheDaemonHtmlNoteUnsafeRequest(request_rec* r);
+
 // The engine's view of one request.  `context` is the request's server
 // context, `url` the module's reading of the request URL (the scheme comes
 // from it), `options` the request's options (null leaves
@@ -150,6 +223,9 @@ class ApacheDaemonHtmlPort : public DaemonHtmlPort {
   bool ClearAndEmitAllowlisted(const DaemonHtmlServeResult& result,
                                bool head) override;
   void MarkNoCompress() override;
+  bool ServesAsOrigin() const override { return true; }
+  // The stored page at the rewriter's input (see SERVE, THE STORED PAGE).
+  bool EmitAsOrigin(const DaemonHtmlServeResult& result) override;
   // The post_read_request hook has already done it, before any handler.
   void RemoveClientConditionals() override {}
   void RunBlocking(DaemonHtmlCommit commit) override;

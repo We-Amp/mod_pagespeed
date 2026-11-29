@@ -918,7 +918,7 @@ def deselect_conformance_rows(config, items) -> None:
 
     port = conf.lane_port(os.environ.get("PAGESPEED_SERVER_TYPE", "auto"))
     _CONFORMANCE["port"] = port
-    rows = {r["id"]: r for r in conf.live_rows(conf.load_cases())}
+    rows = {r["id"]: r for r in conf.live_rows(conf.load_cases(), port)}
     lane_kept, left = conf.lane_rows(list(rows.values()), port)
     _CONFORMANCE["kept"] = len(lane_kept)
     left_ids = {r["id"] for r in left}
@@ -971,7 +971,7 @@ def pytest_sessionfinish(session, exitstatus):
         os.environ.get("PAGESPEED_LANE_FIXTURES", ""), os.environ.get("PAGESPEED_DAEMON_LANE", "")
     ):
         return
-    rows = {r["id"]: r for r in conf.live_rows(conf.load_cases())}
+    rows = {r["id"]: r for r in conf.live_rows(conf.load_cases(), port)}
     violations = conf.skip_violations(port, _CONFORMANCE["skipped"], rows)
     if os.environ.get("PAGESPEED_DHC_PARTIAL") != "1" and (others or len(ran) != _CONFORMANCE["kept"]):
         violations.append(

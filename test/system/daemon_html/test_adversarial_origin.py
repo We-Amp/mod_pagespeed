@@ -394,7 +394,8 @@ class AdversarialOriginTest(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertCommon(h)
         self.assertEqual(h.get("Cache-Control"), "max-age=30")
-        self.assertEqual(h.get("X-Origin-Slow"), "released")
+        self.assertIn(b"slow:released:slow", body)
+        self.assertIsNone(h.get("X-Origin-Slow"))
         self.assertIsNotNone(ao.parse_markers(body)[0])
         self._wait_waiting(self.o, 0)
 
@@ -402,9 +403,9 @@ class AdversarialOriginTest(unittest.TestCase):
         o = Origin(slow_timeout=0.3)
         try:
             start = time.monotonic()
-            st, h, _ = o.get("/slow")
+            st, h, body = o.get("/slow")
             self.assertEqual(st, 200)
-            self.assertEqual(h.get("X-Origin-Slow"), "timeout")
+            self.assertIn(b"slow:timeout:slow", body)
             self.assertLess(time.monotonic() - start, 5)
         finally:
             o.close()
@@ -446,8 +447,8 @@ class AdversarialOriginTest(unittest.TestCase):
         st, _, _ = self.o.request("POST", "/_control/release?path=/slow&sticky=1")
         self.assertEqual(st, 200)
         start = time.monotonic()
-        st, h, _ = self.o.get("/slow")
-        self.assertEqual(h.get("X-Origin-Slow"), "released")
+        st, h, body = self.o.get("/slow")
+        self.assertIn(b"slow:released:slow", body)
         self.assertLess(time.monotonic() - start, 2)
         self.o.request("POST", "/_control/reset")
 

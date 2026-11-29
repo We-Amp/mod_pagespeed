@@ -1264,7 +1264,8 @@ class TestConformanceSkipGate:
         "import os\n"
         "import pytest\n"
         "from pagespeed_test_framework import daemon_html_conformance as conf\n"
-        "ROWS = conf.live_rows(conf.load_cases())\n"
+        "ROWS = conf.live_rows(conf.load_cases(),\n"
+        "                      conf.lane_port(os.environ['PAGESPEED_SERVER_TYPE']))\n"
         "SKIP = set(os.environ.get('DHC_TEST_SKIP', '').split(','))\n"
         "@pytest.mark.parametrize('row', ROWS, ids=[r['id'] for r in ROWS])\n"
         "def test_live_row(row):\n"
@@ -1273,9 +1274,9 @@ class TestConformanceSkipGate:
     )
 
     @staticmethod
-    def _rows():
+    def _rows(port="apache"):
         from pagespeed_test_framework import daemon_html_conformance as conf
-        return conf.live_rows(conf.load_cases())
+        return conf.live_rows(conf.load_cases(), port)
 
     def _run(self, tmp_path, server_type, skip=(), fixtures="daemon_html_conformance",
              args=(), mode="0", partial=False):
@@ -1356,7 +1357,7 @@ class TestConformanceSkipGate:
         assert "does not advertise daemon_html_conformance" in out, out
 
     def test_nginx_may_skip_a_row_for_other_ports_only(self, tmp_path):
-        rows = self._rows()
+        rows = self._rows("nginx")
         theirs = next(r["id"] for r in rows if "nginx" not in r.get("ports", ["nginx"]))
         ours = next(r["id"] for r in rows if "ports" not in r)
         code, out = self._run(tmp_path, "nginx", skip=[theirs])

@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 #include <limits>
+#include <system_error>
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "openssl/sha.h"
@@ -3284,7 +3286,6 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
       result.reason = "url_disagree";
       return pending;
     }
-    if (agent_classed) counters_->agent_html_requests->Add(1);
   } else if (!facts.url_agreed) {
     // Under the Markdown counters only for a Markdown request, so the
     // counter means one.
@@ -3317,6 +3318,11 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
                    nullptr, -1);
     }
     return pending;
+  }
+  // An agent's request the cache may answer with the stored page: past the
+  // method, URL and request checks (the page's type is known only once read).
+  if (!markdown_request && agent_classed) {
+    counters_->agent_html_requests->Add(1);
   }
   State::Kind kind = markdown_request ? State::kMarkdown : State::kHtml;
   if (!markdown_request && config_.serve_scope != kPsHtmlServeScopeAll &&
@@ -4083,6 +4089,12 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     result.headers.emplace_back(GoogleString(name, name_len),
                                 GoogleString(value, value_len));
   }
+  if (!forbidden && !planted_forbidden_line_file_.empty() &&
+      NameIn(kDaemonHtmlPlantedForbiddenLineName, kForbiddenOnHit)) {
+    // Test equipment: the planted line, while its file exists.
+    std::error_code error;
+    forbidden = std::filesystem::exists(planted_forbidden_line_file_, error);
+  }
   if (forbidden) {
     // Must never happen: the store keeps none of these.  Never emitted.
     counters_->hit_forbidden_header->Add(1);
@@ -4133,6 +4145,19 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
                head ? 0 : body_len, stored.lifetime_s, nullptr, verdict.age_s,
                nullptr, GoogleString(), agent_class, config_.serve_scope);
   return result;
+}
+
+void DaemonHtmlEngine::SetPlantedForbiddenLineFileForTesting(
+    const GoogleString& path) {
+  planted_forbidden_line_file_ = path;
+  if (!path.empty() && deps_.handler != nullptr) {
+    deps_.handler->Message(
+        kError,
+        "DaemonHtmlCache: test equipment is on (%s): while %s exists, every "
+        "stored page reads as carrying %s, which trips the circuit breaker",
+        kDaemonHtmlPlantedForbiddenLineEnv, path.c_str(),
+        kDaemonHtmlPlantedForbiddenLineName);
+  }
 }
 
 void DaemonHtmlEngine::NoteShadowWouldServe(const GoogleString& identity,
