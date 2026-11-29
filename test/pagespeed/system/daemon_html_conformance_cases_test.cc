@@ -89,7 +89,10 @@ const StringSet kVhostKnobs = {"header_add",
                                "trailer",
                                "gunzip",
                                "error_page",
-                               "credentialed"};
+                               "credentialed",
+                               // Apache: static pages behind a server-level
+                               // rewrite, FallbackResource or DirectoryIndex.
+                               "front_controller"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",
