@@ -292,6 +292,23 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
   EXPECT_EQ(1, moved->Get());
 }
 
+// A </td> inside SVG <foreignObject> closes the cell: browsers close it
+// there, and the parser now does too.  The <template> after it is then a
+// template, whose style stays where it is, and the style after the table is
+// page CSS again, moved to head.
+TEST_F(CssMoveToHeadFilterTest, TemplateAfterCellEndInForeignObject) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  ValidateExpected(
+      "template_after_cell_end_in_foreign_object",
+      "<head></head><body><table><tr><td><svg><foreignObject><div><svg></td>"
+      "<template><style>p {color: blue}</style></template></tr></table>"
+      "<style>i {color: gray}</style></body>",
+      "<head><style>i {color: gray}</style></head><body><table><tr><td><svg>"
+      "<foreignObject><div><svg></td>"
+      "<template><style>p {color: blue}</style></template></tr></table>"
+      "</body>");
+}
+
 // "@scope { ... }" without a scope-start selector styles only the subtree of
 // the <style>'s parent, so moving that <style> to head would make it style
 // the whole page. It stays, and like <style scoped> it is a barrier: moving

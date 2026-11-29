@@ -254,6 +254,38 @@ const char* const kTableFamilyEndTags[] = {
     "tbody",   "td",  "template", "tfoot",    "th",     "thead",  "tr",
 };
 
+// The table elements whose end tags close them in table scope (HTML Standard
+// sections 13.2.6.4.9 to 13.2.6.4.15): the scope is bounded only by table
+// and template, so these end tags reach past an SVG or MathML integration
+// point.
+const char* const kTableStructureElements[] = {
+    "caption", "table", "tbody", "td", "tfoot", "th", "thead", "tr",
+};
+
+// Table start tags, and the open table elements browsers close when they
+// see one: a cell start tag closes the current cell (and an open caption), a
+// row start tag also the current row, and a section, caption or column
+// start tag also the current section.
+const char* const kCellStartTags[] = {"td", "th"};
+const char* const kClosedByCellStartTag[] = {"caption", "td", "th"};
+const char* const kClosedByRowStartTag[] = {"caption", "td", "th", "tr"};
+const char* const kSectionStartTags[] = {"caption", "col",   "colgroup",
+                                         "tbody",   "tfoot", "thead"};
+const char* const kClosedBySectionStartTag[] = {
+    "caption", "tbody", "td", "tfoot", "th", "thead", "tr",
+};
+
+// The open table elements in whose insertion mode a <table> start tag
+// closes the current table ("in table", "in table body" and "in row"); in a
+// cell or caption it opens a nested table instead.
+const char* const kTableClosedByTableStartTag[] = {"table", "tbody", "tfoot",
+                                                   "thead", "tr"};
+
+// Sections and rows, closed by their own end tags and, from a cell, by the
+// end tag of the row or section around it.
+const char* const kTableSections[] = {"tbody", "tfoot", "thead"};
+const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
+
 // HTML elements in the parser's 'special' category.
 const char* const kSpecialHtmlElements[] = {
     "address",    "applet",   "area",       "article",  "aside",   "base",
@@ -330,6 +362,15 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kListItemScopeBoundaries);
   CHECK_NAME_SET_ORDERING(kTableFamilyEndTags);
   CHECK_NAME_SET_ORDERING(kSpecialHtmlElements);
+  CHECK_NAME_SET_ORDERING(kTableStructureElements);
+  CHECK_NAME_SET_ORDERING(kCellStartTags);
+  CHECK_NAME_SET_ORDERING(kClosedByCellStartTag);
+  CHECK_NAME_SET_ORDERING(kClosedByRowStartTag);
+  CHECK_NAME_SET_ORDERING(kSectionStartTags);
+  CHECK_NAME_SET_ORDERING(kClosedBySectionStartTag);
+  CHECK_NAME_SET_ORDERING(kTableClosedByTableStartTag);
+  CHECK_NAME_SET_ORDERING(kTableSections);
+  CHECK_NAME_SET_ORDERING(kTableRowAndSections);
 #endif
 }
 
@@ -982,6 +1023,9 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     skip_parsing_ = true;
   }
 
+  if (ns == ElementNamespace::kHtml) {
+    MarkTableElementsClosedByStartTag(element_->name_str());
+  }
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
   if (IsLiteralTag(element_->keyword())) {
     state_ =
@@ -1605,6 +1649,147 @@ HtmlLexer::OpenElementInfo HtmlLexer::MakeOpenElementInfo(
   return info;
 }
 
+int HtmlLexer::TopmostOpenTableElement() const {
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    const OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+      continue;
+    }
+    StringPiece name = element_stack_[i]->name_str();
+    if (NAME_IS_ONE_OF(name, kTableStructureElements)) {
+      return i;
+    }
+    if (StringCaseEqual(name, "template")) {
+      break;
+    }
+  }
+  return -1;
+}
+
+void HtmlLexer::MarkTableElementsClosedByStartTag(StringPiece name) {
+  // This parser nests a table start tag inside foreign content where
+  // browsers close the open cell, row, section, caption or table first (the
+  // "in cell", "in row", "in table body", "in caption" and "in table"
+  // insertion modes).  Remember which open elements that closes, so that an
+  // end tag later cannot close one of them here when browsers do not.
+  const char* const* closed = nullptr;
+  size_t num_closed = 0;
+  if (NAME_IS_ONE_OF(name, kCellStartTags)) {
+    closed = kClosedByCellStartTag;
+    num_closed = std::size(kClosedByCellStartTag);
+  } else if (StringCaseEqual(name, "tr")) {
+    closed = kClosedByRowStartTag;
+    num_closed = std::size(kClosedByRowStartTag);
+  } else if (NAME_IS_ONE_OF(name, kSectionStartTags)) {
+    closed = kClosedBySectionStartTag;
+    num_closed = std::size(kClosedBySectionStartTag);
+  } else if (StringCaseEqual(name, "table")) {
+    int open_table_element = TopmostOpenTableElement();
+    if (open_table_element < 0 ||
+        !NAME_IS_ONE_OF(element_stack_[open_table_element]->name_str(),
+                        kTableClosedByTableStartTag)) {
+      return;
+    }
+    closed = kTableStructureElements;
+    num_closed = std::size(kTableStructureElements);
+  } else {
+    return;
+  }
+
+  // Browsers close these elements up to the current table; a template
+  // starts a separate fragment.
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (StringCaseEqual(open_name, "template")) {
+      break;
+    }
+    if (NameIsOneOf(open_name, closed, num_closed)) {
+      info.closed_in_browsers = true;
+    }
+    if (StringCaseEqual(open_name, "table")) {
+      break;
+    }
+  }
+}
+
+int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
+  // HTML Standard "has an element in table scope": search for an HTML
+  // element of the tag's name, stopping at a table or template.  Unlike the
+  // default scope, an integration point does not stop the search.  Elements
+  // that browsers have already closed are left out.
+  int open_table_element = -1;
+  int match = -1;
+  bool crossed_integration_point = false;
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    const OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml) {
+      crossed_integration_point = crossed_integration_point || info.special;
+      continue;
+    }
+    if (info.closed_in_browsers) {
+      continue;
+    }
+    StringPiece name = element_stack_[i]->name_str();
+    if (open_table_element < 0 &&
+        NAME_IS_ONE_OF(name, kTableStructureElements)) {
+      open_table_element = i;
+    }
+    if (StringCaseEqual(name, tag)) {
+      match = i;
+      break;
+    }
+    if (StringCaseEqual(name, "table") || StringCaseEqual(name, "template")) {
+      return -1;
+    }
+  }
+  // Browsers also insert a tbody and a tr that the page leaves out, which
+  // this parser does not; an end tag for one of those finds no match here
+  // and stays text.
+  //
+  // Without an integration point in between, the usual matching applies.
+  if (match < 0 || !crossed_integration_point) {
+    return -1;
+  }
+
+  // Browsers drop a cell, row, section or caption start tag outside a
+  // table, so the element counts only with a table open around it.
+  bool in_table = false;
+  for (int i = match; i >= kStartStack; --i) {
+    const OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+      continue;
+    }
+    StringPiece name = element_stack_[i]->name_str();
+    if (StringCaseEqual(name, "table")) {
+      in_table = true;
+      break;
+    }
+    if (StringCaseEqual(name, "template")) {
+      break;
+    }
+  }
+  if (!in_table) {
+    return -1;
+  }
+
+  // The insertion mode follows from the innermost table element browsers
+  // still have open.  A cell closes on its own end tag or that of its row,
+  // section or table; a row on its own, its section's or its table's; a
+  // section, caption or table only on its own or the table's.  The others
+  // are ignored in that mode.
+  StringPiece open_name = element_stack_[open_table_element]->name_str();
+  bool closes =
+      open_table_element == match || StringCaseEqual(tag, "table") ||
+      (NAME_IS_ONE_OF(open_name, kCellStartTags) &&
+       NAME_IS_ONE_OF(tag, kTableRowAndSections)) ||
+      (StringCaseEqual(open_name, "tr") && NAME_IS_ONE_OF(tag, kTableSections));
+  return closes ? match : -1;
+}
+
 HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
   if (InForeignContent()) {
     if (NAME_IS_ONE_OF(tag, kForeignBreakoutEndTags)) {
@@ -1624,6 +1809,15 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
           break;
         }
       }
+    }
+  }
+
+  if (NAME_IS_ONE_OF(tag, kTableStructureElements)) {
+    // Table end tags close in table scope, which reaches past an SVG or
+    // MathML integration point; browsers close the element there.
+    int target = FindTableEndTagTarget(tag);
+    if (target >= 0) {
+      return PopElementsDownTo(target);
     }
   }
 

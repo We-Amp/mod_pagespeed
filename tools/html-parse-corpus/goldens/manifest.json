@@ -493,6 +493,12 @@
    "output_sha256": "e80d51355f13b30076f50c5714259e8705e1a740baf9a6d10cae132c1edd564e"
   },
   {
+   "input": "seeds/table-end-tags-foreign.html",
+   "input_sha256": "bab29302ecffb1945ce7a4d98755306f227a7ce101f9f4bbb4323c7e7629cbd3",
+   "status": "ok",
+   "output_sha256": "4049ecd87d738a75feac29ee8118aced7b148f965d9d8861cb2fc0e32bcb693d"
+  },
+  {
    "input": "seeds/text-only.html",
    "input_sha256": "f4a58635c2b1c3f8b15771d949b14223732a239d4865c7f14c97071bef68d6d9",
    "status": "ok",

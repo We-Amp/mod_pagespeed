@@ -210,9 +210,16 @@ class HtmlLexer {
     // MathML annotation-xml.
     bool annotation_xml = false;
     // A foreign element in the parser's 'special' category: the integration
-    // points above plus every MathML annotation-xml.  HTML end tags never
-    // close past one of these.
+    // points above plus every MathML annotation-xml.  HTML end tags other
+    // than </template> and the table end tags never close past one of these.
     bool special = false;
+    // An HTML table element (caption, table, tbody, td, tfoot, th, thead or
+    // tr) that browsers have closed although it is still open here: a later
+    // table start tag inside foreign content nests in this parser, where
+    // browsers close the cell, row, section, caption or table around it.
+    // Set by MarkTableElementsClosedByStartTag(); it changes no event, and
+    // only keeps FindTableEndTagTarget() from closing such an element.
+    bool closed_in_browsers = false;
   };
 
   // Pushes element onto the stack, with its namespace information.
@@ -232,6 +239,18 @@ class HtmlLexer {
   // Computes the namespace information for a new element in namespace ns.
   static OpenElementInfo MakeOpenElementInfo(const HtmlElement& element,
                                              ElementNamespace ns);
+  // Index of the topmost open HTML table element (see closed_in_browsers)
+  // that browsers still have open, searching down to the nearest template;
+  // -1 when there is none.
+  int TopmostOpenTableElement() const;
+  // For an HTML start tag named name, sets closed_in_browsers on the open
+  // table elements that browsers close when they see it.
+  void MarkTableElementsClosedByStartTag(StringPiece name);
+  // For a table end tag (</caption>, </table>, </tbody>, </td>, </tfoot>,
+  // </th>, </thead> or </tr>) handled by the HTML rules, the stack index of
+  // the element it closes past an SVG or MathML integration point, where
+  // browsers close it too; -1 to leave the end tag to the usual matching.
+  int FindTableEndTagTarget(StringPiece tag) const;
 
   // Minimal i18n analysis.  With utf-8 and gb2312 we can do this
   // context-free, and thus the method can be static.  If we add
