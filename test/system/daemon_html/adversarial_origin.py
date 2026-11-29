@@ -225,14 +225,31 @@ class OriginState:
             self.cond.notify_all()
 
 
-def _html(title, body_html, token, cred, head_extra=""):
+# Synthetic prose on every page, so the worker derives a Markdown copy of it
+# (a page with too little text is withheld as below the quality floor).
+FILLER = (
+    "<section id=\"notes\">\n<h2>Notes</h2>\n"
+    "<p>This page belongs to a test origin. Its text is synthetic and exists so "
+    "that a Markdown copy of the page has headings, paragraphs and a list to "
+    "carry, as an ordinary article would.</p>\n"
+    "<p>The garden notes below are invented. Sow peas once the soil can be "
+    "worked, start tomatoes indoors six weeks before the last frost, and divide "
+    "perennials that have grown too large for their bed.</p>\n"
+    "<ul>\n<li>Water deeply in the early morning.</li>\n"
+    "<li>Mulch beds to keep moisture in the soil.</li>\n"
+    "<li>Pick beans often so the plants keep producing.</li>\n</ul>\n"
+    "<p>In autumn, plant spring bulbs, collect seed from open-pollinated "
+    "varieties and add fallen leaves to the compost heap.</p>\n</section>\n")
+
+
+def _html(title, body_html, token, cred, head_extra="", filler=True):
     return ("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
             "<meta charset=\"utf-8\">\n"
             "<title>%s</title>\n%s</head>\n<body>\n<h1>%s</h1>\n"
             "<p id=\"origin-token\">origin-token:%s:origin-token</p>\n"
-            "<p id=\"cred\">cred:%s:cred</p>\n%s\n</body>\n</html>\n"
+            "<p id=\"cred\">cred:%s:cred</p>\n%s\n%s</body>\n</html>\n"
             % (html.escape(title), head_extra, html.escape(title), token,
-               cred, body_html)).encode("utf-8")
+               cred, body_html, FILLER if filler else "")).encode("utf-8")
 
 
 HTML_TYPE = "text/html; charset=utf-8"
@@ -265,7 +282,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/fresh", "/expires", "/me", "/public-me", "/bearer", "/bearer-mr",
     "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip", "/csrf-late",
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
-    "/slow", "/big", "/residual", "/counter-json"})
+    "/slow", "/big", "/residual", "/counter-json", "/thin"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
@@ -566,16 +583,24 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                                        _new_token(), self._cred()))
 
     def _get_slow(self, query):
-        body = _html("slow", "<p>Held until released.</p>", _new_token(),
-                     self._cred())
         released = self.state.hold("/slow")
         if released is None:
             return self._send(503, [("Cache-Control", "no-store")],
                               b"too many held requests\n",
                               content_type="text/plain")
-        self._send(200, [("Cache-Control", "max-age=30"),
-                         ("X-Origin-Slow",
-                          "released" if released else "timeout")], body)
+        # The outcome is in the body, not in a header line the HTML cache
+        # would refuse to store: a stored /slow is refused only by a fence.
+        outcome = "released" if released else "timeout"
+        body = _html("slow", "<p id=\"slow\">slow:%s:slow</p>" % outcome,
+                     _new_token(), self._cred())
+        self._send(200, [("Cache-Control", "max-age=30")], body)
+
+    def _get_thin(self, query):
+        # Too little text for a Markdown copy (the worker withholds it): a
+        # Markdown request for it may get the page itself.
+        self._send(200, [("Cache-Control", "max-age=30")],
+                   _html("thin", "<p>Thin.</p>", _new_token(), self._cred(),
+                         filler=False))
 
     def _get_big(self, query):
         head = _html("big", "<p>Large page follows.</p>", _new_token(),
@@ -611,7 +636,12 @@ class AdversarialHandler(BaseHTTPRequestHandler):
 def make_server(port=0, bind="127.0.0.1", big_bytes=DEFAULT_BIG_BYTES,
                 slow_timeout=DEFAULT_SLOW_TIMEOUT, verbose=False):
     """Returns a ThreadingHTTPServer (not yet serving) for the origin."""
-    server = ThreadingHTTPServer((bind, port), AdversarialHandler)
+    class _Server(ThreadingHTTPServer):
+        # Room for the held /slow requests and the lane's other connections
+        # at once (the default backlog of 5 resets a connection under them).
+        request_queue_size = 128
+
+    server = _Server((bind, port), AdversarialHandler)
     server.daemon_threads = True
     server.state = OriginState(big_bytes, slow_timeout)
     server.verbose = verbose

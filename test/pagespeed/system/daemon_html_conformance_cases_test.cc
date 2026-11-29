@@ -130,11 +130,15 @@ const StringSet kLiveExpectKeys = {"status",
 // daemon_html_conformance.py) acts on for a row it runs today; they must match
 // its VHOST_KNOBS, OPS, EXPECT_KEYS and origin forms.
 //
-// The one pending value, and what a pending row may add to the sets above.
+// The pending values, and what a pending row may add to the sets above.  A
+// "serve-cached-html" row runs on the lanes of the ports that serve cached
+// HTML and is held back on the others; a "cross-lane-harness" row is held
+// back on every lane (pagespeed_test_framework/daemon_html_conformance.py).
 const char kPendingSupport[] = "serve-cached-html";
-const StringSet kConfigKeysM2 = {"serve_scope",   "max_age_s",
-                                 "credentialed",  "ignore_cookies",
-                                 "ignore_cookie", "policy_stamp"};
+const char kPendingHarness[] = "cross-lane-harness";
+const StringSet kConfigKeysM2 = {
+    "serve_scope",   "max_age_s",    "credentialed",          "ignore_cookies",
+    "ignore_cookie", "policy_stamp", "planted_forbidden_line"};
 const StringSet kResponseKeysM2 = {"split_at"};
 const StringSet kLibraryKeysM2 = {"missing"};
 const StringSet kStepKindsM2 = {"unsafe", "unsafe_many", "emit_fails",
@@ -152,15 +156,24 @@ const StringSet kServeKindsM2 = {"as_origin"};
 const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
 const StringSet kModesM2 = {"serve-cached-html"};
-const StringSet kVhostKnobsM2 = {
-    "serve_scope",       "max_age_s",
-    "ignore_cookies",    "expires_by_type",
-    "deflate",           "ssi",
-    "substitute",        "proxy_html",
-    "sub_filter",        "rewriter_off_for_type",
-    "rewriter_declines", "disable_rewrite_on_no_transform",
-    "tls_front",         "redirect"};
-const StringSet kLiveOpsM2 = {"protect", "fill_read_queue"};
+const StringSet kVhostKnobsM2 = {"serve_scope",
+                                 "max_age_s",
+                                 "ignore_cookies",
+                                 "expires_by_type",
+                                 "deflate",
+                                 "ssi",
+                                 "substitute",
+                                 "proxy_html",
+                                 "sub_filter",
+                                 "rewriter_off_for_type",
+                                 "rewriter_declines",
+                                 "disable_rewrite_on_no_transform",
+                                 "tls_front",
+                                 "redirect",
+                                 "brotli"};
+const StringSet kLiveOpsM2 = {"protect", "fill_read_queue",
+                              "plant_forbidden_line", "rearm_breaker",
+                              "write_hit_path_trip"};
 const StringSet kLiveStepKeysM2 = {"abort_after_ms"};
 const StringSet kLiveExpectKeysM2 = {"hit",
                                      "status_in",
@@ -621,8 +634,10 @@ TEST(DaemonHtmlConformanceCasesTest, EveryRowHasTheDocumentedShape) {
       continue;
     }
     const bool pending = row.isMember("pending");
-    if (pending && row["pending"].asString() != kPendingSupport) {
-      c.Fail(w, StrCat("pending is not \"", kPendingSupport, "\""));
+    if (pending && row["pending"].asString() != kPendingSupport &&
+        row["pending"].asString() != kPendingHarness) {
+      c.Fail(w, StrCat("pending is not \"", kPendingSupport, "\" or \"",
+                       kPendingHarness, "\""));
     }
     if (!std::regex_match(id, kId)) c.Fail(w, "id is not [a-z0-9-]");
     if (!ids.insert(id).second) c.Fail(w, "duplicate id");
@@ -772,17 +787,21 @@ TEST(DaemonHtmlConformanceCasesTest, RejectsAHeaderNamedUnderBothKeys) {
   EXPECT_TRUE(merged.errors().empty()) << JoinCollection(merged.errors(), "\n");
 }
 
-// Pending rows name the one support they wait for.
-TEST(DaemonHtmlConformanceCasesTest, PendingRowsNameTheServeCachedHtmlPath) {
+// Pending rows name the support they wait for: a port's serve path, or the
+// cross-lane harness.
+TEST(DaemonHtmlConformanceCasesTest, PendingRowsNameTheSupportTheyWaitFor) {
   const Json::Value doc = LoadCases();
-  int pending = 0;
+  int serve = 0;
+  int harness = 0;
   for (const Json::Value& row : doc["rows"]) {
     if (!row.isMember("pending")) continue;
-    ++pending;
-    EXPECT_EQ(kPendingSupport, row["pending"].asString()) << row["id"];
+    const GoogleString marker = row["pending"].asString();
+    EXPECT_TRUE(marker == kPendingSupport || marker == kPendingHarness)
+        << row["id"];
+    ++(marker == kPendingHarness ? harness : serve);
   }
-  std::printf("conformance cases: %d pending rows (%s)\n", pending,
-              kPendingSupport);
+  std::printf("conformance cases: %d pending rows (%s), %d (%s)\n", serve,
+              kPendingSupport, harness, kPendingHarness);
 }
 
 // An exact prefix the function's record does not carry would assert

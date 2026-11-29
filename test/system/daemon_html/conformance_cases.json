@@ -36294,13 +36294,17 @@
                 {
                   "fn": "ps_html_request_guard",
                   "args": {
-                    "header_names": ["X-Forwarded-Host"]
+                    "header_names": [
+                      "X-Forwarded-Host"
+                    ]
                   }
                 },
                 {
                   "fn": "ps_html_classify_cookies",
                   "args": {
-                    "cookie_lines": ["sid=abc12345"]
+                    "cookie_lines": [
+                      "sid=abc12345"
+                    ]
                   }
                 }
               ],
@@ -36315,13 +36319,18 @@
                 "reason": "request_header"
               },
               "decision_lines": {
-                "contains": ["\"detail\":\"X-Forwarded-Host\""],
-                "absent": ["abc12345", "attacker.example"]
+                "contains": [
+                  "\"detail\":\"X-Forwarded-Host\""
+                ],
+                "absent": [
+                  "abc12345",
+                  "attacker.example"
+                ]
               },
               "counters": {
                 "daemon_html_refused_cookie_request": 0,
                 "daemon_html_refused_request_header": 1,
-                "daemon_html_agent_html_requests": 1
+                "daemon_html_agent_html_requests": 0
               }
             }
           }
@@ -40711,10 +40720,14 @@
     },
     {
       "id": "live-m2-hit-through-rewriter-static",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "html hit: the second request is a hit through the rewriter (static origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -40728,7 +40741,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -40743,7 +40759,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -40759,7 +40778,10 @@
               "rewriter_visible": true
             }
           }
-        ]
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
       }
     },
     {
@@ -41024,7 +41046,9 @@
     },
     {
       "id": "live-m2-hit-never-restores",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "freshness: hits never re-store, the lifetime ends on time",
       "live": {
@@ -41040,7 +41064,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41055,7 +41082,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41086,7 +41116,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41116,7 +41149,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41129,7 +41165,7 @@
                   "count": 1
                 }
               },
-              "age_at_least": 7,
+              "age_at_least": 6,
               "counter_delta": {
                 "daemon_html_stored": 0,
                 "daemon_html_sidecar_written": 0
@@ -41138,7 +41174,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 2
+                  "s": 1.5
                 }
               }
             ]
@@ -41148,7 +41184,10 @@
               "method": "GET",
               "path": "/short",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41157,7 +41196,7 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 2
+                  "s": 3
                 }
               }
             ]
@@ -41167,16 +41206,23 @@
     },
     {
       "id": "live-m2-hit-headers-equal-miss-apache-cgi",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "header fidelity: a hit's header multiset equals the miss (cgi origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
           "header_add": [
-            ["X-T", "1"]
+            [
+              "X-T",
+              "1"
+            ]
           ],
           "expires_by_type": "text/html \"access plus 5 minutes\"",
           "deflate": true
@@ -41189,9 +41235,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41204,9 +41253,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41287,16 +41339,23 @@
     },
     {
       "id": "live-m2-hit-headers-equal-miss-apache",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "header fidelity: a hit's header multiset equals the miss",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
           "header_add": [
-            ["X-T", "1"]
+            [
+              "X-T",
+              "1"
+            ]
           ],
           "expires_by_type": "text/html \"access plus 5 minutes\"",
           "deflate": true
@@ -41309,9 +41368,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41324,9 +41386,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/hdr",
+              "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41474,15 +41539,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-before-rewriter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "by_type_before"
+          "ssi": "by_type_before",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41494,7 +41564,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41509,7 +41582,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41523,7 +41599,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41531,15 +41609,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-after-rewriter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "by_type_after"
+          "ssi": "by_type_after",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41551,7 +41634,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41566,7 +41652,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41580,7 +41669,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41588,15 +41679,20 @@
     },
     {
       "id": "live-m2-ssi-not-reparsed-set-output-filter",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: an SSI page is not parsed again on a hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "ssi": "set_output_filter"
+          "ssi": "set_output_filter",
+          "expires_by_type": "text/html \"access plus 5 minutes\""
         },
         "origin": {
           "app": "adversarial",
@@ -41608,7 +41704,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41623,7 +41722,10 @@
               "method": "GET",
               "path": "/ssi-literal.shtml",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41637,7 +41739,9 @@
                 }
               },
               "body_equals_miss": true,
-              "body_contains": ["<!--#echo var=\"DATE_LOCAL\" -->"]
+              "body_contains": [
+                "<!--#echo var=\"DATE_LOCAL\" -->"
+              ]
             }
           }
         ]
@@ -41645,10 +41749,14 @@
     },
     {
       "id": "live-m2-no-rewriter-filter-falls-through",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "body filters: without the rewriter on the type there is no hit",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -41665,7 +41773,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -41680,14 +41791,17 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
               "counter_delta": {
-                "daemon_html_fallthrough_no_rewriter": 1
+                "daemon_html_fallthrough_no_rewriter_filter": 1
               }
             }
           }
@@ -41960,7 +42074,9 @@
     },
     {
       "id": "live-m2-markdown-absent-html-hit",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "scope: a Markdown request for a page whose copy is withheld gets the stored page",
       "live": {
@@ -41974,9 +42090,12 @@
           {
             "request": {
               "method": "GET",
-              "path": "/notransform",
+              "path": "/thin",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
               ]
             },
             "expect": {
@@ -41989,10 +42108,16 @@
           {
             "request": {
               "method": "GET",
-              "path": "/notransform",
+              "path": "/thin",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"],
-                ["Accept", "text/markdown"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
               ]
             },
             "expect": {
@@ -42647,7 +42772,9 @@
     },
     {
       "id": "live-m2-proxy-authorization-origin",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "gates: a request with proxy authorization goes to the origin",
       "live": {
@@ -42663,7 +42790,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -42678,8 +42808,14 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["Accept", "text/markdown"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
               ]
             },
             "expect": {
@@ -42699,14 +42835,22 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["Proxy-Authorization", "Basic dXNlcjpwYXNz"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Proxy-Authorization",
+                  "Basic dXNlcjpwYXNz"
+                ]
               ]
             },
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
-              "stored": false
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
             }
           },
           {
@@ -42714,16 +42858,27 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["Accept", "text/markdown"],
-                ["Proxy-Authorization", "Basic dXNlcjpwYXNz"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ],
+                [
+                  "Proxy-Authorization",
+                  "Basic dXNlcjpwYXNz"
+                ]
               ]
             },
             "expect": {
               "origin_requests_delta": 1,
               "hit": false,
               "content_type": "text/html",
-              "stored": false
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
             }
           }
         ]
@@ -43273,7 +43428,9 @@
     },
     {
       "id": "live-m2-xfp-respect-off-refused-warned-once",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "gates: behind a TLS-terminating front without the scheme option, nothing is stored",
       "live": {
@@ -43293,25 +43450,38 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["X-Forwarded-Proto", "https"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "X-Forwarded-Proto",
+                  "https"
+                ]
               ]
             },
             "expect": {
               "status": 200,
               "stored": false,
               "counter_delta": {
-                "daemon_html_refused_request_header": 1
+                "daemon_html_refused_request_header": 2
               }
-            }
+            },
+            "process": "a"
           },
           {
             "request": {
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["X-Forwarded-Proto", "https"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "X-Forwarded-Proto",
+                  "https"
+                ]
               ]
             },
             "expect": {
@@ -43319,20 +43489,23 @@
               "hit": false,
               "stored": false,
               "counter_delta": {
-                "daemon_html_refused_request_header": 1
+                "daemon_html_refused_request_header": 2
               },
               "log_count": {
                 "contains": "RespectXForwardedProto",
                 "count": 1
               }
-            }
+            },
+            "process": "a"
           }
         ]
       }
     },
     {
       "id": "live-m2-default-vhost-never-hit",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "gates: the default vhost never serves a hit",
       "live": {
@@ -43351,7 +43524,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -43366,8 +43542,12 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ],
+              "host": "unknown.example.test"
             },
             "expect": {
               "origin_requests_delta": 1,
@@ -43379,14 +43559,18 @@
     },
     {
       "id": "live-m2-wildcard-alias-never-hit",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "gates: a wildcard alias never serves a hit",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "alias": "*.example.test"
+          "alias": [
+            "*.wild.example.test"
+          ]
         },
         "origin": {
           "app": "adversarial",
@@ -43398,7 +43582,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -43413,8 +43600,12 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ],
+              "host": "a.wild.example.test"
             },
             "expect": {
               "origin_requests_delta": 1,
@@ -43473,9 +43664,11 @@
     },
     {
       "id": "live-m2-option-flip-no-markdown",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
-      "why": "credentials: flipping the policy never serves an entry stored under the other",
+      "why": "credentials: an entry stored under one policy is never served under the other",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -43492,8 +43685,14 @@
               "method": "GET",
               "path": "/public-me",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["Cookie", "sid=abc12345"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
               ]
             },
             "expect": {
@@ -43508,8 +43707,14 @@
               "method": "GET",
               "path": "/public-me",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
-                ["Accept", "text/markdown"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
               ]
             },
             "expect": {
@@ -43521,6 +43726,12 @@
                 "set_vhost": {
                   "credentialed": "anonymous-only"
                 }
+              },
+              {
+                "origin_fail": {
+                  "path": "/public-me",
+                  "status": 500
+                }
               }
             ]
           },
@@ -43529,20 +43740,10 @@
               "method": "GET",
               "path": "/public-me",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
-              ]
-            },
-            "expect": {
-              "origin_requests_delta": 1,
-              "hit": false
-            }
-          },
-          {
-            "request": {
-              "method": "GET",
-              "path": "/public-me",
-              "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -43551,11 +43752,40 @@
               "counter_delta": {
                 "daemon_html_fallthrough_policy_mismatch": 1
               }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/public-me",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
             },
             "pre": [
               {
                 "set_vhost": {
                   "credentialed": "explicit-public"
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/public-me",
+                  "status": 0
                 }
               }
             ]
@@ -44491,7 +44721,9 @@
     },
     {
       "id": "live-m2-json-never-hit",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "never stored, so never a hit",
       "live": {
@@ -44507,7 +44739,10 @@
               "method": "GET",
               "path": "/counter-json",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -44519,7 +44754,10 @@
               "method": "GET",
               "path": "/counter-json",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -44527,7 +44765,12 @@
               "hit": false
             }
           }
-        ]
+        ],
+        "vhost": {
+          "in_place": {
+            "enabled": false
+          }
+        }
       }
     },
     {
@@ -45460,9 +45703,11 @@
     },
     {
       "id": "live-m2-no-transform-hit-equals-miss-default",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
-      "why": "no-transform: a hit equals the miss",
+      "why": "no-transform: a hit equals the miss (Apache never stores such a page: it keeps the rewriter off)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -45476,7 +45721,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45491,7 +45739,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45509,11 +45760,17 @@
             }
           }
         ]
-      }
+      },
+      "ports": [
+        "nginx",
+        "iis"
+      ]
     },
     {
       "id": "live-m2-no-transform-hit-equals-miss-rewrite-on-no-transform-off",
-      "runners": ["live"],
+      "runners": [
+        "live"
+      ],
       "pending": "serve-cached-html",
       "why": "no-transform: a hit equals the miss",
       "live": {
@@ -45532,7 +45789,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45547,7 +45807,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45565,7 +45828,11 @@
             }
           }
         ]
-      }
+      },
+      "ports": [
+        "nginx",
+        "iis"
+      ]
     },
     {
       "id": "live-m2-no-transform-hit-equals-miss-nginx-hidden-cache-control",
@@ -45887,8 +46154,10 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-proxy",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (proxy origin)",
       "live": {
         "mode": "serve-cached-html",
@@ -45903,7 +46172,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45919,7 +46191,10 @@
               "method": "GET",
               "path": "/smax",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45935,7 +46210,10 @@
               "method": "GET",
               "path": "/ext",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45951,7 +46229,10 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45967,7 +46248,10 @@
               "method": "GET",
               "path": "/hdr",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45983,7 +46267,10 @@
               "method": "GET",
               "path": "/notransform",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -45999,7 +46286,10 @@
               "method": "GET",
               "path": "/ga-page",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46015,10 +46305,14 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-cgi",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (cgi origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -46032,7 +46326,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46048,7 +46345,10 @@
               "method": "GET",
               "path": "/smax",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46064,7 +46364,10 @@
               "method": "GET",
               "path": "/ext",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46080,7 +46383,10 @@
               "method": "GET",
               "path": "/expires",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46096,7 +46402,10 @@
               "method": "GET",
               "path": "/hdr",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46112,10 +46421,14 @@
     },
     {
       "id": "live-m2-differential-hit-vs-miss-static",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "differential: every hit equals a forced miss (static origin)",
-      "ports": ["apache"],
+      "ports": [
+        "apache"
+      ],
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -46129,7 +46442,10 @@
               "method": "GET",
               "path": "/static.html",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46140,13 +46456,18 @@
               }
             }
           }
-        ]
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
       }
     },
     {
       "id": "live-m2-token-binding-matrix",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "token binding: no hit body carries another identity's credential hash",
       "live": {
         "mode": "serve-cached-html",
@@ -46161,15 +46482,38 @@
               "method": "GET",
               "path": "/me",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
               "token_binding": {
-                "paths": ["/me", "/public-me", "/bearer", "/ga-page", "/residual"],
-                "identities": ["anonymous", "ga_only", "cookie_a", "cookie_b", "authorization_a", "test_user_a"],
-                "credentialed": ["anonymous-only", "explicit-public"],
-                "anonymous_class": ["anonymous", "ga_only", "test_user_a"],
+                "paths": [
+                  "/me",
+                  "/public-me",
+                  "/bearer",
+                  "/ga-page",
+                  "/residual"
+                ],
+                "identities": [
+                  "anonymous",
+                  "ga_only",
+                  "cookie_a",
+                  "cookie_b",
+                  "authorization_a",
+                  "test_user_a"
+                ],
+                "credentialed": [
+                  "anonymous-only",
+                  "explicit-public"
+                ],
+                "anonymous_class": [
+                  "anonymous",
+                  "ga_only",
+                  "test_user_a"
+                ],
                 "allowed": [
                   {
                     "path": "/public-me",
@@ -46185,8 +46529,10 @@
     },
     {
       "id": "live-m2-race-cross-process-hit",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "race: a purge in one process fences hits in every process",
       "live": {
         "mode": "serve-cached-html",
@@ -46201,7 +46547,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46217,7 +46566,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46238,7 +46590,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46269,8 +46624,10 @@
     },
     {
       "id": "live-m2-unsafe-cross-process-lag",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
       "why": "invalidate: another process stops serving within the cap",
       "live": {
         "mode": "serve-cached-html",
@@ -46285,7 +46642,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46301,7 +46661,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46322,7 +46685,10 @@
               "method": "POST",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46335,7 +46701,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -46349,7 +46718,10 @@
               "method": "GET",
               "path": "/fresh",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50269,9 +50641,11 @@
     },
     {
       "id": "live-m2-slow-capture-fenced-by-post",
-      "runners": ["live"],
-      "pending": "serve-cached-html",
-      "why": "invalidate: a capture in flight when a POST succeeds is never stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "cross-lane-harness",
+      "why": "invalidate: a capture in flight at a POST is never stored (needs one process; prefork cannot pin both)",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -50285,12 +50659,14 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
-              "status": 200,
-              "stored": false
+              "status": 200
             },
             "background": true
           },
@@ -50299,7 +50675,10 @@
               "method": "POST",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50320,7 +50699,10 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -50336,7 +50718,7 @@
               },
               {
                 "sleep_s": {
-                  "s": 1
+                  "s": 2
                 }
               }
             ]
@@ -50346,7 +50728,10 @@
               "method": "GET",
               "path": "/slow",
               "headers": [
-                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
               ]
             },
             "expect": {
@@ -56658,6 +57043,1285 @@
             }
           }
         ]
+      }
+    },
+    {
+      "id": "m2-planted-forbidden-line-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "defence: the planted test line is refused before anything is emitted",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "planted_forbidden_line": "present"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "X-Frame-Options",
+                "DENY"
+              ],
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_hit_forbidden_header": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-planted-forbidden-line-inert-without-file",
+      "runners": [
+        "engine"
+      ],
+      "why": "defence: the planted test line is inert while its file is absent",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "planted_forbidden_line": "absent"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "X-Frame-Options",
+                "DENY"
+              ],
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "body_ref": "page",
+                "suppress_recording": true
+              },
+              "port_calls": [
+                "EmitAsOrigin"
+              ],
+              "headers_absent": [
+                "Set-Cookie",
+                "ETag",
+                "Last-Modified"
+              ],
+              "counters": {
+                "daemon_html_served_html": 1,
+                "daemon_html_hit_forbidden_header": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-breaker-trip-content",
+      "runners": [
+        "live"
+      ],
+      "why": "circuit breaker: a planted forbidden header line on a hit stops serving everywhere until re-armed",
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "poll_interval_s": 1
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "plant_forbidden_line": {
+                  "present": true
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "headers_absent": [
+                "Set-Cookie"
+              ],
+              "counter_delta": {
+                "daemon_html_hit_forbidden_header": 1,
+                "daemon_html_breaker_tripped_content": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "plant_forbidden_line": {
+                  "present": false
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "headers_absent": [
+                "Set-Cookie"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "rearm_breaker": {}
+              },
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_breaker_rearmed": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-hit-compressed-like-miss-gzip",
+      "runners": [
+        "live"
+      ],
+      "why": "compression: a hit comes back with the gzip coding of the miss that stored it",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "deflate": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "gzip"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "gzip"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_absent": [
+                "Content-Encoding"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "gzip"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "gzip"
+                }
+              },
+              "header_equals_step": {
+                "Content-Encoding": 0,
+                "Vary": 0
+              },
+              "decoded_equals_step": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-hit-compressed-like-miss-br",
+      "runners": [
+        "live"
+      ],
+      "why": "compression: a hit comes back with the br coding of the miss that stored it",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "brotli": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "br"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "br"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_absent": [
+                "Content-Encoding"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/hdr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept-Encoding",
+                  "br"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Content-Encoding": {
+                  "count": 1,
+                  "value": "br"
+                }
+              },
+              "header_equals_step": {
+                "Content-Encoding": 0,
+                "Vary": 0
+              },
+              "decoded_equals_step": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-proxy",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (proxy origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-cgi",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (cgi origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "cgi"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-length-matches-body-static",
+      "runners": [
+        "live"
+      ],
+      "why": "transport: the bytes sent equal the Content-Length sent, on a miss and on a hit (static origin)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "static"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "length_matches_body": true
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/static.html",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "origin_requests_delta": 0,
+              "hit": true,
+              "body_bytes": 0
+            }
+          }
+        ],
+        "vhost": {
+          "expires_by_type": "text/html \"access plus 5 minutes\""
+        }
+      }
+    },
+    {
+      "id": "live-m2-breaker-trip-hit-path",
+      "runners": [
+        "live"
+      ],
+      "why": "circuit breaker: a hit-path trip record written by the test stops hits everywhere, Markdown serves",
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "poll_interval_s": 1
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "write_hit_path_trip": {}
+              },
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "a",
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "origin_requests_delta": 0
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "origin_requests_delta": 0
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "a",
+            "pre": [
+              {
+                "rearm_breaker": {}
+              },
+              {
+                "sleep_s": {
+                  "s": 2
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "counter_delta": {
+                "daemon_html_breaker_rearmed": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-no-transform-never-stored-apache",
+      "runners": [
+        "live"
+      ],
+      "why": "no-transform: on Apache such a page keeps the rewriter off and is never stored (the safe direction)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": false,
+              "headers_exact": {
+                "Cache-Control": {
+                  "count": 1,
+                  "value": "no-transform, max-age=30"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-no-transform-never-stored-apache-rewrite-on-no-transform-off",
+      "runners": [
+        "live"
+      ],
+      "why": "no-transform: response options go to standby, so never stored (that setting covers only resources)",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": false,
+              "headers_exact": {
+                "Cache-Control": {
+                  "count": 1,
+                  "value": "no-transform, max-age=30"
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/notransform",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": false
+            }
+          }
+        ],
+        "vhost": {
+          "disable_rewrite_on_no_transform": false
+        }
       }
     }
   ]

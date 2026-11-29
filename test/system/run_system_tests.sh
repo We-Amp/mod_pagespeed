@@ -210,6 +210,8 @@ run_tests() {
     # The script that restarts the conformance worker on its volume with other
     # compression levels (setup_apache_test.sh).
     export PAGESPEED_DHC_RESTART="${PAGESPEED_DHC_RESTART:-/tmp/apache_pagespeed_test/restart_dhc_worker.sh}"
+    # The circuit breaker's planted-line test equipment (setup_apache_test.sh).
+    export PAGESPEED_DHC_PLANTED_LINE_FILE="${PAGESPEED_DHC_PLANTED_LINE_FILE:-/tmp/apache_pagespeed_test/dhc-planted-forbidden-line}"
     # Lane fixture self_fetch_access: the self-fetch-access.example.com vhost
     # is on the secondary port too.
     export PAGESPEED_SELF_FETCH_ACCESS_PORT="${PAGESPEED_SELF_FETCH_ACCESS_PORT:-$PAGESPEED_SECONDARY_PORT}"

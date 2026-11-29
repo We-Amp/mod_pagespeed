@@ -5,8 +5,10 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 #include <thread>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/option_context.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -15,11 +17,14 @@
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_server_context.h"
 #include "pagespeed/apache/instaweb_context.h"
+#include "pagespeed/apache/mod_instaweb.h"
+#include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/site_cache_fragment.h"
 // httpd after the module's own headers (see apache_httpd_includes.h).
+#include "apr_optional.h"   // NOLINT
 #include "apr_strings.h"    // NOLINT
 #include "http_protocol.h"  // NOLINT
 #include "httpd.h"          // NOLINT
@@ -28,8 +33,24 @@ namespace net_instaweb {
 
 const char kApacheMarkdownHeadersFilterName[] =
     "MOD_PAGESPEED_MARKDOWN_HEADERS";
+const char kApacheDaemonHtmlUnsafeFilterName[] =
+    "MOD_PAGESPEED_DAEMON_HTML_UNSAFE";
 
 namespace {
+
+// The request note a stored-page answer leaves (ApacheDaemonHtmlServedFromCache)
+// and the one that says an unsafe method's answer was reported.  A request
+// note is not reachable from a client.
+const char kServedFromCacheNote[] = "mod_pagespeed_daemon_html_served";
+const char kUnsafeReportedNote[] = "mod_pagespeed_daemon_html_unsafe";
+// mod_ssl's variable lookup, as it registers it (mod_ssl.h).
+using SslVarLookupFn = char* (*)(apr_pool_t*, server_rec*, conn_rec*,
+                                 request_rec*, char*);
+SslVarLookupFn ssl_var_lookup_for_testing = nullptr;
+
+// The fall-through counter of a stored page with no rewriter to replay it to.
+const char kNoRewriterFilterCounter[] =
+    "daemon_html_fallthrough_no_rewriter_filter";
 
 const char kContentEncoding[] = "Content-Encoding";
 const char kContentRange[] = "Content-Range";
@@ -299,6 +320,53 @@ int ApacheDaemonHtmlAgentClass(request_rec* r,
   return agent_class;
 }
 
+void SetApacheDaemonHtmlSslVarLookupForTesting(
+    char* (*lookup)(apr_pool_t*, server_rec*, conn_rec*, request_rec*, char*)) {
+  ssl_var_lookup_for_testing = lookup;
+}
+
+bool ApacheDaemonHtmlClientCertificate(request_rec* r) {
+  if (r == nullptr || r->connection == nullptr) return false;
+  SslVarLookupFn lookup = ssl_var_lookup_for_testing;
+  if (lookup == nullptr) {
+    lookup = reinterpret_cast<SslVarLookupFn>(
+        apr_dynamic_fn_retrieve("ssl_var_lookup"));
+  }
+  if (lookup == nullptr) return false;  // No mod_ssl: no certificate.
+  char name[] = "SSL_CLIENT_VERIFY";
+  const char* verify = lookup(r->pool, r->server, r->connection, r, name);
+  // NONE (or nothing) is a connection without a client certificate; every
+  // other value (SUCCESS, GENEROUS, FAILED:...) is one that presented one.
+  return verify != nullptr && *verify != '\0' && strcmp(verify, "NONE") != 0;
+}
+
+bool ApacheDaemonHtmlServedFromCache(const request_rec* r) {
+  return r != nullptr && r->notes != nullptr &&
+         apr_table_get(r->notes, kServedFromCacheNote) != nullptr;
+}
+
+ap_filter_t* ApacheDaemonHtmlRewriterFilter(request_rec* r) {
+  const GoogleString by_type = StrCat("BYTYPE:", kModPagespeedFilterName);
+  for (ap_filter_t* filter = r->output_filters; filter != nullptr;
+       filter = filter->next) {
+    if (filter->r != r || filter->frec == nullptr ||
+        filter->frec->name == nullptr) {
+      continue;
+    }
+    if (StringCaseEqual(filter->frec->name, kModPagespeedFilterName) ||
+        StringCaseEqual(filter->frec->name, by_type)) {
+      return filter;
+    }
+  }
+  return nullptr;
+}
+
+bool ApacheDaemonHtmlUnsafeMethod(const char* method) {
+  if (method == nullptr || *method == '\0') return true;
+  return strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0 &&
+         strcmp(method, "OPTIONS") != 0 && strcmp(method, "TRACE") != 0;
+}
+
 GoogleString ApacheDaemonHtmlAjaxMarker(const apr_table_t* headers_in) {
   GoogleString marker;
   if (headers_in != nullptr) {
@@ -347,7 +415,10 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
       apr_table_get(r->notes, kTargetRewrittenNote) != nullptr;
   facts->has_authorization = Has(in, HttpAttributes::kAuthorization) ||
                              Has(in, HttpAttributes::kProxyAuthorization);
-  facts->authenticated_user = r->user != nullptr;
+  // A client certificate is a credential too: an application can answer
+  // from its subject (SSL_CLIENT_*) without httpd setting r->user.
+  facts->authenticated_user =
+      r->user != nullptr || ApacheDaemonHtmlClientCertificate(r);
   facts->has_cookie =
       Has(in, HttpAttributes::kCookie) || Has(in, HttpAttributes::kCookie2);
   facts->accept_lines = Lines(in, HttpAttributes::kAccept);
@@ -383,6 +454,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   facts->cookie_lines = Lines(in, HttpAttributes::kCookie);
   // When the request entered httpd, so never later than the origin's fetch.
   facts->capture_start_ms = apr_time_as_msec(r->request_time);
+  // The same mark that keeps the capture from starting: a recording start
+  // that ignored it is refused by the engine and counted.
+  facts->served_from_cache = ApacheDaemonHtmlServedFromCache(r);
   if (options != nullptr) {
     facts->options_enabled_and_allowed = options->enabled() &&
                                          url.IsWebValid() &&
@@ -467,6 +541,148 @@ bool ApacheDaemonHtmlPort::ClearAndEmitAllowlisted(
   ap_pass_brigade(r_->output_filters, bb);
   in_flight_->Leave();
   return true;
+}
+
+bool ApacheDaemonHtmlPort::EmitAsOrigin(const DaemonHtmlServeResult& result) {
+  // Nothing may have gone out yet; anything else falls through with the
+  // request untouched.
+  if (r_->sent_bodyct != 0 || r_->bytes_sent != 0 ||
+      !ApacheDaemonHtmlMainRequest(r_) || result.status != HTTP_OK ||
+      result.kind != DaemonHtmlServeResult::kAsOrigin) {
+    return false;
+  }
+  const char* content_type = nullptr;
+  for (const auto& [name, value] : result.headers) {
+    if (StringCaseEqual(name, HttpAttributes::kContentType)) {
+      content_type = value.c_str();
+    }
+  }
+  if (content_type == nullptr) return false;
+  // The type first, as a handler sets it; then the rewriter's own filter
+  // instance, which the stored page is replayed to.  Without it there is no
+  // answer from the stored page: the type is put back and the request goes
+  // to the origin.
+  const char* prior_type = r_->content_type;
+  ap_set_content_type(r_, apr_pstrdup(r_->pool, content_type));
+  ap_filter_t* rewriter = ApacheDaemonHtmlRewriterFilter(r_);
+  if (rewriter == nullptr) {
+    r_->content_type = prior_type;
+    ApacheServerContext* context =
+        r_->server == nullptr
+            ? nullptr
+            : InstawebContext::ServerContextFromServerRec(r_->server);
+    Variable* counter =
+        context == nullptr || context->statistics() == nullptr
+            ? nullptr
+            : context->statistics()->FindVariable(kNoRewriterFilterCounter);
+    if (counter != nullptr) counter->Add(1);
+    return false;
+  }
+  in_flight_->Enter();
+  // The mark first: every recording start reads it.
+  apr_table_setn(r_->notes, kServedFromCacheNote, "1");
+  for (const auto& [name, value] : result.headers) {
+    if (StringCaseEqual(name, HttpAttributes::kContentType)) continue;
+    if (StringCaseEqual(name, HttpAttributes::kContentLength)) {
+      // The stored page's length: the length of the rewriter's input, which
+      // the rewriter's own header handling replaces as on a miss.
+      ap_set_content_length(r_, apr_atoi64(value.c_str()));
+      continue;
+    }
+    apr_table_addn(r_->headers_out, apr_pstrdup(r_->pool, name.c_str()),
+                   apr_pstrdup(r_->pool, value.c_str()));
+  }
+  r_->status = HTTP_OK;
+  r_->status_line = nullptr;
+  apr_bucket_alloc_t* alloc = r_->connection->bucket_alloc;
+  apr_bucket_brigade* bb = apr_brigade_create(r_->pool, alloc);
+  if (!r_->header_only && !result.body.empty()) {
+    // Copied: the result goes away with the handler's stack.
+    APR_BRIGADE_INSERT_TAIL(
+        bb, apr_bucket_heap_create(result.body.data(), result.body.size(),
+                                   nullptr, alloc));
+  }
+  APR_BRIGADE_INSERT_TAIL(bb, apr_bucket_eos_create(alloc));
+  // Once the page is in the chain the answer is this one, whatever the
+  // network does with it: a failed write is a client that went away.
+  ap_pass_brigade(rewriter, bb);
+  in_flight_->Leave();
+  return true;
+}
+
+namespace {
+
+// The server context of `r` when its HTML cache stores and serves (so an
+// unsafe request may invalidate), else null.
+ApacheServerContext* UnsafeRequestContext(request_rec* r) {
+  ApacheServerContext* context =
+      InstawebContext::ServerContextFromServerRec(r->server);
+  if (context == nullptr) return nullptr;
+  const ApacheConfig* config = context->global_config();
+  if (config->unplugged() ||
+      !DaemonHtmlCacheServes(config->daemon_html_cache()) ||
+      !config->agent_optimize()) {
+    return nullptr;
+  }
+  return context;
+}
+
+}  // namespace
+
+void ApacheDaemonHtmlInsertUnsafeFilter(request_rec* r) {
+  if (r->main != nullptr || r->prev != nullptr ||
+      !ApacheDaemonHtmlUnsafeMethod(r->method) ||
+      apr_table_get(r->notes, kUnsafeReportedNote) != nullptr ||
+      UnsafeRequestContext(r) == nullptr) {
+    return;
+  }
+  ap_add_output_filter(kApacheDaemonHtmlUnsafeFilterName, nullptr, r,
+                       r->connection);
+}
+
+apr_status_t ApacheDaemonHtmlUnsafeFilter(ap_filter_t* filter,
+                                          apr_bucket_brigade* bb) {
+  ApacheDaemonHtmlNoteUnsafeRequest(filter->r);
+  ap_remove_output_filter(filter);
+  return ap_pass_brigade(filter->next, bb);
+}
+
+void ApacheDaemonHtmlNoteUnsafeRequest(request_rec* r) {
+  // Main requests that were not redirected, once each.
+  if (r == nullptr || r->main != nullptr || r->prev != nullptr ||
+      r->next != nullptr || !ApacheDaemonHtmlUnsafeMethod(r->method) ||
+      apr_table_get(r->notes, kUnsafeReportedNote) != nullptr) {
+    return;
+  }
+  apr_table_setn(r->notes, kUnsafeReportedNote, "1");
+  ApacheServerContext* context = UnsafeRequestContext(r);
+  if (context == nullptr) return;
+  const ApacheConfig* config = context->global_config();
+  DaemonHtmlEngine* engine = context->daemon_html_engine();
+  if (engine == nullptr) return;
+  const char* url = InstawebContext::MakeRequestUrl(*config, r);
+  GoogleUrl gurl;
+  if (url == nullptr || !gurl.Reset(url)) return;
+  DaemonHtmlRequestFacts facts;
+  FillApacheDaemonHtmlRequestFacts(r, context, /*options=*/nullptr, gurl,
+                                   &facts);
+  std::vector<GoogleString> location = Lines(r->headers_out, "Location");
+  for (const GoogleString& line : Lines(r->err_headers_out, "Location")) {
+    location.push_back(line);
+  }
+  std::vector<GoogleString> content_location =
+      Lines(r->headers_out, "Content-Location");
+  for (const GoogleString& line :
+       Lines(r->err_headers_out, "Content-Location")) {
+    content_location.push_back(line);
+  }
+  // The fence and the removal both run inside the in-flight count, so the
+  // engine outlives them at child exit (a threaded MPM included).
+  ApacheDaemonHtmlInFlight* in_flight = context->daemon_html_in_flight();
+  ApacheDaemonHtmlPort port(r, engine, in_flight);
+  in_flight->Enter();
+  engine->OnUnsafeRequest(facts, r->status, location, content_location, &port);
+  in_flight->Leave();
 }
 
 // Inline, on the request's thread, before the request is logged: the live

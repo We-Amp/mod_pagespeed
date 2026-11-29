@@ -20,6 +20,7 @@
 #include "pagespeed/apache/apache_server_context.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 
@@ -240,6 +241,13 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     }
     daemon_html_engine_ = std::make_unique<DaemonHtmlEngine>(
         std::move(engine_config), std::move(deps));
+    // Test equipment for the live circuit-breaker rows, from httpd's
+    // environment, once per process (DaemonHtmlEngine::
+    // SetPlantedForbiddenLineFileForTesting).
+    const char* planted = getenv(kDaemonHtmlPlantedForbiddenLineEnv);
+    if (planted != nullptr && *planted != '\0') {
+      daemon_html_engine_->SetPlantedForbiddenLineFileForTesting(planted);
+    }
     if (cache_path() != nullptr) {
       cache_path()->AddPurgeObserver(daemon_html_engine_.get());
       daemon_html_observing_purges_ = true;

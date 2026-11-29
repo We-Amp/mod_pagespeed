@@ -131,6 +131,14 @@ inline bool DaemonHtmlCacheServes(RewriteOptions::DaemonHtmlCacheMode mode) {
 using DaemonHtmlHeaderLines =
     std::vector<std::pair<GoogleString, GoogleString>>;
 
+// Test equipment (DaemonHtmlEngine::SetPlantedForbiddenLineFileForTesting):
+// the environment variable a port reads the file's path from, once per
+// process, and the name of the line the file plants (its value is never
+// read: the name alone refuses the hit).
+inline constexpr char kDaemonHtmlPlantedForbiddenLineEnv[] =
+    "PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE";
+inline constexpr char kDaemonHtmlPlantedForbiddenLineName[] = "Set-Cookie";
+
 // One request, as the port reads it.  Owned copies, filled once.
 struct DaemonHtmlRequestFacts {
   GoogleString method;
@@ -926,6 +934,18 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   }
   DaemonHtmlPurgeOracle* oracle() { return &oracle_; }
 
+  // Test equipment, for the live circuit-breaker rows: while the file `path`
+  // names exists, a stored page's header block reads as if it also carried a
+  // kDaemonHtmlPlantedForbiddenLineName line, one a stored page is never
+  // answered with.  The hit is refused before anything is emitted (the line never
+  // reaches a client), counted as daemon_html_hit_forbidden_header, and
+  // trips the site's circuit breaker to report-only.  Nothing else changes.
+  // A port sets it once, from kDaemonHtmlPlantedForbiddenLineEnv, before the
+  // engine serves; setting a non-empty path logs one error line.  The
+  // optimizer library never stores such a line, so without this a live row
+  // cannot reach the check.
+  void SetPlantedForbiddenLineFileForTesting(const GoogleString& path);
+
  private:
   friend class DaemonHtmlRecording;
   friend class DaemonHtmlPendingServe;
@@ -1119,6 +1139,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   std::deque<GoogleString> shadow_order_;
   std::atomic<bool> credential_skip_disabled_{false};
   std::unique_ptr<DaemonHtmlBreaker> breaker_;
+  // SetPlantedForbiddenLineFileForTesting; empty: off.
+  GoogleString planted_forbidden_line_file_;
   std::atomic<int64> breaker_tick_ms_{0};
   // When the record was last read (tick or peek), and the peek's interval
   // (0: off).

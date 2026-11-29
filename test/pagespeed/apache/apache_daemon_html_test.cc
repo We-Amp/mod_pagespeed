@@ -5,8 +5,10 @@
 
 #include <cstring>
 
-#include "apr_pools.h"   // NOLINT
-#include "apr_tables.h"  // NOLINT
+#include "apr_buckets.h"  // NOLINT
+#include "apr_pools.h"    // NOLINT
+#include "apr_strings.h"  // NOLINT
+#include "apr_tables.h"   // NOLINT
 #include "pagespeed/kernel/http/http_names.h"
 #include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -214,6 +216,151 @@ TEST_F(ApacheDaemonHtmlTest, OnlyAMainRequestIsAnswered) {
   request_.prev = nullptr;
   request_.main = &other;
   EXPECT_FALSE(ApacheDaemonHtmlMainRequest(&request_));
+}
+
+// The stored page is replayed to the rewriter's own filter instance: the
+// one added directly, or mod_filter's by-type harness for it, whatever the
+// case of its registered name; another request's filter is never it.
+TEST_F(ApacheDaemonHtmlTest, TheRewriterIsFoundByItsOwnName) {
+  request_rec other = {};
+  ap_filter_rec_t recs[4] = {};
+  ap_filter_t filters[4] = {};
+  const char* names[4] = {"includes", "bytype:mod_pagespeed_output_filter",
+                          "DEFLATE", "HTTP_HEADER"};
+  for (int i = 0; i < 4; ++i) {
+    recs[i].name = names[i];
+    filters[i].frec = &recs[i];
+    filters[i].r = &request_;
+    filters[i].next = i < 3 ? &filters[i + 1] : nullptr;
+  }
+  request_.output_filters = &filters[0];
+  EXPECT_EQ(&filters[1], ApacheDaemonHtmlRewriterFilter(&request_));
+  recs[1].name = "MOD_PAGESPEED_OUTPUT_FILTER";
+  EXPECT_EQ(&filters[1], ApacheDaemonHtmlRewriterFilter(&request_));
+  filters[1].r = &other;
+  EXPECT_EQ(nullptr, ApacheDaemonHtmlRewriterFilter(&request_));
+  filters[1].r = &request_;
+  // An operator-named chain that holds it cannot be told apart.
+  recs[1].name = "dhc_operator_chain";
+  EXPECT_EQ(nullptr, ApacheDaemonHtmlRewriterFilter(&request_));
+}
+
+namespace {
+
+DaemonHtmlServeResult StoredPage() {
+  DaemonHtmlServeResult result;
+  result.kind = DaemonHtmlServeResult::kAsOrigin;
+  result.status = 200;
+  result.suppress_recording = true;
+  result.headers = {{"X-Frame-Options", "DENY"},
+                    {"Cache-Control", "max-age=300"},
+                    {"Content-Type", "text/html; charset=utf-8"},
+                    {"Content-Length", "15"},
+                    {"Age", "10"}};
+  result.body = "<p>the page</p>";  // 15 bytes
+  return result;
+}
+
+}  // namespace
+
+// Without the rewriter's filter in the chain there is no answer from the
+// stored page, and nothing of it is left on the request.
+TEST_F(ApacheDaemonHtmlTest, NoRewriterNoAnswerAndNoMark) {
+  ap_filter_rec_t rec = {};
+  rec.name = "DEFLATE";
+  ap_filter_t filter = {};
+  filter.frec = &rec;
+  filter.r = &request_;
+  request_.output_filters = &filter;
+  request_.content_type = "text/plain";
+  ApacheDaemonHtmlInFlight in_flight;
+  ApacheDaemonHtmlPort port(&request_, nullptr, &in_flight);
+  EXPECT_TRUE(port.ServesAsOrigin());
+  EXPECT_FALSE(port.EmitAsOrigin(StoredPage()));
+  EXPECT_FALSE(ApacheDaemonHtmlServedFromCache(&request_));
+  EXPECT_STREQ("text/plain", request_.content_type);
+  EXPECT_EQ(nullptr, apr_table_get(request_.headers_out, "X-Frame-Options"));
+  EXPECT_EQ(nullptr, apr_table_get(request_.headers_out, "Age"));
+}
+
+// With it, the request is marked first, the stored lines go into the
+// response as a handler sets them, and the page goes down the chain.
+TEST_F(ApacheDaemonHtmlTest, TheStoredPageGoesToTheRewriterMarked) {
+  ap_filter_rec_t rec = {};
+  rec.name = "BYTYPE:MOD_PAGESPEED_OUTPUT_FILTER";
+  ap_filter_t filter = {};
+  filter.frec = &rec;
+  filter.r = &request_;
+  request_.output_filters = &filter;
+  conn_rec connection = {};
+  connection.bucket_alloc = apr_bucket_alloc_create(request_.pool);
+  request_.connection = &connection;
+  ApacheDaemonHtmlInFlight in_flight;
+  ApacheDaemonHtmlPort port(&request_, nullptr, &in_flight);
+  MockApache::ActionsSinceLastCall();
+  EXPECT_TRUE(port.EmitAsOrigin(StoredPage()));
+  EXPECT_TRUE(ApacheDaemonHtmlServedFromCache(&request_));
+  EXPECT_EQ(200, request_.status);
+  EXPECT_STREQ("DENY", apr_table_get(request_.headers_out, "X-Frame-Options"));
+  EXPECT_STREQ("max-age=300",
+               apr_table_get(request_.headers_out, "Cache-Control"));
+  EXPECT_STREQ("10", apr_table_get(request_.headers_out, "Age"));
+  // No compression is turned off and no filter is removed.
+  EXPECT_EQ(nullptr, apr_table_get(request_.subprocess_env, "no-gzip"));
+  const GoogleString actions = MockApache::ActionsSinceLastCall();
+  EXPECT_NE(GoogleString::npos,
+            actions.find("ap_set_content_type(text/html; charset=utf-8)"))
+      << actions;
+  EXPECT_NE(GoogleString::npos, actions.find("ap_set_content_length(15)"))
+      << actions;
+  EXPECT_EQ(GoogleString::npos, actions.find("ap_remove_output_filter"))
+      << actions;
+  EXPECT_NE(GoogleString::npos, actions.find("<p>the page</p>")) << actions;
+  request_.connection = nullptr;
+}
+
+namespace {
+
+const char* client_verify = nullptr;
+
+char* FakeSslVarLookup(apr_pool_t* pool, server_rec*, conn_rec*, request_rec*,
+                       char* name) {
+  EXPECT_STREQ("SSL_CLIENT_VERIFY", name);
+  return client_verify == nullptr ? nullptr : apr_pstrdup(pool, client_verify);
+}
+
+}  // namespace
+
+// A client certificate the connection presented is a credential, whatever
+// mod_ssl made of it; no certificate, or no mod_ssl, is none.
+TEST_F(ApacheDaemonHtmlTest, AClientCertificateIsACredential) {
+  conn_rec connection = {};
+  request_.connection = &connection;
+  EXPECT_FALSE(ApacheDaemonHtmlClientCertificate(&request_));  // No mod_ssl.
+  SetApacheDaemonHtmlSslVarLookupForTesting(FakeSslVarLookup);
+  for (const char* verify : {"SUCCESS", "GENEROUS", "FAILED:unknown CA"}) {
+    client_verify = verify;
+    EXPECT_TRUE(ApacheDaemonHtmlClientCertificate(&request_)) << verify;
+  }
+  for (const char* verify : {"NONE", "", static_cast<const char*>(nullptr)}) {
+    client_verify = verify;
+    EXPECT_FALSE(ApacheDaemonHtmlClientCertificate(&request_));
+  }
+  SetApacheDaemonHtmlSslVarLookupForTesting(nullptr);
+  client_verify = nullptr;
+  request_.connection = nullptr;
+}
+
+// Only GET, HEAD, OPTIONS and TRACE are safe, compared case-sensitively.
+TEST(ApacheDaemonHtmlUnsafeMethodTest, EveryOtherMethodIsUnsafe) {
+  for (const char* safe : {"GET", "HEAD", "OPTIONS", "TRACE"}) {
+    EXPECT_FALSE(ApacheDaemonHtmlUnsafeMethod(safe)) << safe;
+  }
+  for (const char* unsafe : {"POST", "PUT", "DELETE", "PATCH", "PROPFIND",
+                             "FROB", "post", "get", ""}) {
+    EXPECT_TRUE(ApacheDaemonHtmlUnsafeMethod(unsafe)) << unsafe;
+  }
+  EXPECT_TRUE(ApacheDaemonHtmlUnsafeMethod(nullptr));
 }
 
 // Every line is read, in order, and the first marker is kept.

@@ -25,10 +25,20 @@ request whose response has not arrived (a held origin) is not waited for.
 `process` names a server process: Apache runs prefork here, and a connection
 is served by one child for as long as it is open, so each name keeps one
 connection open for the row.
+
+A row whose origin is the adversarial origin (`{"app": "adversarial", "kind":
+...}`) gets the app, started once in this process on a port of its own, behind
+the row's virtual host in that kind (daemon_html_adversarial.apache_origin):
+mod_proxy_http, a CGI shim, or a document root served by the default handler.
+origin_requests() is what the app received, and for the static kind the
+document root's request log less the requests the module answered from the
+HTML cache.
 """
 
 import hashlib
 import http.client
+import shutil
+import tempfile
 import json
 import os
 import re
@@ -41,6 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
+from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
 from pagespeed_test_framework.daemon_html_conformance import (
     HeaderLines,
@@ -66,6 +77,12 @@ KNOBS = frozenset([
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
     "compress_markdown", "third_party_filter", "poll_interval_s",
     "chained_module_origin", "front_controller",
+    # Serving cached HTML.
+    "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
+    "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
+    "rewriter_off_for_type", "rewriter_declines",
+    "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
+    "redirect", "merge_slashes",
 ])
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
@@ -84,6 +101,10 @@ FRONT_CONTROLLER_SHAPES = frozenset([
     "vhost-rewrite", "vhost-rewrite-pt", "header-keyed", "pathinfo-keyed",
     "fallbackresource", "directoryindex",
 ])
+# The one line the lane's pagespeed.conf adds the rewriter with.
+REWRITER_BY_TYPE = "AddOutputFilterByType MOD_PAGESPEED_OUTPUT_FILTER text/html"
+# The paths of the adversarial origin the access-control variants protect.
+PROTECTED_PATHS = ("/fresh",)
 
 
 def _env(name: str) -> str:
@@ -217,6 +238,23 @@ class ApacheProvider(conf.Provider):
         # The worker's compression levels when a row changed them
         # (restart_worker); None while they are the defaults.
         self.worker_levels: Optional[Tuple[int, int]] = None
+        # The adversarial origin (started at the first row that names it),
+        # the row's origin kind and the directory its files go in.
+        self.app: Optional[adversarial.AdversarialOrigin] = None
+        self.kind: Optional[str] = None
+        self.kind_origin: Optional[adversarial.ApacheOrigin] = None
+        self.work_dir: Optional[str] = None
+        # The plain-HTTP listener of the tls_front knob (the lane's own port).
+        self.http_port = int(getattr(server_config, "port", 80) or 80)
+        # The access-control variant the row put in front of its pages.
+        self.protected: Optional[str] = None
+        # The error log and where the row's window of it starts.
+        self.error_log = os.environ.get("PAGESPEED_DHC_ERROR_LOG",
+                                        "/var/log/apache2/error.log")
+        self.error_log_offset = 0
+        # The circuit breaker's planted-line test equipment
+        # (kDaemonHtmlPlantedForbiddenLineEnv in httpd's environment).
+        self.planted_file = os.environ.get("PAGESPEED_DHC_PLANTED_LINE_FILE", "")
 
     # ---- configuration
 
@@ -257,22 +295,31 @@ class ApacheProvider(conf.Provider):
                 "",
             ]
             backend = f"http://127.0.0.1:{self.inner_port}"
+        tls_front = bool(knobs.get("tls_front"))
         v: List[str] = [
             f"Listen 127.0.0.1:{self.inner_port}" if inner else "",
             *inner,
-            f"<VirtualHost *:{self.tls_port}>",
+            # Behind a TLS-terminating front the row's host is plain HTTP.
+            f"<VirtualHost *:{self.http_port if tls_front else self.tls_port}>",
             f"  ServerName {HOST}",
         ]
-        for alias in knobs.get("alias", []):
+        aliases = knobs.get("alias", [])
+        for alias in [aliases] if isinstance(aliases, str) else aliases:
             v.append(f"  ServerAlias {alias}")
+        if not tls_front:
+            v += [
+                "  SSLEngine on",
+                f"  SSLCertificateFile {self.cert}",
+                f"  SSLCertificateKeyFile {self.key}",
+            ]
+        if self.kind != "static":
+            v += [
+                f'  DocumentRoot "{self.state_dir}/docroot"',
+                f'  <Directory "{self.state_dir}/docroot">',
+                "    Require all granted",
+                "  </Directory>",
+            ]
         v += [
-            "  SSLEngine on",
-            f"  SSLCertificateFile {self.cert}",
-            f"  SSLCertificateKeyFile {self.key}",
-            f'  DocumentRoot "{self.state_dir}/docroot"',
-            f'  <Directory "{self.state_dir}/docroot">',
-            "    Require all granted",
-            "  </Directory>",
             "  DirectoryIndex /page",
             "  KeepAlive On",
             "  KeepAliveTimeout 60",
@@ -293,16 +340,19 @@ class ApacheProvider(conf.Provider):
         shape = knobs.get("front_controller")
         if shape:
             v += self._front_controller(shape)
-        v += [
-            "  ProxyPassMatch ^/(.+)$ " + backend + "/$1",
-        ]
+        v += ["  " + line for line in self._redirect_lines(knobs.get("redirect"))]
+        if self.kind_origin is not None:
+            v += ["  " + line for line in self.kind_origin.directives]
+        else:
+            v.append("  ProxyPassMatch ^/(.+)$ " + backend + "/$1")
         if inner:
             v += ["  ProxyPreserveHost On", "  RequestHeader set Host dhc-inner.example.test"]
         v += [
             "  ModPagespeed on",
             f'  ModPagespeedFileCachePath "{self.state_dir}/filecache"',
             f"  ModPagespeedCacheFragment {self.fragment}",
-            "  ModPagespeedRewriteLevel CoreFilters",
+            "  ModPagespeedRewriteLevel "
+            + ("PassThrough" if knobs.get("rewriter_declines") else "CoreFilters"),
             f"  ModPagespeedAgentOptimize {agent}",
             f"  ModPagespeedDaemonHtmlCache {mode}",
             f"  ModPagespeedDaemonSocketPath {self.socket_path}",
@@ -338,6 +388,9 @@ class ApacheProvider(conf.Provider):
             # httpd's early form: applied before the handler runs.
             v.append(f'  Header set {name} "{value}" early')
         auth = knobs.get("auth")
+        if isinstance(auth, str):
+            # The adversarial origin's /auth page behind `Require <auth>`.
+            auth = {"location": "/auth", "user": "u", "password": "p", "require": auth}
         if auth:
             if auth.get("user") != "u" or auth.get("password") != "p":
                 raise ProviderUnsupported("auth: the lane's password file holds u:p only")
@@ -377,6 +430,7 @@ class ApacheProvider(conf.Provider):
                     f"  AddOutputFilterByType SUBSTITUTE {third['rewrites_body']}",
                     '  Substitute "s/e/EE/"',
                 ]
+        v += ["  " + line for line in self._serve_knob_lines(knobs)]
         v += ["</VirtualHost>", ""]
         return "\n".join(v)
 
@@ -423,6 +477,114 @@ class ApacheProvider(conf.Provider):
         origin = self.live["origin"]
         self._sudo_write(f"{root}/index.html", bodies[origin["body_ref"]])
         self._sudo_write(f"{root}/alt.html", bodies["page_v2"])
+    def _redirect_lines(self, redirect: Optional[str]) -> List[str]:
+        """POST /item answered with a redirect to /fresh by the server
+        itself (the redirect knob), before any origin kind sees it."""
+        if not redirect:
+            return []
+        target = f"{SCHEME}://{HOST}/fresh"
+        out = ['ProxyPass "/item" "!"']
+        if redirect == "cgi-location":
+            # A CGI Location: with no Status, which mod_cgi answers 302.
+            path = os.path.join(self._work_dir(), "redirect", "item.cgi")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\ncat > /dev/null\n"
+                        f"printf 'Location: {target}\\r\\n\\r\\n'\n")
+            os.chmod(path, 0o755)
+            out += [f'ScriptAlias "/item" "{path}"',
+                    f'<Directory "{os.path.dirname(path)}">',
+                    "  Options +ExecCGI", "  Require all granted", "</Directory>"]
+        elif redirect == "alias-redirect":
+            out.append(f"Redirect 303 /item {target}")
+        elif redirect == "rewrite-redirect":
+            out += ["RewriteEngine On", f"RewriteRule ^/item$ {target} [R=303,L]"]
+        else:
+            raise ProviderUnsupported(f"redirect {redirect!r}")
+        return out
+
+    def _serve_knob_lines(self, knobs: dict) -> List[str]:
+        """The serving-cached-HTML knobs as directives of the row's host."""
+        out: List[str] = []
+        if "serve_scope" in knobs:
+            out.append(f"ModPagespeedDaemonHtmlCacheServeScope {knobs['serve_scope']}")
+        if "max_age_s" in knobs:
+            out.append(f"ModPagespeedDaemonHtmlCacheMaxAge {int(knobs['max_age_s'])}")
+        if "credentialed" in knobs:
+            out.append(f"ModPagespeedDaemonHtmlCacheCredentialed {knobs['credentialed']}")
+        if "ignore_cookies" in knobs:
+            out.append("ModPagespeedDaemonHtmlCacheIgnoreCookies "
+                       + ("on" if knobs["ignore_cookies"] else "off"))
+        if "respect_xfp" in knobs:
+            out.append("ModPagespeedRespectXForwardedProto "
+                       + ("on" if knobs["respect_xfp"] else "off"))
+        if knobs.get("disable_rewrite_on_no_transform") is False:
+            out.append("ModPagespeedDisableRewriteOnNoTransform off")
+        if knobs.get("rewriter_declines"):
+            # Pass-through HTML: the rewriter changes nothing, the origin's
+            # validators stay on a miss.
+            out.append("ModPagespeedModifyCachingHeaders off")
+        if knobs.get("merge_slashes") is False:
+            out.append("MergeSlashes Off")
+        if "expires_by_type" in knobs:
+            out += ["ExpiresActive On", f"ExpiresByType {knobs['expires_by_type']}"]
+        if knobs.get("deflate"):
+            out.append("AddOutputFilterByType DEFLATE text/html")
+        if knobs.get("brotli"):
+            out.append("AddOutputFilterByType BROTLI_COMPRESS text/html")
+        ssi = knobs.get("ssi")
+        if ssi:
+            includes = "AddOutputFilterByType INCLUDES text/html"
+            # The lane's server-wide AddOutputFilter INCLUDES .shtml would
+            # parse the page a second time; each variant names its own.
+            out += ["AddType text/html .shtml", "RemoveOutputFilter .shtml"]
+            if ssi == "by_type_before":
+                out += ["FilterChain !", includes, REWRITER_BY_TYPE]
+            elif ssi == "by_type_after":
+                out += ["FilterChain !", REWRITER_BY_TYPE, includes]
+            elif ssi == "set_output_filter":
+                out += ['<FilesMatch "\\.shtml$">', "  SetOutputFilter INCLUDES", "</FilesMatch>"]
+            else:
+                raise ProviderUnsupported(f"ssi {ssi!r}")
+        if knobs.get("substitute"):
+            out += ["AddOutputFilterByType SUBSTITUTE text/html",
+                    f'Substitute "{knobs["substitute"]}"']
+        if knobs.get("proxy_html"):
+            # Rewrites the origin's links to its own address: none in the
+            # app's pages, so it changes nothing but must run once.
+            out += ["ProxyHTMLEnable On",
+                    f"ProxyHTMLURLMap http://127.0.0.1:{self.app.port if self.app else 0} /"]
+        if knobs.get("rewriter_off_for_type"):
+            # The rewriter only inside a chain an operator named: no filter
+            # of the rewriter's own name is in the request's chain.
+            out += ["FilterChain !",
+                    "FilterDeclare dhc_operator_chain",
+                    "FilterProvider dhc_operator_chain MOD_PAGESPEED_OUTPUT_FILTER "
+                    "\"%{CONTENT_TYPE} =~ m#^text/html#\"",
+                    "FilterChain dhc_operator_chain"]
+        if self.protected:
+            out += self._protect_lines(self.protected)
+        return out
+
+    def _protect_lines(self, variant: str) -> List[str]:
+        out: List[str] = []
+        for path in PROTECTED_PATHS:
+            out.append(f'<Location "{path}">')
+            if variant == "require-valid-user":
+                out += ["  AuthType Basic", "  AuthName conformance",
+                        f'  AuthUserFile "{self.state_dir}/htpasswd"', "  Require valid-user"]
+            elif variant == "require-ip":
+                out.append("  Require ip 192.0.2.1")
+            else:
+                raise ProviderUnsupported(f"protect {variant!r} on Apache")
+            out.append("</Location>")
+        return out
+
+    def _work_dir(self) -> str:
+        if self.work_dir is None:
+            self.work_dir = tempfile.mkdtemp(prefix="dhc-apache-")
+            os.chmod(self.work_dir, 0o755)
+        return self.work_dir
 
     def _write_and_reload(self, mode: str) -> None:
         self.generation += 1
@@ -471,14 +633,39 @@ class ApacheProvider(conf.Provider):
         self.row_index += 1
         self.live = live
         self.fragment = "dhc-" + re.sub(r"[^a-z0-9]", "-", row_id.lower())
-        if self.origin is None:
-            self.origin = _Origin(self.origin_port)
+        self.protected = None
+        out = subprocess.run(["sudo", "stat", "-c", "%s", self.error_log],
+                             capture_output=True, text=True)
+        self.error_log_offset = int(out.stdout.strip()) if out.returncode == 0 else 0
         origin = live["origin"]
-        self.origin.configure(
-            int(origin["status"]), [tuple(h) for h in origin["headers"]],
-            bodies[origin["body_ref"]].encode("utf-8"),
-            bool(origin.get("echo_conditionals")),
-            bool(origin.get("truncate_body")))
+        self.kind = None
+        self.kind_origin = None
+        if origin.get("app") == "adversarial":
+            if self.app is None:
+                # A held /slow request goes after 5 s unless released: a
+                # background step is joined after the next step ran.
+                self.app = adversarial.AdversarialOrigin(port=0, slow_timeout=5)
+            self.app.reset()
+            self.kind = origin["kind"]
+            work = os.path.join(self._work_dir(), "origin")
+            shutil.rmtree(work, ignore_errors=True)
+            self.kind_origin = adversarial.apache_origin(
+                self.kind, "127.0.0.1", self.app.port, work)
+            if self.kind_origin.request_log is not None:
+                # The server's own process writes it.
+                os.chmod(self.kind_origin.request_log, 0o666)
+            for root, dirs, _ in os.walk(work):
+                for d in dirs:
+                    os.chmod(os.path.join(root, d), 0o755)
+            os.chmod(work, 0o755)
+        else:
+            if self.origin is None:
+                self.origin = _Origin(self.origin_port)
+            self.origin.configure(
+                int(origin["status"]), [tuple(h) for h in origin["headers"]],
+                bodies[origin["body_ref"]].encode("utf-8"),
+                bool(origin.get("echo_conditionals")),
+                bool(origin.get("truncate_body")))
         self.last_accept = {}
         if live.get("vhost", {}).get("front_controller"):
             self._write_front_controller_pages(bodies)
@@ -491,10 +678,15 @@ class ApacheProvider(conf.Provider):
         self._start_window()
         applied = {"mode", "agent_optimize", "worker"}
         applied |= {f"origin.{k}" for k in conf.ORIGIN_KEYS}
+        applied |= {f"origin.{k}" for k in conf.ADVERSARIAL_ORIGIN_KEYS}
         applied |= set(live.get("vhost", {})) & KNOBS
         return applied
 
     def teardown(self) -> None:
+        if self.planted_file:
+            subprocess.run(["sudo", "rm", "-f", self.planted_file], check=False)
+        if self.app is not None:
+            self.app.release_slow(sticky=True)
         if self.origin is not None:
             with self.origin.lock:
                 self.origin.hold_next = False
@@ -514,8 +706,12 @@ class ApacheProvider(conf.Provider):
         self.log_offset = self._log_size()
 
     def _log_size(self) -> int:
+        return self._file_size(self.access_log)
+
+    @staticmethod
+    def _file_size(path: str) -> int:
         try:
-            return os.path.getsize(self.access_log)
+            return os.path.getsize(path)
         except OSError:
             return 0
 
@@ -550,7 +746,11 @@ class ApacheProvider(conf.Provider):
                     f"{sorted(p for p, n in want.items() if got.get(p, 0) < n)}")
             time.sleep(0.02)
 
-    def _connect(self, host: str) -> http.client.HTTPSConnection:
+    def _connect(self, host: str) -> http.client.HTTPConnection:
+        if self.live.get("vhost", {}).get("tls_front"):
+            plain = http.client.HTTPConnection("127.0.0.1", self.http_port, timeout=60)
+            plain.connect()
+            return plain
         context = ssl.create_default_context()
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
@@ -602,7 +802,41 @@ class ApacheProvider(conf.Provider):
         self.last_port = local_port
         return response
 
+    def request_to_close(self, method, path, host, headers) -> Response:
+        self.last_accept[path] = any(
+            n.lower() == "accept" and "markdown" in v.lower() for n, v in headers)
+        host = host or HOST
+        conn = self._connect(host)
+        sock = conn.sock
+        local_port = sock.getsockname()[1]
+        try:
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {host}"]
+            lines += [f"{n}: {v}" for n, v in headers]
+            lines.append("Connection: close")
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            data = b""
+            while True:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        finally:
+            conn.close()
+        head, _, body = data.partition(b"\r\n\r\n")
+        head_lines = head.decode("latin-1").split("\r\n")
+        status = int(head_lines[0].split(" ")[1])
+        out: HeaderLines = []
+        for line in head_lines[1:]:
+            name, _, value = line.partition(":")
+            out.append((name.strip(), value.strip()))
+        with self.answered_lock:
+            self.answered[local_port] = self.answered.get(local_port, 0) + 1
+        self.last_port = local_port
+        return Response(status, out, body)
+
     def held_requests(self) -> List[Tuple[str, str]]:
+        if self.kind is not None:
+            return [("GET", "/slow")] * self.app.waiting("/slow")
         with self.origin.lock:
             return list(self.origin.holding)
 
@@ -700,8 +934,104 @@ class ApacheProvider(conf.Provider):
         return {k: v for k, v in parse_statistics(text).items() if k.startswith("daemon_")}
 
     def origin_requests(self) -> List[HeaderLines]:
+        if self.kind == "static":
+            # The document root's answers (its request log carries no header
+            # lines), less the module's answers from the HTML cache and the
+            # provider's own probes.
+            return [[] for m, target in adversarial.read_static_origin_requests(
+                        self.kind_origin.request_log)
+                    if not target.startswith("/__dhc_")]
+        if self.kind is not None:
+            return self.app.requests()
         with self.origin.lock:
             return [list(x) for x in self.origin.seen]
+
+    # ---- the adversarial origin and the serving-cached-HTML ops
+
+    def origin_fail(self, path: str, status: int) -> None:
+        if self.kind is None:
+            raise ProviderUnsupported("origin_fail needs the adversarial origin")
+        self.app.fail(path, status)
+
+    def release_slow(self, sticky: bool) -> None:
+        if self.kind is None:
+            raise ProviderUnsupported("release_slow needs the adversarial origin")
+        self.app.release_slow(sticky)
+
+    def set_vhost(self, knobs: Dict[str, object]) -> None:
+        unknown = set(knobs) - KNOBS
+        if unknown:
+            raise ProviderUnsupported(f"knobs {sorted(unknown)}")
+        self.live = dict(self.live, vhost=dict(self.live.get("vhost", {}), **knobs))
+        self._write_and_reload(self.mode)
+
+    def protect(self, variant: str) -> None:
+        self._protect_lines(variant)  # refuses a variant this port has not
+        self.protected = variant
+        self._write_and_reload(self.mode)
+
+    def plant_forbidden_line(self, present: bool) -> None:
+        if not self.planted_file:
+            raise ProviderUnsupported("PAGESPEED_DHC_PLANTED_LINE_FILE is not set")
+        if present:
+            subprocess.run(["sudo", "touch", self.planted_file], check=True)
+        else:
+            subprocess.run(["sudo", "rm", "-f", self.planted_file], check=True)
+
+    def _breaker(self) -> dict:
+        r = self._send("GET", "/pagespeed_admin/html_cache_breaker", HOST, [])
+        if r.status != 200:
+            raise AssertionError(f"breaker status answered {r.status}: {r.body[:200]!r}")
+        return json.loads(r.body)
+
+    def rearm_breaker(self) -> None:
+        # The server shows the trip once its process has read the record
+        # (at most one breaker tick); then it is re-armed by name.
+        deadline = time.monotonic() + 10
+        while True:
+            status = self._breaker()
+            if status.get("state") != "armed":
+                break
+            if time.monotonic() > deadline:
+                raise AssertionError(f"the breaker never showed a trip: {status!r}")
+            time.sleep(0.2)
+        record = status["record"]
+        rearm = f"{record['generation']}:{record['trip_time_s']}"
+        r = self._send("POST", "/pagespeed_admin/html_cache_breaker?rearm=" + rearm, HOST,
+                       ADMIN_HEADERS)
+        if r.status != 200:
+            raise AssertionError(f"re-arm {rearm} answered {r.status}: {r.body[:200]!r}")
+
+    def write_hit_path_trip(self) -> None:
+        path = f"{self.volume}.html-trip.{self._site_id()}"
+        # The record of daemon_html_breaker.cc: generation 0 (no re-arm yet),
+        # state 1 (hit path), counter 3 (daemon_html_hit_recorded), the trip
+        # time, FNV-1a 64 over the bytes before it; written under the
+        # exclusive lock on the byte at 1 << 30, as the server's processes
+        # write it, by the server's user.
+        script = (
+            "import fcntl, os, sys, time\n"
+            "body = 'pshb1 %020d %01d %02d %020d ' % (0, 1, 3, int(time.time()))\n"
+            "h = 14695981039346656037\n"
+            "for c in body.encode():\n"
+            "    h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF\n"
+            "rec = (body + '%016x\\n' % h).encode()\n"
+            "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)\n"
+            "fcntl.lockf(fd, fcntl.LOCK_EX, 1, 1 << 30, os.SEEK_SET)\n"
+            "os.pwrite(fd, rec, 0)\n"
+            "os.ftruncate(fd, len(rec))\n"
+            "os.fsync(fd)\n"
+            "fcntl.lockf(fd, fcntl.LOCK_UN, 1, 1 << 30, os.SEEK_SET)\n")
+        out = subprocess.run(["sudo", "-u", self.worker_user, "python3", "-I", "-c", script, path],
+                             capture_output=True, text=True, timeout=30)
+        if out.returncode != 0:
+            raise AssertionError(f"the trip record was not written: {out.stderr.strip()[-400:]}")
+
+    def log_lines(self) -> List[str]:
+        out = subprocess.run(["sudo", "cat", self.error_log], capture_output=True)
+        if out.returncode != 0:
+            raise ProviderUnsupported(f"error log {self.error_log}: {out.stderr[-200:]!r}")
+        return out.stdout[self.error_log_offset:].decode("latin-1").splitlines()
 
     def purge_url(self, url: str, form: str) -> None:
         if form == "PURGE":

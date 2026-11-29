@@ -19,6 +19,8 @@ by the first request:
     (exactly one line) and left out of the comparison, Expires on the hit is
     the storing miss's Expires line for line, and ETag and Last-Modified are
     removed from the miss (the hit never carries them, nor Set-Cookie);
+    Accept-Ranges, which whatever serves a response stamps on it (httpd's
+    default handler on a static miss), is not compared;
   * the hit's body equals the reference miss's body outside a learned mask.
 
 The mask is learned from the misses: the spans where two misses differ from
@@ -248,7 +250,11 @@ def header_failures(miss_headers: HeaderLines, hit_headers: HeaderLines) -> List
     if lines(hit_headers, "expires") != lines(miss_headers, "expires"):
         out.append(f"Expires on the hit {lines(hit_headers, 'expires')!r} is not the "
                    f"storing miss's {lines(miss_headers, 'expires')!r}")
-    by_presence = {"date", "server", "age"} | _CONNECTION_LINES
+    # Accept-Ranges is stamped per response by whatever serves it (the
+    # optimizer's header sidecar lists it so): httpd's default handler adds it
+    # to a static miss, and no hit carries it. A Range request is never
+    # answered from the cache, so it is not compared.
+    by_presence = {"date", "server", "age", "accept-ranges"} | _CONNECTION_LINES
     miss_view = sorted((n.lower(), v) for n, v in miss_headers
                        if n.lower() not in by_presence | {"etag", "last-modified"})
     hit_view = sorted((n.lower(), v) for n, v in hit_headers

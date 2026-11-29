@@ -17,6 +17,7 @@
   the cache. New counters report pages served by agent class, the agent HTML
   requests evaluated, a sampled estimate of what scope `all` would serve,
   unsafe-request invalidations, and checks that must stay at zero.
-  The Apache, nginx and IIS ports start sending these answers, and invalidating
-  on unsafe requests, in a later release; until then no response changes, and
-  a request without a Markdown preference is counted as before.
+  Apache sends these answers and invalidates on unsafe requests (see its own
+  entry); the nginx and IIS ports start in a later release, and until then no
+  response of theirs changes, and a request without a Markdown preference is
+  counted as before.
