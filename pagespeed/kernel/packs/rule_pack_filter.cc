@@ -340,8 +340,9 @@ void RulePackFilter::EndElement(HtmlElement* element) {
       // the parser at the end of the head; where the head really ends is not
       // knowable.
       const auto style = element->style();
-      if (open_head_ != nullptr && (style == HtmlElement::AUTO_CLOSE ||
-                                    style == HtmlElement::UNCLOSED)) {
+      if (open_head_ != nullptr &&
+          (style == HtmlElement::AUTO_CLOSE || style == HtmlElement::UNCLOSED ||
+           style == HtmlElement::UNCLOSED_AT_EOF)) {
         facts_.malformed_head = true;
       }
     }

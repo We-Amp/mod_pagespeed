@@ -56,6 +56,11 @@ class HtmlElement : public HtmlNode {
     BRIEF_CLOSE,     // E.g. <head/>
     UNCLOSED,        // Was never closed in source, so don't serialize close-tag
     INVISIBLE,       // Programatically hidden element
+    // Still open at the end of the input, so closed by the parser without an
+    // end tag.  HtmlWriterFilter writes the end tag only when more output
+    // follows the element (content added after it by a filter), because
+    // browsers would otherwise parse that content inside the element.
+    UNCLOSED_AT_EOF,
   };
 
   // Various ways things can be quoted (or not)

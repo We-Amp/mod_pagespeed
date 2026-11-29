@@ -1088,8 +1088,10 @@ void HtmlLexer::FinishParse() {
   for (int i = element_stack_.size() - 1; i > 0; --i) {
     HtmlElement* element = element_stack_.back();
     token_.assign(element->name_str().data(), element->name_str().size());
-    HtmlElement::Style style =
-        skip_parsing_ ? HtmlElement::EXPLICIT_CLOSE : HtmlElement::UNCLOSED;
+    // No end tag in the source.  The writer adds one only if a filter puts
+    // content after this element.
+    HtmlElement::Style style = skip_parsing_ ? HtmlElement::EXPLICIT_CLOSE
+                                             : HtmlElement::UNCLOSED_AT_EOF;
     EmitTagClose(style);
     if (!HtmlKeywords::IsOptionallyClosedTag(element->keyword())) {
       html_parse_->Info(id_.c_str(), element->begin_line_number(),

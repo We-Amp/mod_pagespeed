@@ -45,6 +45,7 @@ HtmlWriterFilter::~HtmlWriterFilter() {}
 
 void HtmlWriterFilter::Clear() {
   lazy_close_element_ = nullptr;
+  pending_end_tags_.clear();
   column_ = 0;
   write_errors_ = 0;
 }
@@ -61,7 +62,23 @@ void HtmlWriterFilter::TerminateLazyCloseElement() {
 
 void HtmlWriterFilter::EmitBytes(const StringPiece& str) {
   TerminateLazyCloseElement();
+  if (!str.empty() && !pending_end_tags_.empty()) {
+    EmitPendingEndTags();
+  }
+  WriteBytes(str);
+}
 
+void HtmlWriterFilter::EmitPendingEndTags() {
+  // Innermost first: that is the order in which the elements were closed.
+  for (const GoogleString& name : pending_end_tags_) {
+    WriteBytes("</");
+    WriteBytes(name);
+    WriteBytes(">");
+  }
+  pending_end_tags_.clear();
+}
+
+void HtmlWriterFilter::WriteBytes(const StringPiece& str) {
   // Search backward from the end for the last occurrence of a newline.
   column_ += str.size();  // if there are no newlines, bump up column counter.
   for (int i = str.size() - 1; i >= 0; --i) {
@@ -204,6 +221,16 @@ void HtmlWriterFilter::EndElement(HtmlElement* element) {
     case HtmlElement::INVISIBLE:
     case HtmlElement::UNCLOSED:
       // Nothing new to write; the ">" was written in StartElement
+      break;
+    case HtmlElement::UNCLOSED_AT_EOF:
+      // The input ended inside this element, so the source has no end tag.
+      // Write it only if more output follows: a browser would parse content
+      // that a filter added after this element as part of it.
+      pending_end_tags_.emplace_back(element->name_str().data(),
+                                     element->name_str().size());
+      if (case_fold_) {
+        LowerString(&pending_end_tags_.back());
+      }
       break;
   }
 }

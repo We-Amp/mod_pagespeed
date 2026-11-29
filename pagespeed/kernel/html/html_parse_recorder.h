@@ -122,6 +122,9 @@ inline const char* StyleName(HtmlElement::Style style) {
     case HtmlElement::BRIEF_CLOSE:
       return "brief";
     case HtmlElement::UNCLOSED:
+    // Closed by the parser at end of input: still "unclosed" in the event
+    // stream (SPEC.md, close styles).
+    case HtmlElement::UNCLOSED_AT_EOF:
       return "unclosed";
     case HtmlElement::INVISIBLE:
       return "invisible";

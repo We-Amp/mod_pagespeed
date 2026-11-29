@@ -92,6 +92,9 @@ class DebugFilterTest : public RewriteTestBase {
     AdvanceTimeUs(100000);  // 111111us elapsed so far.
     rewrite_driver()->FinishParse();
 
+    // The <token> elements are open at the end of the input; the end of
+    // document message follows them, so their end tags are written before it.
+    GlobalReplaceSubstring("</token>", "", &output_buffer_);
     ExtractFlushMessagesFromOutput(kHtmlToken, flush_messages);
   }
 

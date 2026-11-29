@@ -283,4 +283,20 @@ TEST_F(JsDeferDisabledFilterTest, TestDeferJsUrlFromNonGStatic) {
              kDeferJsCodeNonGStatic, "</body></html>"));
 }
 
+// An element left open at the end of the input has no end tag in the source.
+// The deferral script added at the end of <body> follows it, so its end tag is
+// written first; browsers would otherwise parse the script as part of it.
+TEST_F(JsDeferDisabledFilterTest, EndTagsOmittedAtEndOfInput) {
+  InitJsDeferDisabledFilter(false);
+  ValidateExpected("unclosed_template", "<html><body>Hello<template>x",
+                   StrCat("<html><body>Hello<template>x</template>",
+                          kDeferJsCodeNonGStatic));
+  ValidateExpected("unclosed_template_div", "<html><body>Hello<template><div>x",
+                   StrCat("<html><body>Hello<template><div>x</div></template>",
+                          kDeferJsCodeNonGStatic));
+  ValidateExpected("unclosed_textarea", "<html><body>Hello<textarea>a<p>b",
+                   StrCat("<html><body>Hello<textarea>a<p>b</textarea>",
+                          kDeferJsCodeNonGStatic));
+}
+
 }  // namespace net_instaweb

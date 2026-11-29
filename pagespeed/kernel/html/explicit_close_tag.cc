@@ -29,6 +29,7 @@ void ExplicitCloseTag::EndElement(HtmlElement* element) {
   switch (element->style()) {
     case HtmlElement::AUTO_CLOSE:
     case HtmlElement::UNCLOSED:
+    case HtmlElement::UNCLOSED_AT_EOF:
       element->set_style(HtmlElement::EXPLICIT_CLOSE);
       break;
     default:

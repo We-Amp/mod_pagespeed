@@ -185,6 +185,22 @@ std::string Run(std::string_view url, std::string_view html, uint8_t seed,
   return out;
 }
 
+// The start of the end tag ("</name>") that ends at `end`, if it starts at
+// or after `begin`; npos otherwise.
+size_t EndTagStart(std::string_view html, size_t begin, size_t end) {
+  if (end <= begin || html[end - 1] != '>') return std::string_view::npos;
+  const size_t lt = html.rfind('<', end - 1);
+  if (lt == std::string_view::npos || lt < begin || lt + 3 > end - 1 ||
+      html[lt + 1] != '/') {
+    return std::string_view::npos;
+  }
+  const std::string_view name = html.substr(lt + 2, end - 1 - (lt + 2));
+  if (name.find_first_of(" \t\n\r\f/<>") != std::string_view::npos) {
+    return std::string_view::npos;
+  }
+  return lt;
+}
+
 // `html` without the filter's debug comments. With debug comments on, report
 // mode marks what it would change and must change nothing else. A debug
 // comment is one line of text with no markup in it, so a "<!-- pagespeed-pack "
@@ -192,7 +208,15 @@ std::string Run(std::string_view url, std::string_view html, uint8_t seed,
 // content (an unterminated comment, a mangled end tag), not a comment of the
 // filter's, and stays: otherwise a later real comment would close it and the
 // strip would eat the page text in between on one side only.
-std::string StripPackComments(std::string_view html) {
+//
+// With `reference` (the stripped page without the filter), end tags directly
+// before a debug comment that the reference does not have there are stripped
+// too: an element left open at the end of the input has no end tag in the
+// page, and the writer writes it only when more output, such as a debug
+// comment, follows.
+std::string StripPackComments(
+    std::string_view html,
+    std::optional<std::string_view> reference = std::nullopt) {
   static constexpr std::string_view kOpen = "<!-- pagespeed-pack ";
   std::string out;
   size_t at = 0;
@@ -207,7 +231,13 @@ std::string StripPackComments(std::string_view html) {
       from = start + 1;  // page content, not a comment of the filter's
       continue;
     }
+    const size_t begin = out.size();
     out.append(html.substr(at, start - at));
+    while (reference.has_value() && !reference->starts_with(out)) {
+      const size_t tag = EndTagStart(out, begin, out.size());
+      if (tag == std::string_view::npos) break;
+      out.resize(tag);
+    }
     at = stop + 1;
     from = at;
   }
@@ -227,8 +257,10 @@ void RunOne(const uint8_t* data, size_t size) {
   const std::string plain = Run(url, html, seed, std::nullopt, debug);
   // Byte-identical without debug comments. With them, the only difference
   // allowed is the would= comments (stripped from both sides, so a page
-  // that carries such a comment itself compares equal too).
-  if (debug ? StripPackComments(report) != StripPackComments(plain)
+  // that carries such a comment itself compares equal too), with the end
+  // tags of elements open at the end of the input written before them.
+  const std::string stripped_plain = debug ? StripPackComments(plain) : "";
+  if (debug ? StripPackComments(report, stripped_plain) != stripped_plain
             : report != plain) {
     std::fprintf(stderr,
                  "report mode changed the page\n--- without the filter\n%s\n"
