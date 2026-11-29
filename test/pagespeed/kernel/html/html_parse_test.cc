@@ -1786,8 +1786,9 @@ TEST_F(HtmlAnnotationTest, BlockClosesParagraphThroughTwoElements) {
 }
 
 // The page shape: the paragraph closes at the <div>, so the </span> inside
-// the SVG matches nothing, the SVG stays open, and <noscript/> is an SVG
-// element closed by its "/>".  The content after the SVG is page content.
+// the SVG matches nothing.  The <span> was closed without its end tag, so
+// the parser cannot tell that browsers have closed it too, and the rest of
+// the page is passed through from that end tag on.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphBeforeSvg) {
   ValidateNoChanges(
       "block_closes_paragraph_before_svg",
@@ -1795,9 +1796,9 @@ TEST_F(HtmlAnnotationTest, BlockClosesParagraphBeforeSvg) {
       "<div class=hero>HERO</div>");
   EXPECT_EQ(
       "+p +span -span(u) -p(u) +div 'X' -div(e) +svg:width=10,height=10 "
-      "'</span>' +noscript -noscript(b) -svg(e) +div:class=hero 'HERO' "
-      "-div(e)",
+      "'</span><noscript/></svg><div class=hero>HERO</div>' -svg(u)",
       annotation());
+  EXPECT_TRUE(html_parse_.passing_through());
 }
 
 // Each boundary of the button scope stops the search; the block nests, as
@@ -2008,15 +2009,17 @@ TEST_F(HtmlAnnotationTest, DoctypeAfterByteOrderMarkOrXmlDeclaration) {
 }
 
 // Inside an open form, browsers ignore a nested <form> start tag, so the
-// paragraph stays open and its end tag closes it, as before.
+// paragraph stays open and its end tag closes it, as before.  The </span>
+// in the SVG names an element closed without its end tag: the rest is
+// passed through.
 TEST_F(HtmlAnnotationTest, NestedFormLeavesParagraphOpen) {
   ValidateNoChanges(
       "nested_form_leaves_paragraph_open",
       "<form><p><span><form></form></p><svg></span><noscript/></svg>"
       "<div class=hero>HERO</div>");
   EXPECT_EQ(
-      "+form +p +span +form -form(e) -span(u) -p(e) +svg '</span>' +noscript "
-      "-noscript(b) -svg(e) +div:class=hero 'HERO' -div(e) -form(u)",
+      "+form +p +span +form -form(e) -span(u) -p(e) +svg '</span><noscript/>"
+      "</svg><div class=hero>HERO</div>' -svg(u) -form(u)",
       annotation());
 }
 
@@ -2029,8 +2032,8 @@ TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
   const char* const kInputs[][2] = {
       {"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"
        "<p><span><table></table></p><svg></span><noscript/></svg>x",
-       "+p +span +table -table(e) -span(u) -p(e) +svg '</span>' +noscript "
-       "-noscript(b) -svg(e) 'x'"},
+       "+p +span +table -table(e) -span(u) -p(e) +svg '</span><noscript/>"
+       "</svg>x' -svg(u)"},
       {"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" "
        "\"http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd\">"
        "<p><span><table></table></p>x",
@@ -2149,17 +2152,18 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInsideScopeBoundary) {
 }
 
 // The same inside an integration point: browsers keep the <object> open, so
-// they ignore the </foreignObject> and </svg>; the paragraph outside the SVG
-// is marked, and the <div> closes nothing past it.
+// they ignore the </foreignObject> and </svg>.  There the slash is ignored
+// here too: the <object> stays open, those end tags stay text, and the
+// <div> is inside the <object>.
 TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInForeignObject) {
   ValidateNoChanges(
       "brief_scope_boundary_in_foreign_object",
       "<p><span><svg><foreignObject><object/></foreignObject></svg><div>"
       "</div></object></foreignObject></svg><svg></span><noscript/></svg>x");
   EXPECT_EQ(
-      "+p +span +svg +foreignObject +object -object(b) -foreignObject(e) "
-      "-svg(e) +div -div(e) '</object></foreignObject></svg>' +svg -svg(u) "
-      "-span(e) +noscript '</svg>x' -noscript(u) -p(u)",
+      "+p +span +svg +foreignObject +object '</foreignObject></svg>' +div "
+      "-div(e) -object(e) -foreignObject(e) -svg(e) +svg -svg(u) -span(e) "
+      "+noscript '</svg>x' -noscript(u) -p(u)",
       annotation());
 }
 
@@ -5104,7 +5108,7 @@ TEST_F(HtmlEndTagAtEofTest, StyleOfElementsOpenAtEof) {
 
 TEST_F(HtmlEndTagAtEofTest, RawTextElementsWithSlash) {
   for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
-                          "noscript", "noembed", "noframes"}) {
+                          "noscript", "noembed", "noframes", "plaintext"}) {
     CheckAppend(StrCat("<", tag, "/>x"),
                 StrCat("<", tag, "/>x</", tag, "><script>s</script>"));
   }
@@ -5498,7 +5502,8 @@ TEST_F(HtmlIgnoredSlashTest, XmlDocumentHonorsTheSlash) {
 }
 
 // The same for the elements whose text a browser reads as text up to their
-// end tag, and for <noscript>, <noembed> and <noframes>.
+// end tag, for <noscript>, <noembed> and <noframes>, and for <plaintext>,
+// after which a browser reads all of the input as text.
 TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
   struct Case {
     const char* tag;
@@ -5516,6 +5521,7 @@ TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
       {"noscript", "noscript base i"},
       {"noembed", "noembed base i"},
       {"noframes", "noframes base i"},
+      {"plaintext", "plaintext base i"},
   };
   for (const Case& c : kCases) {
     const GoogleString input =
@@ -5529,7 +5535,7 @@ TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
 
 TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashInXmlAreClosed) {
   for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
-                          "noscript", "noembed", "noframes"}) {
+                          "noscript", "noembed", "noframes", "plaintext"}) {
     SetupWriter();
     output_buffer_.clear();
     html_parse_.StartParseWithType("http://test.com/x.xhtml",
@@ -5647,6 +5653,331 @@ TEST_F(HtmlIgnoredSlashTest, CdataSectionEndAfterMoreBracketsAcrossFlushes) {
   ValidateNoChanges("cdata_end_brackets_flushes", kInput);
   EXPECT_EQ("svg base svg title svg", recorder_.starts());
   CheckFlushes(kInput, kInput);
+}
+
+// HTML inside SVG and MathML integration points (foreignObject, desc, mi,
+// annotation-xml): end tags and "/>" follow the browser's rules more
+// closely, and where a later end tag could close different elements in a
+// browser and here, the rest of the input is passed through as text.
+class HtmlIntegrationPointTest : public HtmlAnnotationTest {
+ protected:
+  // Parses input in one piece, then with a flush at every position: the
+  // output always matches the input, and the parse passes the rest through
+  // (or not) as expected.
+  void Check(StringPiece input, StringPiece expected_annotation,
+             bool passes_through) {
+    ResetAnnotation();
+    ValidateNoChanges("foreign", input);
+    EXPECT_EQ(expected_annotation, annotation()) << input;
+    EXPECT_EQ(passes_through, html_parse_.passing_through()) << input;
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/%d.html", i));
+      html_parse_.ParseText(input.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(input, output_buffer_) << input << " flush at " << i;
+      EXPECT_EQ(passes_through, html_parse_.passing_through())
+          << input << " flush at " << i;
+    }
+  }
+};
+
+// Browsers ignore the slash on <div/>, so the element is still open in a
+// browser when its end tag comes inside the SVG, and that end tag ends the
+// SVG there.  This parser closed it at the slash: the rest is passed
+// through.
+TEST_F(HtmlIntegrationPointTest, EndTagForElementClosedAtSlashStopsTheParse) {
+  Check("<div/><svg></div><link href=x>",
+        "+div -div(b) +svg '</div><link href=x>' -svg(u)", true);
+  Check("<span/><svg></span><link href=x>",
+        "+span -span(b) +svg '</span><link href=x>' -svg(u)", true);
+  Check("<x-foo/><svg></x-foo><link href=x>",
+        "+x-foo -x-foo(b) +svg '</x-foo><link href=x>' -svg(u)", true);
+}
+
+// The same for an element closed by another element's end tag: browsers
+// reopen <b> at the <svg>.
+TEST_F(HtmlIntegrationPointTest, EndTagForSkippedElementStopsTheParse) {
+  Check("<div><b></div><svg></b><link href=x>",
+        "+div +b -b(u) -div(e) +svg '</b><link href=x>' -svg(u)", true);
+}
+
+// Browsers have also closed this <span> (at </div>); the rest is passed
+// through all the same.
+TEST_F(HtmlIntegrationPointTest, EndTagForElementClosedEarlierStopsTheParse) {
+  Check("<div><span/></div><svg></span><link href=x>",
+        "+div +span -span(b) -div(e) +svg '</span><link href=x>' -svg(u)",
+        true);
+}
+
+// An end tag in SVG that matches nothing, for a name this parser has not
+// closed early, stays text, as in browsers.
+TEST_F(HtmlIntegrationPointTest, UnmatchedEndTagInSvgStaysText) {
+  Check("<svg></b><link href=x>", "+svg '</b>' +link:href=x -link(u) -svg(u)",
+        false);
+  Check("<svg></b>x</svg><link href=x>",
+        "+svg '</b>x' -svg(e) +link:href=x -link(i)", false);
+  Check("<em><div></em><svg></em><link href=x>",
+        "+em +div -div(u) -em(e) +svg '</em>' +link:href=x -link(u) -svg(u)",
+        false);
+}
+
+// Inside an integration point, browsers ignore the slash on an HTML element
+// that is not void; it stays open here too, and the slash is written back.
+TEST_F(HtmlIntegrationPointTest, SlashIgnoredInIntegrationPoint) {
+  Check(
+      "<svg><foreignObject><span/></svg></span></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +span '</svg>' -span(e) -foreignObject(e) "
+      "+link:href=x -link(u) -svg(u)",
+      false);
+  Check(
+      "<svg><foreignObject><span><div/></span></svg></div></span>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +span +div '</span></svg>' -div(e) -span(e) "
+      "-foreignObject(e) +link:href=x -link(u) -svg(u)",
+      false);
+  Check("<svg><foreignObject><div/>x</foreignObject><link href=x>",
+        "+svg +foreignObject +div 'x</foreignObject>' +link:href=x -link(i) "
+        "-div(u) -foreignObject(u) -svg(u)",
+        false);
+  Check("<svg><foreignObject><p/>x</svg>",
+        "+svg +foreignObject +p 'x</svg>' -p(u) -foreignObject(u) -svg(u)",
+        false);
+}
+
+// In <mi>, <mglyph> is a MathML element here; inside the <span/>, browsers
+// make it an HTML one.  The end tags after it are text in both.
+TEST_F(HtmlIntegrationPointTest, SlashIgnoredInMathMlTextIntegrationPoint) {
+  Check("<math><mi><span/><mglyph></mi></math>",
+        "+math +mi +span +mglyph '</mi></math>' -mglyph(u) -span(u) -mi(u) "
+        "-math(u)",
+        false);
+}
+
+TEST_F(HtmlIntegrationPointTest, SlashHonoredOnVoidElementsInIntegrationPoint) {
+  Check("<svg><foreignObject><br/><img/>x</foreignObject><link href=x>",
+        "+svg +foreignObject +br -br(b) +img -img(b) 'x' -foreignObject(e) "
+        "+link:href=x -link(u) -svg(u)",
+        false);
+}
+
+TEST_F(HtmlIntegrationPointTest, SlashInTemplateInIntegrationPointUnchanged) {
+  Check(
+      "<svg><foreignObject><template><div/></template></foreignObject>"
+      "</svg><link href=x>",
+      "+svg +foreignObject +template +div -div(b) -template(e) "
+      "-foreignObject(e) -svg(e) +link:href=x -link(i)",
+      false);
+}
+
+TEST_F(HtmlIntegrationPointTest, FormattingElementWithSlashInIntegrationPoint) {
+  Check("<b><svg><foreignObject><b/><svg></b><link href=x>",
+        "+b +svg +foreignObject +b +svg -svg(u) -b(e) +link:href=x -link(i) "
+        "-foreignObject(u) -svg(u) -b(u)",
+        false);
+}
+
+TEST_F(HtmlIntegrationPointTest, XmlDocumentHonorsTheSlashInIntegrationPoint) {
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  const char kInput[] =
+      "<svg><foreignObject><div/><p>a</p></foreignObject></svg>";
+  html_parse_.ParseText(kInput);
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_EQ(
+      "+svg +foreignObject +div -div(b) +p 'a' -p(e) -foreignObject(e) "
+      "-svg(e)",
+      annotation());
+  EXPECT_FALSE(html_parse_.passing_through());
+}
+
+// Browsers ignore an end tag that would close an element past a block such
+// as <div> (a "special" element).  Inside an integration point it stays
+// text here too, and the end tags after it match as in browsers.
+TEST_F(HtmlIntegrationPointTest, EndTagPastBlockInIntegrationPointStaysText) {
+  Check(
+      "<svg><foreignObject><span><div></span></svg></div></span>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +span +div '</span></svg>' -div(e) -span(e) "
+      "-foreignObject(e) +link:href=x -link(u) -svg(u)",
+      false);
+  Check("<math><mi><span><div></span></math></div></span></mi><link href=x>",
+        "+math +mi +span +div '</span></math>' -div(e) -span(e) -mi(e) "
+        "+link:href=x -link(u) -math(u)",
+        false);
+  Check(
+      "<svg><desc><span><div></span></svg></div></span></desc>"
+      "<link href=x>",
+      "+svg +desc +span +div '</span></svg>' -div(e) -span(e) -desc(e) "
+      "+link:href=x -link(u) -svg(u)",
+      false);
+  Check(
+      "<math><annotation-xml encoding=text/html><span><div></span></math>"
+      "</div></span></annotation-xml><link href=x>",
+      "+math +annotation-xml:encoding=text/html +span +div '</span></math>' "
+      "-div(e) -span(e) -annotation-xml(e) +link:href=x -link(u) -math(u)",
+      false);
+  Check(
+      "<svg><foreignObject><span><div><svg></span></div></span>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +span +div +svg '</span>' -svg(u) -div(e) "
+      "-span(e) -foreignObject(e) +link:href=x -link(u) -svg(u)",
+      false);
+}
+
+// A formatting end tag past a block: browsers close the formatting element
+// and move the block out of it, which this parser does not model.  Inside
+// an integration point the rest is passed through.
+TEST_F(HtmlIntegrationPointTest,
+       FormattingEndTagPastBlockInIntegrationPointStopsTheParse) {
+  Check(
+      "<svg><foreignObject><em><div/></em></svg></div></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +em +div '</em></svg></div></foreignObject>"
+      "<link href=x>' -div(u) -em(u) -foreignObject(u) -svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><em><div></em></svg></div></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +em +div '</em></svg></div></foreignObject>"
+      "<link href=x>' -div(u) -em(u) -foreignObject(u) -svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><em><div><svg></em></div></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +em +div +svg '</em></div></foreignObject>"
+      "<link href=x>' -svg(u) -div(u) -em(u) -foreignObject(u) -svg(u)",
+      true);
+}
+
+// Browsers reopen a formatting element closed by another element's end tag
+// or start tag at the next text, also in another integration point of the
+// same SVG, and then ignore the integration point's end tag.  The rest is
+// passed through.
+TEST_F(HtmlIntegrationPointTest,
+       FormattingElementClosedEarlyInIntegrationPointStopsTheParse) {
+  Check(
+      "<svg><foreignObject><div><b></div>x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +div +b -b(u) -div(e) 'x</foreignObject></svg>"
+      "</b></foreignObject><link href=x>' -foreignObject(u) -svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><b><i></b>x</foreignObject></svg></i>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +b +i -i(u) -b(e) 'x</foreignObject></svg></i>"
+      "</foreignObject><link href=x>' -foreignObject(u) -svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><div><b></div></foreignObject><foreignObject>x"
+      "</foreignObject></svg></b></foreignObject><link href=x>",
+      "+svg +foreignObject +div +b -b(u) -div(e) '</foreignObject>"
+      "<foreignObject>x</foreignObject></svg></b></foreignObject>"
+      "<link href=x>' -foreignObject(u) -svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><b><li>x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +b -b(a) +li 'x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>' -li(u) -foreignObject(u) -svg(u)",
+      true);
+  // Browsers do not reopen it past a cell; the rest is passed through all
+  // the same.
+  Check(
+      "<svg><foreignObject><table><tr><td><b></td></tr></table>x"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +table +tr +td +b -b(u) -td(e) '</tr></table>x"
+      "</foreignObject><link href=x>' -tr(u) -table(u) -foreignObject(u) "
+      "-svg(u)",
+      true);
+}
+
+// Browsers close an open <a> at an <a> start tag, and an open <nobr> at a
+// <nobr> one; this parser nests them.  Inside an integration point the
+// rest is passed through.
+TEST_F(HtmlIntegrationPointTest, NestedAOrNobrInIntegrationPointStopsTheParse) {
+  Check(
+      "<svg><foreignObject><a>x<a>y</foreignObject></svg></a>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +a 'x' +a 'y</foreignObject></svg></a>"
+      "</foreignObject><link href=x>' -a(u) -a(u) -foreignObject(u) "
+      "-svg(u)",
+      true);
+  Check(
+      "<svg><foreignObject><nobr>x<nobr>y</foreignObject></svg></nobr>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +nobr 'x' +nobr 'y</foreignObject></svg></nobr>"
+      "</foreignObject><link href=x>' -nobr(u) -nobr(u) -foreignObject(u) "
+      "-svg(u)",
+      true);
+  Check("<a><svg><foreignObject><a>x</foreignObject></svg><link href=x>",
+        "+a +svg +foreignObject +a 'x</foreignObject></svg><link href=x>' "
+        "-a(u) -foreignObject(u) -svg(u) -a(u)",
+        true);
+  // Outside SVG and MathML nothing changes.
+  Check("<a><div><a><svg></a><link href=x>",
+        "+a +div +a +svg -svg(u) -a(e) +link:href=x -link(i) -div(u) -a(u)",
+        false);
+}
+
+TEST_F(HtmlIntegrationPointTest, WellNestedIntegrationPointIsParsed) {
+  Check(
+      "<svg><foreignObject><div><b>x</b></div></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +div +b 'x' -b(e) -div(e) -foreignObject(e) "
+      "+link:href=x -link(u) -svg(u)",
+      false);
+  Check(
+      "<svg><foreignObject><div><span></div></svg></span></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +div +span -span(u) -div(e) -foreignObject(u) "
+      "-svg(e) '</span></foreignObject>' +link:href=x -link(i)",
+      false);
+}
+
+// No element is made from the markup after the point where the parse
+// stops; it is written out as it came in.
+TEST_F(HtmlIntegrationPointTest, MarkupAfterTheStopIsNotParsed) {
+  Check("<div><div/><svg></div><svg></div><link href=x><p>a</p>",
+        "+div +div -div(b) +svg -svg(u) -div(e) +svg '</div><link href=x>"
+        "<p>a</p>' -svg(u)",
+        true);
+  Check(
+      "<svg><foreignObject><p><b><div>x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>",
+      "+svg +foreignObject +p +b +div 'x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>' -div(u) -b(u) -p(u) -foreignObject(u) "
+      "-svg(u)",
+      true);
+}
+
+// Elements left open by an ignored slash get their end tags written only
+// when content is added after them, as elsewhere.  After the point where
+// the parse stops, nothing is written for the elements open there.
+TEST_F(HtmlEndTagAtEofTest, ElementsWithIgnoredSlashInIntegrationPoint) {
+  CheckAppend("<html><body><svg><foreignObject><div/>x",
+              "<html><body><svg><foreignObject><div/>x</div></foreignObject>"
+              "</svg><script>s</script>",
+              "<html><body><svg><foreignObject><div/>x</div></foreignObject>"
+              "</svg></body></html><script>s</script>");
+  CheckAppend("<html><body><math><mi><span/>x",
+              "<html><body><math><mi><span/>x</span></mi></math>"
+              "<script>s</script>",
+              "<html><body><math><mi><span/>x</span></mi></math></body>"
+              "</html><script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, PassedThroughInIntegrationPointGetsNoEndTags) {
+  const char kInput[] = "<html><body><svg><foreignObject><div><b></div>x";
+  append_.set_enabled(true);
+  ValidateExpected("foreign_stop", kInput,
+                   StrCat(kInput, "<script>s</script>"));
+  EXPECT_TRUE(html_parse_.passing_through());
 }
 
 }  // namespace net_instaweb

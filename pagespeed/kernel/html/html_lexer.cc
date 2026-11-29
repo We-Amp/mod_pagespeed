@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #include "base/logging.h"
 ////#include "strings/stringpiece_utils.h"
@@ -1112,6 +1113,7 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     if (!table_in_paragraph && !ignored_form_in_paragraph &&
         !marked_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
+      NoteClosedWithoutEndTag(element_stack_.size() - 1);
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
 
@@ -1128,6 +1130,22 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   }
   if (ns == ElementNamespace::kHtml && !content_type_.IsXmlLike()) {
     CloseParagraphForStartTag();
+  }
+  // Browsers close an open <a> at an <a> start tag, and an open <nobr> at a
+  // <nobr> one, and may reopen elements that were inside it later on; this
+  // parser nests the new element instead.  Inside SVG or MathML content,
+  // where an end tag browsers then ignore can decide whether what follows
+  // is SVG or HTML, the parse stops after this start tag.
+  StringPiece next_name = element_->name_str();
+  if (ns == ElementNamespace::kHtml && foreign_open_count_ > 0 &&
+      (StringCaseEqual(next_name, "a") || StringCaseEqual(next_name, "nobr"))) {
+    for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+      if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+          StringCaseEqual(element_stack_[i]->name_str(), next_name)) {
+        PassThroughAfterToken();
+        break;
+      }
+    }
   }
 
   // Guard against pathologically deep nesting (e.g. <div> x 50,000), which
@@ -1211,6 +1229,12 @@ void HtmlLexer::EmitEndTagWithAttributes() {
 
 void HtmlLexer::EmitTagBriefClose() {
   if (!discard_until_start_state_for_error_recovery_) {
+    // A void element has no end tag, and an XML parser honors the slash.
+    int top = static_cast<int>(element_stack_.size()) - 1;
+    if (top >= kStartStack && !content_type_.IsXmlLike() &&
+        !IsImplicitlyClosedTag(element_stack_[top]->keyword())) {
+      NoteClosedWithoutEndTag(top);
+    }
     HtmlElement* element = PopElement();
     // PopElement() returns nullptr when only the sentinel remains on the
     // stack; HtmlParse::CloseElement would dereference it.
@@ -1253,6 +1277,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   state_ = START;
   element_stack_.clear();
   open_element_info_.clear();
+  foreign_open_count_ = 0;
   PushElement(nullptr, OpenElementInfo());
   element_ = nullptr;
   token_.clear();
@@ -1265,6 +1290,8 @@ void HtmlLexer::StartParse(const StringPiece& id,
   current_byte_offset_ = -1;
   tag_start_byte_offset_ = -1;
   passing_through_ = false;
+  pass_through_after_token_ = false;
+  names_closed_early_.clear();
   script_escape_state_ = HtmlCommentEscapeState::kNone;
   discard_until_start_state_for_error_recovery_ = false;
   end_tag_with_attributes_ = false;
@@ -1317,7 +1344,7 @@ void HtmlLexer::FinishParse() {
     HtmlElement::Style style = HtmlElement::UNCLOSED_AT_EOF;
     if (skip_parsing_) {
       style = HtmlElement::EXPLICIT_CLOSE;
-    } else if (passing_through_) {
+    } else if (passing_through_ || pass_through_after_token_) {
       style = HtmlElement::UNCLOSED;
     }
     HtmlElement* element = PopElement();
@@ -1733,9 +1760,16 @@ void HtmlLexer::Parse(const char* text, int size) {
         EvalBogusComment(c);
         break;
     }
+    if (pass_through_after_token_ && state_ == START) {
+      // See PassThroughAfterToken(): the token that asked for it is done, and
+      // literal_ holds nothing of it.
+      pass_through_after_token_ = false;
+      passing_through_ = true;
+    }
     if (passing_through_) {
       // The nesting cap refused an element (see EmitTagOpen()): its start tag
       // is still in literal_, and goes out as text with everything after it.
+      // After PassThroughAfterToken(), literal_ is empty here.
       PassThrough(text + i + 1, size - i - 1);
       return;
     }
@@ -1753,10 +1787,14 @@ void HtmlLexer::Parse(const char* text, int size) {
 // follows outside an element that a browser keeps open: the content of a
 // <template> is not part of the page, and the text after <title/>, <script/>,
 // <style/>, <textarea/>, <xmp/> or <iframe/> is that element's text, as is the
-// content of <noscript/> (when scripts run), <noembed/> and <noframes/>. An
-// XML parser (an XHTML document served as XML) does honor the slash.
-// EmitTagOpen() has already given a foreign element a keywordless name, so
-// only HTML elements match here.
+// content of <noscript/> (when scripts run), <noembed/> and <noframes/>, and
+// everything after <plaintext/>. Inside SVG or MathML content (in an
+// integration point such as foreignObject), every non-void HTML element stays
+// open: there an end tag that matches it, or that browsers ignore because it
+// is open, decides whether what follows is SVG or HTML. An XML parser (an
+// XHTML document served as XML) does honor the slash. EmitTagOpen() has
+// already given a foreign element a keywordless name, so only HTML elements
+// match here. The element is the current node.
 bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
   if (content_type_.IsXmlLike()) {
     return false;
@@ -1766,6 +1804,7 @@ bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
     case HtmlName::kNoembed:
     case HtmlName::kNoframes:
     case HtmlName::kNoscript:
+    case HtmlName::kPlaintext:
     case HtmlName::kScript:
     case HtmlName::kStyle:
     case HtmlName::kTemplate:
@@ -1774,8 +1813,13 @@ bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
     case HtmlName::kXmp:
       return true;
     default:
-      return false;
+      break;
   }
+  int top = static_cast<int>(element_stack_.size()) - 1;
+  return top >= kStartStack && element_stack_[top] == &element &&
+         open_element_info_[top].ns == ElementNamespace::kHtml &&
+         !IsImplicitlyClosedTag(element.keyword()) &&
+         ForeignElementBelow(top, /*stop_at_template=*/true);
 }
 
 bool HtmlLexer::IsImplicitlyClosedTag(HtmlName::Keyword keyword) const {
@@ -1825,10 +1869,18 @@ void HtmlLexer::CloseElement(HtmlElement* element, HtmlElement::Style style) {
 void HtmlLexer::PushElement(HtmlElement* element, const OpenElementInfo& info) {
   element_stack_.push_back(element);
   open_element_info_.push_back(info);
+  if (info.ns != ElementNamespace::kHtml) {
+    ++foreign_open_count_;
+  }
 }
 
 void HtmlLexer::TruncateStack(size_t size) {
   DCHECK_EQ(element_stack_.size(), open_element_info_.size());
+  for (size_t i = size; i < open_element_info_.size(); ++i) {
+    if (open_element_info_[i].ns != ElementNamespace::kHtml) {
+      --foreign_open_count_;
+    }
+  }
   element_stack_.resize(size);
   open_element_info_.resize(size);
 }
@@ -2062,6 +2114,7 @@ void HtmlLexer::CloseParagraphForStartTag() {
       // The elements above it close without an end tag; their end tags,
       // later in the input, match nothing and stay text, so the output
       // bytes do not change.
+      NoteClosedWithoutEndTag(i);
       HtmlElement* paragraph = PopElementsDownTo(i);
       CloseElement(paragraph, HtmlElement::UNCLOSED);
       element_->set_parent(Parent());
@@ -2257,6 +2310,26 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
 }
 
 HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
+  bool in_foreign_content = InForeignContent();
+  HtmlElement* element = FindAndPopElementMatchingTag(tag);
+  if (element == nullptr && in_foreign_content &&
+      !names_closed_early_.empty()) {
+    // In foreign content an end tag goes down the stack to the first HTML
+    // element and from there follows the HTML rules, which can close the
+    // element and the SVG or MathML elements above it.  When this parser
+    // has closed an element of that name early, browsers may still have it
+    // open here and leave the SVG or MathML content, where this parser stays
+    // in it.
+    GoogleString name(tag.data(), tag.size());
+    LowerString(&name);
+    if (names_closed_early_.count(name) > 0) {
+      PassThroughAfterToken();
+    }
+  }
+  return element;
+}
+
+HtmlElement* HtmlLexer::FindAndPopElementMatchingTag(const StringPiece& tag) {
   if (InForeignContent()) {
     if (NAME_IS_ONE_OF(tag, kForeignBreakoutEndTags)) {
       // </br> and </p> end foreign content, then are handled as HTML below.
@@ -2289,11 +2362,18 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
 
   HtmlName::Keyword keyword = HtmlName::Lookup(tag);
 
-  // Set once the search has walked past an SVG or MathML element.  From then
-  // on the end tag follows the HTML Standard's "in body" rules for it more
-  // closely (see the name sets above); a search that crosses no foreign
-  // content keeps the parser's long-standing behaviour.
-  bool crossed_foreign = false;
+  // Set when an SVG or MathML element is open: the search walks past one, or
+  // starts inside an integration point.  The end tag then follows the HTML
+  // Standard's "in body" rules for it more closely (see the name sets
+  // above); a page without open foreign content keeps the parser's
+  // long-standing behaviour.  The end tag of an element whose content
+  // browsers may read as text (</noscript>, </noembed>, </noframes>) is the
+  // exception: inside an integration point it still closes its element past
+  // other elements, as when browsers read that content as text, and the
+  // stricter rules apply only once the search has walked past an SVG or
+  // MathML element.
+  bool strict =
+      foreign_open_count_ > 0 && !NAME_IS_ONE_OF(tag, kTextInBrowsersElements);
   bool crossed_special_html = false;
   bool do_not_pop = NAME_IS_ONE_OF(tag, kEndTagsThatDoNotPop);
   bool formatting = NAME_IS_ONE_OF(tag, kFormattingElements);
@@ -2318,7 +2398,7 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       if (open_element_info_[i].special && !template_end) {
         return nullptr;
       }
-      crossed_foreign = true;
+      strict = true;
     } else if (StringCaseEqual(element->name_str(), tag)) {
       // In tag-matching we will do case-insensitive comparisons, despite
       // the fact that we have a keywords enum.  Note that the symbol
@@ -2328,9 +2408,18 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       // a <p> or a table element) is no match: browsers do not close the
       // elements above it here.  For </p> they insert an empty paragraph,
       // so the end tag stays text here.
-      if (open_element_info_[i].closed_in_browsers ||
-          (crossed_foreign &&
-           (do_not_pop || (formatting && crossed_special_html)))) {
+      if (open_element_info_[i].closed_in_browsers || (strict && do_not_pop)) {
+        return nullptr;
+      }
+      if (strict && formatting && crossed_special_html) {
+        // Browsers close the formatting element and keep the special
+        // element open past it, moved out of it (the adoption agency
+        // algorithm).  Here the end tag stays text and both stay open.  Inside
+        // SVG or MathML content, where a later end tag then closes different
+        // elements in browsers and here, the parse stops after this end tag.
+        if (ForeignElementBelow(i, /*stop_at_template=*/false)) {
+          PassThroughAfterToken();
+        }
         return nullptr;
       }
       return PopElementsDownTo(i);
@@ -2364,9 +2453,9 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       // matching open-tag for the </tr> inside the <table>.  See
       // HtmlAnnotationTest.StrayCloseTrInTable in html_parse_test.cc.
       return nullptr;
-    } else if (crossed_foreign &&
+    } else if (strict &&
                NAME_IS_ONE_OF(element->name_str(), kSpecialHtmlElements)) {
-      // Past foreign content, a special element ends the search for an
+      // With foreign content open, a special element ends the search for an
       // ordinary end tag, and is remembered for a formatting one.  An end
       // tag with in-scope rules stops at a scope boundary.
       crossed_special_html = true;
@@ -2382,6 +2471,51 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
     }
   }
   return nullptr;
+}
+
+bool HtmlLexer::ForeignElementBelow(int i, bool stop_at_template) const {
+  if (foreign_open_count_ == 0) {
+    return false;
+  }
+  for (int j = i - 1; j >= kStartStack; --j) {
+    if (open_element_info_[j].ns != ElementNamespace::kHtml) {
+      return true;
+    }
+    if (stop_at_template &&
+        element_stack_[j]->keyword() == HtmlName::kTemplate) {
+      return false;
+    }
+  }
+  return false;
+}
+
+void HtmlLexer::NoteClosedWithoutEndTag(int i) {
+  if (open_element_info_[i].ns != ElementNamespace::kHtml) {
+    return;
+  }
+  GoogleString name(element_stack_[i]->name_str().data(),
+                    element_stack_[i]->name_str().size());
+  LowerString(&name);
+  // Inside SVG or MathML content, browsers reopen a formatting element
+  // closed this way at the next text or element (they "reconstruct the
+  // active formatting elements"), also in another integration point of the
+  // same SVG or MathML element, and then ignore the integration point's end
+  // tag.  This parser does not, so the parse stops after the current token.
+  if (NAME_IS_ONE_OF(name, kFormattingElements) &&
+      ForeignElementBelow(i, /*stop_at_template=*/false)) {
+    PassThroughAfterToken();
+  }
+  names_closed_early_.insert(std::move(name));
+}
+
+void HtmlLexer::PassThroughAfterToken() {
+  if (passing_through_ || pass_through_after_token_) {
+    return;
+  }
+  pass_through_after_token_ = true;
+  html_parse_->Warning(id_.c_str(), line_,
+                       "HTML that browsers may parse differently from here "
+                       "is served unoptimized");
 }
 
 HtmlElement* HtmlLexer::PopElementsDownTo(int close_index) {
@@ -2401,6 +2535,7 @@ HtmlElement* HtmlLexer::PopElementsDownTo(int close_index) {
                         "Unclosed element `%s'",
                         CEscape(skipped->name_str()).c_str());
     }
+    NoteClosedWithoutEndTag(j);
     // Before closing the skipped element, pop it off the stack.  Otherwise,
     // the parent redundancy check in HtmlParse::AddEvent will fail.
     TruncateStack(j);

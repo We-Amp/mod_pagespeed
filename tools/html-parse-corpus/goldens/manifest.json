@@ -46,7 +46,7 @@
    "input": "seeds/block-closes-paragraph.html",
    "input_sha256": "192060283536d2416485ddc2b3367855ca53c26d479c20f2a2f32de4430739f6",
    "status": "ok",
-   "output_sha256": "d1479bee6701d2b9c4e2397b4b8cd6f3fbaa8a512bdc72e50a4efd791c6e09fb"
+   "output_sha256": "6b4507c387afc59d9e0271ced87a0f22f170a9d41b14d9b37757b7575c4e2f51"
   },
   {
    "input": "seeds/bom-doctype-paragraph.html",
@@ -433,6 +433,18 @@
    "output_sha256": "751d1a206f908ebcfa33c42bd0d58b1298a52879def45e9c5fe02ce7f6b632a6"
   },
   {
+   "input": "seeds/foreign-integration-point-end-tags.html",
+   "input_sha256": "daf2a8f1ad2690a6e9cb9cccc92cc5834b1ae8dc6299c789d42b73af36a2e4c4",
+   "status": "ok",
+   "output_sha256": "dbc781230530796b84b909c0732af7d357aa4ecc9178bc1f574ea71938a87fab"
+  },
+  {
+   "input": "seeds/foreign-integration-point-slash.html",
+   "input_sha256": "3efbf09be525026b2e45541a7c55e141a94ff8513676ac5b5a0c8a6e2f8ddde0",
+   "status": "ok",
+   "output_sha256": "e07fbf839c970f34a8dc4b6931e44bda586bcf1d7b914550ed17175b1531ccd0"
+  },
+  {
    "input": "seeds/foreign-integration-points.html",
    "input_sha256": "7dd8d5d5896e72649e1b98fcdd6296d2a234a3cdcbf8d9d138cb123b6ef0ab0b",
    "status": "ok",
@@ -449,6 +461,12 @@
    "input_sha256": "75c628a63691a25a3fa3c6903061b3344df46dae80c57f3cb99febb07838ddfc",
    "status": "ok",
    "output_sha256": "bb5a0e11ce8da3d329d11b1405a74639f5c1340c76044f3754e342ba887f8cbf"
+  },
+  {
+   "input": "seeds/foreign-unmatched-end-tag-phantom.html",
+   "input_sha256": "f6a879514ae6344e55fe93e5ff446c0cd44a24fcb22689bbc575f381b7dac94e",
+   "status": "ok",
+   "output_sha256": "678459dfa8bb073ac8873eda0c586e9c1214c88aa892fa9336b49c4627c2cf6a"
   },
   {
    "input": "seeds/foreign-whitespace-and-eof.html",
@@ -505,6 +523,12 @@
    "output_sha256": "db57534bbf3124c9f1cafbc2856b42ad9bb10dad613eeafded2bb0d1054175f7"
   },
   {
+   "input": "seeds/plaintext-slash.html",
+   "input_sha256": "54567734a9fc269d252b4a413afd55b3bf3bbadd9000429b0fd8f1c8513544b2",
+   "status": "ok",
+   "output_sha256": "7c0e048c190a3d226f692f56770fcaab47e319ff2dd591fe9c33e69082393364"
+  },
+  {
    "input": "seeds/raw-text-end-tags.html",
    "input_sha256": "d9210cc22e6d56a940b4258dc1956e6d0f7742df45ac36c78c50c8dc118307d2",
    "status": "ok",
@@ -544,7 +568,7 @@
    "input": "seeds/table-end-tags-foreign.html",
    "input_sha256": "6e0706db5c237de52cd806ae80525db7dbb11364e73b05c609037a12a8df3fc1",
    "status": "ok",
-   "output_sha256": "833deb2ea06da5c0ec30a8314a4d33722ef04da430a1db12c95e171682180774"
+   "output_sha256": "bfa654ea0629ce72e0706bd30dbd06c1af9e9bee28d972047666915ca3975d88"
   },
   {
    "input": "seeds/template-title-slash.html",
@@ -568,7 +592,7 @@
    "input": "seeds/unknown-doctype-paragraph.html",
    "input_sha256": "362e55938df42bf4c6aee28536e25fb1967249884d3bf98eca138c953fa8ec7c",
    "status": "ok",
-   "output_sha256": "b3a0ab8e51cbc7a7c84357c04a00605d228c775096efb82a49da8d3fc6fd830d"
+   "output_sha256": "84386e5617e66ec84edbfd7f3c805a67e6f770d6bfca27b41157cfad66251412"
   },
   {
    "input": "seeds/uppercase-names.html",
