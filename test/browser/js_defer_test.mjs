@@ -30,6 +30,10 @@
 //      onload; addAfterDeferRunFunctions callbacks run; scriptsAreDone().
 //   7. Dynamically inserted scripts delay onload until they load.
 //   8. text/prioritypsajs scripts run before text/psajs scripts.
+//   9. Templates: JsDisableFilter leaves scripts inside <template> alone. A
+//      plain template's script never runs; a declarative shadow root's
+//      script runs during parse, before the deferred document scripts (the
+//      stated limit: it cannot rely on a deferred script having run).
 //
 // Run via run_browser_tests.sh (installs playwright + chromium on demand).
 
@@ -309,6 +313,32 @@ const DONE = `window.addEventListener('load', function() {
   check(finished, 'priority: page completed');
   check(eq(log, ['high', 'low1', 'low2']),
         `priority: text/prioritypsajs before text/psajs (got ${log.join(',')})`);
+  await p.close();
+}
+
+// --- 9. Scripts inside templates are left alone -----------------------------
+{
+  index = 0;
+  const { p, log, finished } = await run(page(`
+    ${deferred(`log.push('deferred-before');`)}
+    <template><script>log.push('plain-template');<\/script></template>
+    <my-card><template shadowrootmode="open">
+      <script>log.push('shadow-root');<\/script>
+      <img src="http://test/img/x.gif" onload="log.push('shadow-img')">
+    </template></my-card>
+    ${deferred(`log.push('deferred-after'); ${DONE}`)}
+  `));
+  check(finished, 'templates: page completed');
+  check(!log.includes('plain-template'),
+        'templates: a plain template script does not run');
+  check(log[0] === 'shadow-root',
+        `templates: a declarative shadow root script runs during parse, ` +
+        `before deferred scripts (got ${log.join(',')})`);
+  check(eq(log.filter((x) => x.startsWith('deferred')),
+           ['deferred-before', 'deferred-after']),
+        'templates: deferred document scripts still run in order');
+  check(log.includes('shadow-img'),
+        'templates: an onload handler in a shadow root runs untouched');
   await p.close();
 }
 

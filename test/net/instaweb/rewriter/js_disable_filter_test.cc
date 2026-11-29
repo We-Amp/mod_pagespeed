@@ -440,4 +440,50 @@ TEST_F(JsDisableFilterTest, ScriptWithPagespeedPrioritizeAttribute) {
   ValidateExpectedUrl("http://example.com/", input_html, expected);
 }
 
+// Scripts and onload handlers inside a <template> are left as they are: the
+// deferJs runtime looks only in the main document, so they would never run.
+// Scripts outside are still disabled, and are numbered as if the template
+// scripts were not there.
+TEST_F(JsDisableFilterTest, TemplateContentNotDisabled) {
+  const GoogleString kTemplates =
+      "<template>"
+      "<script src=\"blah1\"></script>"
+      "<img src=\"abc.jpg\" onload=\"foo1();\">"
+      "</template>"
+      "<my-card><template shadowrootmode=\"open\">"
+      "<script>hi2</script>"
+      "<img src=\"def.jpg\" onload=\"foo2();\">"
+      "</template></my-card>";
+  const GoogleString input_html =
+      StrCat("<body>", kTemplates, "<script src=\"blah3\"></script></body>");
+  const GoogleString expected =
+      StrCat("<body>", kTemplates,
+             "<script src=\"blah3\" type=\"text/psajs\""
+             " data-pagespeed-orig-index=\"0\"></script>"
+             "</body>");
+  ValidateExpectedUrl("http://example.com/", input_html, expected);
+  ASSERT_EQ(1, logging_info()->rewriter_info_size());
+  ExpectLogRecord(0, RewriterApplication::APPLIED_OK, false);
+}
+
+// The template check holds across a flush between the <template> start and
+// its script.
+TEST_F(JsDisableFilterTest, TemplateContentNotDisabledAcrossFlush) {
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse("http://example.com/");
+  rewrite_driver()->ParseText("<body><template shadowrootmode=\"open\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<script src=\"blah1\"></script></template>"
+      "<script src=\"blah2\"></script></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      "<body><template shadowrootmode=\"open\">"
+      "<script src=\"blah1\"></script></template>"
+      "<script src=\"blah2\" type=\"text/psajs\""
+      " data-pagespeed-orig-index=\"0\"></script></body>",
+      output_buffer_);
+}
+
 }  // namespace net_instaweb
