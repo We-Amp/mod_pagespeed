@@ -2133,6 +2133,38 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInParagraph) {
   }
 }
 
+// A brief scope boundary inside another one: browsers keep both open, so
+// </button> matches nothing there; this parser closes the <button>.  The
+// paragraph is still marked, and the <div> closes nothing past it.
+TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInsideScopeBoundary) {
+  ValidateNoChanges(
+      "brief_scope_boundary_inside_scope_boundary",
+      "<p><span><button><object/></button><div></div></object></button><svg>"
+      "</span><noscript/></svg>x");
+  EXPECT_EQ(
+      "+p +span +button +object -object(b) -button(e) +div -div(e) "
+      "'</object></button>' +svg -svg(u) -span(e) +noscript '</svg>x' "
+      "-noscript(u) -p(u)",
+      annotation());
+}
+
+// A table that browsers have closed (at a later <table> in its row) bounds
+// nothing: the </p> closes the paragraph, as in browsers.
+TEST_F(HtmlAnnotationTest, ParagraphEndTagPastClosedTable) {
+  ValidateNoChanges("paragraph_end_tag_past_closed_table",
+                    "<p><table><tr><table></table></p>");
+  EXPECT_EQ("+p +table +tr +table -table(e) -tr(u) -table(u) -p(e)",
+            annotation());
+  ResetAnnotation();
+  ValidateNoChanges(
+      "paragraph_end_tag_past_closed_table_in_div",
+      "<div><p><table><tr><table></table></p><svg></div><noscript/></svg>x");
+  EXPECT_EQ(
+      "+div +p +table +tr +table -table(e) -tr(u) -table(u) -p(e) +svg "
+      "-svg(u) -div(e) +noscript '</svg>x' -noscript(u)",
+      annotation());
+}
+
 // The stray end tags stay text, also with a flush at any position.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphAcrossFlushes) {
   static const char kInput[] =

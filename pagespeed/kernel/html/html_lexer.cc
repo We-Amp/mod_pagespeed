@@ -1956,7 +1956,10 @@ void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
   // elements and keep them open, so the paragraph around them is out of
   // their scope for what follows.  The paragraph may thus still be open in
   // browsers, out of reach: a later block start tag closes nothing past it,
-  // and its end tag matches as before.
+  // and its end tag matches as before.  Every paragraph down to a template,
+  // an integration point or the root is marked: an end tag here can close an
+  // enclosing boundary that browsers keep open (it is out of their scope
+  // while this element is open).
   if (content_type_.IsXmlLike() ||
       static_cast<int>(element_stack_.size()) <= kStartStack ||
       CurrentInfo().ns != ElementNamespace::kHtml ||
@@ -1975,10 +1978,8 @@ void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
     StringPiece open_name = element_stack_[i]->name_str();
     if (StringCaseEqual(open_name, "p")) {
       info.possibly_closed_in_browsers = true;
-      return;
-    }
-    if (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
-        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+    } else if (StringCaseEqual(open_name, "template") ||
+               StringCaseEqual(open_name, "html")) {
       return;
     }
   }
@@ -2045,8 +2046,11 @@ void HtmlLexer::CloseParagraphForStartTag() {
       element_->set_parent(Parent());
       return;
     }
-    if (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
-        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+    // An element browsers have already closed (a table closed at a later
+    // <table>) bounds nothing.
+    if (!info.closed_in_browsers &&
+        (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
+         NAME_IS_ONE_OF(open_name, kTextInBrowsersElements))) {
       return;
     }
     crossed_formatting =
@@ -2316,7 +2320,7 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
                HtmlKeywords::IsContained(keyword, element->keyword()) ||
                (template_end &&
                 NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) ||
-               (paragraph_end &&
+               (paragraph_end && !open_element_info_[i].closed_in_browsers &&
                 NAME_IS_ONE_OF(element->name_str(), kButtonScopeBoundaries))) {
       // Browsers parse </template> as text inside <noscript>, <noembed>,
       // <noframes> and <plaintext>.  (None of them is named template, so
