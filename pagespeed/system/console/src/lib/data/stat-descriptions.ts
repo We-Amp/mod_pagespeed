@@ -702,7 +702,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   curl_fetch_time_duration_ms:
     "Total milliseconds spent on completed outgoing fetches. Divide by the request count for average origin latency; it grows faster than requests when origins slow down.",
   curl_fetch_cancel_count:
-    "Would count fetches abandoned by an explicit bulk cancel, but nothing in this release performs one: shutdown finishes each in-flight fetch instead, so a flat zero is expected.",
+    "Outgoing fetches cancelled before they finished, most often fetches still queued or in flight when a server process shuts down. Counted as neither a success nor a failure; a steady rise tracks process recycling, not origin trouble.",
   curl_fetch_active_count:
     "Outgoing fetches in flight right now. A persistently high value means fetches are piling up against a slow or unresponsive origin.",
   curl_fetch_timeout_count:
