@@ -139,6 +139,16 @@ class CssCombineFilter::CssCombiner : public ResourceCombiner {
       return false;
     }
 
+    // An @scope rule without a scope-start selector is scoped to the parent
+    // of the stylesheet's <link>. The combination is written where the first
+    // link stood, so only the first stylesheet keeps its parent; such a
+    // stylesheet cannot be appended to others.
+    if ((num_urls() != 0) && CssTagScanner::HasParentScopedRule(
+                                 resource->ExtractUncompressedContents())) {
+      *failure_reason = "Can't move a parent-scoped @scope rule";
+      return false;
+    }
+
     return true;
   }
 
@@ -348,7 +358,9 @@ class CssCombineFilter::Context : public RewriteContext {
 
   GoogleString CacheKeySuffix() const override {
     // Bumped so that entries stored by earlier versions are not reused.
-    return "v1";
+    // v2: a stylesheet with a parent-scoped @scope rule is not appended to a
+    // combination.
+    return "v2";
   }
 
  private:
@@ -515,6 +527,12 @@ void CssCombineFilter::StartElementImpl(HtmlElement* element) {
     // over a link in a <noscript> tag, so this is a barrier.
     if (noscript_element() != nullptr) {
       NextCombination("noscript");
+      return;
+    }
+    // A link inside a <template> styles only the template's own tree (for a
+    // declarative shadow root, that shadow tree), so it is a barrier too.
+    if (NearestTemplateAncestor(element) != nullptr) {
+      NextCombination("template");
       return;
     }
     // Figure out if media types match.

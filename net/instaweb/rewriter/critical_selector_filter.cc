@@ -457,6 +457,15 @@ void CriticalSelectorFilter::Summarize(Css::Stylesheet* stylesheet,
     CssMinify::Stylesheet(*stylesheet, &whole_writer, &handler);
   }
 
+  // An @scope rule without a scope-start selector is scoped to the parent of
+  // the stylesheet's <link>. Its rules in the inline subset and in the
+  // deferred copy would be scoped to the parents of those elements instead;
+  // keep the stylesheet as it is.
+  if (CssTagScanner::HasParentScopedRule(whole)) {
+    *out = kKeepBlockingSummary;
+    return;
+  }
+
   // What is left of imports here is not honoured by browsers (nested in a
   // media block, or placed after a rule) or carries conditions. The first
   // kind is dropped; a conditioned layered import keeps its region verbatim,
@@ -792,9 +801,11 @@ void CriticalSelectorFilter::StartDocumentImpl() {
   keep_unknown_selectors_ = finder->TracksCandidateSelectors();
 
   // Compute corresponding cache key suffix: the inline subset depends on
-  // which selectors are critical and on which have been judged at all.
+  // which selectors are critical and on which have been judged at all. The
+  // leading version is bumped when Summarize() changes what it keeps
+  // (v2: a stylesheet with a parent-scoped @scope rule stays blocking).
   GoogleString all_selectors =
-      StrCat(JoinCollection(critical_selectors_, ","), "\n",
+      StrCat("v2\n", JoinCollection(critical_selectors_, ","), "\n",
              JoinCollection(known_selectors_, ","), "\n",
              keep_unknown_selectors_ ? "1" : "0");
   cache_key_suffix_ = context->lock_hasher()->Hash(all_selectors);

@@ -22,6 +22,7 @@
 #include "net/instaweb/rewriter/public/css_tag_scanner.h"
 
 #include <chrono>
+#include <cstdint>
 
 #include "net/instaweb/rewriter/public/css_util.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -210,6 +211,156 @@ TEST_F(CssTagScannerTest, RelCaseInsensitiveOK) {
   EXPECT_STREQ("", media_);
   EXPECT_STREQ(kUrl, href_->DecodedValueOrNull());
   EXPECT_EQ(0, nonstandard_attributes_.size());
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRule) {
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope{p{color:red}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@SCOPE /* */ {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("a{} @scope\n{p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope to (.end) {p{}}"));
+  EXPECT_TRUE(
+      CssTagScanner::HasParentScopedRule("@scope (.a) {} @scope {p{}}"));
+  // An escaped at-keyword may spell @scope.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\73 cope {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@scope"));
+
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(""));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("p {color: red}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope (.a) {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope(.a){p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope /* x */ (.a) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scope (.a) to (.b) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@scoped {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@sc\\6f pe {p{}}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\53 COPE{p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 upports (a) {}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 coped {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@media screen {p{}}"));
+  // CR LF after a hex escape is one whitespace.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\73\r\ncope {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73\r\n cope {p{}}"));
+  // The scan does not know about comments and strings; these false positives
+  // only keep a stylesheet where it is.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("/* @scope { */ p{}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("a{content:'@scope {'}"));
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleOverlappingComments) {
+  // "/*/" lets two scans starting at different places pair "/*" and "*/"
+  // differently; the second @scope here has no scope-start selector.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule(
+      "a{content:'@scope /*'} @scope /*//*/{p{}} */ ("));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule(
+      "a{content:'@scope /*'} @scope /*//*/ to (.b) {p{}} */ ("));
+}
+
+namespace {
+
+// A straightforward version of CssTagScanner::HasParentScopedRule, without
+// the memos that keep that one linear.
+bool ReferenceHasParentScopedRule(StringPiece s) {
+  for (size_t pos = s.find('@'); pos != StringPiece::npos;
+       pos = s.find('@', pos + 1)) {
+    // Decode the at-keyword name.
+    GoogleString name;
+    size_t i = pos + 1;
+    while (i < s.size()) {
+      char c = s[i];
+      if (c == '\\') {
+        if (i + 1 >= s.size() || s[i + 1] == '\n') {
+          break;
+        }
+        ++i;
+        int value = 0;
+        int digits = 0;
+        while (digits < 6 && i < s.size() && IsHexDigit(s[i])) {
+          value = value * 16 + (IsDecimalDigit(s[i]) ? s[i] - '0'
+                                                     : LowerChar(s[i]) - 'a' + 10);
+          ++i;
+          ++digits;
+        }
+        if (digits > 0) {
+          if (s.substr(i, 2) == "\r\n") {
+            i += 2;
+          } else if (i < s.size() && IsHtmlSpace(s[i])) {
+            ++i;
+          }
+          name.push_back(value < 0x80 ? LowerChar(static_cast<char>(value))
+                                      : '\x80');
+        } else {
+          name.push_back(LowerChar(s[i]));
+          ++i;
+        }
+      } else if (IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+                 static_cast<unsigned char>(c) >= 0x80) {
+        name.push_back(LowerChar(c));
+        ++i;
+      } else {
+        break;
+      }
+    }
+    if (name != "scope") {
+      continue;
+    }
+    for (;;) {
+      while (i < s.size() && IsHtmlSpace(s[i])) {
+        ++i;
+      }
+      if (s.substr(i, 2) != "/*") {
+        break;
+      }
+      size_t end = s.find("*/", i + 2);
+      i = (end == StringPiece::npos) ? s.size() : end + 2;
+    }
+    if (i >= s.size() || s[i] != '(') {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleMatchesReference) {
+  static const char* const kPieces[] = {
+      "@scope", " ", "/*", "*/", "/", "*", "(", ")", "{", "}", "'", "\"",
+      "\\", "to", "x", "@scoped", "@\\73 cope", "/*/", "@scope /*", "\r\n"};
+  const int kNumPieces = arraysize(kPieces);
+  uint32_t state = 12345;  // A fixed seed: the same inputs on every run.
+  auto next = [&state]() {
+    state = state * 1103515245u + 12345u;
+    return (state >> 16) & 0x7fff;
+  };
+  for (int n = 0; n < 5000; ++n) {
+    GoogleString css;
+    for (int len = 1 + next() % 16; len > 0; --len) {
+      css.append(kPieces[next() % kNumPieces]);
+    }
+    EXPECT_EQ(ReferenceHasParentScopedRule(css),
+              CssTagScanner::HasParentScopedRule(css))
+        << css;
+  }
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleIsLinear) {
+  // Many "@scope /*" inside one comment, followed by many comments before the
+  // scope-start selector: every @scope leads through the same comments. This
+  // must not take time quadratic in the size of the input.
+  const int kCount = 200000;
+  GoogleString css = "@scope /*";
+  for (int i = 0; i < kCount; ++i) {
+    css.append(" @scope /*");
+  }
+  css.append(" */");
+  for (int i = 0; i < kCount; ++i) {
+    css.append(" /* c */");
+  }
+  css.append(" (.a) {p{}}");
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(css));
+
+  // A very long at-keyword name.
+  GoogleString long_name = StrCat("@", GoogleString(4000000, 's'), " {}");
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(long_name));
 }
 
 TEST_F(CssTagScannerTest, TestHasImport) {

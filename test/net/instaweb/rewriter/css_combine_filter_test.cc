@@ -1273,6 +1273,39 @@ TEST_F(CssCombineFilterTest, CombineCssWithImportInSecond) {
   EXPECT_EQ(2, css_out.size());
 }
 
+// "@scope { ... }" without a scope-start selector is scoped to the parent of
+// the stylesheet's <link>. The combination is written where the first link
+// stood, so such a stylesheet may lead a combination but not join one.
+TEST_F(CssCombineFilterTest, CombineCssWithParentScopedRuleInFirst) {
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", "@scope {p {color: red}}", "", true);
+  css_in.Add("2.css", kYellow, "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope1", css_in, &css_out);
+  EXPECT_EQ(1, css_out.size());
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithParentScopedRuleInSecond) {
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", kYellow, "", true);
+  css_in.Add("2.css", "@scope to (.end) {p {color: red}}", "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope2", css_in, &css_out);
+  ASSERT_EQ(2, css_out.size());
+  EXPECT_EQ("1.css", css_out[0]->url_);
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithSelectorScopedRuleInSecond) {
+  // An @scope rule with its own scope-start selector does not depend on
+  // where the stylesheet is linked from.
+  CssLink::Vector css_in, css_out;
+  css_in.Add("1.css", kYellow, "", true);
+  css_in.Add("2.css", "@scope (.card) {p {color: red}}", "", true);
+  css_in.Add("3.css", kYellow, "", true);
+  BarrierTestHelper("combine_css_with_scope3", css_in, &css_out);
+  EXPECT_EQ(1, css_out.size());
+}
+
 TEST_F(CssCombineFilterTest, StripBom) {
   GoogleString html_url = StrCat(kDomain, "bom.html");
   GoogleString a_css_url = StrCat(kDomain, kCssA);
@@ -1370,6 +1403,66 @@ TEST_F(CssCombineFilterTest, CombineCssWithFakeNoscriptBarrier) {
       "</noscript>\n";
   UseMd5Hasher();
   CombineCss("combine_css_fake_noscript", kNonBarrier, "", false);
+}
+
+// A stylesheet inside a template applies only where the template content is
+// attached (for a declarative shadow root, that shadow tree), so it must not
+// be combined with the page's stylesheets.
+TEST_F(CssCombineFilterTest, CombineCssWithTemplateBarrier) {
+  SetHtmlMimetype();
+  static const char kTemplateBarrier[] =
+      "<template>\n"
+      "  <link rel='stylesheet' href='d.css' type='text/css'>\n"
+      "</template>\n";
+
+  GoogleString d_css_url = StrCat(kDomain, "d.css");
+  static const char kDCssBody[] = ".c4 {\n color: green;\n}\n";
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(d_css_url, default_css_header, kDCssBody);
+
+  UseMd5Hasher();
+  CombineCss("combine_css_template", kTemplateBarrier, "", true);
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithDeclarativeShadowRootBarrier) {
+  SetHtmlMimetype();
+  static const char kShadowRootBarrier[] =
+      "<my-card><template shadowrootmode='open'>\n"
+      "  <link rel='stylesheet' href='d.css' type='text/css'>\n"
+      "  <link rel='stylesheet' href='e.css' type='text/css'>\n"
+      "</template></my-card>\n";
+
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(StrCat(kDomain, "d.css"), default_css_header,
+                   ".c4 {\n color: green;\n}\n");
+  SetFetchResponse(StrCat(kDomain, "e.css"), default_css_header,
+                   ".c5 {\n color: gray;\n}\n");
+
+  UseMd5Hasher();
+  CombineCss("combine_css_shadow_root", kShadowRootBarrier, "", true);
+}
+
+// The template check holds across a flush between the <template> start and
+// its link: the link after the template is not combined into the template.
+TEST_F(CssCombineFilterTest, CombineCssWithTemplateBarrierAcrossFlush) {
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(StrCat(kTestDomain, "d.css"), default_css_header, kYellow);
+  SetFetchResponse(StrCat(kTestDomain, "c.css"), default_css_header, kBlue);
+
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText("<body><template shadowrootmode=open>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      StrCat(Link("d.css"), "</template>", Link("c.css"), "</body>"));
+  rewrite_driver()->FinishParse();
+
+  EXPECT_EQ(StrCat("<body><template shadowrootmode=open>", Link("d.css"),
+                   "</template>", Link("c.css"), "</body>"),
+            output_buffer_);
 }
 
 TEST_F(CssCombineFilterTest, CombineCssWithMediaBarrier) {

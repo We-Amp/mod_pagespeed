@@ -21,6 +21,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 #include "base/logging.h"
 #include "net/instaweb/rewriter/public/domain_rewrite_filter.h"
@@ -612,6 +614,122 @@ bool CssTagScanner::HasImport(const StringPiece& contents,
     // Rest is everything past the @ (non-inclusive).
     StringPiece rest = contents.substr(pos + 1);
     if (StringCaseStartsWith(rest, kImport)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+namespace {
+
+bool IsCssIdentChar(char c) {
+  return IsAsciiAlphaNumeric(c) || c == '-' || c == '_' ||
+         static_cast<unsigned char>(c) >= 0x80;
+}
+
+// Reads the at-keyword name at the start of *rest, decoding CSS escapes and
+// lowering ASCII letters, and removes it from *rest. A non-ASCII character
+// (written or escaped) is kept as a byte that matches no ASCII name. Only
+// names up to max_size matter to the caller: reading stops after
+// max_size + 1 characters, which is enough to tell a longer name apart.
+GoogleString ConsumeAtKeywordName(StringPiece* rest, size_t max_size) {
+  GoogleString name;
+  while (!rest->empty() && name.size() <= max_size) {
+    char c = (*rest)[0];
+    if (c == '\\') {
+      if (rest->size() < 2 || (*rest)[1] == '\n') {
+        break;  // Not a valid escape: the name ends here.
+      }
+      rest->remove_prefix(1);
+      int value = 0;
+      int digits = 0;
+      while (digits < 6 && !rest->empty() && IsHexDigit((*rest)[0])) {
+        char h = (*rest)[0];
+        value = value * 16 +
+                (IsDecimalDigit(h) ? h - '0' : LowerChar(h) - 'a' + 10);
+        rest->remove_prefix(1);
+        ++digits;
+      }
+      if (digits > 0) {
+        // One whitespace ends a hex escape; CR LF counts as one.
+        if (rest->starts_with("\r\n")) {
+          rest->remove_prefix(2);
+        } else if (!rest->empty() && IsHtmlSpace((*rest)[0])) {
+          rest->remove_prefix(1);
+        }
+        name.push_back(value < 0x80 ? LowerChar(static_cast<char>(value))
+                                    : '\x80');
+      } else {
+        name.push_back(LowerChar((*rest)[0]));
+        rest->remove_prefix(1);
+      }
+    } else if (IsCssIdentChar(c)) {
+      name.push_back(LowerChar(c));
+      rest->remove_prefix(1);
+    } else {
+      break;
+    }
+  }
+  return name;
+}
+
+}  // namespace
+
+bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
+  const StringPiece kScope("scope");
+  const size_t npos = StringPiece::npos;
+  // Two memos keep this linear on input such as "@scope /*@scope /*...":
+  // where the last search for a comment end started and what it found, and,
+  // for each position just after a comment end that a walk reached, where
+  // the walk from there stopped (a walk from a given position always stops
+  // at the same place).
+  size_t comment_search_from = npos;
+  size_t comment_end = npos;
+  std::unordered_map<size_t, size_t> walk_end;
+  std::vector<size_t> visited;
+  size_t pos = -1;  // So that pos + 1 == 0 below.
+  while ((pos = contents.find("@", pos + 1)) != npos) {
+    StringPiece name_and_rest = contents.substr(pos + 1);
+    // The name is decoded, so an escaped "@\73 cope" counts, and "@scoped"
+    // and the like are other at-rules.
+    if (ConsumeAtKeywordName(&name_and_rest, kScope.size()) != kScope) {
+      continue;
+    }
+    // Skip whitespace and comments. Anything but the "(" that opens a
+    // scope-start selector ("{", "to", the end of the text) means the rule
+    // has none.
+    size_t at = contents.size() - name_and_rest.size();
+    visited.clear();
+    for (;;) {
+      while (at < contents.size() && IsHtmlSpace(contents[at])) {
+        ++at;
+      }
+      if (contents.substr(at, 2) != "/*") {
+        break;
+      }
+      const size_t from = at + 2;
+      // A search that started at or before 'from' and ended at or after it
+      // found the first comment end from 'from' too.
+      if (comment_search_from == npos || from < comment_search_from ||
+          from > comment_end) {
+        comment_search_from = from;
+        comment_end = contents.find("*/", from);
+      }
+      if (comment_end == npos) {
+        return true;  // An unclosed comment: there is no "(" after it.
+      }
+      at = comment_end + 2;
+      auto known = walk_end.find(at);
+      if (known != walk_end.end()) {
+        at = known->second;  // An earlier walk went on from here.
+        break;
+      }
+      visited.push_back(at);
+    }
+    for (size_t v : visited) {
+      walk_end[v] = at;
+    }
+    if (at >= contents.size() || contents[at] != '(') {
       return true;
     }
   }

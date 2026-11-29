@@ -55,9 +55,12 @@ void AddHeadFilter::StartElement(HtmlElement* element) {
 }
 
 void AddHeadFilter::EndElement(HtmlElement* element) {
+  // A <head> inside a <template> is template content, not a second head of
+  // the page; it is left where it is.
   if (combine_multiple_heads_ && (element->keyword() == HtmlName::kHead) &&
       (element != head_element_) && (head_element_ != nullptr) &&
-      html_parse_->IsRewritable(head_element_)) {
+      html_parse_->IsRewritable(head_element_) &&
+      NearestTemplateAncestor(element) == nullptr) {
     // Combine heads
     if (!(html_parse_->MoveCurrentInto(head_element_) &&
           html_parse_->DeleteSavingChildren(element))) {

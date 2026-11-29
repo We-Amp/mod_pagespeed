@@ -25,6 +25,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/html/html_element.h"
 #include "pagespeed/kernel/html/html_name.h"
+#include "pagespeed/kernel/html/html_node.h"
 
 namespace {
 
@@ -41,7 +42,8 @@ CssMoveToHeadFilter::CssMoveToHeadFilter(RewriteDriver* driver)
           driver->options()->Enabled(RewriteOptions::kMoveCssToHead)),
       move_css_above_scripts_(
           driver->options()->Enabled(RewriteOptions::kMoveCssAboveScripts)),
-      element_is_head_(false) {
+      element_is_head_(false),
+      parent_scoped_style_(nullptr) {
   Statistics* stats = driver->statistics();
   css_elements_moved_ = stats->GetVariable(kCssElementsMoved);
 }
@@ -55,11 +57,36 @@ void CssMoveToHeadFilter::InitStats(Statistics* statistics) {
 void CssMoveToHeadFilter::StartDocumentImpl() {
   move_to_element_ = nullptr;
   element_is_head_ = false;
+  parent_scoped_style_ = nullptr;
+}
+
+void CssMoveToHeadFilter::CharactersImpl(HtmlCharactersNode* characters) {
+  HtmlElement* parent = characters->parent();
+  if (parent != nullptr && parent->keyword() == HtmlName::kStyle &&
+      CssTagScanner::HasParentScopedRule(characters->contents())) {
+    parent_scoped_style_ = parent;
+  }
 }
 
 void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
   HtmlElement::Attribute* href;
   const char* media;
+  switch (element->keyword()) {
+    case HtmlName::kHead:
+    case HtmlName::kScript:
+    case HtmlName::kStyle:
+    case HtmlName::kLink:
+      if (NearestTemplateAncestor(element) != nullptr) {
+        // Template content is inert, and a declarative shadow root's styles
+        // apply only inside that shadow tree. Nothing in it is moved out
+        // (styles around it still move: it is no barrier), and a <script>
+        // or </head> in it is no anchor to move page styles to.
+        return;
+      }
+      break;
+    default:
+      return;
+  }
   if (move_to_element_ == nullptr) {
     // We record the first we see, either </head> or <script>. That will be
     // the anchor for where to move all styles.
@@ -75,10 +102,16 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
              CssTagScanner::ParseCssElement(element, &href, &media)) {
     if (noscript_element() != nullptr ||
         (element->keyword() == HtmlName::kStyle &&
-         element->FindAttribute(HtmlName::kScoped) != nullptr)) {
+         (element->FindAttribute(HtmlName::kScoped) != nullptr ||
+          element == parent_scoped_style_))) {
       // Do not move anything out of a <noscript> element, and do not move
-      // <style scoped> elements.  These act as a barrier preventing subsequent
-      // styles from moving to head.
+      // <style scoped> elements or a <style> holding an @scope rule without
+      // a scope-start selector (that rule styles only the subtree of the
+      // style's parent; moved, it would style the whole page). These act as
+      // a barrier preventing subsequent styles from moving to head: moved
+      // above such a style, they would change order with its other rules.
+      // A <link> to a parent-scoped stylesheet cannot be told apart here,
+      // since its content is not known yet; it is moved like any other.
       move_to_element_ = nullptr;
     } else {
       css_elements_moved_->Add(1);

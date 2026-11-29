@@ -24,6 +24,7 @@
 #include "base/logging.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
+#include "pagespeed/kernel/base/statistics.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
@@ -143,6 +144,196 @@ TEST_F(CssMoveToHeadFilterTest, DoesntMoveScopedStyle) {
       "  <p>Blue with a <a href='scoped_style.html'>red link</a>"
       "</body>\n";
   ValidateExpected("scoped_style", input_html, expected_html);
+}
+
+// Styles in a declarative shadow root apply only to that shadow tree; moving
+// them to head would unstyle the component and style the page instead.
+// Styles around the template keep moving.
+TEST_F(CssMoveToHeadFilterTest, DoesntMoveOutOfDeclarativeShadowRoot) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  static const char input_html[] =
+      "<head><title>Example</title></head>"
+      "<body>"
+      "<style>a {color: red}</style>"
+      "<my-card>"
+      "<template shadowrootmode='open'>"
+      "<style>:host {display: block}</style>"
+      "<link rel='stylesheet' href='card.css'>"
+      "<slot></slot>"
+      "</template>"
+      "</my-card>"
+      "<link rel='stylesheet' href='b.css'>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><title>Example</title>"
+      "<style>a {color: red}</style>"
+      "<link rel='stylesheet' href='b.css'>"
+      "</head>"
+      "<body>"
+      "<my-card>"
+      "<template shadowrootmode='open'>"
+      "<style>:host {display: block}</style>"
+      "<link rel='stylesheet' href='card.css'>"
+      "<slot></slot>"
+      "</template>"
+      "</my-card>"
+      "</body>";
+  ValidateExpected("dsd", input_html, expected_html);
+}
+
+TEST_F(CssMoveToHeadFilterTest, DoesntMoveOutOfTemplates) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  // A plain (inert) template and a template nested in another one.
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<template id='row'><style>td {color: red}</style></template>"
+      "<template id='outer'>"
+      "<link rel='stylesheet' href='outer.css'>"
+      "<template shadowrootmode='open'>"
+      "<style>p {color: blue}</style>"
+      "</template>"
+      "<style>b {color: green}</style>"
+      "</template>"
+      "<style>i {color: gray}</style>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><style>i {color: gray}</style></head>"
+      "<body>"
+      "<template id='row'><style>td {color: red}</style></template>"
+      "<template id='outer'>"
+      "<link rel='stylesheet' href='outer.css'>"
+      "<template shadowrootmode='open'>"
+      "<style>p {color: blue}</style>"
+      "</template>"
+      "<style>b {color: green}</style>"
+      "</template>"
+      "</body>";
+  ValidateExpected("templates", input_html, expected_html);
+}
+
+// A script inside a template is not the place to move page styles to: page
+// CSS cannot go into a shadow tree (or into inert template content). Styles
+// are neither moved into the template nor moved out of it.
+TEST_F(CssMoveToHeadFilterTest, MoveAboveScriptsIgnoresTemplateContent) {
+  AddFilter(RewriteOptions::kMoveCssAboveScripts);
+
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<template shadowrootmode='open'>"
+      "<script src='in-template.js'></script>"
+      "<style>p {color: blue}</style>"
+      "</template>"
+      "<script src='live.js'></script>"
+      "<style>a {color: red}</style>"
+      "</body>";
+  static const char expected_html[] =
+      "<head></head>"
+      "<body>"
+      "<template shadowrootmode='open'>"
+      "<script src='in-template.js'></script>"
+      "<style>p {color: blue}</style>"
+      "</template>"
+      "<style>a {color: red}</style>"
+      "<script src='live.js'></script>"
+      "</body>";
+  ValidateExpected("template_script", input_html, expected_html);
+}
+
+// A <head> inside a template that closes before the page's own head is no
+// place to move the page's styles to.
+TEST_F(CssMoveToHeadFilterTest, TemplateHeadIsNoAnchor) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  static const char input_html[] =
+      "<head><template><head><title>t</title></head></template>"
+      "<title>x</title></head>"
+      "<body><style>a {color: red}</style></body>";
+  static const char expected_html[] =
+      "<head><template><head><title>t</title></head></template>"
+      "<title>x</title><style>a {color: red}</style></head>"
+      "<body></body>";
+  ValidateExpected("template_head", input_html, expected_html);
+}
+
+// The template check holds across a flush between the <template> start and
+// its content, and a style that is not moved is not counted as moved.
+TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
+  AddFilter(RewriteOptions::kMoveCssAboveScripts);
+  Variable* moved = statistics()->GetVariable("css_elements_moved");
+  moved->Clear();
+
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText(
+      "<head></head><body><my-card><template shadowrootmode='open'>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<script src='in-template.js'></script>"
+      "<style>p {color: blue}</style>"
+      "</template></my-card>"
+      "<script src='live.js'></script>"
+      "<style>a {color: red}</style>"
+      "</body>");
+  rewrite_driver()->FinishParse();
+
+  EXPECT_EQ(
+      "<head></head><body><my-card><template shadowrootmode='open'>"
+      "<script src='in-template.js'></script>"
+      "<style>p {color: blue}</style>"
+      "</template></my-card>"
+      "<style>a {color: red}</style>"
+      "<script src='live.js'></script>"
+      "</body>",
+      output_buffer_);
+  EXPECT_EQ(1, moved->Get());
+}
+
+// "@scope { ... }" without a scope-start selector styles only the subtree of
+// the <style>'s parent, so moving that <style> to head would make it style
+// the whole page. It stays, and like <style scoped> it is a barrier: moving
+// the later style above it would flip the order of the two "i" rules, and
+// the text would turn red instead of blue.
+TEST_F(CssMoveToHeadFilterTest, DoesntMoveParentScopedStyle) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<style>div {color: green}</style>"
+      "<div class='card'>"
+      "<style>@scope {p {color: red}} i {color: red}</style><p>x</p></div>"
+      "<style>i {color: blue}</style>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><style>div {color: green}</style></head>"
+      "<body>"
+      "<div class='card'>"
+      "<style>@scope {p {color: red}} i {color: red}</style><p>x</p></div>"
+      "<style>i {color: blue}</style>"
+      "</body>";
+  ValidateExpected("parent_scoped", input_html, expected_html);
+}
+
+TEST_F(CssMoveToHeadFilterTest, MovesSelectorScopedStyle) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+
+  // With a scope-start selector the rule does not depend on where the
+  // <style> is.
+  static const char input_html[] =
+      "<head></head>"
+      "<body>"
+      "<div><style>@scope (.card) {p {color: red}}</style></div>"
+      "</body>";
+  static const char expected_html[] =
+      "<head><style>@scope (.card) {p {color: red}}</style></head>"
+      "<body>"
+      "<div></div>"
+      "</body>";
+  ValidateExpected("selector_scoped", input_html, expected_html);
 }
 
 TEST_F(CssMoveToHeadFilterTest, MovePastScopedDiv) {

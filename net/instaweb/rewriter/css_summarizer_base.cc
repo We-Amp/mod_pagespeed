@@ -366,13 +366,18 @@ void CssSummarizerBase::StartElementImpl(HtmlElement* element) {
   CHECK(style_element_ == nullptr);
   meta_charset_.NoteElement(*element);
   if (element->keyword() == HtmlName::kStyle &&
-      element->FindAttribute(HtmlName::kScoped) == nullptr) {
+      element->FindAttribute(HtmlName::kScoped) == nullptr &&
+      NearestTemplateAncestor(element) == nullptr) {
     style_element_ = element;
   }
   // We deal with <link> elements in EndElement.
   // We ignore scoped style elements, as they are already inlined,
   // can't safely be moved, and take precedence in cascade order
   // regardless of their position relative to non-scoped CSS.
+  // We also ignore CSS inside a <template>: template content is inert, and a
+  // declarative shadow root's styles apply only to that shadow tree, which a
+  // summary of the page's CSS does not describe (and which a loader looking
+  // in the document cannot reach).
 }
 
 void CssSummarizerBase::CharactersImpl(HtmlCharactersNode* characters_node) {
@@ -392,7 +397,8 @@ void CssSummarizerBase::EndElementImpl(HtmlElement* element) {
     style_element_ = nullptr;
     return;
   }
-  if (element->keyword() == HtmlName::kLink) {
+  if (element->keyword() == HtmlName::kLink &&
+      NearestTemplateAncestor(element) == nullptr) {
     // Rewrite an external style.
     StringPiece rel = element->AttributeValue(HtmlName::kRel);
     if (CssTagScanner::IsStylesheetOrAlternate(rel)) {

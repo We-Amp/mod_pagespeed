@@ -466,6 +466,65 @@ TEST_F(CriticalSelectorFilterTest, NoScript) {
   ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
 }
 
+TEST_F(CriticalSelectorFilterTest, Template) {
+  // A stylesheet inside a template (here a declarative shadow root, and a
+  // plain template nested in it) applies only to the template's own tree,
+  // which the page's critical selectors do not describe, and the loader
+  // cannot reach it there. It is left alone; the page's own link is deferred.
+  GoogleString css1 = StrCat(
+      "<my-card><template shadowrootmode=open>",
+      "<style>:host {display: block}</style>", CssLinkHref("a.css"),
+      "<template>", CssLinkHref("a.css"), "</template></template></my-card>");
+  GoogleString css2 = CssLinkHref("b.css");
+
+  GoogleString html = StrCat("<head></head><body>", css1, css2,
+                             "<div>Stuff</div></body>");
+
+  ValidateExpected("template", html,
+                   StrCat("<head></head><body>", css1,
+                          "<style>@media screen{*{margin:0}}</style>",  // b.css
+                          LoadRestOfCss(css2), "<div>Stuff</div></body>"));
+  ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
+}
+
+TEST_F(CriticalSelectorFilterTest, TemplateAcrossFlush) {
+  // The template check holds across a flush between the <template> start
+  // and its link.
+  GoogleString css2 = CssLinkHref("b.css");
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "template_flush.html"));
+  rewrite_driver()->ParseText(
+      "<head></head><body><my-card><template shadowrootmode=open>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(StrCat(CssLinkHref("a.css"),
+                                     "</template></my-card>", css2,
+                                     "<div>Stuff</div></body>"));
+  rewrite_driver()->FinishParse();
+
+  EXPECT_EQ(StrCat("<head></head><body><my-card><template shadowrootmode=open>",
+                   CssLinkHref("a.css"), "</template></my-card>",
+                   "<style>@media screen{*{margin:0}}</style>",  // b.css
+                   LoadRestOfCss(css2), "<div>Stuff</div></body>"),
+            output_buffer_);
+}
+
+TEST_F(CriticalSelectorFilterTest, ParentScopedRuleKeepsTheStylesheet) {
+  // An @scope rule without a scope-start selector is scoped to the parent of
+  // the stylesheet's link; neither an inline subset nor a deferred copy
+  // elsewhere would keep that. The stylesheet is left as it is.
+  SetResponseWithDefaultHeaders("s.css", kContentTypeCss,
+                                "@scope {div {display: block}} i {x: y}", 100);
+  GoogleString html = StrCat("<head></head><body><div class=card>",
+                             CssLinkHref("s.css"), "<div>Stuff</div></div>",
+                             CssLinkHref("b.css"), "</body>");
+  ValidateExpected(
+      "parent_scoped", html,
+      StrCat("<head></head><body><div class=card>", CssLinkHref("s.css"),
+             "<div>Stuff</div></div>",
+             "<style>@media screen{*{margin:0}}</style>",  // b.css
+             LoadRestOfCss(CssLinkHref("b.css")), "</body>"));
+}
+
 TEST_F(CriticalSelectorFilterTest, Alternate) {
   // An alternate stylesheet does not block rendering; it is left alone.
   GoogleString alternate = "<link rel=\"alternate stylesheet\" href=\"a.css\">";
