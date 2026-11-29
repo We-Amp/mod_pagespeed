@@ -783,6 +783,56 @@ TEST_F(DelayImagesFilterTest, DelayImageInsideTemplateAcrossFlush) {
       << output_buffer_;
 }
 
+// When the previews are not written in place, the script with the preview
+// data goes right after the last image that has a preview. An image inside a
+// template gets no preview, so it is not counted: the script still goes right
+// after the image outside, not at </body>.
+TEST_F(DelayImagesFilterTest, TemplateImageNotCountedAsPreview) {
+  options()->set_enable_aggressive_rewriters_for_mobile(true);
+  AddFilter(RewriteOptions::kDelayImages);
+  SetupUserAgentTest(UserAgentMatcherTestBase::kAndroidICSUserAgent);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeWebp, 100);
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<template><img src=\"http://test.com/1.jpeg\"/></template>"
+      "<img src=\"http://test.com/1.jpeg\"/>"
+      "<div></div>"
+      "</body>";
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<template><img src=\"http://test.com/1.jpeg\"/></template>"
+      "<img data-pagespeed-high-res-src=\"http://test.com/1.jpeg\"/>",
+      GetInlineScript(),
+      GenerateAddLowResScript("http://test.com/1.jpeg", kSampleJpegData),
+      "<div></div>", GetHighResScript(), "</body>");
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
+// A <body> inside a template gets none of the page's scripts.
+TEST_F(DelayImagesFilterTest, BodyInsideTemplateGetsNoScripts) {
+  options()->set_enable_aggressive_rewriters_for_mobile(true);
+  AddFilter(RewriteOptions::kDelayImages);
+  SetupUserAgentTest(UserAgentMatcherTestBase::kAndroidICSUserAgent);
+  AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                       kContentTypeWebp, 100);
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<img src=\"http://test.com/1.jpeg\"/>"
+      "<template><body><p>t</p></body></template>"
+      "</body>";
+  GoogleString output_html = StrCat(
+      "<head></head><body>", GetNoscript(),
+      "<img data-pagespeed-high-res-src=\"http://test.com/1.jpeg\"/>",
+      GetInlineScript(),
+      GenerateAddLowResScript("http://test.com/1.jpeg", kSampleJpegData),
+      "<template><body><p>t</p></body></template>", GetHighResScript(),
+      "</body>");
+  MatchOutputAndCountBytes(input_html, output_html);
+}
+
 TEST_F(DelayImagesFilterTest, DelayMultipleSameImage) {
   options()->set_enable_aggressive_rewriters_for_mobile(true);
   AddFilter(RewriteOptions::kDelayImages);

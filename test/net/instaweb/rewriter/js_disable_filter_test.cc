@@ -466,6 +466,21 @@ TEST_F(JsDisableFilterTest, TemplateContentNotDisabled) {
   ExpectLogRecord(0, RewriterApplication::APPLIED_OK, false);
 }
 
+// A <head> inside a template does not get the IE meta tag: the page's head
+// does (here one is added before <body>).
+TEST_F(JsDisableFilterTest, NoMetaTagForIEInsideTemplate) {
+  SetCurrentUserAgent("Mozilla/5.0 ( MSIE 10.0; Trident/5.0)");
+  const GoogleString input_html =
+      "<template><head></head></template>"
+      "<body><script src=\"blah1\"></script></body>";
+  const GoogleString expected =
+      StrCat("<template><head></head></template><head>", kXUACompatibleMetaTag,
+             "</head><body>"
+             "<script src=\"blah1\" type=\"text/psajs\""
+             " data-pagespeed-orig-index=\"0\"></script></body>");
+  ValidateExpectedUrl("http://example.com/", input_html, expected);
+}
+
 // The template check holds across a flush between the <template> start and
 // its script.
 TEST_F(JsDisableFilterTest, TemplateContentNotDisabledAcrossFlush) {

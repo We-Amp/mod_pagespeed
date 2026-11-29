@@ -1004,6 +1004,30 @@ TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedNativeMode) {
   EXPECT_EQ(1, StatValue(LazyloadImagesFilter::kLazyloadImagesNativeApplied));
 }
 
+// A slider script inside a template still stops lazyloading for the rest of
+// the page, but the script that loads the images already deferred is written
+// after the template, not inside it (with the override-attributes script
+// before it, as for any abort script).
+TEST_F(LazyloadImagesFilterTest, AbortScriptNotInsideTemplate) {
+  InitLazyloadImagesFilter(false);
+  ValidateExpected(
+      "template_abort",
+      "<body>"
+      "<img src=\"1.jpg\"/>"
+      "<template><script src=\"jquery.sexyslider.js\"></script></template>"
+      "<img src=\"2.jpg\"/>"
+      "</body>",
+      StrCat("<body>", GetLazyloadScriptHtml(),
+             GenerateRewrittenImageTag("img", "1.jpg", ""),
+             "<template><script src=\"jquery.sexyslider.js\"></script>"
+             "</template>",
+             GetLazyloadPostscriptHtml(), "<script type=\"text/javascript\">",
+             LazyloadImagesFilter::kLoadAllImages,
+             "</script>"
+             "<img src=\"2.jpg\"/>"
+             "</body>"));
+}
+
 // The template check holds across a flush between the <template> start and
 // its image.
 TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedAcrossFlush) {
