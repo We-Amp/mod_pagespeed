@@ -1344,6 +1344,16 @@ http {{
     # ---- Provider
 
     def setup(self, row_id: str, live: dict, bodies: Dict[str, str]) -> Iterable[str]:
+        # The purge set lives in the file cache path every row shares, and an
+        # entry stored in the second of a purge counts as purged: a row that
+        # starts within the second of the previous row's purge would see its
+        # first store fenced by it. Start in the next second.
+        last = getattr(self, "_last_purge_s", 0.0)
+        if last:
+            wait = int(last) + 1.05 - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            self._last_purge_s = 0.0
         self.row = live
         self.row_id = row_id
         self.setup_ms = int(time.time() * 1000)
@@ -1754,6 +1764,7 @@ http {{
             raise conf.ProviderUnsupported(f"POST {target}: {r.status} {r.body[:200]!r}")
 
     def purge_url(self, url: str, form: str) -> None:
+        self._last_purge_s = time.time()
         parts = urlsplit(url)
         if parts.scheme:
             absolute = url
@@ -1771,8 +1782,10 @@ http {{
             self._admin_post(f"{ADMIN_PATH}/cache?purge={quote(absolute, safe='')}")
         else:
             raise conf.ProviderUnsupported(f"purge form {form!r}")
+        self._last_purge_s = time.time()
 
     def purge_global(self, via: str) -> None:
+        self._last_purge_s = time.time()
         if via == "admin":
             self._admin_post(f"{GLOBAL_ADMIN_PATH}/cache?purge=*")
         elif via == "flush_file":
@@ -1783,6 +1796,7 @@ http {{
             os.utime(path, (now, now))
         else:
             raise conf.ProviderUnsupported(f"global purge via {via!r}")
+        self._last_purge_s = time.time()
 
     def set_origin_body(self, body: str) -> None:
         if self.uses_adversarial:
