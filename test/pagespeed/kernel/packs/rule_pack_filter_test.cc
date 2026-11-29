@@ -119,6 +119,60 @@ class RulePackFilterTest : public testing::Test {
   std::unique_ptr<TestPackHost> host_;
 };
 
+// A <base> inside a <template> is not the page's base: browsers ignore it, so
+// a relative canonical still resolves against the page URL.
+TEST_F(RulePackFilterTest, BaseInsideTemplateDoesNotResolveTheCanonical) {
+  const std::string html =
+      "<html><head><template><base href=\"https://x.test/\"></template>"
+      "<link rel=canonical href=/x></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_FALSE(r.modified);
+  EXPECT_EQ(r.html, html);
+}
+
+// The same page with a real <base> resolves the canonical against it.
+TEST_F(RulePackFilterTest, RealBaseResolvesTheCanonical) {
+  const std::string html =
+      "<html><head><base href=\"https://x.test/\">"
+      "<link rel=canonical href=/x></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_TRUE(r.modified);
+  EXPECT_NE(r.html.find("href=\"https://t.test/x\""), std::string::npos);
+}
+
+// A <base> inside a <template> before a real one does not take its place.
+TEST_F(RulePackFilterTest,
+       RealBaseAfterBaseInsideTemplateResolvesTheCanonical) {
+  const std::string html =
+      "<html><head><template><base href=\"https://t.test/\"></template>"
+      "<base href=\"https://x.test/\">"
+      "<link rel=canonical href=/x></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_TRUE(r.modified);
+}
+
+// <template/> opens a template, so the <base> after it does not resolve the
+// canonical either.
+TEST_F(RulePackFilterTest,
+       BaseAfterTemplateWithSlashDoesNotResolveTheCanonical) {
+  const std::string html =
+      "<html><head><template/><base href=\"https://x.test/\"></template>"
+      "<link rel=canonical href=/x></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_FALSE(r.modified);
+  EXPECT_EQ(r.html, html);
+}
+
+// Nor does a <base> inside a <noscript>.
+TEST_F(RulePackFilterTest, BaseInsideNoscriptDoesNotResolveTheCanonical) {
+  const std::string html =
+      "<html><head><noscript><base href=\"https://x.test/\"></noscript>"
+      "<link rel=canonical href=/x></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_FALSE(r.modified);
+  EXPECT_EQ(r.html, html);
+}
+
 TEST_F(RulePackFilterTest, HeadElementSeenEarlyIsRewritableAtHeadClose) {
   // The canonical is the first thing in <head>; a large body follows.
   std::string html =

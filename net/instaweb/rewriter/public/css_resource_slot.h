@@ -59,6 +59,10 @@ class CssResourceSlot : public ResourceSlot {
   bool DirectSetUrl(const StringPiece& url) override;
   bool CanDirectSetUrl() override { return true; }
 
+  // When false, the URL is written absolute: never trimmed or made relative
+  // to the trim URL.
+  void set_trim_allowed(bool allowed) { trim_allowed_ = allowed; }
+
  protected:
   CssResourceSlot(const ResourcePtr& resource, const GoogleUrl& trim_url,
                   const RewriteOptions* options, Css::Values* values,
@@ -75,6 +79,7 @@ class CssResourceSlot : public ResourceSlot {
 
   UrlRelativity url_relativity_;
   GoogleUrl trim_url_;
+  bool trim_allowed_ = true;
   const RewriteOptions* options_;
 
   CssResourceSlot(const CssResourceSlot&) = delete;

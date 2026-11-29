@@ -453,7 +453,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   is_lazyload_script_flushed_ = false;
   base_was_set_ = false;
   refs_before_base_ = false;
-  other_base_problem_ = false;
+  other_base_problem_.store(false);
   containing_charset_.clear();
   document_bom_charset_.clear();
   fully_rewrite_on_flush_ = false;
@@ -2850,11 +2850,16 @@ RewriteDriver::CssResolutionStatus RewriteDriver::ResolveCssUrls(
     const StringPiece& contents, Writer* writer, MessageHandler* handler) {
   GoogleUrl output_base(output_css_base);
   bool proxy_mode;
-  if (ShouldAbsolutifyUrl(input_css_base, output_base, &proxy_mode)) {
+  // When the page's base URL is not known (see other_base_problem()), a URL
+  // relative to it could resolve elsewhere in a browser, so the URLs are
+  // written absolute.
+  const bool base_unknown = other_base_problem();
+  if (ShouldAbsolutifyUrl(input_css_base, output_base, &proxy_mode) ||
+      base_unknown) {
     RewriteDomainTransformer transformer(&input_css_base, &output_base,
                                          server_context(), options(),
                                          message_handler());
-    if (proxy_mode) {
+    if (proxy_mode || base_unknown) {
       // If URLs are being rewritten to a proxy domain, then trimming
       // them based purely on the domain-lawyer mappings is going to
       // relativize them so that they cannot be resolved properly in

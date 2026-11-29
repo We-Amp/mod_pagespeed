@@ -2900,8 +2900,9 @@ TEST_F(CssFilterTest, RewriteStyleAttribute) {
 
   // Test that nothing happens if we have a style attribute on a style element,
   // which is actually invalid.
-  ValidateNoChanges("rewrite-style-with-style",
-                    "<style style='background-color: #f00; color: yellow;'/>");
+  ValidateNoChanges(
+      "rewrite-style-with-style",
+      "<style style='background-color: #f00; color: yellow;'></style>");
 }
 
 TEST_F(CssFilterTest, RewriteStyleAttributeDifferentDirsNoUrl) {
@@ -3863,6 +3864,13 @@ TEST_F(CssFilterLessThanTest, MarkupPlacementsAreRewrittenSafelyOrLeftAlone) {
         if (!raw_ok && css.find(payload) != GoogleString::npos) {
           continue;
         }
+        if (StringPiece(p.id) == "textarea") {
+          // After <textarea/> the style is the textarea's text: left as it is.
+          ValidateNoChanges(
+              StrCat("k", IntegerToString(n++)),
+              StrCat(p.before, "<style>", css, "</style>", p.after));
+          continue;
+        }
         Parse(StrCat("k", IntegerToString(n++)),
               StrCat(p.before, "<style>", css, "</style>", p.after));
         const size_t start = output_buffer_.find("<style>");
@@ -3877,7 +3885,12 @@ TEST_F(CssFilterLessThanTest, MarkupPlacementsAreRewrittenSafelyOrLeftAlone) {
         EXPECT_NE(GoogleString::npos, text.find("color:red")) << p.id << ": "
                                                               << text;
       }
-      if (payload == "<!--") {
+      if (payload == "<!--" && StringPiece(p.id) == "textarea") {
+        // After <textarea/> the style is the textarea's text.
+        ValidateNoChanges(StrCat("b", IntegerToString(n++)),
+                          StrCat(p.before, "<style>* { color : red }", payload,
+                                 "</style>", p.after));
+      } else if (payload == "<!--") {
         // Outside a string this is a CSS token the parser drops, as it did
         // before.
         ValidateExpected(StrCat("b", IntegerToString(n++)),

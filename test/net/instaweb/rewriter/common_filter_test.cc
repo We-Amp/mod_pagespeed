@@ -439,6 +439,67 @@ TEST_F(CommonFilterNonUpcallingCharactersTest, TextAfterCloseHtml) {
   EXPECT_STREQ(expected, output_buffer_);
 }
 
+// A <base> inside a <template> is not the page's <base>: references after it
+// are still before the page's base, so they are not resolved against it.
+TEST_F(CommonFilterTest, BaseInsideTemplateIsNotSeenAsThePageBase) {
+  GoogleUrl out;
+  GoogleString doc_url = "http://www.example.com/";
+  RewriteDriver* driver = rewrite_driver();
+  driver->AddFilters();
+  driver->StartParse(doc_url);
+  driver->set_refs_before_base();
+  driver->ParseText("<html><template>");
+  driver->Flush();
+  driver->ParseText("<base href='https://www.example.org/'></template>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  EXPECT_FALSE(out.IsAnyValid());
+  driver->ParseText("<base href='https://www.example.org/'></html>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  ExpectUrl("https://www.example.org/a.css", out);
+  driver->FinishParse();
+}
+
+// The same for a <base> inside a <noscript>.
+// A <base> inside a <noscript> is not the page's <base> for this parse, but
+// may be the page's in some browser, so the base stays unknown, also after a
+// later <base>.
+TEST_F(CommonFilterTest, BaseInsideNoscriptLeavesTheBaseUnknown) {
+  GoogleUrl out;
+  GoogleString doc_url = "http://www.example.com/";
+  RewriteDriver* driver = rewrite_driver();
+  driver->AddFilters();
+  driver->StartParse(doc_url);
+  driver->ParseText("<html><noscript>");
+  driver->Flush();
+  driver->ParseText("<base href='https://www.example.org/'></noscript>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  EXPECT_FALSE(out.IsAnyValid());
+  driver->ParseText("<base href='https://www.example.org/'></html>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  EXPECT_FALSE(out.IsAnyValid());
+  driver->FinishParse();
+}
+
+// After a <plaintext> the base stays unknown, also after a later <base>.
+TEST_F(CommonFilterTest, BaseAfterPlaintextLeavesTheBaseUnknown) {
+  GoogleUrl out;
+  GoogleString doc_url = "http://www.example.com/";
+  RewriteDriver* driver = rewrite_driver();
+  driver->AddFilters();
+  driver->StartParse(doc_url);
+  driver->ParseText("<html><plaintext>");
+  driver->Flush();
+  driver->ParseText("<base href='https://www.example.org/'>");
+  driver->Flush();
+  filter_->ResolveUrl("a.css", &out);
+  EXPECT_FALSE(out.IsAnyValid());
+  driver->FinishParse();
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

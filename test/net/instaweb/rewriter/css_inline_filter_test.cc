@@ -1116,8 +1116,11 @@ TEST_F(CssInlineLessThanTest, MarkupPlacementsAreInlinedSafelyOrKept) {
           EXPECT_EQ(Prepared(css), text) << p.id;
           EXPECT_EQ(GoogleString::npos, text.find('<')) << p.id << ": " << text;
         } else {
-          // Only a link the filter never inlines is left alone.
-          EXPECT_STREQ("noscript", p.id) << css;
+          // Only a link the filter never inlines is left alone, or one that is
+          // text: after <textarea/> it is the textarea's text.
+          EXPECT_TRUE(StringPiece(p.id) == "noscript" ||
+                      StringPiece(p.id) == "textarea")
+              << p.id << ": " << css;
         }
       }
       EXPECT_EQ("UNCHANGED", Inline(StrCat("b", IntegerToString(n++)),
@@ -1267,6 +1270,43 @@ TEST_F(CssInlineLessThanTest, ForeignLinkIsLeftAlone) {
                     "<svg><link rel='stylesheet' href='foo.css'></svg>");
   ValidateNoChanges("math",
                     "<math><link rel='stylesheet' href='foo.css'></math>");
+}
+
+// A <base> inside a <template> does not set the page's base URL; browsers
+// ignore it. A relative stylesheet after it is the page's own.
+TEST_F(CssInlineFilterTest, TemplateBaseDoesNotRedirectAStylesheet) {
+  options()->EnableFilter(RewriteOptions::kInlineCss);
+  rewrite_driver()->AddFilters();
+  SetResponseWithDefaultHeaders(StrCat(kTestDomain, "a.css"), kContentTypeCss,
+                                "div{color:green}", 3000);
+  SetResponseWithDefaultHeaders("http://other.example.org/a.css",
+                                kContentTypeCss, "div{color:red}", 3000);
+  const char kTemplateBase[] =
+      "<template><base href=\"http://other.example.org/\"></template>";
+  ValidateExpected(
+      "template_base_css",
+      StrCat(kTemplateBase, "<link rel=\"stylesheet\" href=\"a.css\">"),
+      StrCat(kTemplateBase, "<style>div{color:green}</style>"));
+}
+
+// CSS inlined after a <base> that may be the page's in some browser (one
+// inside a <noscript>) gets absolute URLs: a relative one could resolve
+// against that base.
+TEST_F(CssInlineFilterTest, InlinedCssUrlsAreAbsoluteWhenTheBaseIsUnknown) {
+  options()->EnableFilter(RewriteOptions::kInlineCss);
+  rewrite_driver()->AddFilters();
+  SetResponseWithDefaultHeaders(StrCat(kTestDomain, "a.css"), kContentTypeCss,
+                                "div{background:url(b.png)}", 3000);
+  ValidateExpected("known_base", "<link rel=\"stylesheet\" href=\"a.css\">",
+                   "<style>div{background:url(b.png)}</style>");
+  const char kNoscriptBase[] =
+      "<noscript><base href=\"http://other.example.org/\"></noscript>";
+  ValidateExpected(
+      "unknown_base",
+      StrCat(kNoscriptBase,
+             "<link rel=\"stylesheet\" href=\"http://test.com/a.css\">"),
+      StrCat(kNoscriptBase,
+             "<style>div{background:url(http://test.com/b.png)}</style>"));
 }
 
 }  // namespace

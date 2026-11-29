@@ -2605,6 +2605,35 @@ TEST_F(ProxyInterfaceTest, MinResourceTimeZero) {
   EXPECT_EQ(CssLinkHref(Encode("", "cf", "0", "a.css", "css")), text);
 }
 
+// A page served as XHTML is parsed by XML rules, where "/>" closes any
+// element; served as HTML, a <script src=.../> takes what follows as text.
+TEST_F(ProxyInterfaceTest, XhtmlPageIsParsedAsXml) {
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->SetRewriteLevel(RewriteOptions::kPassThrough);
+  options->EnableFilter(RewriteOptions::kRewriteCss);
+  server_context()->ComputeSignature(options);
+  const GoogleString page =
+      StrCat("<script src=\"a.js\"/>", CssLinkHref("a.css"));
+  SetResponseWithDefaultHeaders("a.css", kContentTypeCss, kCssContent,
+                                kHtmlCacheTimeSec * 2);
+
+  SetResponseWithDefaultHeaders(kPageUrl, kContentTypeXhtml, page,
+                                kHtmlCacheTimeSec * 2);
+  GoogleString text;
+  ResponseHeaders headers;
+  FetchFromProxy(kPageUrl, true, &text, &headers);
+  EXPECT_EQ(StrCat("<script src=\"a.js\"/>",
+                   CssLinkHref(Encode("", "cf", "0", "a.css", "css"))),
+            text);
+
+  SetResponseWithDefaultHeaders("page2.html", kContentTypeHtml, page,
+                                kHtmlCacheTimeSec * 2);
+  text.clear();
+  FetchFromProxy("page2.html", true, &text, &headers);
+  EXPECT_EQ(page, text);
+}
+
 TEST_F(ProxyInterfaceTest, MinResourceTimeLarge) {
   RewriteOptions* options = server_context()->global_options();
   options->ClearSignatureForTesting();

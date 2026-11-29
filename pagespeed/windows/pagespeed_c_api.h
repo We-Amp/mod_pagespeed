@@ -98,7 +98,9 @@ PAGESPEED_API void pagespeed_request_set_header(pagespeed_request_t req,
                                                 const char* value);
 
 // Rewrite an HTML document.
-// |html_in|/|html_in_len| - input HTML.
+// |html_in|/|html_in_len| - input HTML.  It is parsed as text/html: pass only
+//   bodies served as text/html, not XHTML served as XML
+//   (application/xhtml+xml), which XML parsers read by other rules.
 // |html_out|/|html_out_len| - output buffer allocated by pagespeed.
 //   Caller must free with pagespeed_free_buffer().
 // Returns PAGESPEED_OK on success.

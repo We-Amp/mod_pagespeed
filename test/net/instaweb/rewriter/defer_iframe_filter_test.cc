@@ -62,7 +62,7 @@ TEST_F(DeferIframeFilterTest, TestDeferIframe) {
   GoogleString input_html =
       "<head></head>"
       "<body>"
-      "<iframe src=\"http://test.com/1.html\"/>"
+      "<iframe src=\"http://test.com/1.html\"></iframe>"
       "</body>";
   GoogleString output_html =
       StrCat("<head></head><body><script type=\"text/javascript\">",
@@ -81,7 +81,7 @@ TEST_F(DeferIframeFilterTest, CspForbidsInlineScript) {
       "content=\"script-src *;\">"
       "</head>"
       "<body>"
-      "<iframe src=\"http://test.com/1.html\"/>"
+      "<iframe src=\"http://test.com/1.html\"></iframe>"
       "</body>";
   ValidateExpected("defer_iframe_csp_no_inline", input_html, input_html);
 }
@@ -94,11 +94,12 @@ TEST_F(DeferIframeFilterTest, CspAllowsInlineScript) {
   StringPiece defer_iframe_js_code =
       server_context()->static_asset_manager()->GetAsset(
           StaticAssetEnum::DEFER_IFRAME, options());
-  GoogleString input_html = StrCat("<head>", kCsp,
-                                   "</head>"
-                                   "<body>"
-                                   "<iframe src=\"http://test.com/1.html\"/>"
-                                   "</body>");
+  GoogleString input_html =
+      StrCat("<head>", kCsp,
+             "</head>"
+             "<body>"
+             "<iframe src=\"http://test.com/1.html\"></iframe>"
+             "</body>");
   GoogleString output_html =
       StrCat("<head>", kCsp, "</head><body><script type=\"text/javascript\">",
              defer_iframe_js_code, "pagespeed.deferIframeInit();</script>",
@@ -120,7 +121,7 @@ TEST_F(DeferIframeFilterTest, TestIframeInNoscript) {
       "<head></head>"
       "<body>"
       "<noscript>"
-      "<iframe src=\"http://test.com/1.html\"/>"
+      "<iframe src=\"http://test.com/1.html\"></iframe>"
       "</noscript>"
       "</body>";
   ValidateExpected("defer_iframe", input_html, input_html);
@@ -133,8 +134,8 @@ TEST_F(DeferIframeFilterTest, TestMultipleIframePresent) {
   GoogleString input_html =
       "<head></head>"
       "<body>"
-      "<iframe src=\"http://test.com/1.html\"/>"
-      "<iframe src=\"http://test.com/2.html\"/>"
+      "<iframe src=\"http://test.com/1.html\"></iframe>"
+      "<iframe src=\"http://test.com/2.html\"></iframe>"
       "</body>";
   GoogleString output_html =
       StrCat("<head></head><body><script type=\"text/javascript\">",
@@ -192,9 +193,10 @@ TEST_F(DeferIframeFilterTest, TestIframeInTemplate) {
       "<my-card><template shadowrootmode=\"open\">"
       "<iframe src=\"http://test.com/2.html\"></iframe>"
       "</template></my-card>";
-  GoogleString input_html = StrCat("<head></head><body>", kTemplates,
-                                   "<iframe src=\"http://test.com/3.html\"/>"
-                                   "</body>");
+  GoogleString input_html =
+      StrCat("<head></head><body>", kTemplates,
+             "<iframe src=\"http://test.com/3.html\"></iframe>"
+             "</body>");
   GoogleString output_html =
       StrCat("<head></head><body>", kTemplates,
              "<script type=\"text/javascript\">", defer_iframe_js_code,

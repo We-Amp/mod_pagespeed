@@ -345,6 +345,7 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
       tag_start_line_(-1),
       script_escape_state_(HtmlCommentEscapeState::kNone),
       discard_until_start_state_for_error_recovery_(false),
+      end_tag_with_attributes_(false),
       content_type_(kContentTypeXml),  // Not HTML until StartParse().
       size_limit_exceeded_(false),
       skip_parsing_(false),
@@ -401,12 +402,10 @@ void HtmlLexer::EvalStart(char c) {
 
 // Browsers only allow letters for first char in tag name --- see
 // HTML5 "Tag open state"
-// TODO(morlovich): Use an ASCII method rather than isalpha
 bool HtmlLexer::IsLegalTagFirstChar(char c) {
-  // The lexer processes arbitrary bytes; passing a negative char to isalpha
-  // is undefined behavior, so cast to unsigned char first.
-  // Required by MSVC 10.0: warning C4800 :-(
-  return (isalpha(static_cast<unsigned char>(c)) != 0);
+  // An ASCII letter, whatever the C library's locale: under a locale such as
+  // ISO-8859-1 isalpha() would also take bytes above 0x7f.
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
 // ... and letters, digits, unicode and some symbols for subsequent chars.
@@ -418,8 +417,16 @@ bool HtmlLexer::IsLegalTagFirstChar(char c) {
 // to parse all HTML on the web.
 // TODO(morlovich): It's completely bogus for HTML.
 bool HtmlLexer::IsLegalTagChar(char c) {
-  return (IsI18nChar(c) || (isalnum(static_cast<unsigned char>(c)) != 0) ||
+  return (IsI18nChar(c) || IsLegalTagFirstChar(c) || (c >= '0' && c <= '9') ||
           (c == '<') || (c == '-') || (c == '#') || (c == '_') || (c == ':'));
+}
+
+// After its first letter, a tag name runs to whitespace, '/' or '>' (HTML
+// Standard, "Tag name state"); any other character, '&', '.', '"' or a NUL
+// included, is part of the name.  (Browsers read a NUL there as U+FFFD; the
+// name keeps the byte, so the output bytes match the input.)
+bool HtmlLexer::IsTagNameChar(char c) {
+  return (c != '/') && (c != '>') && !IsHtmlSpace(c);
 }
 
 // TODO(morlovich): This is even more bogus, since it's true for
@@ -453,7 +460,7 @@ void HtmlLexer::EvalTag(char c) {
 // state as long as we keep seeing legal tag characters, appending to
 // token_ for each character.
 void HtmlLexer::EvalTagOpen(char c) {
-  if (IsLegalTagChar(c)) {
+  if (IsTagNameChar(c)) {
     token_ += c;
   } else if (c == '>') {
     MakeElement();
@@ -500,7 +507,10 @@ void HtmlLexer::EvalTagBriefClose(char c) {
 // Called after </
 // HTML5 spec state name: End tag open state
 void HtmlLexer::EvalTagCloseNoName(char c) {
-  if (IsLegalTagChar(c)) {
+  // An end tag name starts with an ASCII letter (HTML Standard, "End tag open
+  // state"). Anything else but '>' starts a bogus comment that ends at the
+  // first '>', whatever quotes are in it: "</1 a='>" is all of it.
+  if (IsLegalTagFirstChar(c)) {
     token_ += c;
     state_ = TAG_CLOSE;
   } else if (c == '>') {
@@ -517,8 +527,20 @@ void HtmlLexer::EvalTagCloseNoName(char c) {
 // is also called for "</a ", in which case state will be TAG_CLOSE_TERMINATE.
 // We distinguish that case to report an error on "</a b>".
 void HtmlLexer::EvalTagClose(char c) {
-  if ((state_ != TAG_CLOSE_TERMINATE) && IsLegalTagChar(c)) {  // "</x"
+  if ((state_ != TAG_CLOSE_TERMINATE) && IsTagNameChar(c)) {  // "</x"
     token_ += c;
+  } else if (!token_.empty() && c != '>' && !IsHtmlSpace(c) &&
+             (state_ == TAG_CLOSE_TERMINATE || c == '/')) {
+    // "</a b" or "</a/": browsers read attributes after an end tag's name and
+    // ignore them; the end tag ends at the '>' that ends them.  They are read
+    // here as for a start tag and dropped; EmitEndTagWithAttributes() then
+    // ends the element and keeps the end tag's bytes as they were.
+    end_tag_name_ = token_;
+    token_.clear();
+    end_tag_with_attributes_ = true;
+    discard_until_start_state_for_error_recovery_ = true;
+    state_ = TAG_ATTRIBUTE;
+    EvalAttribute(c);
   } else if (IsHtmlSpace(c)) {
     if (token_.empty()) {  // e.g. "</ a>"
       // just ignore the whitespace.  Wait for
@@ -552,6 +574,15 @@ void HtmlLexer::EvalDirective(char c) {
 // HTML5 handles things like <?foo> and </?foo> as a special kind of messed up
 // comments, terminated by >. We do likewise, but also pass the bytes along
 // HTML5 state name: Bogus comment state
+// After "<!", anything but "--", DOCTYPE or another directive (and "[CDATA["
+// for a CDATA section) starts a bogus comment that ends at the first '>'
+// (HTML Standard, "Markup declaration open state").  c is the character that
+// did not match; it may be that '>'.
+void HtmlLexer::StartBogusComment(char c) {
+  state_ = BOGUS_COMMENT;
+  EvalBogusComment(c);
+}
+
 void HtmlLexer::EvalBogusComment(char c) {
   if (c == '>') {
     EmitLiteral();
@@ -591,7 +622,7 @@ void HtmlLexer::EvalCommentStart1(char c) {
     EvalDirective(c);
   } else {
     SyntaxError("Invalid comment syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -601,7 +632,7 @@ void HtmlLexer::EvalCommentStart2(char c) {
     state_ = COMMENT_BODY;
   } else {
     SyntaxError("Invalid comment syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -681,16 +712,16 @@ void HtmlLexer::EvalCommentEndBang(char c) {
 
 // Handle the case where "<![" was recently parsed.
 void HtmlLexer::EvalCdataStart1(char c) {
-  // TODO(mdsteele): What about IE downlevel-revealed conditional comments?
-  //   Those look like e.g. <![if foo]> and <![endif]>.  This will treat those
-  //   as syntax errors and emit them verbatim (which is usually harmless), but
-  //   ideally we'd identify them as HtmlIEDirectiveEvents.
+  // IE downlevel-revealed conditional comments, <![if foo]> and <![endif]>,
+  // are bogus comments to browsers: they end at the first '>' and are emitted
+  // verbatim, as text, and what follows them is markup.  Ideally we'd identify
+  // them as HtmlIEDirectiveEvents.
   //   See http://msdn.microsoft.com/en-us/library/ms537512(VS.85).aspx
   if (c == 'C') {
     state_ = CDATA_START2;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -700,7 +731,7 @@ void HtmlLexer::EvalCdataStart2(char c) {
     state_ = CDATA_START3;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -710,7 +741,7 @@ void HtmlLexer::EvalCdataStart3(char c) {
     state_ = CDATA_START4;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -720,7 +751,7 @@ void HtmlLexer::EvalCdataStart4(char c) {
     state_ = CDATA_START5;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -730,17 +761,26 @@ void HtmlLexer::EvalCdataStart5(char c) {
     state_ = CDATA_START6;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
 // Handle the case where "<![CDATA" was recently parsed.
 void HtmlLexer::EvalCdataStart6(char c) {
   if (c == '[') {
+    // Browsers honor a CDATA section only in SVG or MathML content (when the
+    // current node is not an HTML element) and in XML documents. In HTML
+    // content "<![CDATA[" starts a bogus comment that ends at the first '>'
+    // (HTML Standard, "Markup declaration open state"); its bytes pass through
+    // as text, so the output is unchanged.
+    if (!InForeignContent() && !content_type_.IsXmlLike()) {
+      StartBogusComment(c);
+      return;
+    }
     state_ = CDATA_BODY;
   } else {
     SyntaxError("Invalid CDATA syntax");
-    Restart(c);
+    StartBogusComment(c);
   }
 }
 
@@ -776,6 +816,10 @@ void HtmlLexer::EvalCdataEnd2(char c) {
   if (c == '>') {
     EmitCdata();
     state_ = START;
+  } else if (c == ']') {
+    // "]]]>" ends the section too: the first ']' is part of it (HTML Standard,
+    // "CDATA section end state"). There may be any number of them.
+    token_ += ']';
   } else {
     // thought we were ending a cdata cause we saw ']]', but
     // now we changed our minds.   No worries mate.  Those
@@ -945,6 +989,10 @@ void HtmlLexer::EmitCdata() {
 // automatically emit a matching 'element close' event.
 void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   if (discard_until_start_state_for_error_recovery_) {
+    if (end_tag_with_attributes_) {
+      EmitEndTagWithAttributes();
+      return;
+    }
     state_ = START;
     literal_.clear();
     return;
@@ -1053,6 +1101,26 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   element_ = nullptr;
 }
 
+// Ends the element an end tag with attributes ("</p class=x>") names, as
+// browsers do, and writes the end tag as it was in the input: the element is
+// closed without an end tag of its own, and the end tag's bytes follow it as
+// text, so the output bytes match the input.
+void HtmlLexer::EmitEndTagWithAttributes() {
+  end_tag_with_attributes_ = false;
+  GoogleString end_tag;
+  end_tag.swap(literal_);
+  HtmlElement* element = PopElementMatchingTag(end_tag_name_);
+  if (element != nullptr) {
+    element->set_end_line_number(line_);
+    CloseElement(element, HtmlElement::UNCLOSED);
+  }
+  end_tag_name_.clear();
+  literal_.swap(end_tag);
+  EmitLiteral();
+  token_.clear();
+  state_ = START;
+}
+
 void HtmlLexer::EmitTagBriefClose() {
   if (!discard_until_start_state_for_error_recovery_) {
     HtmlElement* element = PopElement();
@@ -1111,6 +1179,8 @@ void HtmlLexer::StartParse(const StringPiece& id,
   passing_through_ = false;
   script_escape_state_ = HtmlCommentEscapeState::kNone;
   discard_until_start_state_for_error_recovery_ = false;
+  end_tag_with_attributes_ = false;
+  end_tag_name_.clear();
   // clear buffers
 }
 
@@ -1282,10 +1352,18 @@ void HtmlLexer::FinishAttribute(char c, bool has_value, bool brief_close) {
     if (!attr_name_.empty()) {
       MakeAttribute(has_value);
     }
+    HtmlElement* element =
+        discard_until_start_state_for_error_recovery_ ? nullptr : element_;
     EmitTagOpen(!brief_close);
     // When the nesting cap refused the element there is nothing to close.
     if (brief_close && !passing_through_) {
-      EmitTagBriefClose();
+      if (element != nullptr && StartTagSlashIsIgnored(*element)) {
+        // The element stays open, as in a browser; the writer writes the
+        // slash back so the output matches the input.
+        element->set_start_tag_has_ignored_slash(true);
+      } else {
+        EmitTagBriefClose();
+      }
     }
 
     has_attr_value_ = false;
@@ -1550,6 +1628,37 @@ void HtmlLexer::Parse(const char* text, int size) {
 // mime-type.  The internet is full of lies.  See Issue 252:
 //   http://github.com/apache/incubator-pagespeed-mod/issues/252
 
+// An HTML parser ignores the "/" of "/>" on a start tag unless the element is
+// void or foreign (SVG, MathML). For most elements the lexer still closes the
+// element at once, as it always has; for these, closing it would put what
+// follows outside an element that a browser keeps open: the content of a
+// <template> is not part of the page, and the text after <title/>, <script/>,
+// <style/>, <textarea/>, <xmp/> or <iframe/> is that element's text, as is the
+// content of <noscript/> (when scripts run), <noembed/> and <noframes/>. An
+// XML parser (an XHTML document served as XML) does honor the slash.
+// EmitTagOpen() has already given a foreign element a keywordless name, so
+// only HTML elements match here.
+bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
+  if (content_type_.IsXmlLike()) {
+    return false;
+  }
+  switch (element.keyword()) {
+    case HtmlName::kIframe:
+    case HtmlName::kNoembed:
+    case HtmlName::kNoframes:
+    case HtmlName::kNoscript:
+    case HtmlName::kScript:
+    case HtmlName::kStyle:
+    case HtmlName::kTemplate:
+    case HtmlName::kTextarea:
+    case HtmlName::kTitle:
+    case HtmlName::kXmp:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool HtmlLexer::IsImplicitlyClosedTag(HtmlName::Keyword keyword) const {
   return IS_IN_SET(kImplicitlyClosedHtmlTags, keyword);
 }
@@ -1808,12 +1917,21 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   // Browsers drop a cell, row, section or caption start tag outside a
   // table, so the element counts only with a table open around it.  In
   // template contents browsers do create one (the "in template" insertion
-  // mode), and an end tag for it there closes it; here that end tag stays
-  // text, as before, and what follows stays SVG or MathML content.
+  // mode) when only table elements lie between it and the template, and an
+  // end tag for it there closes it, as in a table.  Under any other element
+  // in a template (<template><div><td>) browsers drop it, so the end tag
+  // stays text, as before, and what follows stays SVG or MathML content.
   bool in_table = false;
+  bool only_table_elements = true;
   for (int i = match; i >= kStartStack; --i) {
     const OpenElementInfo& info = open_element_info_[i];
-    if (info.ns != ElementNamespace::kHtml || info.closed_in_browsers) {
+    if (info.ns != ElementNamespace::kHtml) {
+      // Inside SVG or MathML HTML content is parsed "in body", where browsers
+      // drop a cell start tag, also in a template.
+      only_table_elements = false;
+      continue;
+    }
+    if (info.closed_in_browsers) {
       continue;
     }
     StringPiece name = element_stack_[i]->name_str();
@@ -1822,7 +1940,11 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
       break;
     }
     if (StringCaseEqual(name, "template")) {
+      in_table = only_table_elements;
       break;
+    }
+    if (!NAME_IS_ONE_OF(name, kTableStructureElements)) {
+      only_table_elements = false;
     }
   }
   if (!in_table) {

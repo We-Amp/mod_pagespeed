@@ -278,6 +278,7 @@ class CssFilter : public RewriteFilter {
 // Context used by CssFilter under async flow.
 class CssFilter::Context : public SingleRewriteContext {
  public:
+  bool base_unknown() const { return base_unknown_; }
   Context(CssFilter* filter, RewriteDriver* driver, RewriteContext* parent,
           CacheExtender* cache_extender, ImageRewriteFilter* image_rewriter,
           ImageCombineFilter* image_combiner, ResourceContext* context);
@@ -435,6 +436,10 @@ class CssFilter::Context : public SingleRewriteContext {
   int64 in_text_size_;
   GoogleUrl initial_css_base_gurl_;
   GoogleUrl initial_css_trim_gurl_;
+  // Whether the page's base URL was unknown (see
+  // RewriteDriver::other_base_problem) when this rewrite was set up, on the
+  // HTML thread; read by the image slots of the stylesheet.
+  bool base_unknown_ = false;
   std::unique_ptr<GoogleUrl> base_gurl_for_fallback_;
   std::unique_ptr<GoogleUrl> trim_gurl_for_fallback_;
   ResourcePtr input_resource_;

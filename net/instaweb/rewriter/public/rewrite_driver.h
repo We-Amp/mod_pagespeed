@@ -725,7 +725,8 @@ class RewriteDriver : public HtmlParse {
 
   // Returns refs_before_base.
   bool refs_before_base() const { return refs_before_base_; }
-  bool other_base_problem() const { return other_base_problem_; }
+  // Read by rewrite contexts on other threads; see CssFilter::Context.
+  bool other_base_problem() const { return other_base_problem_.load(); }
 
   // Sets whether or not there were references to urls before the
   // base tag (if there is a base tag).  This variable has document-level
@@ -734,7 +735,7 @@ class RewriteDriver : public HtmlParse {
   void set_refs_before_base() { refs_before_base_ = true; }
 
   // Sets if we had other difficulty handling <base> tag.
-  void set_other_base_problem() { other_base_problem_ = true; }
+  void set_other_base_problem() { other_base_problem_.store(true); }
 
   // Get/set the charset of the containing HTML page. See scan_filter.cc for
   // an explanation of how this is determined, but NOTE that the determined
@@ -1554,7 +1555,7 @@ class RewriteDriver : public HtmlParse {
   bool refs_before_base_;
 
   // Stores if we had to reject the <base> tag for some reason.
-  bool other_base_problem_;
+  std::atomic<bool> other_base_problem_;
 
   // The charset of the containing HTML page.
   GoogleString containing_charset_;

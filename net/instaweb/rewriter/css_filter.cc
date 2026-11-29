@@ -219,6 +219,7 @@ CssFilter::Context::Context(CssFilter* filter, RewriteDriver* driver,
   initial_css_base_gurl_.Reset(filter_->decoded_base_url());
   DCHECK(initial_css_base_gurl_.IsWebValid());
   initial_css_trim_gurl_.Reset(initial_css_base_gurl_);
+  base_unknown_ = filter_->driver()->other_base_problem();
 }
 
 CssFilter::Context::~Context() {}
