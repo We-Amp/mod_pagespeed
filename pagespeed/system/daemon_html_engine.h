@@ -88,6 +88,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/serve_host_names.h"
 
@@ -641,7 +642,8 @@ class DaemonHtmlPendingServe {
   std::unique_ptr<State> state_;
 };
 
-class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
+class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
+                         public DaemonHtmlBreakerControl {
  public:
   using PendingServe = DaemonHtmlPendingServe;
 
@@ -695,6 +697,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
     DaemonMarkdownCompressDemands* compress_demands = nullptr;
     // The decision log goes to <log_dir>/daemon-html/; none when empty.
     GoogleString log_dir;
+    // Tests only: the store of the breaker's record, given its path (empty
+    // without a volume path); the record file itself when null.
+    std::function<std::unique_ptr<DaemonHtmlTripStore>(const GoogleString&)>
+        trip_store_factory;
   };
 
   // Points inside a commit, for tests that interleave a purge.
@@ -799,6 +805,48 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
   // than their lifetime.
   void OnStatisticsTick();
 
+  // THE CIRCUIT BREAKER (daemon_html_breaker.h).  The first local move of an
+  // invariant counter trips this site: the content class to report-only,
+  // the hit-path class to serve-variants, in this process at once and, once
+  // written to the record beside the volume, in every process at its next
+  // breaker tick.  The record is read at creation and on each breaker tick.
+  //
+  // Whether a breaker tick is due: at most every
+  // BreakerTickIntervalMs(cache_flush_poll_interval_sec), claimed by one
+  // caller at a time (no I/O).  The port then runs OnBreakerTick, on a thread that
+  // may block.  Ports ask on every request that reaches their tick, while
+  // the configured mode is serve-variants or later, whatever the trip has
+  // lowered the mode to.
+  bool BreakerTickDue(int64 cache_flush_poll_interval_sec);
+  // min(max(1, poll_s), 5) seconds: never more than 5 s, whatever the
+  // purge-poll setting.
+  static int64 BreakerTickIntervalMs(int64 cache_flush_poll_interval_sec);
+  // The tick: writes a waiting trip of this process, reads the record and
+  // adopts it; adopting a new generation or leaving report-only re-reads
+  // the site's purge epoch first.
+  void OnBreakerTick();
+  // For a port that runs OnBreakerTick off its event thread (nginx): before
+  // each serve decision, when the last tick or peek is older than one
+  // breaker tick for `cache_flush_poll_interval_sec`, the record is read
+  // without waiting (DaemonHtmlBreaker::PeekRaise), which can only raise
+  // the trip; when that read tells nothing, the request is not answered
+  // from the cache.  Off by default (the port ticks inline).
+  void set_breaker_peek_before_serve(int64 cache_flush_poll_interval_sec);
+  // With set_breaker_peek_before_serve: reads the record without waiting
+  // when the last read is a tick old, and says whether the state is recent
+  // enough to decide a request on.  The port calls it on its tick path
+  // before it posts OnBreakerTick (so the two never contend for the
+  // record), and the serve decision calls it again only if still stale.
+  // True when the peek is off.
+  bool RefreshBreakerBeforeServe();
+  // DaemonHtmlBreakerControl.  A content-class re-arm purges the site
+  // first (its purge epoch, as a global purge writes it).
+  DaemonHtmlBreakerStatus BreakerStatus() const override;
+  const char* BreakerModeName() const override;
+  void RearmBreaker(uint64 generation, int64 trip_time_s,
+                    RearmDone done) override;
+  DaemonHtmlBreaker* breaker() { return breaker_.get(); }
+
   // For the port: enforcing the Markdown header set found a
   // Content-Encoding or Content-Range line it had to keep so the body stays
   // parseable (a compressor that ignored the no-compress mark).  Counted as
@@ -810,9 +858,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
   // The mode the engine runs: the configured one, except that
   // serve-cached-html runs as serve-variants while the library lacks the 1.15
   // set (DaemonAbi::HasHtmlServe15Set), read with the other serving
-  // conditions.  The library is never sent the serve-cached-html mode then.
-  // The binding is fixed when the library is loaded, so in a server this
-  // changes only with a server restart.
+  // conditions, and that a tripped breaker caps it (serve-variants for the
+  // hit-path class, report-only for the content class).  The library is
+  // never sent the serve-cached-html mode then.  The binding is fixed when
+  // the library is loaded, so in a server that part changes only with a
+  // server restart.
   DaemonHtmlMode effective_mode() const;
   const Config& config() const { return config_; }
   // The agent class counters, resolved once for this engine's statistics;
@@ -877,7 +927,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
   const char* ServeModeName() const;
   void ObservePurgeState();
   void WriteEpoch(void* cache, uint64 epoch_s, bool* all_ok);
-  void ReadSiteEpoch();
+  // Whether the read succeeded (false too with no volume or set to read it
+  // with; then the fence is unchanged).
+  bool ReadSiteEpoch();
 
   // The two views and the store path.
   void FinishRecording(DaemonHtmlRecording* recording, bool aborted);
@@ -961,6 +1013,14 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
                        int64 capture_s);
   // A hit-path invariant moved: logged once per engine.
   void NoteHitPathInvariant(const char* what);
+  // An invariant counter moved here: trips the breaker (and writes the
+  // trip through the blocking runner).
+  void NoteInvariant(DaemonHtmlInvariant counter);
+  // The mode without the breaker's cap (effective_mode is this, capped).
+  DaemonHtmlMode UncappedMode() const;
+  // The content re-arm's purge: the site's epoch, written as a global purge
+  // writes it, and raised here.  False when it could not be written.
+  bool PurgeSiteForRearm();
 
   Config config_;
   Deps deps_;
@@ -995,6 +1055,12 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver {
   std::map<GoogleString, std::pair<GoogleString, int64>> shadow_would_serve_;
   std::deque<GoogleString> shadow_order_;
   std::atomic<bool> credential_skip_disabled_{false};
+  std::unique_ptr<DaemonHtmlBreaker> breaker_;
+  std::atomic<int64> breaker_tick_ms_{0};
+  // When the record was last read (tick or peek), and the peek's interval
+  // (0: off).
+  std::atomic<int64> breaker_fresh_ms_{0};
+  std::atomic<int64> breaker_peek_interval_ms_{0};
   // The newest global purge (seconds) this process wrote as an epoch.
   int64 epoch_written_s_ = -1;
   // The handle epoch_written_s_ was written through.

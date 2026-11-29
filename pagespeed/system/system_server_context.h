@@ -35,6 +35,7 @@
 namespace net_instaweb {
 
 class AsyncFetch;
+class DaemonHtmlBreakerControl;
 class DaemonReader;
 class GoogleUrl;
 class Histogram;
@@ -112,6 +113,14 @@ class SystemServerContext : public ServerContext {
   // a daemon transport override nothing, and the endpoints then report the
   // daemon unreachable (502).
   virtual DaemonReader* NewDaemonReader();
+
+  // The HTML cache circuit breaker of the site this server context serves,
+  // for the admin console (its state and the re-arm action), or nullptr: no
+  // engine (the option is off), or a port without one.  A port that builds
+  // its engine on first use (Apache) builds it here as a request would.
+  virtual DaemonHtmlBreakerControl* daemon_html_breaker_control() {
+    return nullptr;
+  }
 
   static void InitStats(Statistics* statistics);
 

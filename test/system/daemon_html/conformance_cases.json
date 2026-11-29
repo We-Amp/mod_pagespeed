@@ -29719,14 +29719,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -29789,6 +29791,7 @@
               "agent_class": 3
             },
             "expect": {
+              "counters": {"daemon_html_served_html": 1, "daemon_html_served_credentialed_refused": 0},
               "calls": [
                 {
                   "fn": "ps_html_serve_classify",

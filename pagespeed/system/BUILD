@@ -308,6 +308,19 @@ cc_library(
     ],
 )
 
+# The HTML cache circuit breaker: the per-site trip record beside the volume
+# and the state machine that trips, adopts and re-arms it.  Depends on
+# nothing of the engine, so the admin pages can reach it.
+cc_library(
+    name = "daemon_html_breaker",
+    srcs = ["daemon_html_breaker.cc"],
+    hdrs = ["daemon_html_breaker.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # The agent class of a request for the HTML cache serve scope.
 cc_library(
     name = "daemon_html_agent_class",
@@ -331,6 +344,7 @@ cc_library(
     deps = [
         ":daemon_adapter",
         ":daemon_html_agent_class",
+        ":daemon_html_breaker",
         ":daemon_html_decision_log",
         ":daemon_html_purge_observer",
         ":daemon_record_arm",

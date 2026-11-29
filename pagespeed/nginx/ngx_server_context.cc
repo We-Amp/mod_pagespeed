@@ -147,6 +147,11 @@ void NgxServerContext::InitDaemonHtmlEngine(
     deps.log_dir = log_dir;
     daemon_html_engine_ =
         std::make_unique<DaemonHtmlEngine>(std::move(config), std::move(deps));
+    // The breaker tick runs on the runner, off the event thread; before a
+    // serve decision the engine reads the record without waiting when the
+    // tick is due, so no request is decided on a state older than one tick.
+    daemon_html_engine_->set_breaker_peek_before_serve(
+        global_system_rewrite_options()->cache_flush_poll_interval_sec());
     if (cache_path() != nullptr) {
       cache_path()->AddPurgeObserver(daemon_html_engine_.get());
       daemon_html_observing_ = true;
@@ -170,6 +175,10 @@ void NgxServerContext::MaybeTickDaemonHtmlEngine(
       engine->config().mode < DaemonHtmlMode::kServeVariants) {
     return;
   }
+  // The breaker record, read without waiting on this thread when the last
+  // read is a tick old, before any tick below is posted to the runner: the
+  // serve decision then finds it fresh, and the two never contend for it.
+  engine->RefreshBreakerBeforeServe();
   const int64 now_ms = timer()->NowMs();
   const int64 poll_ms =
       std::max<int64>(
@@ -186,6 +195,16 @@ void NgxServerContext::MaybeTickDaemonHtmlEngine(
       daemon_html_last_stats_tick_ms_.compare_exchange_strong(last, now_ms)) {
     runner->RunBlocking(
         DaemonHtmlCommit([engine] { engine->OnStatisticsTick(); }));
+  }
+  // The circuit breaker's record, at most every 5 s whatever the purge-poll
+  // setting.  Its blocking file I/O runs on the runner, never on the event
+  // thread; the serve decision itself reads the record without waiting when
+  // it is due (set_breaker_peek_before_serve), and a trip this worker made
+  // applies at once.
+  if (engine->BreakerTickDue(
+          global_system_rewrite_options()->cache_flush_poll_interval_sec())) {
+    runner->RunBlocking(
+        DaemonHtmlCommit([engine] { engine->OnBreakerTick(); }));
   }
 }
 

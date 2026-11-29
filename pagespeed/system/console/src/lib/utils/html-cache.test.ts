@@ -10,10 +10,14 @@ import {
   CONFIG_RETRY_FIRST_MS,
   CONFIG_RETRY_MAX_MS,
   configRetryDelayMs,
+  HTML_CACHE_BREAKER_TEXT,
+  breakerTime,
+  htmlCacheBreakerView,
   htmlCacheMode,
   htmlCacheSettings,
   htmlCacheVariantsOnly,
   htmlCacheView,
+  rearmMessage,
 } from "./html-cache";
 
 describe("configRetryDelayMs", () => {
@@ -190,7 +194,7 @@ describe("serve-variants", () => {
     expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html-v9\n" })).toBeNull();
   });
 
-  it("shows exactly the twelve warning counters, only when they moved and the cache is on", () => {
+  it("shows exactly the fourteen warning counters, only when they moved and the cache is on", () => {
     expect(HTML_CACHE_WARNINGS.map(([n]) => n)).toEqual([
       "daemon_html_sidecar_unpaired_stale",
       "daemon_html_epoch_write_failed",
@@ -203,6 +207,8 @@ describe("serve-variants", () => {
       "daemon_html_would_serve_body_differs",
       "daemon_html_invalidate_failed",
       "daemon_html_serve_cached_html_unavailable",
+      "daemon_html_breaker_file_unreadable",
+      "daemon_html_trip_write_failed",
       "daemon_markdown_transport_conflict",
     ]);
     const stats = { daemon_html_epoch_write_failed: 2, daemon_markdown_transport_conflict: 1 };
@@ -223,6 +229,8 @@ describe("serve-variants", () => {
     const engine = [
       "stored", "refused_budget", "refused_url_disagree", "refused_request_header", "sidecar_write_failed", "sidecar_unpaired_stale",
       "purge_race_refused", "removed", "removed_on_refusal", "restore_skipped", "epoch_write_failed",
+      "breaker_tripped_hit_path", "breaker_tripped_content", "breaker_rearmed", "breaker_rearm_refused",
+      "breaker_file_unreadable", "trip_write_failed",
       "purge_remove_failed", "serve_unavailable", "notify_sent", "notify_limited",
       "refused_auth", "upgrade_restores", "served_credentialed_refused", "serve_cached_html_unavailable",
       "agent_class_c1", "agent_class_c3", "agent_class_c4", "agent_class_c1_not_ready", "agent_class_signature_failed",
@@ -249,6 +257,128 @@ describe("serve-variants", () => {
       expect(statDescriptionSource(name), name).toBe("exact");
       expect(STAT_DESCRIPTIONS[name]!.length, name).toBeGreaterThan(10);
     }
+  });
+});
+
+describe("htmlCacheBreakerView", () => {
+  const record = (state: string, counter = "none", trip_time_s = 0, generation = "3") => ({
+    generation,
+    state,
+    counter,
+    trip_time_s,
+  });
+
+  it("shows nothing without an engine, for an armed breaker, or for an answer it cannot read", () => {
+    expect(htmlCacheBreakerView({ available: false })).toBeNull();
+    expect(htmlCacheBreakerView(null)).toBeNull();
+    expect(htmlCacheBreakerView("x")).toBeNull();
+    expect(
+      htmlCacheBreakerView({ available: true, state: "armed", mode: "serve-cached-html", record: record("armed") }),
+    ).toBeNull();
+    expect(htmlCacheBreakerView({ available: true, state: "content", record: { generation: 3 } })).toBeNull();
+    expect(
+      htmlCacheBreakerView({ available: true, state: "content", record: record("content", "x", -1) }),
+    ).toBeNull();
+  });
+
+  it("names a content trip, its counter, its time, the mode it dropped to and the generation", () => {
+    const view = htmlCacheBreakerView({
+      available: true,
+      persisted: true,
+      state: "content",
+      mode: "report-only",
+      unreadable: false,
+      record: record("content", "daemon_html_hit_forbidden_header", 1790000000, "18446744073709551615"),
+      write_pending: false,
+    });
+    expect(view).not.toBeNull();
+    expect(view!.state).toBe("content");
+    expect(view!.counter).toBe("daemon_html_hit_forbidden_header");
+    expect(view!.counterText).toContain("header line");
+    expect(view!.since).toBe("2026-09-21 14:13:20 UTC");
+    expect(view!.mode).toBe("report-only");
+    // A 64-bit generation stays exact: it is a string end to end.
+    expect(view!.generation).toBe("18446744073709551615");
+    expect(view!.rearmable).toBe(true);
+    expect(view!.rearmGeneration).toBe("18446744073709551615");
+    expect(view!.rearmTripTimeS).toBe(1790000000);
+    expect(HTML_CACHE_BREAKER_TEXT.classes[view!.state]).toContain("nothing is served");
+  });
+
+  it("names a hit-path trip, which keeps Markdown serving", () => {
+    const view = htmlCacheBreakerView({
+      available: true,
+      persisted: true,
+      state: "hit-path",
+      mode: "serve-variants",
+      record: record("hit-path", "daemon_html_unexpected_validate", 1790000123, "0"),
+    });
+    expect(view!.state).toBe("hit-path");
+    expect(view!.mode).toBe("serve-variants");
+    expect(view!.rearmGeneration).toBe("0");
+    expect(HTML_CACHE_BREAKER_TEXT.classes[view!.state]).toContain("Markdown copies still are");
+  });
+
+  it("an unreadable record: report-only, re-armed by naming generation 0 and time 0", () => {
+    const view = htmlCacheBreakerView({
+      available: true,
+      persisted: true,
+      state: "content",
+      mode: "report-only",
+      unreadable: true,
+      record: record("armed", "none", 0, "7"),
+    });
+    expect(view!.unreadable).toBe(true);
+    expect(view!.counter).toBe("");
+    expect(view!.since).toBeNull();
+    expect(view!.rearmable).toBe(true);
+    expect(view!.rearmGeneration).toBe("0");
+    expect(view!.rearmTripTimeS).toBe(0);
+  });
+
+  it("a trip not written yet is shown, with nothing to re-arm until it is", () => {
+    const view = htmlCacheBreakerView({
+      available: true,
+      persisted: true,
+      state: "content",
+      mode: "report-only",
+      record: record("armed", "none", 0, "2"),
+      write_pending: true,
+      pending: record("content", "daemon_html_served_credentialed_refused", 1790000500, "0"),
+    });
+    expect(view!.writePending).toBe(true);
+    expect(view!.counter).toBe("daemon_html_served_credentialed_refused");
+    expect(view!.since).toBe("2026-09-21 14:21:40 UTC");
+    expect(view!.rearmable).toBe(false);
+  });
+
+  it("words the re-arm answer", () => {
+    expect(rearmMessage({ success: true, outcome: "rearmed", message: "re-armed: cleared x" })).toBe(
+      "re-armed: cleared x",
+    );
+    expect(rearmMessage({ success: false, outcome: "refused", message: "refused: newer trip" })).toBe(
+      "Re-arm failed: refused: newer trip",
+    );
+    expect(rearmMessage(undefined)).toBe("Re-arm failed");
+  });
+
+  it("formats trip times in UTC and refuses non-times", () => {
+    expect(breakerTime(0)).toBeNull();
+    expect(breakerTime(-1)).toBeNull();
+    expect(breakerTime(1.5)).toBeNull();
+    expect(breakerTime(1)).toBe("1970-01-01 00:00:01 UTC");
+  });
+});
+
+describe("the breaker warnings", () => {
+  it("warns when the record could not be read or a trip could not be written", () => {
+    const view = htmlCacheView(
+      { daemon_html_evaluated: 1, daemon_html_breaker_file_unreadable: 1, daemon_html_trip_write_failed: 2 },
+      "serve-variants",
+    );
+    expect(view.warnings.map((w) => w.name)).toEqual(
+      expect.arrayContaining(["daemon_html_breaker_file_unreadable", "daemon_html_trip_write_failed"]),
+    );
   });
 });
 

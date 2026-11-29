@@ -118,6 +118,9 @@ class ApacheServerContext : public SystemServerContext {
   // Markdown copies (apache_daemon_html.h), through the optimizer volume this
   // process holds, and takes this cache path's admin purges.
   DaemonHtmlEngine* daemon_html_engine();
+  DaemonHtmlBreakerControl* daemon_html_breaker_control() override {
+    return daemon_html_engine();
+  }
 
   // Counts the engine's stores and Markdown answers in flight, which the
   // destructor waits for.
