@@ -299,4 +299,19 @@ TEST_F(JsDeferDisabledFilterTest, EndTagsOmittedAtEndOfInput) {
                           kDeferJsCodeNonGStatic));
 }
 
+// A flush after <body>: the end tags are still written before the script.
+TEST_F(JsDeferDisabledFilterTest, EndTagsOmittedAtEndOfInputAfterFlush) {
+  InitJsDeferDisabledFilter(false);
+  SetupWriter();
+  SetDriverRequestHeaders();
+  html_parse()->StartParse("http://test.com/flush.html");
+  html_parse()->ParseText("<html><body>Hello");
+  html_parse()->Flush();
+  html_parse()->ParseText("<template><div>x");
+  html_parse()->FinishParse();
+  EXPECT_EQ(StrCat("<html><body>Hello<template><div>x</div></template>",
+                   kDeferJsCodeNonGStatic),
+            output_buffer_);
+}
+
 }  // namespace net_instaweb
