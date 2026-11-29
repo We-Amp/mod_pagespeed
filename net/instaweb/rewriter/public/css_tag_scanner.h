@@ -20,6 +20,8 @@
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_CSS_TAG_SCANNER_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_CSS_TAG_SCANNER_H_
 
+#include <cstddef>
+
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -114,6 +116,19 @@ class CssTagScanner {
   // are decoded. This may give false-positives (in strings, for example),
   // but no false-negatives.
   static bool HasParentScopedRule(const StringPiece& contents);
+
+  // The scan behind HasParentScopedRule keeps one bit for each position of
+  // the text from the first comment it skips after an @scope, but for at most
+  // this many positions (1 MiB of bits). On text that would need more, it
+  // answers true, which only keeps a stylesheet where it is.
+  static constexpr size_t kParentScopedRuleMemoLimit = size_t{1} << 23;
+
+  // HasParentScopedRule with another limit on the positions it remembers.
+  // If memo_bytes is not null, stores the bytes the scan allocated for them.
+  // Meant for use in tests.
+  static bool HasParentScopedRuleWithMemoLimit(const StringPiece& contents,
+                                               size_t memo_limit,
+                                               size_t* memo_bytes);
 
   // Detemines whether this CSS contains a URI value (aka URL).
   static bool HasUrl(const StringPiece& contents);
