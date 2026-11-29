@@ -46,13 +46,13 @@
    "input": "seeds/block-closes-paragraph.html",
    "input_sha256": "192060283536d2416485ddc2b3367855ca53c26d479c20f2a2f32de4430739f6",
    "status": "ok",
-   "output_sha256": "d1479bee6701d2b9c4e2397b4b8cd6f3fbaa8a512bdc72e50a4efd791c6e09fb"
+   "output_sha256": "6b4507c387afc59d9e0271ced87a0f22f170a9d41b14d9b37757b7575c4e2f51"
   },
   {
    "input": "seeds/bom-doctype-paragraph.html",
    "input_sha256": "ebfedd1aa40a27fce1f27cf21d35a1a8db994f0829690a87a627dd38fa903038",
    "status": "ok",
-   "output_sha256": "1f2af5a2fd9d3039bcccf8f13c726441437b83c0747f164fd884d03b24e1325f"
+   "output_sha256": "ce666dc9cbee42fad9ea8bb088719cfa67539d5e31cd9e8cbbe310006ffd01db"
   },
   {
    "input": "seeds/brief-close.html",
@@ -406,7 +406,7 @@
    "input": "seeds/eof-nested-noscript.html",
    "input_sha256": "dbbb6b5e2c5392b937ccd085ba8c46a06b31fb464c433f63615f29f281cb0790",
    "status": "ok",
-   "output_sha256": "d76009a52e14ca62b3884b113e4ea78be02712b1a0c0fdf660d225dd6cbb4b76"
+   "output_sha256": "c33469993607b7d88d97aaf58896f2e57b56b67360f42029842dfe5e01266885"
   },
   {
    "input": "seeds/eof-tables-in-foreign-object.html",
@@ -415,10 +415,28 @@
    "output_sha256": "e9d4f6ec1888a6fb4200505a96db329fdf346a4f90f424808ad08a9a892770ff"
   },
   {
+   "input": "seeds/foreign-auto-close-inline.html",
+   "input_sha256": "e56d59edc7b8bc97aaecc44fee007e46d975ac19d9a1f43f7349eb37c471b9cc",
+   "status": "ok",
+   "output_sha256": "99f5cd552b0889a7341c4a7bea0e6fe225c64d83cee98464b1b8763c1abb2405"
+  },
+  {
+   "input": "seeds/foreign-auto-close-optgroup.html",
+   "input_sha256": "e95555990221eeb542518793eb0ee5e1bbfe8ea6ffd9c3f537cacf99a61ab8bb",
+   "status": "ok",
+   "output_sha256": "56f693120eb31ff2b00c8aa03b4f75a4ed7b30e143ccb66486bb8573ba1d1d0d"
+  },
+  {
+   "input": "seeds/foreign-auto-close-ruby.html",
+   "input_sha256": "6c3f13fccf558eef4a34ae884672a8ed35fefa7cb40801223c0f17be094ddeb5",
+   "status": "ok",
+   "output_sha256": "48e07347ce45631ae814ac0fdf5f5d7e66e2cd73bdf97cb399f2b211a1a0e47e"
+  },
+  {
    "input": "seeds/foreign-breakout.html",
    "input_sha256": "109eaf1b4a17f0d90ec683b342f011d230896fb0a72e7739f4829a6fa723f225",
    "status": "ok",
-   "output_sha256": "4f165e65b15e4caaf83320706d71d4693582edcb8d865d2e8f68c6a8e6a3517d"
+   "output_sha256": "9035c6a5f9e95c835e72b4af36eed8e773620eca110498d168880f90427390f1"
   },
   {
    "input": "seeds/foreign-cdata.html",
@@ -430,7 +448,19 @@
    "input": "seeds/foreign-end-tags-across.html",
    "input_sha256": "0ed8775aa188b7e42728e1c0002e2c1f56e8c8a00d53c0496c451844cd224f56",
    "status": "ok",
-   "output_sha256": "751d1a206f908ebcfa33c42bd0d58b1298a52879def45e9c5fe02ce7f6b632a6"
+   "output_sha256": "cac52c7234e30b983daebb184240f4b28162915a87db845021ab52d669c6e984"
+  },
+  {
+   "input": "seeds/foreign-integration-point-end-tags.html",
+   "input_sha256": "daf2a8f1ad2690a6e9cb9cccc92cc5834b1ae8dc6299c789d42b73af36a2e4c4",
+   "status": "ok",
+   "output_sha256": "3ccc28485f9c65c451806fc1f12537999744ee5401e0412cb1dc445a11c8f0bc"
+  },
+  {
+   "input": "seeds/foreign-integration-point-slash.html",
+   "input_sha256": "3efbf09be525026b2e45541a7c55e141a94ff8513676ac5b5a0c8a6e2f8ddde0",
+   "status": "ok",
+   "output_sha256": "29be65d5709baccfedbac5bc940f8347f6412595b794e64666b8a154ec9066a1"
   },
   {
    "input": "seeds/foreign-integration-points.html",
@@ -442,13 +472,19 @@
    "input": "seeds/foreign-nesting-and-end-tags.html",
    "input_sha256": "ba52fd909a7ca5c61338cf7c73967342544af846390b851feca4b7f0a66df735",
    "status": "ok",
-   "output_sha256": "1c379aa2e425d0be37460ce3404c7eb53cb9b0fad8e13f316d09148ee858f526"
+   "output_sha256": "c3ef8192f9086a487f97c43de4469db8bc65334d7a6c67d4184168f310ee7dfb"
   },
   {
    "input": "seeds/foreign-raw-text-names.html",
    "input_sha256": "75c628a63691a25a3fa3c6903061b3344df46dae80c57f3cb99febb07838ddfc",
    "status": "ok",
    "output_sha256": "bb5a0e11ce8da3d329d11b1405a74639f5c1340c76044f3754e342ba887f8cbf"
+  },
+  {
+   "input": "seeds/foreign-unmatched-end-tag-phantom.html",
+   "input_sha256": "f6a879514ae6344e55fe93e5ff446c0cd44a24fcb22689bbc575f381b7dac94e",
+   "status": "ok",
+   "output_sha256": "78bf308162a8e52efc0e37c014589473f5d8b516662812787c20beaf6dc0d08a"
   },
   {
    "input": "seeds/foreign-whitespace-and-eof.html",
@@ -466,7 +502,7 @@
    "input": "seeds/late-doctype-quirks.html",
    "input_sha256": "ad67ae8c3e57736b8ecbc88d91729f8f9f131025e863d9b4fb73ce6476dbca32",
    "status": "ok",
-   "output_sha256": "09be5c87eb54eba5fc9e30415c0850677813215db27c818aad64107043e7d8f9"
+   "output_sha256": "1fb20611b4fb71ef08c96a3e0fe3934dfa69f15de7a52b6bb0dabc11ecc7386f"
   },
   {
    "input": "seeds/malformed-tags.html",
@@ -505,16 +541,22 @@
    "output_sha256": "db57534bbf3124c9f1cafbc2856b42ad9bb10dad613eeafded2bb0d1054175f7"
   },
   {
+   "input": "seeds/plaintext-slash.html",
+   "input_sha256": "54567734a9fc269d252b4a413afd55b3bf3bbadd9000429b0fd8f1c8513544b2",
+   "status": "ok",
+   "output_sha256": "7c0e048c190a3d226f692f56770fcaab47e319ff2dd591fe9c33e69082393364"
+  },
+  {
    "input": "seeds/raw-text-end-tags.html",
    "input_sha256": "d9210cc22e6d56a940b4258dc1956e6d0f7742df45ac36c78c50c8dc118307d2",
    "status": "ok",
-   "output_sha256": "08d2c8dbcc80f38f494a36e082bace329e7978fdbe891136ab41e60b7ba1e573"
+   "output_sha256": "799a2f685215efbf0891795a59d6e487304e4227c39db66dc6c7fa2911179693"
   },
   {
    "input": "seeds/rawtext-slash-and-template-cell.html",
    "input_sha256": "d6ba80800f4e49c200c0c059cdc121ab3f47ebda54c0ff529868d72bbb74695d",
    "status": "ok",
-   "output_sha256": "7f2ebeb1c6902409c3b7e7a5d5c541d0795cb2ffb9638c38332cc9eb14fdd941"
+   "output_sha256": "f61f24da0ba0788ff3b5a669b5b2afe8f77a62720d8ce45532dc830977790bc6"
   },
   {
    "input": "seeds/script-literal.html",
@@ -544,7 +586,7 @@
    "input": "seeds/table-end-tags-foreign.html",
    "input_sha256": "6e0706db5c237de52cd806ae80525db7dbb11364e73b05c609037a12a8df3fc1",
    "status": "ok",
-   "output_sha256": "833deb2ea06da5c0ec30a8314a4d33722ef04da430a1db12c95e171682180774"
+   "output_sha256": "d1b7e508cd525504d36427c01e4d9d619f7f15e5cd6afad9224aa070a5029c4e"
   },
   {
    "input": "seeds/template-title-slash.html",
@@ -568,7 +610,7 @@
    "input": "seeds/unknown-doctype-paragraph.html",
    "input_sha256": "362e55938df42bf4c6aee28536e25fb1967249884d3bf98eca138c953fa8ec7c",
    "status": "ok",
-   "output_sha256": "b3a0ab8e51cbc7a7c84357c04a00605d228c775096efb82a49da8d3fc6fd830d"
+   "output_sha256": "84386e5617e66ec84edbfd7f3c805a67e6f770d6bfca27b41157cfad66251412"
   },
   {
    "input": "seeds/uppercase-names.html",

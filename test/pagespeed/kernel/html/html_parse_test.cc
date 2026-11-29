@@ -1114,10 +1114,11 @@ TEST_F(HtmlAnnotationTest, CellEndInTemplatePastForeignObject) {
   ValidateNoChanges("cell_end_in_template_past_foreign_object",
                     "<template><td><svg><foreignObject><div><svg></td>"
                     "<template><div></template><base href=\"x\">");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+template +td +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(e) +template +div -div(u) -template(e) "
-      "+base:href=\"x\" -base(i) -template(u)",
+      "-foreignObject(u) -svg(u) -td(e) '<template><div></template><base "
+      "href=\"x\">' -template(u)",
       annotation());
 }
 
@@ -1125,9 +1126,10 @@ TEST_F(HtmlAnnotationTest, CellEndInTemplateRowPastForeignObject) {
   ValidateNoChanges("cell_end_in_template_row_past_foreign_object",
                     "<template><tr><td><svg><foreignObject><div></td>"
                     "<td>y</td></tr></template>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+template +tr +td +svg +foreignObject +div -div(u) -foreignObject(u) "
-      "-svg(u) -td(e) +td 'y' -td(e) -tr(e) -template(e)",
+      "-svg(u) -td(e) '<td>y</td></tr></template>' -tr(u) -template(u)",
       annotation());
 }
 
@@ -1146,9 +1148,10 @@ TEST_F(HtmlAnnotationTest, CellEndInTablePastForeignObject) {
   ValidateNoChanges("cell_end_in_table_past_foreign_object",
                     "<table><tr><td><svg><foreignObject><div></td><td>y</td>"
                     "</tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +div -div(u) -foreignObject(u) "
-      "-svg(u) -td(e) +td 'y' -td(e) -tr(e) -table(e)",
+      "-svg(u) -td(e) '<td>y</td></tr></table>' -tr(u) -table(u)",
       annotation());
 }
 
@@ -1158,10 +1161,11 @@ TEST_F(HtmlAnnotationTest, RowEndWithOmittedRowInTablePastForeignObject) {
   ValidateNoChanges("row_end_omitted_row_past_foreign_object",
                     "<table><td><svg><foreignObject><div><svg></tr>"
                     "<template><base href=\"x\">");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +td +svg +foreignObject +div +svg '</tr>' +template "
-      "+base:href=\"x\" -base(u) -template(u) -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(u) -table(u)",
+      "+table +td +svg +foreignObject +div +svg '</tr><template><base "
+      "href=\"x\">' -svg(u) -div(u) -foreignObject(u) -svg(u) -td(u) "
+      "-table(u)",
       annotation());
 }
 
@@ -1183,11 +1187,11 @@ TEST_F(HtmlAnnotationTest, CellUnderForeignObjectInTemplateIsNotACell) {
   ValidateNoChanges("cell_under_foreign_object_in_template",
                     "<template><svg><foreignObject><td><svg><foreignObject>"
                     "<svg><g></td><style><img src=x></style>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+template +svg +foreignObject +td +svg +foreignObject +svg +g "
-      "'</td>' +style -style(u) -g(u) -svg(u) +img:src=x -img(i) '</style>' "
-      "-foreignObject(u) -svg(u) -td(u) -foreignObject(u) -svg(u) "
-      "-template(u)",
+      "+template +svg +foreignObject +td "
+      "'<svg><foreignObject><svg><g></td><style><img src=x></style>' -td(u) "
+      "-foreignObject(u) -svg(u) -template(u)",
       annotation());
 }
 
@@ -1267,8 +1271,11 @@ TEST_F(HtmlAnnotationTest, CdataSectionEndAfterMoreBrackets) {
 TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
   ValidateNoChanges("stray_close_table_in_template_past_svg",
                     "<table><template><svg></table></svg></template></table>");
-  EXPECT_EQ("+table +template +svg '</table>' -svg(e) -template(e) -table(e)",
-            annotation());
+  // The rest of the input is passed through as text.
+  EXPECT_EQ(
+      "+table +template +svg '</table></svg></template></table>' "
+      "-svg(u) -template(u) -table(u)",
+      annotation());
 }
 
 // </template> closes the nearest open template even from an HTML element
@@ -1375,10 +1382,11 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObject) {
   ValidateNoChanges("close_td_from_foreign_object",
                     "<table><tr><td><svg><foreignObject><div><svg></td>"
                     "<template>x</template></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(e) +template 'x' -template(e) -tr(e) "
-      "-table(e)",
+      "-foreignObject(u) -svg(u) -td(e) "
+      "'<template>x</template></tr></table>' -tr(u) -table(u)",
       annotation());
 }
 
@@ -1386,10 +1394,11 @@ TEST_F(HtmlAnnotationTest, CloseThFromForeignObject) {
   ValidateNoChanges("close_th_from_foreign_object",
                     "<table><tr><th><svg><foreignObject><div><svg></th>"
                     "<template>x</template></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -th(e) +template 'x' -template(e) -tr(e) "
-      "-table(e)",
+      "-foreignObject(u) -svg(u) -th(e) "
+      "'<template>x</template></tr></table>' -tr(u) -table(u)",
       annotation());
 }
 
@@ -1397,10 +1406,11 @@ TEST_F(HtmlAnnotationTest, CloseTrFromForeignObject) {
   ValidateNoChanges("close_tr_from_foreign_object",
                     "<table><tr><td><svg><foreignObject><div><svg></tr>"
                     "<template>x</template></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(u) -tr(e) +template 'x' -template(e) "
-      "-table(e)",
+      "-foreignObject(u) -svg(u) -td(u) -tr(e) "
+      "'<template>x</template></table>' -table(u)",
       annotation());
 }
 
@@ -1415,7 +1425,7 @@ TEST_F(HtmlAnnotationTest, CloseTableSectionsFromForeignObject) {
     EXPECT_EQ(StrCat("+table +", section,
                      " +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
                      "-foreignObject(u) -svg(u) -td(u) -tr(u) -",
-                     section, "(e) +template 'x' -template(e) -table(e)"),
+                     section, "(e) '<template>x</template></table>' -table(u)"),
               annotation());
   }
 }
@@ -1424,19 +1434,21 @@ TEST_F(HtmlAnnotationTest, CloseRowAndSectionFromThInForeignObject) {
   ValidateNoChanges("close_tr_from_th_in_foreign_object",
                     "<table><tr><th><svg><foreignObject><div><svg></tr>"
                     "<template>x</template></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -th(u) -tr(e) +template 'x' -template(e) "
-      "-table(e)",
+      "-foreignObject(u) -svg(u) -th(u) -tr(e) "
+      "'<template>x</template></table>' -table(u)",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("close_tbody_from_th_in_foreign_object",
                     "<table><tbody><tr><th><svg><foreignObject><div><svg>"
                     "</tbody><template>x</template></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tbody +tr +th +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -th(u) -tr(u) -tbody(e) +template 'x' "
-      "-template(e) -table(e)",
+      "-foreignObject(u) -svg(u) -th(u) -tr(u) -tbody(e) "
+      "'<template>x</template></table>' -table(u)",
       annotation());
 }
 
@@ -1444,10 +1456,11 @@ TEST_F(HtmlAnnotationTest, CloseTableFromForeignObject) {
   ValidateNoChanges("close_table_from_foreign_object",
                     "<table><tr><td><svg><foreignObject><div><svg></table>"
                     "<template>x</template>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(u) -tr(u) -table(e) +template 'x' "
-      "-template(e)",
+      "-foreignObject(u) -svg(u) -td(u) -tr(u) -table(e) "
+      "'<template>x</template>'",
       annotation());
 }
 
@@ -1455,10 +1468,11 @@ TEST_F(HtmlAnnotationTest, CloseCaptionFromForeignObject) {
   ValidateNoChanges("close_caption_from_foreign_object",
                     "<table><caption><svg><foreignObject><div><svg></caption>"
                     "<template>x</template></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +caption +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -caption(e) +template 'x' -template(e) "
-      "-table(e)",
+      "-foreignObject(u) -svg(u) -caption(e) "
+      "'<template>x</template></table>' -table(u)",
       annotation());
 }
 
@@ -1466,8 +1480,8 @@ TEST_F(HtmlAnnotationTest, CloseTdFromMathTextIntegrationPoint) {
   ValidateNoChanges("close_td_from_math_text_integration_point",
                     "<table><tr><td><math><mi><p></td>x</tr></table>");
   EXPECT_EQ(
-      "+table +tr +td +math +mi +p -p(u) -mi(u) -math(u) -td(e) 'x' -tr(e) "
-      "-table(e)",
+      "+table +tr +td +math +mi +p -p(u) -mi(u) -math(u) -td(e) "
+      "'x</tr></table>' -tr(u) -table(u)",
       annotation());
 }
 
@@ -1477,9 +1491,11 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectStopsAtInnerTable) {
   ValidateNoChanges("close_td_from_foreign_object_stops_at_inner_table",
                     "<table><tr><td><svg><foreignObject><table><svg></td>x"
                     "</svg></table></foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +table +svg '</td>x' -svg(e) "
-      "-table(e) -foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      "+table +tr +td +svg +foreignObject +table +svg "
+      "'</td>x</svg></table></foreignObject></svg></td></tr></table>' "
+      "-svg(u) -table(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1489,10 +1505,12 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectStopsAtTemplate) {
       "close_td_from_foreign_object_stops_at_template",
       "<table><tr><td><template><svg><foreignObject><div><svg></td>x</svg>"
       "</div></foreignObject></svg></template></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +template +svg +foreignObject +div +svg '</td>x' "
-      "-svg(e) -div(e) -foreignObject(e) -svg(e) -template(e) -td(e) -tr(e) "
-      "-table(e)",
+      "+table +tr +td +template +svg +foreignObject +div +svg "
+      "'</td>x</svg></div></foreignObject></svg></template></td></tr></table>' "
+      "-svg(u) -div(u) -foreignObject(u) -svg(u) -template(u) -td(u) -tr(u) "
+      "-table(u)",
       annotation());
 }
 
@@ -1502,9 +1520,11 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectOutsideTable) {
   ValidateNoChanges("close_td_from_foreign_object_outside_table",
                     "<div><td><svg><foreignObject><div><svg></td>x</svg>"
                     "</div></foreignObject></svg></td></div>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+div +td +svg +foreignObject +div +svg '</td>x' -svg(e) -div(e) "
-      "-foreignObject(e) -svg(e) -td(e) -div(e)",
+      "+div +td +svg +foreignObject +div +svg "
+      "'</td>x</svg></div></foreignObject></svg></td></div>' -svg(u) -div(u) "
+      "-foreignObject(u) -svg(u) -td(u) -div(u)",
       annotation());
 }
 
@@ -1519,10 +1539,12 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterRowStartInForeignObject) {
       "close_td_after_row_start_in_foreign_object",
       "<table><tr><td><svg><foreignObject><tr><svg></td><template>x</template>"
       "</svg></tr></foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +tr +svg '</td>' +template 'x' "
-      "-template(e) -svg(e) -tr(e) -foreignObject(e) -svg(e) '</td></tr>' "
-      "-td(u) -tr(u) -table(e)",
+      "+table +tr +td +svg +foreignObject +tr "
+      "'<svg></td><template>x</template></svg></tr></foreignObject></svg></"
+      "td></tr></table>' "
+      "-tr(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1534,10 +1556,12 @@ TEST_F(HtmlAnnotationTest, CloseCaptionAfterCellStart) {
       "<table><caption><td><svg><foreignObject><div><svg></caption>"
       "<template>x</template></svg></div></foreignObject></svg></td>"
       "</caption></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +caption +td +svg +foreignObject +div +svg '</caption>' "
-      "+template 'x' -template(e) -svg(e) -div(e) -foreignObject(e) -svg(e) "
-      "-td(e) '</caption>' -caption(u) -table(e)",
+      "+table +caption +td +svg +foreignObject +div +svg "
+      "'</caption><template>x</template></svg></div></foreignObject></svg></"
+      "td></caption></table>' "
+      "-svg(u) -div(u) -foreignObject(u) -svg(u) -td(u) -caption(u) -table(u)",
       annotation());
 }
 
@@ -1548,9 +1572,11 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterThStartInForeignObject) {
       "close_td_after_th_start_in_foreign_object",
       "<table><tr><td><svg><foreignObject><th><svg></td>x</svg></th>"
       "</foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +th +svg '</td>x' -svg(e) -th(e) "
-      "-foreignObject(e) -svg(e) '</td>' -td(u) -tr(e) -table(e)",
+      "+table +tr +td +svg +foreignObject +th "
+      "'<svg></td>x</svg></th></foreignObject></svg></td></tr></table>' "
+      "-th(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1561,10 +1587,11 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterCaptionStartInForeignObject) {
       "close_td_after_caption_start_in_foreign_object",
       "<table><tr><td><svg><foreignObject><caption><svg></td>x</svg>"
       "</caption></foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +caption +svg '</td>x' -svg(e) "
-      "-caption(e) -foreignObject(e) -svg(e) '</td></tr>' -td(u) -tr(u) "
-      "-table(e)",
+      "+table +tr +td +svg +foreignObject +caption "
+      "'<svg></td>x</svg></caption></foreignObject></svg></td></tr></table>' "
+      "-caption(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1591,9 +1618,7 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectByteByByte) {
   const GoogleString expected = element_events(annotation());
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
-      "-foreignObject(u) -svg(u) -td(e) +template -template(e) +td +svg "
-      "+foreignObject +tr +svg -svg(e) -tr(e) -foreignObject(e) -svg(e) "
-      "-td(u) -tr(u) -table(e)",
+      "-foreignObject(u) -svg(u) -td(e) -tr(u) -table(u)",
       expected);
 
   ResetAnnotation();
@@ -1614,9 +1639,11 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterClosedRowInForeignObject) {
   ValidateNoChanges("close_td_after_closed_row_in_foreign_object",
                     "<table><tr><td><svg><foreignObject><tr></tr><svg></td>x"
                     "</svg></foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +tr -tr(e) +svg '</td>x' -svg(e) "
-      "-foreignObject(e) -svg(e) '</td></tr>' -td(u) -tr(u) -table(e)",
+      "+table +tr +td +svg +foreignObject +tr "
+      "'</tr><svg></td>x</svg></foreignObject></svg></td></tr></table>' "
+      "-tr(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1627,10 +1654,12 @@ TEST_F(HtmlAnnotationTest, CloseTbodyAfterTheadStartInForeignObject) {
       "close_tbody_after_thead_start_in_foreign_object",
       "<table><tbody><tr><td><svg><foreignObject><thead><td><svg></tbody>x"
       "</svg></td></thead></foreignObject></svg></td></tr></tbody></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tbody +tr +td +svg +foreignObject +thead +td +svg '</tbody>x' "
-      "-svg(e) -td(e) -thead(e) -foreignObject(e) -svg(e) "
-      "'</td></tr></tbody>' -td(u) -tr(u) -tbody(u) -table(e)",
+      "+table +tbody +tr +td +svg +foreignObject +thead "
+      "'<td><svg></tbody>x</svg></td></thead></foreignObject></svg></td></tr></"
+      "tbody></table>' "
+      "-thead(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -tbody(u) -table(u)",
       annotation());
 }
 
@@ -1640,9 +1669,11 @@ TEST_F(HtmlAnnotationTest, CloseTableAfterTableStartInForeignObject) {
   ValidateNoChanges("close_table_after_table_start_in_foreign_object",
                     "<table><svg><foreignObject><table><svg></table><svg>"
                     "</table>x</svg></foreignObject></svg></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +svg +foreignObject +table +svg -svg(u) -table(e) +svg "
-      "'</table>x' -svg(e) -foreignObject(e) -svg(e) '</table>' -table(u)",
+      "+table +svg +foreignObject +table +svg -svg(u) -table(e) "
+      "'<svg></table>x</svg></foreignObject></svg></table>' "
+      "-foreignObject(u) -svg(u) -table(u)",
       annotation());
 }
 
@@ -1653,10 +1684,11 @@ TEST_F(HtmlAnnotationTest, CloseTdPastClosedTableInForeignObject) {
   ValidateNoChanges("close_td_past_closed_table_in_foreign_object",
                     "<table><tr><td><table><svg><foreignObject><table></table>"
                     "<svg></td><template>x</template></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+table +tr +td +table +svg +foreignObject +table -table(e) +svg "
-      "-svg(u) -foreignObject(u) -svg(u) -table(u) -td(e) +template 'x' "
-      "-template(e) -tr(e) -table(e)",
+      "-svg(u) -foreignObject(u) -svg(u) -table(u) -td(e) "
+      "'<template>x</template></tr></table>' -tr(u) -table(u)",
       annotation());
 }
 
@@ -1681,10 +1713,11 @@ TEST_F(HtmlAnnotationTest, CloseNoscriptStopsAtForeignObject) {
       "close_noscript_stops_at_foreign_object",
       "<noscript><!--</noscript>--><svg><foreignObject><div></noscript>"
       "</foreignObject><style><img src=x></style>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+noscript +svg +foreignObject +div '</noscript></foreignObject>' "
-      "+style '<img src=x>' -style(e) -div(u) -foreignObject(u) -svg(u) "
-      "-noscript(u)",
+      "+noscript +svg "
+      "'<foreignObject><div></noscript></foreignObject><style><img "
+      "src=x></style>' -svg(u) -noscript(u)",
       annotation());
 }
 
@@ -1694,9 +1727,11 @@ TEST_F(HtmlAnnotationTest, CloseTdStopsAtNoscript) {
   ValidateNoChanges("close_td_stops_at_noscript",
                     "<table><tr><td><svg><foreignObject><noscript></td>"
                     "</noscript></foreignObject></svg></td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +svg +foreignObject +noscript '</td>' -noscript(e) "
-      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      "+table +tr +td +svg +foreignObject +noscript "
+      "'</td></noscript></foreignObject></svg></td></tr></table>' "
+      "-noscript(u) -foreignObject(u) -svg(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1709,10 +1744,13 @@ TEST_F(HtmlAnnotationTest, TableStartInNoscriptClosesNothing) {
       "<table><tr><td><table><tr><svg><foreignObject><noscript><table>"
       "</noscript></td>x</foreignObject></svg></tr></table></td></tr>"
       "</table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +table +tr +svg +foreignObject +noscript +table "
-      "-table(u) -noscript(e) '</td>x' -foreignObject(e) -svg(e) -tr(e) "
-      "-table(e) -td(e) -tr(e) -table(e)",
+      "+table +tr +td +table +tr +svg +foreignObject +noscript "
+      "'<table></noscript></td>x</foreignObject></svg></tr></table></td></tr></"
+      "table>' "
+      "-noscript(u) -foreignObject(u) -svg(u) -tr(u) -table(u) -td(u) -tr(u) "
+      "-table(u)",
       annotation());
 }
 
@@ -1723,10 +1761,11 @@ TEST_F(HtmlAnnotationTest, CloseTableAfterTableStartInNoscript) {
       "close_table_after_table_start_in_noscript",
       "<table><tr><td><table><tr><svg><foreignObject><noscript><table>"
       "</noscript></table>x</td></tr></table>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+table +tr +td +table +tr +svg +foreignObject +noscript +table "
-      "-table(u) -noscript(e) -foreignObject(u) -svg(u) -tr(u) -table(e) 'x' "
-      "-td(e) -tr(e) -table(e)",
+      "+table +tr +td +table +tr +svg +foreignObject +noscript "
+      "'<table></noscript></table>x</td></tr></table>' -noscript(u) "
+      "-foreignObject(u) -svg(u) -tr(u) -table(u) -td(u) -tr(u) -table(u)",
       annotation());
 }
 
@@ -1786,8 +1825,9 @@ TEST_F(HtmlAnnotationTest, BlockClosesParagraphThroughTwoElements) {
 }
 
 // The page shape: the paragraph closes at the <div>, so the </span> inside
-// the SVG matches nothing, the SVG stays open, and <noscript/> is an SVG
-// element closed by its "/>".  The content after the SVG is page content.
+// the SVG matches nothing.  The <span> was closed without its end tag, so
+// the parser cannot tell that browsers have closed it too, and the rest of
+// the page is passed through from that end tag on.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphBeforeSvg) {
   ValidateNoChanges(
       "block_closes_paragraph_before_svg",
@@ -1795,9 +1835,9 @@ TEST_F(HtmlAnnotationTest, BlockClosesParagraphBeforeSvg) {
       "<div class=hero>HERO</div>");
   EXPECT_EQ(
       "+p +span -span(u) -p(u) +div 'X' -div(e) +svg:width=10,height=10 "
-      "'</span>' +noscript -noscript(b) -svg(e) +div:class=hero 'HERO' "
-      "-div(e)",
+      "'</span><noscript/></svg><div class=hero>HERO</div>' -svg(u)",
       annotation());
+  EXPECT_TRUE(html_parse_.passing_through());
 }
 
 // Each boundary of the button scope stops the search; the block nests, as
@@ -1874,9 +1914,10 @@ TEST_F(HtmlAnnotationTest, LateDoctypeLeavesQuirksMode) {
       "late_doctype_leaves_quirks_mode",
       "x<!DOCTYPE html><p><span><table></table><svg></span><style><img src=x>"
       "</style>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "'x' +p +span +table -table(e) +svg -svg(u) -span(e) +style "
-      "'<img src=x>' -style(e) -p(u)",
+      "'x' +p +span +table -table(e) +svg -svg(u) -span(e) '<style><img "
+      "src=x></style>' -p(u)",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("doctype_after_comment",
@@ -1893,18 +1934,20 @@ TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
   ValidateNoChanges("stale_paragraph_after_formatting",
                     "<p><b><div></b><span><section></section><svg></span>"
                     "<style><img src=x></style>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+p +b +div -div(u) -b(e) +span +section -section(e) +svg -svg(u) "
-      "-span(e) +style '<img src=x>' -style(e) -p(u)",
+      "-span(e) '<style><img src=x></style>' -p(u)",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("stale_paragraph_after_form",
                     "<p><span><form></span><span><section></section><svg>"
                     "</span><style><img src=x></style>");
   // With no form open, <form> closes the paragraph like a block.
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+p +span -span(u) -p(u) +form '</span>' +span +section -section(e) "
-      "+svg -svg(u) -span(e) +style '<img src=x>' -style(e) -form(u)",
+      "+svg -svg(u) -span(e) '<style><img src=x></style>' -form(u)",
       annotation());
   ResetAnnotation();
   // A doctype that the parser does not classify: the mode is not known.
@@ -1913,9 +1956,10 @@ TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
       "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\">"
       "<p><span><table></table></span><span><section></section><svg></span>"
       "<style><img src=x></style>");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+p +span +table -table(e) -span(e) +span +section -section(e) +svg "
-      "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
+      "-svg(u) -span(e) '<style><img src=x></style>' -p(u)",
       annotation());
 }
 
@@ -1925,15 +1969,15 @@ TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
 TEST_F(HtmlAnnotationTest, EndTagOfStaleParagraphStaysText) {
   static const char* const kInputs[][2] = {
       {"<p><b><div></b><span></p><svg></span><style><img src=x></style>",
-       "+p +b +div -div(u) -b(e) +span '</p>' +svg -svg(u) -span(e) +style "
-       "'<img src=x>' -style(e) -p(u)"},
+       "+p +b +div -div(u) -b(e) +span '</p>' +svg -svg(u) -span(e) "
+       "'<style><img src=x></style>' -p(u)"},
       {"<p><span><form></span><span></p><svg></span><style><img src=x>"
        "</style>",
        "+p +span -span(u) -p(u) +form '</span>' +span '</p>' +svg -svg(u) "
-       "-span(e) +style '<img src=x>' -style(e) -form(u)"},
+       "-span(e) '<style><img src=x></style>' -form(u)"},
       {"<p><a href=x><ul></a><em></p><svg></em><style><img src=x></style>",
-       "+p +a:href=x +ul -ul(u) -a(e) +em '</p>' +svg -svg(u) -em(e) +style "
-       "'<img src=x>' -style(e) -p(u)"},
+       "+p +a:href=x +ul -ul(u) -a(e) +em '</p>' +svg -svg(u) -em(e) "
+       "'<style><img src=x></style>' -p(u)"},
   };
   for (const auto& input : kInputs) {
     SCOPED_TRACE(input[0]);
@@ -1993,7 +2037,7 @@ TEST_F(HtmlAnnotationTest, DoctypeAfterByteOrderMarkOrXmlDeclaration) {
       "</span><style><img src=x></style>");
   EXPECT_EQ(
       "'\xEF\xBB\xBF' +p -p(a) +table -table(e) +span +div -div(e) +svg "
-      "-svg(u) -span(e) +style '<img src=x>' -style(e)",
+      "-svg(u) -span(e) '<style><img src=x></style>'",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("doctype_after_xml_declaration",
@@ -2008,15 +2052,17 @@ TEST_F(HtmlAnnotationTest, DoctypeAfterByteOrderMarkOrXmlDeclaration) {
 }
 
 // Inside an open form, browsers ignore a nested <form> start tag, so the
-// paragraph stays open and its end tag closes it, as before.
+// paragraph stays open and its end tag closes it, as before.  The </span>
+// in the SVG names an element closed without its end tag: the rest is
+// passed through.
 TEST_F(HtmlAnnotationTest, NestedFormLeavesParagraphOpen) {
   ValidateNoChanges(
       "nested_form_leaves_paragraph_open",
       "<form><p><span><form></form></p><svg></span><noscript/></svg>"
       "<div class=hero>HERO</div>");
   EXPECT_EQ(
-      "+form +p +span +form -form(e) -span(u) -p(e) +svg '</span>' +noscript "
-      "-noscript(b) -svg(e) +div:class=hero 'HERO' -div(e) -form(u)",
+      "+form +p +span +form -form(e) -span(u) -p(e) +svg '</span><noscript/>"
+      "</svg><div class=hero>HERO</div>' -svg(u) -form(u)",
       annotation());
 }
 
@@ -2029,8 +2075,8 @@ TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
   const char* const kInputs[][2] = {
       {"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"
        "<p><span><table></table></p><svg></span><noscript/></svg>x",
-       "+p +span +table -table(e) -span(u) -p(e) +svg '</span>' +noscript "
-       "-noscript(b) -svg(e) 'x'"},
+       "+p +span +table -table(e) -span(u) -p(e) +svg '</span><noscript/>"
+       "</svg>x' -svg(u)"},
       {"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" "
        "\"http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd\">"
        "<p><span><table></table></p>x",
@@ -2056,25 +2102,25 @@ TEST_F(HtmlAnnotationTest, FormElementPointer) {
       {"<noscript><form></noscript><p><span><form></form><svg></span>"
        "<style><img src=x></style>",
        "+noscript +form -form(u) -noscript(e) +p +span +form -form(e) +svg "
-       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)"},
+       "-svg(u) -span(e) '<style><img src=x></style>' -p(u)"},
       {"<noscript><!--</noscript>--><form></noscript><p><span><form></form>"
        "<svg></span><style><img src=x></style>",
        "+noscript +form -form(u) -noscript(e) +p +span +form -form(e) +svg "
-       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)"},
+       "-svg(u) -span(e) '<style><img src=x></style>' -p(u)"},
       {"<form></form x><p><form></form><span><section></section><svg></span>"
        "<style><img src=x></style>",
        "+form -form(u) '</form x>' +p -p(a) +form -form(e) +span +section "
-       "-section(e) +svg -svg(u) -span(e) +style '<img src=x>' -style(e)"},
+       "-section(e) +svg -svg(u) -span(e) '<style><img src=x></style>'"},
       {"<noscript><form></noscript><p><form></form><span><section></section>"
        "<svg></span><style><img src=x></style>",
        "+noscript +form -form(u) -noscript(e) +p -p(a) +form -form(e) +span "
-       "+section -section(e) +svg -svg(u) -span(e) +style '<img src=x>' "
-       "-style(e)"},
+       "+section -section(e) +svg -svg(u) -span(e) '<style><img "
+       "src=x></style>'"},
       {"<form><noscript></form></noscript><p><span><form></form><svg></span>"
        "<noscript/></svg><div class=hero>HERO</div>",
        "+form +noscript -noscript(u) -form(e) '</noscript>' +p +span +form "
-       "-form(e) +svg -svg(u) -span(e) +noscript '</svg>' +div:class=hero "
-       "'HERO' -div(e) -noscript(u) -p(u)"},
+       "-form(e) +svg -svg(u) -span(e) '<noscript/></svg><div "
+       "class=hero>HERO</div>' -p(u)"},
   };
   for (const auto& input : kInputs) {
     SCOPED_TRACE(input[0]);
@@ -2105,9 +2151,9 @@ TEST_F(HtmlAnnotationTest, DocumentModeAfterCommentOrEmptyEndTag) {
 TEST_F(HtmlAnnotationTest, ParagraphEndTagStopsAtScopeBoundary) {
   ValidateNoChanges("paragraph_end_tag_stops_at_table",
                     "<p><table></p><svg></table><noscript/></svg>x");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+p +table '</p>' +svg -svg(u) -table(e) +noscript '</svg>x' "
-      "-noscript(u) -p(u)",
+      "+p +table '</p>' +svg -svg(u) -table(e) '<noscript/></svg>x' -p(u)",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("paragraph_end_tag_stops_at_button",
@@ -2127,8 +2173,7 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInParagraph) {
                              "><svg></span><noscript/></svg>x"));
     EXPECT_EQ(
         StrCat("+p +span +", name, " -", name, "(b) +div -div(e) '</", name,
-               ">' +svg -svg(u) -span(e) +noscript '</svg>x' "
-               "-noscript(u) -p(u)"),
+               ">' +svg -svg(u) -span(e) '<noscript/></svg>x' -p(u)"),
         annotation());
   }
 }
@@ -2141,25 +2186,28 @@ TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInsideScopeBoundary) {
       "brief_scope_boundary_inside_scope_boundary",
       "<p><span><button><object/></button><div></div></object></button><svg>"
       "</span><noscript/></svg>x");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+p +span +button +object -object(b) -button(e) +div -div(e) "
-      "'</object></button>' +svg -svg(u) -span(e) +noscript '</svg>x' "
-      "-noscript(u) -p(u)",
+      "'</object></button>' +svg -svg(u) -span(e) '<noscript/></svg>x' -p(u)",
       annotation());
 }
 
 // The same inside an integration point: browsers keep the <object> open, so
-// they ignore the </foreignObject> and </svg>; the paragraph outside the SVG
-// is marked, and the <div> closes nothing past it.
+// they ignore the </foreignObject> and </svg>.  There the slash is ignored
+// here too: the <object> stays open, those end tags stay text, and the
+// <div> is inside the <object>.
 TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInForeignObject) {
   ValidateNoChanges(
       "brief_scope_boundary_in_foreign_object",
       "<p><span><svg><foreignObject><object/></foreignObject></svg><div>"
       "</div></object></foreignObject></svg><svg></span><noscript/></svg>x");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
-      "+p +span +svg +foreignObject +object -object(b) -foreignObject(e) "
-      "-svg(e) +div -div(e) '</object></foreignObject></svg>' +svg -svg(u) "
-      "-span(e) +noscript '</svg>x' -noscript(u) -p(u)",
+      "+p +span +svg +foreignObject +object "
+      "'</foreignObject></svg><div></div></object></foreignObject></svg><svg></"
+      "span><noscript/></svg>x' "
+      "-object(u) -foreignObject(u) -svg(u) -span(u) -p(u)",
       annotation());
 }
 
@@ -2173,9 +2221,10 @@ TEST_F(HtmlAnnotationTest, NestedHtmlElementAndParagraph) {
       "nested_html_around_brief_scope_boundary",
       "<p><span><html><object/></span><div></div></object><svg></span>"
       "<noscript/></svg>x");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+p +span +html +object -object(b) -html(u) -span(e) -p(a) +div "
-      "-div(e) '</object>' +svg '</span>' +noscript -noscript(b) -svg(e) 'x'",
+      "-div(e) '</object>' +svg '</span><noscript/></svg>x' -svg(u)",
       annotation());
   ResetAnnotation();
   ValidateNoChanges("block_closes_paragraph_past_nested_html",
@@ -2197,13 +2246,13 @@ TEST_F(HtmlAnnotationTest, PossiblyClosedParagraphAsDirectParent) {
        "<p><table></table><div><span></p><svg></span><style><img src=x>"
        "</style>",
        "+p +table -table(e) -p(a) +div +span '</p>' +svg -svg(u) -span(e) "
-       "+style '<img src=x>' -style(e) -div(u)"},
+       "'<style><img src=x></style>' -div(u)"},
       {"<p><object/><div><span></p><svg></span><style><img src=x></style>",
        "+p +object -object(b) -p(a) +div +span '</p>' +svg -svg(u) -span(e) "
-       "+style '<img src=x>' -style(e) -div(u)"},
+       "'<style><img src=x></style>' -div(u)"},
       {"<p><object/><div></div><span></p><svg></span><noscript/></svg>x",
        "+p +object -object(b) -p(a) +div -div(e) +span '</p>' +svg -svg(u) "
-       "-span(e) +noscript '</svg>x' -noscript(u)"},
+       "-span(e) '<noscript/></svg>x'"},
   };
   for (const auto& input : kInputs) {
     SCOPED_TRACE(input[0]);
@@ -2224,9 +2273,10 @@ TEST_F(HtmlAnnotationTest, ParagraphEndTagPastClosedTable) {
   ValidateNoChanges(
       "paragraph_end_tag_past_closed_table_in_div",
       "<div><p><table><tr><table></table></p><svg></div><noscript/></svg>x");
+  // The rest of the input is passed through as text.
   EXPECT_EQ(
       "+div +p +table +tr +table -table(e) -tr(u) -table(u) -p(e) +svg "
-      "-svg(u) -div(e) +noscript '</svg>x' -noscript(u)",
+      "-svg(u) -div(e) '<noscript/></svg>x'",
       annotation());
 }
 
@@ -5104,7 +5154,7 @@ TEST_F(HtmlEndTagAtEofTest, StyleOfElementsOpenAtEof) {
 
 TEST_F(HtmlEndTagAtEofTest, RawTextElementsWithSlash) {
   for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
-                          "noscript", "noembed", "noframes"}) {
+                          "noscript", "noembed", "noframes", "plaintext"}) {
     CheckAppend(StrCat("<", tag, "/>x"),
                 StrCat("<", tag, "/>x</", tag, "><script>s</script>"));
   }
@@ -5250,10 +5300,11 @@ TEST_F(HtmlEndTagAtEofTest, NestedElementsOfOneNameOpenAtEof) {
               "<noembed><div><noembed></noembed></div></noembed>"
               "<script>s</script>");
   EXPECT_EQ("noembed(eof) div(eof) noembed(eof)", append_.styles());
+  // SVG content in a noscript: the rest of the input is passed through as
+  // text, and nothing is written for the elements open there.
   CheckAppend("<noscript><svg><noscript>",
-              "<noscript><svg><noscript></noscript></svg></noscript>"
-              "<script>s</script>");
-  EXPECT_EQ("noscript(eof) svg(eof) noscript(eof)", append_.styles());
+              "<noscript><svg><noscript><script>s</script>");
+  EXPECT_EQ("svg(u) noscript(u)", append_.styles());
 }
 
 TEST_F(HtmlEndTagAtEofTest, NestedTablesInForeignObjectOpenAtEof) {
@@ -5498,7 +5549,8 @@ TEST_F(HtmlIgnoredSlashTest, XmlDocumentHonorsTheSlash) {
 }
 
 // The same for the elements whose text a browser reads as text up to their
-// end tag, and for <noscript>, <noembed> and <noframes>.
+// end tag, for <noscript>, <noembed> and <noframes>, and for <plaintext>,
+// after which a browser reads all of the input as text.
 TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
   struct Case {
     const char* tag;
@@ -5516,6 +5568,7 @@ TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
       {"noscript", "noscript base i"},
       {"noembed", "noembed base i"},
       {"noframes", "noframes base i"},
+      {"plaintext", "plaintext base i"},
   };
   for (const Case& c : kCases) {
     const GoogleString input =
@@ -5529,7 +5582,7 @@ TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashStayOpen) {
 
 TEST_F(HtmlIgnoredSlashTest, RawTextElementsWithSlashInXmlAreClosed) {
   for (const char* tag : {"script", "style", "textarea", "xmp", "iframe",
-                          "noscript", "noembed", "noframes"}) {
+                          "noscript", "noembed", "noframes", "plaintext"}) {
     SetupWriter();
     output_buffer_.clear();
     html_parse_.StartParseWithType("http://test.com/x.xhtml",
@@ -5549,10 +5602,8 @@ TEST_F(HtmlIgnoredSlashTest, CellEndInTemplateForeignContent) {
       "<template><td><svg><foreignObject><div><svg></td>"
       "<template><div></template><base href=\"x\">";
   ValidateNoChanges("template_cell_foreign", kInput);
-  EXPECT_EQ(
-      "template td(t) svg(t) foreignObject(t) div(t) svg(t) template(t) "
-      "div(t) base(t)",
-      recorder_.starts());
+  EXPECT_EQ("template td(t) svg(t) foreignObject(t) div(t) svg(t)",
+            recorder_.starts());
 }
 
 TEST_F(HtmlIgnoredSlashTest, EndTagWithAttributesAcrossFlushes) {
@@ -5647,6 +5698,323 @@ TEST_F(HtmlIgnoredSlashTest, CdataSectionEndAfterMoreBracketsAcrossFlushes) {
   ValidateNoChanges("cdata_end_brackets_flushes", kInput);
   EXPECT_EQ("svg base svg title svg", recorder_.starts());
   CheckFlushes(kInput, kInput);
+}
+
+// HTML inside SVG and MathML integration points (foreignObject, desc, mi,
+// annotation-xml): "/>" follows the browser's rules, and where browsers may
+// build a different tree from what follows (an end tag that closes nothing
+// here, or SVG or MathML elements by the HTML rules; a start tag browsers
+// ignore or handle apart; content browsers may read as text), the rest of
+// the input is passed through as text.
+class HtmlIntegrationPointTest : public HtmlAnnotationTest {
+ protected:
+  // Parses input in one piece, then with a flush at every position: the
+  // output always matches the input, and the parse passes the rest through
+  // (or not) as expected.
+  void Check(StringPiece input, StringPiece expected_annotation,
+             bool passes_through) {
+    ResetAnnotation();
+    ValidateNoChanges("foreign", input);
+    if (!expected_annotation.empty()) {
+      EXPECT_EQ(expected_annotation, annotation()) << input;
+    }
+    EXPECT_EQ(passes_through, html_parse_.passing_through()) << input;
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/%d.html", i));
+      html_parse_.ParseText(input.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(input, output_buffer_) << input << " flush at " << i;
+      EXPECT_EQ(passes_through, html_parse_.passing_through())
+          << input << " flush at " << i;
+    }
+  }
+  // The same, without checking the events.
+  void Check(StringPiece input, bool passes_through) {
+    Check(input, "", passes_through);
+  }
+};
+
+// Inline SVG and MathML written as browsers expect are parsed as before.
+TEST_F(HtmlIntegrationPointTest, WellNestedForeignContentIsParsed) {
+  const char* const kInputs[] = {
+      "<svg viewBox=\"0 0 10 10\"><path d=\"M0 0h10\"/><g><circle r=\"1\"/>"
+      "</g></svg><link href=x>",
+      "<p><svg width=10><use href=\"#i\"/></svg> text</p><link href=x>",
+      "<svg><title>t</title><desc>d</desc><style>g{}</style><script>s</script>"
+      "<a href=y><text>t</text></a></svg><link href=x>",
+      "<svg/><svg><g/></svg><link href=x>",
+      "<table><tr><td><svg><rect/></svg></td></tr></table><link href=x>",
+      "<ul><li><svg><path/></svg></li><li>b</li></ul><link href=x>",
+      "<math><mi>x</mi><mo>+</mo><mn>1</mn></math><link href=x>",
+      "<math><mrow><mi>x</mi></mrow><annotation-xml encoding=text/html>"
+      "<span>x</span></annotation-xml></math><link href=x>",
+      "<svg><foreignObject><div><p>a</p><span>b</span><b>c</b></div>"
+      "</foreignObject></svg><link href=x>",
+      "<svg><foreignObject><ul><li>a</li><li>b<li>c</ul><table><tr><td>d"
+      "</td></tr></table></foreignObject></svg><link href=x>",
+      "<svg><foreignObject><h1>a</h1><h2>b</h2><button>c</button><dl><dt>d"
+      "<dd>e</dl></foreignObject></svg><link href=x>",
+      "<svg><foreignObject><ruby>a<rp>(</rp><rt>b</rt><rp>)</rp></ruby>"
+      "</foreignObject></svg><link href=x>",
+      "<svg><foreignObject><p>c<p>d</p></foreignObject></svg><link href=x>",
+      "<svg><foreignObject><select><option>e<option>f</select>"
+      "</foreignObject></svg><link href=x>",
+      "<svg><foreignObject><div><b>x</b></div></foreignObject><link href=x>",
+      "<svg><foreignObject><div><span></div></svg></span></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><br/><img/>x</foreignObject><link href=x>",
+      "<svg><foreignObject><template><div/></template></foreignObject>"
+      "</svg><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, false);
+  }
+}
+
+// Inside an integration point, browsers ignore the slash on an HTML element
+// that is not void; it stays open here too, and the slash is written back.
+TEST_F(HtmlIntegrationPointTest, SlashIgnoredInIntegrationPoint) {
+  Check(
+      "<svg><foreignObject><span/>a</span><div/>b</div></foreignObject>"
+      "</svg><link href=x>",
+      "+svg +foreignObject +span 'a' -span(e) +div 'b' -div(e) "
+      "-foreignObject(e) -svg(e) +link:href=x -link(i)",
+      false);
+  Check("<math><mi><span/>x</span></mi></math><link href=x>",
+        "+math +mi +span 'x' -span(e) -mi(e) -math(e) +link:href=x -link(i)",
+        false);
+  // The </svg> is ignored in browsers too, but the rest is passed through.
+  Check(
+      "<svg><foreignObject><span/></svg></span></foreignObject>"
+      "<link href=x>",
+      "+svg +foreignObject +span '</svg></span></foreignObject><link href=x>' "
+      "-span(u) -foreignObject(u) -svg(u)",
+      true);
+}
+
+// In <mi>, <mglyph> is a MathML element here; inside the <span/>, browsers
+// make it an HTML one.  The </mi> after it closes nothing.
+TEST_F(HtmlIntegrationPointTest, SlashIgnoredInMathMlTextIntegrationPoint) {
+  Check("<math><mi><span/><mglyph></mi></math>",
+        "+math +mi +span +mglyph '</mi></math>' -mglyph(u) -span(u) -mi(u) "
+        "-math(u)",
+        true);
+}
+
+TEST_F(HtmlIntegrationPointTest, XmlDocumentHonorsTheSlashInIntegrationPoint) {
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  const char kInput[] =
+      "<svg><foreignObject><div/><p>a</p></foreignObject></svg>";
+  html_parse_.ParseText(kInput);
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_EQ(
+      "+svg +foreignObject +div -div(b) +p 'a' -p(e) -foreignObject(e) "
+      "-svg(e)",
+      annotation());
+  EXPECT_FALSE(html_parse_.passing_through());
+}
+
+// An end tag in SVG or MathML content, or in an integration point, that
+// closes nothing here: browsers may close an element with it that this
+// parser closed early (<div/>, or one skipped by an end tag), or that they
+// reopened, or ignore it where this parser would not.  The rest is passed
+// through.
+TEST_F(HtmlIntegrationPointTest, UnmatchedEndTagStopsTheParse) {
+  const char* const kInputs[] = {
+      "<div/><svg></div><link href=x>",
+      "<span/><svg></span><link href=x>",
+      "<x-foo/><svg></x-foo><link href=x>",
+      "<div><b></div><svg></b><link href=x>",
+      "<div><span/></div><svg></span><link href=x>",
+      "<svg></b><link href=x>",
+      "<em><div></em><svg></em><link href=x>",
+      "<svg><foreignObject><span><div></span></svg></div></span>"
+      "</foreignObject><link href=x>",
+      "<math><mi><span><div></span></math></div></span></mi><link href=x>",
+      "<svg><desc><span><div></span></svg></div></span></desc><link href=x>",
+      "<math><annotation-xml encoding=text/html><span><div></span></math>"
+      "</div></span></annotation-xml><link href=x>",
+      "<svg><foreignObject><em><div></em></svg></div></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><em><div><svg></em></div></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject></p><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// An end tag matched by the HTML rules that closes SVG or MathML elements
+// on the way: the rest is passed through.
+TEST_F(HtmlIntegrationPointTest, EndTagClosingForeignElementsStopsTheParse) {
+  const char* const kInputs[] = {
+      "<div><svg><g></div><link href=x>",
+      "<b><svg><foreignObject><b/><svg></b><link href=x>",
+      "<a><div><a><svg></a><link href=x>",
+      "<table><tr><td><svg><foreignObject><div><svg></td><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// Browsers reopen a formatting element closed by another element's end tag
+// or start tag at the next text, also in another integration point of the
+// same SVG, and close an open <a> at an <a> start tag (<nobr> likewise).
+TEST_F(HtmlIntegrationPointTest, FormattingElementsInIntegrationPoint) {
+  const char* const kInputs[] = {
+      "<svg><foreignObject><div><b></div>x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><b><i></b>x</foreignObject></svg></i>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><b><li>x</foreignObject></svg></b>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><a>x<a>y</foreignObject></svg></a>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><nobr>x<nobr>y</foreignObject></svg></nobr>"
+      "</foreignObject><link href=x>",
+      "<a><svg><foreignObject><a>x</foreignObject></svg><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// Start tags that browsers ignore, convert, or close other elements for
+// inside an integration point.
+TEST_F(HtmlIntegrationPointTest, StartTagsHandledApartStopTheParse) {
+  const char* const kInputs[] = {
+      "<svg><foreignObject><button><button></button></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><li><span><li></li></foreignObject><link href=x>",
+      "<svg><foreignObject><h1><h2></h2></foreignObject><link href=x>",
+      "<svg><foreignObject><dd><span><dt></dt></foreignObject><link href=x>",
+      "<form><svg><foreignObject><form></form></foreignObject><link href=x>",
+      "<svg><foreignObject><table><table></table></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><select><select></foreignObject><link href=x>",
+      "<svg><foreignObject><body></foreignObject><link href=x>",
+      "<svg><foreignObject><head></foreignObject><link href=x>",
+      "<svg><foreignObject><html></foreignObject><link href=x>",
+      "<svg><foreignObject><frameset></foreignObject><link href=x>",
+      "<svg><foreignObject><caption></foreignObject><link href=x>",
+      "<svg><foreignObject><tr><td></td></foreignObject><link href=x>",
+      "<svg><foreignObject><image></foreignObject><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// Elements that the auto-close rules here close at a start tag, where
+// browsers keep them open (an inline element such as <q> or <cite> at a
+// list start tag, <optgroup> at <optgroup>) or close them only in a ruby
+// (<rp>, <rt>).
+TEST_F(HtmlIntegrationPointTest, AutoCloseBrowsersDoNotApplyStopsTheParse) {
+  const char* const kInputs[] = {
+      "<svg><foreignObject><q><li></li></foreignObject></svg></q>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><cite><ul><li>a</ul></cite></foreignObject>"
+      "<link href=x>",
+      "<math><mi><kbd><dd>x</mi></math></kbd></mi><link href=x>",
+      "<svg><foreignObject><optgroup><optgroup>x</foreignObject></svg>"
+      "</optgroup></foreignObject><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// The same for a <rp> closed at a <rt> with no <ruby> open.  The writer adds
+// the end tag of an auto-closed <rp>, as elsewhere.
+TEST_F(HtmlIntegrationPointTest, RubyAutoCloseWithoutRubyStopsTheParse) {
+  ValidateExpected(
+      "rp_without_ruby",
+      "<svg><foreignObject><rp>(<rt>x</foreignObject></svg></rp>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><rp>(</rp><rt>x</foreignObject></svg></rp>"
+      "</foreignObject><link href=x>");
+  EXPECT_TRUE(html_parse_.passing_through());
+}
+
+// A </form> closes the form element when it is the current node, as in
+// browsers; past other elements browsers remove the form element alone, and
+// the rest is passed through.
+TEST_F(HtmlIntegrationPointTest, FormEndTagInIntegrationPoint) {
+  Check(
+      "<svg><foreignObject><form>a</form></foreignObject></svg>"
+      "<link href=x>",
+      "+svg +foreignObject +form 'a' -form(e) -foreignObject(e) -svg(e) "
+      "+link:href=x -link(i)",
+      false);
+  Check(
+      "<svg><foreignObject><form><div></form></div></foreignObject>"
+      "<link href=x>",
+      true);
+}
+
+// Browsers that run scripts read the content of <noscript> as text, and
+// all browsers that of <noembed> and <noframes>, and everything after
+// <plaintext>.  Open together with SVG or MathML content, in either order,
+// the rest is passed through.
+TEST_F(HtmlIntegrationPointTest,
+       TextInBrowsersWithForeignContentStopsTheParse) {
+  const char* const kInputs[] = {
+      "<svg><foreignObject><noscript><div><svg></noscript></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><noscript><div></noscript></foreignObject></svg>"
+      "<link href=x>",
+      "<svg><foreignObject><noembed><div></noembed></foreignObject>"
+      "<link href=x>",
+      "<svg><foreignObject><noframes><svg></noframes></foreignObject>"
+      "<link href=x>",
+      "<noscript><svg><desc><div></noscript><svg></div><link href=x>",
+      "<noembed><svg><desc><div></noembed><svg></div><link href=x>",
+      "<math><mi><plaintext/><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// No element is made from the markup after the point where the parse
+// stops; it is written out as it came in.
+TEST_F(HtmlIntegrationPointTest, MarkupAfterTheStopIsNotParsed) {
+  Check("<div><div/><svg></div><svg></div><link href=x><p>a</p>",
+        "+div +div -div(b) +svg -svg(u) -div(e) '<svg></div><link "
+        "href=x><p>a</p>'",
+        true);
+}
+
+// Elements left open by an ignored slash get their end tags written only
+// when content is added after them, as elsewhere.  After the point where
+// the parse stops, nothing is written for the elements open there.
+TEST_F(HtmlEndTagAtEofTest, ElementsWithIgnoredSlashInIntegrationPoint) {
+  CheckAppend("<html><body><svg><foreignObject><div/>x",
+              "<html><body><svg><foreignObject><div/>x</div></foreignObject>"
+              "</svg><script>s</script>",
+              "<html><body><svg><foreignObject><div/>x</div></foreignObject>"
+              "</svg></body></html><script>s</script>");
+  CheckAppend("<html><body><math><mi><span/>x",
+              "<html><body><math><mi><span/>x</span></mi></math>"
+              "<script>s</script>",
+              "<html><body><math><mi><span/>x</span></mi></math></body>"
+              "</html><script>s</script>");
+}
+
+TEST_F(HtmlEndTagAtEofTest, PassedThroughInIntegrationPointGetsNoEndTags) {
+  const char kInput[] = "<html><body><svg><foreignObject><div><b></div>x";
+  append_.set_enabled(true);
+  ValidateExpected("foreign_stop", kInput,
+                   StrCat(kInput, "<script>s</script>"));
+  EXPECT_TRUE(html_parse_.passing_through());
 }
 
 }  // namespace net_instaweb

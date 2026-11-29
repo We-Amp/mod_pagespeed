@@ -193,7 +193,13 @@ class HtmlLexer {
   //
   // The tag name should be interned.
   // TODO(jmarantz): use type system
+  //
+  // With SVG or MathML content open, an end tag that matches nothing, or
+  // that closes SVG or MathML elements by the HTML rules, stops the parse
+  // after it (see PassThroughAfterToken()).
   HtmlElement* PopElementMatchingTag(const StringPiece& tag);
+  // The search itself, for PopElementMatchingTag().
+  HtmlElement* FindAndPopElementMatchingTag(const StringPiece& tag);
 
   HtmlElement* PopElement();
   void CloseElement(HtmlElement* element, HtmlElement::Style style);
@@ -297,6 +303,28 @@ class HtmlLexer {
   // the element it closes past an SVG or MathML integration point, where
   // browsers close it too; -1 to leave the end tag to the usual matching.
   int FindTableEndTagTarget(StringPiece tag) const;
+  // Whether an SVG or MathML element is open below stack index i.  With
+  // stop_at_template, the search ends at an HTML <template>.
+  bool ForeignElementBelow(int i, bool stop_at_template) const;
+  // Called for the open element at stack index i when it is closed here
+  // without an end tag of its own.  For an HTML formatting element inside
+  // SVG or MathML content, the parse stops after the current token.
+  void NoteClosedWithoutEndTag(int i);
+  // Whether browsers close an open element named open_name, the current
+  // node, at a start tag named next_name, as the auto-close rules here do.
+  bool AutoCloseIsBrowserStep(StringPiece open_name,
+                              StringPiece next_name) const;
+  // Stops the parse after the current token when an SVG or MathML element
+  // is open above stack index i.
+  void PassThroughIfForeignElementAbove(int i);
+  // For an HTML start tag named name, while SVG or MathML content is open:
+  // whether browsers ignore it, convert it, or close other elements for it
+  // in a way this parser does not follow.
+  bool StartTagHandledOtherwiseInBrowsers(StringPiece name) const;
+  // Stops the parse once the current token is done: from there on the input
+  // is passed through as text, as at the nesting cap.  For where this parser
+  // and browsers may no longer agree on the tree.
+  void PassThroughAfterToken();
 
   // Minimal i18n analysis.  With utf-8 and gb2312 we can do this
   // context-free, and thus the method can be static.  If we add
@@ -422,7 +450,12 @@ class HtmlLexer {
   int64 tag_start_byte_offset_ = -1;
   int64 size_limit_;
   bool passing_through_;
+  // Set by PassThroughAfterToken(); Parse() starts passing through when the
+  // current token is done.
+  bool pass_through_after_token_ = false;
   int64 pass_through_after_;
+  // The number of SVG and MathML elements on the stack.
+  int foreign_open_count_ = 0;
 
   HtmlLexer(const HtmlLexer&) = delete;
   HtmlLexer& operator=(const HtmlLexer&) = delete;

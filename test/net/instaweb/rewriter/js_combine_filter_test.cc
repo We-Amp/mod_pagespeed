@@ -853,15 +853,16 @@ TEST_F(JsCombineFilterTest, ScriptsAfterTemplateStillCombined) {
   EXPECT_LT(template_end, output_buffer_.find(scripts[2].url));
 }
 
-// </template> closes the template even from an element left open inside SVG
-// <foreignObject>, so the scripts after it are page scripts and are combined.
+// A template holding SVG <foreignObject> content: the scripts after the
+// template are page scripts and are combined.
 TEST_F(JsCombineFilterTest, ScriptsAfterTemplateWithForeignObjectCombined) {
   ScriptInfoVector scripts;
   PrepareToCollectScriptsInto(&scripts);
   ParseUrl(kTestDomain, StrCat("<template><svg><foreignObject><div>"
                                "<script src=",
                                kJsUrl1,
-                               "></script></template>"
+                               "></script></div></foreignObject></svg>"
+                               "</template>"
                                "<script src=",
                                kJsUrl2,
                                "></script>"
@@ -873,6 +874,25 @@ TEST_F(JsCombineFilterTest, ScriptsAfterTemplateWithForeignObjectCombined) {
   VerifyCombined(scripts[1], MultiUrl(kJsUrl2, kJsUrl3));
   VerifyUse(scripts[2], kJsUrl2);
   VerifyUse(scripts[3], kJsUrl3);
+}
+
+// When the </template> also closes SVG elements left open inside it, the
+// page from that end tag on is passed through as it came in: the scripts
+// after it are not combined.
+TEST_F(JsCombineFilterTest, ScriptsAfterTemplateClosingForeignContentKept) {
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<template><svg><foreignObject><div>"
+                               "<script src=",
+                               kJsUrl1,
+                               "></script></template>"
+                               "<script src=",
+                               kJsUrl2,
+                               "></script>"
+                               "<script src=",
+                               kJsUrl3, "></script>"));
+  ASSERT_EQ(1, scripts.size());
+  EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
 }
 
 // The template check holds across a flush between the <template> start and
