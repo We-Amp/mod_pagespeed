@@ -4675,6 +4675,26 @@ TEST_F(HtmlEndTagAtEofTest, PassedThroughTailGetsNoEndTags) {
   html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
 }
 
+// Past the nesting cap the rest of the page is passed through as text too:
+// the <div>s open there get no end tags written, with content added after.
+TEST_F(HtmlEndTagAtEofTest, PassedThroughPastNestingCapGetsNoEndTags) {
+  const int kDivs = HtmlLexer::kMaxNestingDepth + 10;
+  GoogleString input = "<html><body>";
+  for (int i = 0; i < kDivs; ++i) {
+    input += "<div>";
+  }
+  input += "x";
+  for (int i = 0; i < kDivs; ++i) {
+    input += "</div>";
+  }
+  input += "</body></html>";
+  append_.set_enabled(true);
+  html_parse_.set_pass_through_after(-1);
+  ValidateExpected("nesting_cap", input, StrCat(input, "<script>s</script>"));
+  EXPECT_TRUE(html_parse_.passing_through());
+  html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
+}
+
 // Coverage: html_lexer.cc Restart() empty-literal release-mode guard.
 // Parse() normally guarantees literal_ is non-empty when Restart runs; if
 // that invariant is ever violated, the guard degrades gracefully instead of
