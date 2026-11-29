@@ -144,7 +144,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_notify_limited:
     "Notifications to the optimizer held back by the per-URL rate limit.",
   daemon_html_serve_cached_html_unavailable:
-    "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs as serve-variants at most, and on Apache and IIS, which bind every stored page to its target, it runs report-only (a serve-variants vhost there counts daemon_html_serve_unavailable). Counts since start; a warning.",
+    "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs as serve-variants at most, and on Apache and IIS it runs report-only. Counts since start; a warning.",
   daemon_html_agent_class_c1:
     "Classified requests from a signed or verified agent (class 1).",
   daemon_html_agent_class_c3:
