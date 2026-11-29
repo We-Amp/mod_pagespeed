@@ -1445,6 +1445,9 @@ void HtmlLexer::FinishAttribute(char c, bool has_value, bool brief_close) {
         // slash back so the output matches the input.
         element->set_start_tag_has_ignored_slash(true);
       } else {
+        if (element != nullptr && element == Parent()) {
+          MarkParagraphForBriefScopeBoundary();
+        }
         EmitTagBriefClose();
       }
     }
@@ -1947,6 +1950,40 @@ bool HtmlLexer::FormStartTagIgnored() const {
   return form_element_pointer_ == FormPointer::kSet && !TemplateOpen();
 }
 
+void HtmlLexer::MarkParagraphForBriefScopeBoundary() {
+  // A button scope boundary (<button/>, <object/>, <select/>, ...) that this
+  // parser closes at its "/>": browsers ignore the slash on these HTML
+  // elements and keep them open, so the paragraph around them is out of
+  // their scope for what follows.  The paragraph may thus still be open in
+  // browsers, out of reach: a later block start tag closes nothing past it,
+  // and its end tag matches as before.
+  if (content_type_.IsXmlLike() ||
+      static_cast<int>(element_stack_.size()) <= kStartStack ||
+      CurrentInfo().ns != ElementNamespace::kHtml ||
+      !NAME_IS_ONE_OF(element_stack_.back()->name_str(),
+                      kButtonScopeBoundaries)) {
+    return;
+  }
+  for (int i = element_stack_.size() - 2; i >= kStartStack; --i) {
+    OpenElementInfo& info = open_element_info_[i];
+    if (info.ns != ElementNamespace::kHtml) {
+      if (info.special) {
+        return;
+      }
+      continue;
+    }
+    StringPiece open_name = element_stack_[i]->name_str();
+    if (StringCaseEqual(open_name, "p")) {
+      info.possibly_closed_in_browsers = true;
+      return;
+    }
+    if (NAME_IS_ONE_OF(open_name, kButtonScopeBoundaries) ||
+        NAME_IS_ONE_OF(open_name, kTextInBrowsersElements)) {
+      return;
+    }
+  }
+}
+
 void HtmlLexer::CloseParagraphForStartTag() {
   StringPiece name = element_->name_str();
   bool table = StringCaseEqual(name, "table");
@@ -2245,6 +2282,9 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
   // template wherever it is on the stack: no scope or special element,
   // including an integration point, stops the search for it.
   bool template_end = StringCaseEqual(tag, "template");
+  // </p> closes a paragraph in button scope only ("in body"); past a scope
+  // boundary browsers insert an empty paragraph instead.
+  bool paragraph_end = StringCaseEqual(tag, "p");
 
   // Search the stack from top to bottom.
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
@@ -2275,10 +2315,14 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
     } else if (element->keyword() == HtmlName::kTemplate ||
                HtmlKeywords::IsContained(keyword, element->keyword()) ||
                (template_end &&
-                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements))) {
+                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) ||
+               (paragraph_end &&
+                NAME_IS_ONE_OF(element->name_str(), kButtonScopeBoundaries))) {
       // Browsers parse </template> as text inside <noscript>, <noembed>,
       // <noframes> and <plaintext>.  (None of them is named template, so
-      // testing this after the name match above changes nothing.)
+      // testing this after the name match above changes nothing.)  A </p>
+      // past a button scope boundary (a <table> the paragraph stays open
+      // around in quirks mode, a <button>, ...) matches nothing in browsers.
       //
       // Not modelled: an end tag for the element that this parser does not
       // see as one, as in <template><noscript><!--</noscript>--></template>.

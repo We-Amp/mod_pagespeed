@@ -2099,6 +2099,40 @@ TEST_F(HtmlAnnotationTest, DocumentModeAfterCommentOrEmptyEndTag) {
   EXPECT_EQ("'</>' +p +span -span(u) -p(u) +table -table(e)", annotation());
 }
 
+// A <table> that the paragraph stays open around (quirks mode) bounds the
+// button scope: the </p> matches nothing, and the </table> then closes the
+// SVG.
+TEST_F(HtmlAnnotationTest, ParagraphEndTagStopsAtScopeBoundary) {
+  ValidateNoChanges("paragraph_end_tag_stops_at_table",
+                    "<p><table></p><svg></table><noscript/></svg>x");
+  EXPECT_EQ(
+      "+p +table '</p>' +svg -svg(u) -table(e) +noscript '</svg>x' "
+      "-noscript(u) -p(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("paragraph_end_tag_stops_at_button",
+                    "<p><button></p>x</button></p>");
+  EXPECT_EQ("+p +button '</p>x' -button(e) -p(e)", annotation());
+}
+
+// Browsers ignore the "/>" of these scope boundaries and keep them open; this
+// parser closes them there.  A later block start tag then closes nothing
+// past the paragraph around them.
+TEST_F(HtmlAnnotationTest, BriefScopeBoundaryInParagraph) {
+  for (const char* name : {"button", "object", "marquee", "applet", "select"}) {
+    SCOPED_TRACE(name);
+    ResetAnnotation();
+    ValidateNoChanges("brief_scope_boundary_in_paragraph",
+                      StrCat("<p><span><", name, "/><div></div></", name,
+                             "><svg></span><noscript/></svg>x"));
+    EXPECT_EQ(
+        StrCat("+p +span +", name, " -", name, "(b) +div -div(e) '</", name,
+               ">' +svg -svg(u) -span(e) +noscript '</svg>x' "
+               "-noscript(u) -p(u)"),
+        annotation());
+  }
+}
+
 // The stray end tags stay text, also with a flush at any position.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphAcrossFlushes) {
   static const char kInput[] =

@@ -44,9 +44,9 @@
   },
   {
    "input": "seeds/block-closes-paragraph.html",
-   "input_sha256": "c30af06866e9b1f31a72b2c80ea9f81bd5cb7675f2ec3af38b0c267a0fed379c",
+   "input_sha256": "240d8f16658bf5ad68993e08a9e1c6f909d400a551c21be1630f4206e3a98b50",
    "status": "ok",
-   "output_sha256": "bd2ff884166fb43755f83dca925d534ad21a70d996ce4e3bc6ece69422bd123a"
+   "output_sha256": "8a1cf72c46ce665d6b429aabb59f29dacc609c8fed8906a790c7a5ff3585e401"
   },
   {
    "input": "seeds/bom-doctype-paragraph.html",

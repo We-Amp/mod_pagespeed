@@ -231,8 +231,9 @@ class HtmlLexer {
     // does not match an element with this bit set.
     bool closed_in_browsers = false;
     // A <p> that browsers may have closed (a <table> start tag under a
-    // doctype whose mode is not worked out): a later block start tag closes
-    // nothing past it, but its end tag still matches.
+    // doctype whose mode is not worked out), or that may be out of their
+    // scope (a button scope boundary closed at its "/>" here): a later block
+    // start tag closes nothing past it, but its end tag still matches.
     bool possibly_closed_in_browsers = false;
   };
 
@@ -268,6 +269,9 @@ class HtmlLexer {
   // <p> closed_in_browsers instead, and a later start tag closes nothing
   // past it.
   void CloseParagraphForStartTag();
+  // For a button scope boundary element closed at its "/>" (the top of the
+  // stack), marks the <p> in button scope possibly_closed_in_browsers.
+  void MarkParagraphForBriefScopeBoundary();
   // Records that the document mode can no longer change: an element, an end
   // tag or text has been seen.
   void DecideDocumentMode();
