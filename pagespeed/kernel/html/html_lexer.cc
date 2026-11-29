@@ -1638,15 +1638,19 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
   bool closes_in_scope = NAME_IS_ONE_OF(tag, kEndTagsClosingInScope);
   bool table_family = NAME_IS_ONE_OF(tag, kTableFamilyEndTags);
   bool list_item = StringCaseEqual(tag, "li");
+  // </template> follows the "in head" rules, which close the nearest open
+  // template wherever it is on the stack: no scope or special element,
+  // including an integration point, stops the search for it.
+  bool template_end = StringCaseEqual(tag, "template");
 
   // Search the stack from top to bottom.
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
     HtmlElement* element = element_stack_[i];
 
     if (open_element_info_[i].ns != ElementNamespace::kHtml) {
-      // An HTML end tag never closes an SVG or MathML element, and does not
-      // reach past an integration point.
-      if (open_element_info_[i].special) {
+      // An HTML end tag never closes an SVG or MathML element, and other
+      // than </template> does not reach past an integration point.
+      if (open_element_info_[i].special && !template_end) {
         return nullptr;
       }
       crossed_foreign = true;
