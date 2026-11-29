@@ -1148,6 +1148,16 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     if (!table_in_paragraph && !ignored_form_in_paragraph &&
         !marked_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
+      // Inside SVG or MathML content, an element closed here that browsers
+      // keep open, or close in a different way, stops the parse after this
+      // start tag (see AutoCloseIsBrowserStep()).
+      if (foreign_open_count_ > 0 &&
+          !AutoCloseIsBrowserStep(open_element->name_str(),
+                                  element_->name_str()) &&
+          ForeignElementBelow(element_stack_.size() - 1,
+                              /*stop_at_template=*/false)) {
+        PassThroughAfterToken();
+      }
       NoteClosedWithoutEndTag(element_stack_.size() - 1);
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
@@ -1802,7 +1812,8 @@ void HtmlLexer::Parse(const char* text, int size) {
     if (passing_through_) {
       // The nesting cap refused an element (see EmitTagOpen()): its start tag
       // is still in literal_, and goes out as text with everything after it.
-      // After PassThroughAfterToken(), literal_ is empty here.
+      // When only PassThroughAfterToken() asked for it, the token is done
+      // and literal_ is empty.
       PassThrough(text + i + 1, size - i - 1);
       return;
     }
@@ -2434,8 +2445,15 @@ HtmlElement* HtmlLexer::FindAndPopElementMatchingTag(const StringPiece& tag) {
       // formatting element and keep the special element open, moved out of
       // it (the adoption agency algorithm), which this parser does not
       // model; the end tag stays text here.
+      // A </form> for the current node closes it, as in browsers; past
+      // other elements they remove the form element alone, which this
+      // parser does not model.
+      bool form_is_current_node =
+          i == static_cast<int>(element_stack_.size()) - 1 &&
+          StringCaseEqual(tag, "form");
       if (open_element_info_[i].closed_in_browsers ||
-          (strict && (do_not_pop || (formatting && crossed_special_html)))) {
+          (strict && ((do_not_pop && !form_is_current_node) ||
+                      (formatting && crossed_special_html)))) {
         return nullptr;
       }
       PassThroughIfForeignElementAbove(i);
@@ -2536,13 +2554,6 @@ bool HtmlLexer::StartTagHandledOtherwiseInBrowsers(StringPiece name) const {
     // Accepted when the current node, past the cells and rows that the
     // auto-close rules close for this tag, is a table element where the tag
     // fits; a <table> also inside a cell or caption, or with no table open.
-    HtmlName::Keyword keyword = HtmlName::Lookup(name);
-    int i = top;
-    while (i >= bottom &&
-           HtmlKeywords::IsAutoClose(element_stack_[i]->keyword(), keyword)) {
-      --i;
-    }
-    StringPiece parent = i >= bottom ? element_stack_[i]->name_str() : "";
     if (StringCaseEqual(name, "table")) {
       for (int j = top; j >= bottom; --j) {
         StringPiece open_name = element_stack_[j]->name_str();
@@ -2556,6 +2567,13 @@ bool HtmlLexer::StartTagHandledOtherwiseInBrowsers(StringPiece name) const {
       }
       return false;
     }
+    HtmlName::Keyword keyword = HtmlName::Lookup(name);
+    int i = top;
+    while (i >= bottom &&
+           HtmlKeywords::IsAutoClose(element_stack_[i]->keyword(), keyword)) {
+      --i;
+    }
+    StringPiece parent = i >= bottom ? element_stack_[i]->name_str() : "";
     if (StringCaseEqual(name, "td") || StringCaseEqual(name, "th")) {
       return !StringCaseEqual(parent, "tr");
     }
@@ -2594,7 +2612,9 @@ bool HtmlLexer::StartTagHandledOtherwiseInBrowsers(StringPiece name) const {
     return false;
   }
   if (StringCaseEqual(name, "form")) {
-    // Ignored while the form element pointer is set (or may be).
+    // Ignored while the form element pointer is set (or may be).  Stricter
+    // than FormStartTagIgnored(): inside a template, where browsers do not
+    // ignore it, the parse stops too.
     return form_element_pointer_ != FormPointer::kUnset;
   }
   bool button = StringCaseEqual(name, "button");
@@ -2610,6 +2630,44 @@ bool HtmlLexer::StartTagHandledOtherwiseInBrowsers(StringPiece name) const {
       }
       if (button && NAME_IS_ONE_OF(open_name, kScopeBoundaries)) {
         return false;
+      }
+    }
+  }
+  return false;
+}
+
+bool HtmlLexer::AutoCloseIsBrowserStep(StringPiece open_name,
+                                       StringPiece next_name) const {
+  // The auto-close rules (html_keywords.cc) that browsers also apply to the
+  // current node: "close a p element", the list item and definition loops,
+  // <option>, and the cell, row and section steps of the table modes.  A
+  // <rp> or <rt> closes another only with a <ruby> open.
+  if (StringCaseEqual(open_name, "p")) {
+    return true;
+  }
+  if (StringCaseEqual(open_name, "li")) {
+    return StringCaseEqual(next_name, "li");
+  }
+  if (StringCaseEqual(open_name, "dd") || StringCaseEqual(open_name, "dt")) {
+    return StringCaseEqual(next_name, "dd") || StringCaseEqual(next_name, "dt");
+  }
+  if (StringCaseEqual(open_name, "option")) {
+    return StringCaseEqual(next_name, "option") ||
+           StringCaseEqual(next_name, "optgroup");
+  }
+  if (NAME_IS_ONE_OF(open_name, kTableRowAndSections) ||
+      NAME_IS_ONE_OF(open_name, kCellStartTags)) {
+    return NAME_IS_ONE_OF(next_name, kTableRowAndSections) ||
+           NAME_IS_ONE_OF(next_name, kCellStartTags);
+  }
+  if (StringCaseEqual(open_name, "rp") || StringCaseEqual(open_name, "rt")) {
+    for (int j = static_cast<int>(element_stack_.size()) - 1; j >= kStartStack;
+         --j) {
+      if (open_element_info_[j].ns != ElementNamespace::kHtml) {
+        return false;
+      }
+      if (StringCaseEqual(element_stack_[j]->name_str(), "ruby")) {
+        return true;
       }
     }
   }

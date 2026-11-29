@@ -310,6 +310,10 @@ class HtmlLexer {
   // without an end tag of its own.  For an HTML formatting element inside
   // SVG or MathML content, the parse stops after the current token.
   void NoteClosedWithoutEndTag(int i);
+  // Whether browsers close an open element named open_name, the current
+  // node, at a start tag named next_name, as the auto-close rules here do.
+  bool AutoCloseIsBrowserStep(StringPiece open_name,
+                              StringPiece next_name) const;
   // Stops the parse after the current token when an SVG or MathML element
   // is open above stack index i.
   void PassThroughIfForeignElementAbove(int i);

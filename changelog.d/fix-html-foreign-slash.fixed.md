@@ -3,14 +3,14 @@
   `<foreignObject>`, a start tag written as `<div/>` or `<span/>` now leaves
   the element open, as browsers do (they ignore the slash on these
   elements), and the slash is written back. `<plaintext/>` stays open
-  everywhere. While SVG or MathML content is open, markup that browsers may
-  build a different structure from is no longer optimized: from an end tag
-  that closes nothing, or that closes the SVG or MathML element through an
-  HTML element's end tag, from a start tag that browsers ignore or handle
-  apart there (such as a nested `<button>`, `<form>` or `<table>`, or
-  `<body>`), from a formatting element such as `<b>` closed by another tag,
-  and from a `<noscript>`, `<noembed>`, `<noframes>` or `<plaintext>` open
-  together with SVG or MathML, the rest of the page is served as it came
-  in. Well-formed inline SVG and MathML, including HTML inside
-  `<foreignObject>`, are optimized as before, and pages without them are
-  not affected.
+  everywhere. While SVG or MathML content is open, the rest of the page is
+  now served as it came in from markup that browsers may build a different
+  structure from: an end tag that closes nothing, or that closes the SVG or
+  MathML element through an HTML element's end tag; a start tag that
+  browsers ignore or handle apart there, such as a nested `<button>`,
+  `<form>` or `<table>`, or `<body>`; and an element closed by another
+  tag where browsers keep it open, such as `<b>` or `<q>` at a `<li>`.
+  The same holds when a `<noscript>`, `<noembed>`, `<noframes>` or
+  `<plaintext>` is open together with SVG or MathML. Well-formed inline
+  SVG and MathML, and well-formed HTML inside `<foreignObject>`, are
+  optimized as before, and pages without SVG or MathML are not affected.

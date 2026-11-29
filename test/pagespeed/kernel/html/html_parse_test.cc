@@ -5757,6 +5757,11 @@ TEST_F(HtmlIntegrationPointTest, WellNestedForeignContentIsParsed) {
       "</td></tr></table></foreignObject></svg><link href=x>",
       "<svg><foreignObject><h1>a</h1><h2>b</h2><button>c</button><dl><dt>d"
       "<dd>e</dl></foreignObject></svg><link href=x>",
+      "<svg><foreignObject><ruby>a<rp>(</rp><rt>b</rt><rp>)</rp></ruby>"
+      "</foreignObject></svg><link href=x>",
+      "<svg><foreignObject><p>c<p>d</p></foreignObject></svg><link href=x>",
+      "<svg><foreignObject><select><option>e<option>f</select>"
+      "</foreignObject></svg><link href=x>",
       "<svg><foreignObject><div><b>x</b></div></foreignObject><link href=x>",
       "<svg><foreignObject><div><span></div></svg></span></foreignObject>"
       "<link href=x>",
@@ -5906,6 +5911,53 @@ TEST_F(HtmlIntegrationPointTest, StartTagsHandledApartStopTheParse) {
   for (const char* input : kInputs) {
     Check(input, true);
   }
+}
+
+// Elements that the auto-close rules here close at a start tag, where
+// browsers keep them open (an inline element such as <q> or <cite> at a
+// list start tag, <optgroup> at <optgroup>) or close them only in a ruby
+// (<rp>, <rt>).
+TEST_F(HtmlIntegrationPointTest, AutoCloseBrowsersDoNotApplyStopsTheParse) {
+  const char* const kInputs[] = {
+      "<svg><foreignObject><q><li></li></foreignObject></svg></q>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><cite><ul><li>a</ul></cite></foreignObject>"
+      "<link href=x>",
+      "<math><mi><kbd><dd>x</mi></math></kbd></mi><link href=x>",
+      "<svg><foreignObject><optgroup><optgroup>x</foreignObject></svg>"
+      "</optgroup></foreignObject><link href=x>",
+  };
+  for (const char* input : kInputs) {
+    Check(input, true);
+  }
+}
+
+// The same for a <rp> closed at a <rt> with no <ruby> open.  The writer adds
+// the end tag of an auto-closed <rp>, as elsewhere.
+TEST_F(HtmlIntegrationPointTest, RubyAutoCloseWithoutRubyStopsTheParse) {
+  ValidateExpected(
+      "rp_without_ruby",
+      "<svg><foreignObject><rp>(<rt>x</foreignObject></svg></rp>"
+      "</foreignObject><link href=x>",
+      "<svg><foreignObject><rp>(</rp><rt>x</foreignObject></svg></rp>"
+      "</foreignObject><link href=x>");
+  EXPECT_TRUE(html_parse_.passing_through());
+}
+
+// A </form> closes the form element when it is the current node, as in
+// browsers; past other elements browsers remove the form element alone, and
+// the rest is passed through.
+TEST_F(HtmlIntegrationPointTest, FormEndTagInIntegrationPoint) {
+  Check(
+      "<svg><foreignObject><form>a</form></foreignObject></svg>"
+      "<link href=x>",
+      "+svg +foreignObject +form 'a' -form(e) -foreignObject(e) -svg(e) "
+      "+link:href=x -link(i)",
+      false);
+  Check(
+      "<svg><foreignObject><form><div></form></div></foreignObject>"
+      "<link href=x>",
+      true);
 }
 
 // Browsers that run scripts read the content of <noscript> as text, and

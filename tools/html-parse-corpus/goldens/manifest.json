@@ -415,6 +415,24 @@
    "output_sha256": "e9d4f6ec1888a6fb4200505a96db329fdf346a4f90f424808ad08a9a892770ff"
   },
   {
+   "input": "seeds/foreign-auto-close-inline.html",
+   "input_sha256": "e56d59edc7b8bc97aaecc44fee007e46d975ac19d9a1f43f7349eb37c471b9cc",
+   "status": "ok",
+   "output_sha256": "99f5cd552b0889a7341c4a7bea0e6fe225c64d83cee98464b1b8763c1abb2405"
+  },
+  {
+   "input": "seeds/foreign-auto-close-optgroup.html",
+   "input_sha256": "e95555990221eeb542518793eb0ee5e1bbfe8ea6ffd9c3f537cacf99a61ab8bb",
+   "status": "ok",
+   "output_sha256": "56f693120eb31ff2b00c8aa03b4f75a4ed7b30e143ccb66486bb8573ba1d1d0d"
+  },
+  {
+   "input": "seeds/foreign-auto-close-ruby.html",
+   "input_sha256": "6c3f13fccf558eef4a34ae884672a8ed35fefa7cb40801223c0f17be094ddeb5",
+   "status": "ok",
+   "output_sha256": "48e07347ce45631ae814ac0fdf5f5d7e66e2cd73bdf97cb399f2b211a1a0e47e"
+  },
+  {
    "input": "seeds/foreign-breakout.html",
    "input_sha256": "109eaf1b4a17f0d90ec683b342f011d230896fb0a72e7739f4829a6fa723f225",
    "status": "ok",
