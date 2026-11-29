@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #include "base/logging.h"
 ////#include "strings/stringpiece_utils.h"
@@ -909,22 +910,28 @@ void HtmlLexer::EvalLiteralTag(char c) {
     StringPiece close_tag_name(literal_close_);
     close_tag_name.remove_suffix(1);
     if (StringCaseEndsWith(prev_fragment, close_tag_name)) {
+      const GoogleString end_tag_bytes =
+          literal_.substr(prev_fragment.size() - close_tag_name.size());
       // The literal actually starts after the "<style>", and we will
       // also let it finish before, so chop it off.
       literal_.resize(prev_fragment.size() - close_tag_name.size());
-      EmitLiteral();
       token_.clear();
       // Transform "</style>" into "style" to form close tag.
       token_.append(literal_close_.c_str() + 2, literal_close_.size() - 3);
-      EmitTagClose(HtmlElement::EXPLICIT_CLOSE);
-      // As for </script, anything between the tag name and the '>' is
-      // parsed like attributes and thrown away.
-      if (c == '/') {
+      if (c == '>') {
+        EmitLiteral();
+        EmitTagClose(HtmlElement::EXPLICIT_CLOSE);
+      } else {
+        // As for </script, anything between the tag name and the '>' is
+        // parsed like attributes and thrown away.  The element's text and
+        // its close go out together at that '>' (see
+        // EmitPendingLiteralClose()).
+        pending_literal_text_.swap(literal_);
+        literal_.clear();
+        pending_literal_close_.swap(token_);
+        pending_literal_close_bytes_ = end_tag_bytes;
         discard_until_start_state_for_error_recovery_ = true;
-        state_ = TAG_BRIEF_CLOSE;
-      } else if (c != '>') {
-        discard_until_start_state_for_error_recovery_ = true;
-        state_ = TAG_ATTRIBUTE;
+        state_ = (c == '/') ? TAG_BRIEF_CLOSE : TAG_ATTRIBUTE;
       }
     }
   }
@@ -964,20 +971,28 @@ void HtmlLexer::EvalScriptTag(char c) {
         token_ =
             literal_.substr(literal_.size() - STATIC_STRLEN("</script") + 1,
                             STATIC_STRLEN("script"));
+        const GoogleString end_tag_bytes =
+            literal_.substr(literal_.size() - STATIC_STRLEN("</script") - 1);
         literal_.resize(literal_.size() - STATIC_STRLEN("</script") - 1);
-        EmitLiteral();
-        EmitTagClose(HtmlElement::EXPLICIT_CLOSE);
 
         // Now depending on the 'c' we may need to do some further
         // parsing to recover from errors.
-        if (c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == ' ') {
+        if (c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == ' ' ||
+            c == '/') {
           // Weirdly, we're supposed to parse attributes here (on a closing
-          // tag!) and just throw them away.
+          // tag!) and just throw them away.  The script's text and its close
+          // go out together at the '>' that ends them (see
+          // EmitPendingLiteralClose()).
+          pending_literal_text_.swap(literal_);
+          literal_.clear();
+          pending_literal_close_.swap(token_);
+          token_.clear();
+          pending_literal_close_bytes_ = end_tag_bytes;
           discard_until_start_state_for_error_recovery_ = true;
-          state_ = TAG_ATTRIBUTE;
-        } else if (c == '/') {
-          discard_until_start_state_for_error_recovery_ = true;
-          state_ = TAG_BRIEF_CLOSE;
+          state_ = (c == '/') ? TAG_BRIEF_CLOSE : TAG_ATTRIBUTE;
+        } else {
+          EmitLiteral();
+          EmitTagClose(HtmlElement::EXPLICIT_CLOSE);
         }
       }
     } else if (script_escape_state_ != HtmlCommentEscapeState::kNone &&
@@ -990,6 +1005,25 @@ void HtmlLexer::EvalScriptTag(char c) {
       script_escape_state_ = HtmlCommentEscapeState::kNone;
     }
   }
+}
+
+void HtmlLexer::EmitPendingLiteralClose() {
+  if (pending_literal_close_.empty()) {
+    return;
+  }
+  // literal_ holds nothing of the end tag (its attributes are dropped).  The
+  // element's text and its close go out in the same flush window, which
+  // HtmlParse needs for a literal element whose start it holds back.
+  GoogleString rest;
+  rest.swap(literal_);
+  literal_.swap(pending_literal_text_);
+  pending_literal_text_.clear();
+  EmitLiteral();
+  token_.swap(pending_literal_close_);
+  pending_literal_close_.clear();
+  pending_literal_close_bytes_.clear();
+  EmitTagClose(HtmlElement::EXPLICIT_CLOSE);
+  literal_.swap(rest);
 }
 
 void HtmlLexer::PassThrough(const char* text, int size) {
@@ -1065,6 +1099,7 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     }
     state_ = START;
     literal_.clear();
+    EmitPendingLiteralClose();
     return;
   }
 
@@ -1227,6 +1262,9 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
                                element_->keyword() == HtmlName::kForm &&
                                !TemplateOpen();
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
+  if (ns == ElementNamespace::kHtml) {
+    StartEndTagWatch(*element_);
+  }
   if (form_outside_template) {
     // Inside a noscript, noembed, noframes or plaintext element, browsers
     // that read the content as text do not see the <form>, and others (a
@@ -1260,7 +1298,9 @@ void HtmlLexer::EmitEndTagWithAttributes() {
   GoogleString end_tag;
   end_tag.swap(literal_);
   NoteEndTag(end_tag_name_);
+  NoteTextElementsBeforeEndTag();
   HtmlElement* element = PopElementMatchingTag(end_tag_name_);
+  NoteTextElementsAfterEndTag(end_tag_name_);
   if (element != nullptr) {
     element->set_end_line_number(line_);
     CloseElement(element, HtmlElement::UNCLOSED);
@@ -1343,6 +1383,13 @@ void HtmlLexer::StartParse(const StringPiece& id,
   document_mode_ = DocumentMode::kQuirks;
   form_element_pointer_ = FormPointer::kUnset;
   document_start_ = true;
+  watched_index_ = -1;
+  end_tag_matched_[0] = end_tag_matched_[1] = end_tag_matched_[2] = 0;
+  text_elements_before_end_tag_.clear();
+  hidden_end_tag_seen_ = false;
+  pending_literal_text_.clear();
+  pending_literal_close_.clear();
+  pending_literal_close_bytes_.clear();
   // clear buffers
 }
 
@@ -1360,6 +1407,8 @@ void HtmlLexer::FinishParse() {
     attr_value_.clear();
   }
 
+  // A literal element's end tag cut off in its attributes closes it.
+  EmitPendingLiteralClose();
   if (!literal_.empty()) {
     EmitLiteral();
   }
@@ -1598,7 +1647,9 @@ void HtmlLexer::NoteEndTag(StringPiece name) {
 
 void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
   NoteEndTag(token_);
+  NoteTextElementsBeforeEndTag();
   HtmlElement* element = PopElementMatchingTag(token_);
+  NoteTextElementsAfterEndTag(token_);
   if (element != nullptr) {
     DCHECK(StringCaseEqual(token_, element->name_str()));
     element->set_end_line_number(line_);
@@ -1701,6 +1752,15 @@ void HtmlLexer::Parse(const char* text, int size) {
     // and good luck to the browser.  When we do successfully
     // parse something, we remove it from the literal.
     literal_ += c;
+    WatchForHiddenEndTag(c);
+    if (hidden_end_tag_seen_) {
+      // Browsers have ended a noscript, noembed or noframes element at an
+      // end tag that this parser reads as something else, so what follows is
+      // not parsed as they parse it.  It goes out as it came, c included.
+      PassThroughFromHiddenEndTag();
+      PassThrough(text + i + 1, size - i - 1);
+      return;
+    }
 
     switch (state_) {
       case START:
@@ -1812,7 +1872,9 @@ void HtmlLexer::Parse(const char* text, int size) {
     if (passing_through_) {
       // The nesting cap refused an element (see EmitTagOpen()): its start tag
       // is still in literal_, and goes out as text with everything after it.
-      // When only PassThroughAfterToken() asked for it, the token is done
+      // When only PassThroughAfterToken() asked for it, the token is done,
+      // and so is an end tag that left browsers' text element where this
+      // parser does not (NoteTextElementsAfterEndTag()),
       // and literal_ is empty.
       PassThrough(text + i + 1, size - i - 1);
       return;
@@ -1919,6 +1981,9 @@ void HtmlLexer::PushElement(HtmlElement* element, const OpenElementInfo& info) {
 }
 
 void HtmlLexer::TruncateStack(size_t size) {
+  if (watched_index_ >= static_cast<int>(size)) {
+    watched_index_ = -1;  // No text element is open now.
+  }
   DCHECK_EQ(element_stack_.size(), open_element_info_.size());
   for (size_t i = size; i < open_element_info_.size(); ++i) {
     if (open_element_info_[i].ns != ElementNamespace::kHtml) {
@@ -2047,6 +2112,178 @@ bool HtmlLexer::TextInBrowsersOpen() const {
     }
   }
   return false;
+}
+
+namespace {
+
+// The elements whose content browsers read as text up to their own end tag
+// (noscript only when they run scripts), and the start of that end tag.
+const char* const kTextElementEndTags[] = {"</noembed", "</noframes",
+                                           "</noscript"};
+
+int TextElementIndex(StringPiece name) {
+  for (int f = 0; f < 3; ++f) {
+    if (StringCaseEqual(name, kTextElementEndTags[f] + 2)) {
+      return f;
+    }
+  }
+  return -1;
+}
+
+}  // namespace
+
+int HtmlLexer::TextElementAt(int i) const {
+  if (open_element_info_[i].ns != ElementNamespace::kHtml) {
+    return -1;
+  }
+  switch (element_stack_[i]->keyword()) {
+    case HtmlName::kNoembed:
+      return 0;
+    case HtmlName::kNoframes:
+      return 1;
+    case HtmlName::kNoscript:
+      return 2;
+    default:
+      return -1;
+  }
+}
+
+void HtmlLexer::StartEndTagWatch(const HtmlElement& element) {
+  // An XML parser reads the content of these elements as markup.
+  if (watched_index_ >= 0 || content_type_.IsXmlLike()) {
+    return;
+  }
+  const int top = static_cast<int>(element_stack_.size()) - 1;
+  if (TextElementAt(top) >= 0) {
+    watched_index_ = top;
+  }
+}
+
+bool HtmlLexer::TextElementOpen(int f) const {
+  for (int i = watched_index_;
+       i >= 0 && i < static_cast<int>(element_stack_.size()); ++i) {
+    if (TextElementAt(i) == f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The end tag of each of the three names is watched while an element of that
+// name is open, the outermost one or one inside it: what browsers read as
+// text depends on which of them they are in, and they may have left one that
+// this parser keeps open (see NoteTextElementsAfterEndTag()).  End tags that
+// this parser reads as end tags of that name are left to that function.
+void HtmlLexer::WatchForHiddenEndTag(char c) {
+  if (hidden_end_tag_seen_) {
+    return;
+  }
+  if (watched_index_ < 0) {
+    end_tag_matched_[0] = end_tag_matched_[1] = end_tag_matched_[2] = 0;
+    return;
+  }
+  for (int f = 0; f < 3; ++f) {
+    const StringPiece end_tag(kTextElementEndTags[f]);
+    size_t& matched = end_tag_matched_[f];
+    if (matched == end_tag.size()) {
+      matched = 0;
+      if ((IsHtmlSpace(c) || c == '/' || c == '>') && TextElementOpen(f) &&
+          // This parser reads that end tag as an end tag only when it is
+          // now in its name: token_ then holds everything since the "</".
+          (state_ != TAG_CLOSE ||
+           !StringCaseEqual(token_, end_tag.substr(2)))) {
+        hidden_end_tag_seen_ = true;
+        return;
+      }
+    }
+    if (LowerChar(c) == end_tag[matched]) {
+      ++matched;
+    } else {
+      matched = (c == '<') ? 1 : 0;
+    }
+  }
+}
+
+void HtmlLexer::NoteTextElementsBeforeEndTag() {
+  text_elements_before_end_tag_.clear();
+  for (int i = watched_index_;
+       i >= 0 && i < static_cast<int>(element_stack_.size()); ++i) {
+    const int f = TextElementAt(i);
+    if (f >= 0) {
+      text_elements_before_end_tag_.push_back(std::make_pair(i, f));
+    }
+  }
+}
+
+// Browsers read an end tag inside one of these elements as its text unless
+// it is the end tag of the outermost one, which ends it.  So the rest is
+// passed through when this parser, at an end tag, keeps the outermost
+// element open although the end tag has its name (it closed a nested one,
+// as in <noembed><noembed></noembed>, or matched nothing), or closes one of
+// these elements of another name than the end tag's (as the </p> in
+// <p><noembed></p>, or the </noembed> in <noembed><noscript></noembed>).
+void HtmlLexer::NoteTextElementsAfterEndTag(StringPiece name) {
+  if (text_elements_before_end_tag_.empty() || hidden_end_tag_seen_) {
+    text_elements_before_end_tag_.clear();
+    return;
+  }
+  const int size = static_cast<int>(element_stack_.size());
+  const int f = TextElementIndex(name);
+  bool seen = f == text_elements_before_end_tag_[0].second &&
+              text_elements_before_end_tag_[0].first < size;
+  for (const auto& open : text_elements_before_end_tag_) {
+    if (open.first >= size && open.second != f) {
+      seen = true;
+    }
+  }
+  text_elements_before_end_tag_.clear();
+  if (seen) {
+    hidden_end_tag_seen_ = true;
+    // Nothing of the end tag is pending; Parse() passes the rest through
+    // from the next byte.
+    passing_through_ = true;
+    html_parse_->Info(id_.c_str(), line_,
+                      "HTML after an end tag that browsers read as the text "
+                      "of a noscript, noembed or noframes element is served "
+                      "unoptimized");
+  }
+}
+
+void HtmlLexer::PassThroughFromHiddenEndTag() {
+  passing_through_ = true;
+  if (!pending_literal_close_.empty()) {
+    // In the attributes of a literal element's end tag: that end tag goes
+    // out as text too, and the element is closed without one.
+    literal_.insert(
+        0, StrCat(pending_literal_text_, pending_literal_close_bytes_));
+    pending_literal_text_.clear();
+    pending_literal_close_.clear();
+    pending_literal_close_bytes_.clear();
+    HtmlElement* element = PopElement();
+    if (element != nullptr) {
+      CloseElement(element, HtmlElement::UNCLOSED);
+    }
+  } else if (state_ == LITERAL_TAG || state_ == SCRIPT_TAG) {
+    // The element's text so far is in literal_, and goes out after it.
+    HtmlElement* element = PopElement();
+    if (element != nullptr) {
+      CloseElement(element, HtmlElement::UNCLOSED);
+    }
+  }
+  // A start tag being read is never added to the event stream.
+  element_ = nullptr;
+  token_.clear();
+  attr_name_.clear();
+  attr_value_.clear();
+  has_attr_value_ = false;
+  end_tag_with_attributes_ = false;
+  end_tag_name_.clear();
+  discard_until_start_state_for_error_recovery_ = false;
+  script_escape_state_ = HtmlCommentEscapeState::kNone;
+  state_ = START;
+  html_parse_->Info(id_.c_str(), line_,
+                    "HTML is served unoptimized from a noscript, noembed or "
+                    "noframes end tag inside other markup");
 }
 
 bool HtmlLexer::FormStartTagIgnored() const {

@@ -21,6 +21,7 @@
 
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/fast_wildcard_group.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/html/html_parse.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
@@ -121,6 +122,39 @@ TEST_F(RemoveCommentsFilterTest, CommentEndsWhereBrowsersEndIt) {
   ValidateExpected("comment_end_bang",
                    "<p>a<!--x--!></p><textarea>--><b>text</b></textarea>",
                    kExpected);
+}
+
+// Browsers end a <noscript> (when they run scripts), <noembed> or
+// <noframes> at an end tag of its name inside what looks like a comment, so
+// that comment is not one to them.  The parser passes it and the rest of the
+// page through as text, and it is not removed; comments before it are.
+TEST_F(RemoveCommentsFilterTest, CommentHoldingANoscriptEndTagStays) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    const GoogleString rest =
+        StrCat("<", tag, "><!--</", tag, "><textarea>--></", tag,
+               "><base href=x></textarea><!--y-->");
+    ValidateExpected(StrCat("hidden_end_", tag), StrCat("<!--x-->", rest),
+                     rest);
+  }
+}
+
+// Browsers may read a comment inside a <noscript>, <noembed> or <noframes>
+// as part of the element's text, so it is kept as written there; comments
+// elsewhere are removed, also around these elements and in SVG.
+TEST_F(RemoveCommentsFilterTest, CommentInsideNoscriptLikeElementStays) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    ValidateExpected(
+        StrCat("comment_in_", tag),
+        StrCat("<!--a--><", tag, "><<!--x-->/", tag, "><script>b</script></",
+               tag, "><!--c--><p>d<!--e--></p>"),
+        StrCat("<", tag, "><<!--x-->/", tag, "><script>b</script></", tag,
+               "><p>d</p>"));
+    ValidateNoChanges(StrCat("nested_comment_in_", tag),
+                      StrCat("<", tag, "><p><!--x--></p></", tag, ">"));
+  }
+  ValidateExpected("comment_in_svg_noscript",
+                   "<svg><noscript><!--x--></noscript></svg>",
+                   "<svg><noscript></noscript></svg>");
 }
 
 TEST_F(RemoveCommentsFilterTest, CommentInXmp) {

@@ -374,6 +374,55 @@ TEST_F(UrlLeftTrimFilterTest, NoTrimAfterBaseBehindAHiddenNoscriptEnd) {
       "<img src=\"http://test.com/a.png\"><a href=\"http://test.com/b\">b</a>");
 }
 
+// Browsers that run scripts end the <noscript> at the "</noscript>" in the
+// comment, and read the <base> as the textarea's text; to a browser that runs
+// no scripts it is the page's <base>.  The parser passes the page through from
+// the end of the comment, and the base is not known: no URL is trimmed, also
+// before the <noscript>.
+TEST_F(UrlLeftTrimFilterTest, NoTrimAroundAHiddenNoscriptEnd) {
+  ValidateNoChanges(
+      "hidden_noscript_end_textarea",
+      "<img src=\"http://test.com/a.png\">"
+      "<noscript><!--</noscript><textarea>--></noscript>"
+      "<base href=\"http://other.example.org/\"></textarea>"
+      "<img src=\"http://other.example.org/b.png\">");
+}
+
+// No URL in the window that holds the hidden end tag is trimmed, wherever a
+// flush falls after it, and also when the input ends inside the textarea.
+TEST_F(UrlLeftTrimFilterTest, NoTrimInTheWindowOfAHiddenNoscriptEnd) {
+  static const char kInput[] =
+      "<img src=\"http://test.com/a.png\">"
+      "<noscript><textarea></noscript><base href=\"http://other.example.org/\">"
+      "</textarea><img src=\"http://test.com/b.png\">";
+  const StringPiece input(kInput);
+  ValidateNoChanges("hidden_end_flush", input);
+  SetupWriter();
+  for (int i = static_cast<int>(input.find("</noscript>")) + 11;
+       i < static_cast<int>(input.size()); ++i) {
+    output_buffer_.clear();
+    html_parse()->StartParse(
+        StrCat(kTestDomain, "hidden_end_flush_", IntegerToString(i), ".html"));
+    html_parse()->ParseText(input.substr(0, i));
+    html_parse()->Flush();
+    html_parse()->ParseText(input.substr(i));
+    html_parse()->FinishParse();
+    EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+  }
+  ValidateNoChanges("hidden_end_eof",
+                    "<img src=\"http://test.com/a.png\">"
+                    "<noscript><textarea></noscript><base href=//x/>");
+}
+
+// A noscript fallback changes nothing: URLs in it and after it are trimmed.
+TEST_F(UrlLeftTrimFilterTest, TrimInAndAfterANoscriptFallback) {
+  ValidateExpected("noscript_fallback",
+                   "<noscript><img src=\"http://test.com/a.png\"></noscript>"
+                   "<img src=\"http://test.com/b.png\">",
+                   "<noscript><img src=\"a.png\"></noscript>"
+                   "<img src=\"b.png\">");
+}
+
 // A <base> inside a <template> is never the page's: trimming goes on.
 TEST_F(UrlLeftTrimFilterTest, TrimAfterBaseInsideTemplate) {
   ValidateExpected(

@@ -1151,7 +1151,11 @@ void CssFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void CssFilter::CharactersImpl(HtmlCharactersNode* characters_node) {
-  if (in_style_element_ && driver()->can_rewrite_resources()) {
+  // Browsers may read a <style> inside a <noscript>, <noembed> or <noframes>
+  // as the text of that element, so the CSS is left as it is there, as for
+  // scripts (see JavascriptFilter::RewriteInlineScript).
+  if (in_style_element_ && driver()->can_rewrite_resources() &&
+      !IsInsideSometimesLiteralElement(style_element_)) {
     // Note: HtmlParse should guarantee that we only get one CharactersNode
     // per <style> block even if it is split by a flush. However, this code
     // will still mostly work if we somehow got multiple CharacterNodes.

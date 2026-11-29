@@ -19,6 +19,8 @@
 
 #include "pagespeed/kernel/html/remove_comments_filter.h"
 
+#include "pagespeed/kernel/html/html_element.h"
+#include "pagespeed/kernel/html/html_name.h"
 #include "pagespeed/kernel/html/html_node.h"
 #include "pagespeed/kernel/html/html_parse.h"
 
@@ -26,7 +28,34 @@ namespace net_instaweb {
 
 RemoveCommentsFilter::~RemoveCommentsFilter() {}
 
+namespace {
+
+// Whether node is inside a <noscript>, <noembed> or <noframes>, whose
+// content browsers may read as text (as CommonFilter does for scripts and
+// styles).  An SVG or MathML element of those names has no keyword.
+bool IsInsideTextInBrowsersElement(const HtmlNode* node) {
+  for (const HtmlElement* ancestor = node->parent(); ancestor != nullptr;
+       ancestor = ancestor->parent()) {
+    switch (ancestor->keyword()) {
+      case HtmlName::kNoembed:
+      case HtmlName::kNoframes:
+      case HtmlName::kNoscript:
+        return true;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 void RemoveCommentsFilter::Comment(HtmlCommentNode* comment) {
+  // Browsers may read a comment inside a <noscript>, <noembed> or
+  // <noframes> as part of the element's text, so it is kept as written.
+  if (IsInsideTextInBrowsersElement(comment)) {
+    return;
+  }
   if ((options_ == nullptr) ||
       !options_->IsRetainedComment(comment->contents())) {
     html_parse_->DeleteNode(comment);

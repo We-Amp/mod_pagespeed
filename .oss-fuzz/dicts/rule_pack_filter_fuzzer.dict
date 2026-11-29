@@ -164,3 +164,9 @@ tag_var="<var>"
 tag_video="<video>"
 tag_wbr="<wbr>"
 tag_xmp="<xmp>"
+
+# Added: the start of the end tags that end the text of a noscript, noembed or
+# noframes element in browsers.
+end_noscript="</noscript"
+end_noembed="</noembed"
+end_noframes="</noframes"

@@ -21,6 +21,7 @@
 #define PAGESPEED_KERNEL_HTML_HTML_LEXER_H_
 
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "pagespeed/kernel/base/basictypes.h"
@@ -109,6 +110,14 @@ class HtmlLexer {
   // out as it came in, as characters, so the rest of the page is served
   // unchanged and costs no more parser memory than its own bytes.
   bool passing_through() const { return passing_through_; }
+
+  // Whether browsers end a noscript, noembed or noframes element at an end
+  // tag that this parser reads as something else (see
+  // WatchForHiddenEndTag()).  Set as soon as that end tag is read; the rest
+  // of the document is then passed through.  What browsers read after that
+  // end tag (and, in a noscript, a browser that runs no scripts) may hold
+  // markup that this parser did not see.
+  bool hidden_end_tag_seen() const { return hidden_end_tag_seen_; }
 
   // Maximum allowed HTML element nesting depth.  Pathologically deep nesting
   // (e.g. tens of thousands of nested <div> tags) would otherwise grow
@@ -295,6 +304,38 @@ class HtmlLexer {
   // Whether an HTML noscript, noembed, noframes or plaintext element is
   // open, whose content browsers parse as text.
   bool TextInBrowsersOpen() const;
+  // Which of noembed (0), noframes (1) and noscript (2) the open element at
+  // stack index i is, as an HTML element; -1 for any other element.
+  int TextElementAt(int i) const;
+  // Whether such an element of kind f is open (at or above watched_index_).
+  bool TextElementOpen(int f) const;
+  // Sets watched_index_ when the element on top of the stack is the first of
+  // these elements to be open, in an HTML document.
+  void StartEndTagWatch(const HtmlElement& element);
+  // Reads c, the next input byte, before the state machine does.  Browsers
+  // read the content of the outermost noscript (when they run scripts),
+  // noembed or noframes element as text, which ends at the first "</" and
+  // the element's name (in any letter case) followed by white space, '/' or
+  // '>'.  When such an end tag, of an element of that name that is open, is
+  // not one this parser is reading as an end tag of that name (it is in a
+  // comment, an attribute value, or the text of a textarea, script or style,
+  // say), the rest of the document is passed through from there (see
+  // PassThroughFromHiddenEndTag()).
+  void WatchForHiddenEndTag(char c);
+  // Around each end tag: records the open noembed, noframes and noscript
+  // elements, and then sets hidden_end_tag_seen_ when browsers and this
+  // parser part at that end tag (see the implementation).  The rest of the
+  // document is then passed through from the next byte.
+  void NoteTextElementsBeforeEndTag();
+  void NoteTextElementsAfterEndTag(StringPiece name);
+  // Starts passing the input through once hidden_end_tag_seen_ is set.  The
+  // token that holds the end tag is not finished: its bytes, in literal_, go
+  // out as text with the rest, so no filter sees it as a comment, an element
+  // or the text of a literal element, which is closed without an end tag.
+  void PassThroughFromHiddenEndTag();
+  // Closes the literal element whose end tag had attributes, at the '>' that
+  // ends them (or at the end of the input).
+  void EmitPendingLiteralClose();
   // Bookkeeping for an end tag named name, from either end tag path: fixes
   // the document mode and clears the form element pointer for </form>.
   void NoteEndTag(StringPiece name);
@@ -433,6 +474,29 @@ class HtmlLexer {
   // True until the first byte of the input has been handled, for a leading
   // byte order mark.
   bool document_start_ = true;
+
+  // The end-tag watch (see WatchForHiddenEndTag()): the stack index of the
+  // outermost open HTML noscript, noembed or noframes element (-1 when there
+  // is none), and for each of "</noembed", "</noframes" and "</noscript" how
+  // many bytes of it the input has just matched.  Kept across calls to
+  // Parse(), so an end tag split between them is found.
+  int watched_index_ = -1;
+  size_t end_tag_matched_[3] = {0, 0, 0};
+  // (stack index, kind) of the open noembed, noframes and noscript elements
+  // before an end tag, outermost first.
+  std::vector<std::pair<int, int>> text_elements_before_end_tag_;
+  // Set when the watch finds an end tag this parser does not read as one,
+  // or when this parser and browsers part at an end tag; the rest of the
+  // document is then passed through.
+  bool hidden_end_tag_seen_ = false;
+  // The name of a literal element (style, script, textarea, ...) whose end
+  // tag is followed by attributes, which are being read, and that end tag
+  // as it came, up to and including the byte after the name.  The element
+  // closes at the '>' that ends the attributes.
+  GoogleString pending_literal_close_;
+  GoogleString pending_literal_close_bytes_;
+  // The element's text, which goes out with its close.
+  GoogleString pending_literal_text_;
 
   std::vector<HtmlElement*> element_stack_;
   std::vector<OpenElementInfo> open_element_info_;  // parallel to the above

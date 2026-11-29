@@ -77,7 +77,10 @@ void CssOutlineFilter::StartElementImpl(HtmlElement* element) {
         "the outlined stylesheet",
         element);
   } else if (element->keyword() == HtmlName::kStyle &&
-             element->FindAttribute(HtmlName::kScoped) == nullptr) {
+             element->FindAttribute(HtmlName::kScoped) == nullptr &&
+             // Browsers may read a <style> inside a <noscript>, <noembed>
+             // or <noframes> as the text of that element: left as it is.
+             !IsInsideSometimesLiteralElement(element)) {
     // <style scoped> can't be directly converted to a <link>. We could
     // theoretically convert it to a <style scoped>@import ... </style>, but
     // given the feature has very little browser support, it's probably not
