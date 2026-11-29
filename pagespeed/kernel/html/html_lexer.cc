@@ -1659,6 +1659,12 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
         return nullptr;
       }
       return PopElementsDownTo(i);
+    } else if (element->keyword() == HtmlName::kTemplate) {
+      // No end tag but </template> reaches past an open template: browsers
+      // parse the template contents as a separate fragment and ignore an end
+      // tag there that matches nothing inside it.  The caller keeps the
+      // stray end tag as literal text, so the output bytes do not change.
+      return nullptr;
     } else if (HtmlKeywords::IsContained(keyword, element->keyword())) {
       // Stop when we get to an 'owner' of this element.  Consider
       // <tr><table></tr></table>.  When hitting the </tr> we start

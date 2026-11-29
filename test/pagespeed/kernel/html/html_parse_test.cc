@@ -1004,6 +1004,96 @@ TEST_F(HtmlAnnotationTest, StrayCloseTrInTableWithUnclosedTd) {
   // data:text/html,<tr><table><td>1</tr></table>
 }
 
+// An end tag inside a <template> never closes an element outside it: the
+// browser parses the template contents as a separate fragment, so a stray
+// end tag there is ignored.  The parser keeps it as literal text, so the
+// bytes are unchanged and the template stays open.
+TEST_F(HtmlAnnotationTest, StrayCloseDivInTemplate) {
+  ValidateNoChanges("stray_close_div_in_template",
+                    "<div><template><p>x</div>y</p></template></div>");
+  EXPECT_EQ("+div +template +p 'x</div>y' -p(e) -template(e) -div(e)",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseLiInTemplate) {
+  ValidateNoChanges("stray_close_li_in_template",
+                    "<ul><li><template><span>a</li>b</span></template></li>"
+                    "</ul>");
+  EXPECT_EQ(
+      "+ul +li +template +span 'a</li>b' -span(e) -template(e) -li(e) "
+      "-ul(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseSpanInTemplate) {
+  ValidateNoChanges("stray_close_span_in_template",
+                    "<span><template>a</span>b</template>c</span>");
+  EXPECT_EQ("+span +template 'a</span>b' -template(e) 'c' -span(e)",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseBInTemplate) {
+  ValidateNoChanges("stray_close_b_in_template",
+                    "<b><template><i>a</b>b</i></template>c</b>");
+  EXPECT_EQ("+b +template +i 'a</b>b' -i(e) -template(e) 'c' -b(e)",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseBodyInTemplate) {
+  ValidateNoChanges("stray_close_body_in_template",
+                    "<html><body><template>a</body></html>b</template>c"
+                    "</body></html>");
+  EXPECT_EQ(
+      "+html +body +template 'a</body></html>b' -template(e) 'c' -body(e) "
+      "-html(e)",
+      annotation());
+}
+
+// An unclosed template runs to the end of the document, as in a browser.
+TEST_F(HtmlAnnotationTest, UnclosedTemplateToEof) {
+  ValidateNoChanges("unclosed_template_to_eof",
+                    "<div><template><p>a</div><p>b</body>");
+  EXPECT_EQ(
+      "+div +template +p 'a</div>' -p(a) +p 'b</body>' -p(u) -template(u) "
+      "-div(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, TemplateClosesOpenChildren) {
+  ValidateNoChanges("template_closes_open_children",
+                    "<template><div></template>a");
+  EXPECT_EQ("+template +div -div(u) -template(e) 'a'", annotation());
+}
+
+TEST_F(HtmlAnnotationTest, NestedTemplates) {
+  ValidateNoChanges("nested_templates",
+                    "<div><template>a<template>b</div>c</template>"
+                    "d</div>e</template>f</div>");
+  EXPECT_EQ(
+      "+div +template 'a' +template 'b</div>c' -template(e) 'd</div>e' "
+      "-template(e) 'f' -div(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseInDeclarativeShadowRoot) {
+  ValidateNoChanges(
+      "stray_close_in_shadow_root",
+      "<div id=host><template shadowrootmode=\"open\"><style>p{}</style>"
+      "<p>x</div></template>y</div>");
+  EXPECT_EQ(
+      "+div:id=host +template:shadowrootmode=\"open\" +style 'p{}' -style(e) "
+      "+p 'x</div>' -p(u) -template(e) 'y' -div(e)",
+      annotation());
+}
+
+// Past SVG inside a template, an end tag still stops at the template.
+TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
+  ValidateNoChanges("stray_close_table_in_template_past_svg",
+                    "<table><template><svg></table></svg></template></table>");
+  EXPECT_EQ("+table +template +svg '</table>' -svg(e) -template(e) -table(e)",
+            annotation());
+}
+
 TEST_F(HtmlAnnotationTest, OverlappingStyleTags) {
   ValidateNoChanges("overlapping_style_tags", "n<b>b<i>bi</b>i</i>n");
 
