@@ -578,8 +578,8 @@ bool ApacheDaemonHtmlPort::EmitAsOrigin(const DaemonHtmlServeResult& result) {
     if (counter != nullptr) counter->Add(1);
     return false;
   }
-  in_flight_->Enter();
-  // The mark first: every recording start reads it.
+  // The mark first: every recording start reads it.  (The caller holds the
+  // in-flight count for the whole serve.)
   apr_table_setn(r_->notes, kServedFromCacheNote, "1");
   for (const auto& [name, value] : result.headers) {
     if (StringCaseEqual(name, HttpAttributes::kContentType)) continue;
@@ -606,7 +606,6 @@ bool ApacheDaemonHtmlPort::EmitAsOrigin(const DaemonHtmlServeResult& result) {
   // Once the page is in the chain the answer is this one, whatever the
   // network does with it: a failed write is a client that went away.
   ap_pass_brigade(rewriter, bb);
-  in_flight_->Leave();
   return true;
 }
 

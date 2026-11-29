@@ -631,9 +631,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 109
+LIVE_ROWS_PENDING = 110
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 254
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 255
 LIVE_ROWS_PENDING_CACHED_HTML = 7
 
 
@@ -1226,6 +1226,8 @@ class RowRunner:
 
     def _send(self, step: dict) -> Response:
         request = step["request"]
+        # A step pinned to a process keeps that process's connection, so it
+        # is read framed; a length row names no process.
         if step.get("expect", {}).get("length_matches_body") and not step.get("process"):
             # Every byte until the server closes, so an over-send shows, on
             # a lane whose provider can read them.

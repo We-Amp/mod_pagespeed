@@ -6,8 +6,8 @@
   - The answer runs after httpd's access, authentication and authorization
     checks, so access control added after a page was stored still applies.
     It also runs ahead of `mod_proxy`, so a proxied origin is served from the
-    cache too. A request with a TLS client certificate is treated like an
-    authenticated one: it is never stored or answered from the cache.
+    cache too. A request with a TLS client certificate (read from `mod_ssl`) is
+    treated like an authenticated one: it is never stored or answered from the cache.
   - The stored page enters the response where the origin's page met the
     module's HTML rewriter: the page is rewritten again, and `mod_expires`,
     `mod_headers` (`Header add`), `mod_deflate` and any other stage after the

@@ -58323,6 +58323,106 @@
           "disable_rewrite_on_no_transform": false
         }
       }
+    },
+    {
+      "id": "live-m2-fc-apache-header-keyed-target-html",
+      "runners": [
+        "live"
+      ],
+      "why": "front controller: the stored page of one target is never the answer for a request the rule sends to another",
+      "ports": [
+        "apache"
+      ],
+      "pending": "serve-cached-html",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "header-keyed"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=300"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "X-Test-Variant",
+                  "b"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "headers_absent": [
+                "Age"
+              ],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 1
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }
