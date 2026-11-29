@@ -475,6 +475,12 @@
    "output_sha256": "190276d944fdf873318293fd8f27a311ba3b4a47dd484507ca0f3e6d146f68b7"
   },
   {
+   "input": "seeds/raw-text-end-tags.html",
+   "input_sha256": "018c702af05e22c7ef02828a7dd299eb4625c148ef31d25f434b405f3c6299b9",
+   "status": "ok",
+   "output_sha256": "bc609ed9f5fd55c7f10480d0ae812d98dc34900089c8370889a3734f40b9309e"
+  },
+  {
    "input": "seeds/script-literal.html",
    "input_sha256": "3d8f2c4c6a2e2ceefa6e1c89ce36daa4300a9cf7dd84b9b0557b5b458cb4f742",
    "status": "ok",

@@ -286,6 +286,12 @@ const char* const kTableClosedByTableStartTag[] = {"table", "tbody", "tfoot",
 const char* const kTableSections[] = {"tbody", "tfoot", "thead"};
 const char* const kTableRowAndSections[] = {"tbody", "tfoot", "thead", "tr"};
 
+// Elements whose content browsers parse as text up to their end tag (for
+// noscript, when scripts run), although this parser parses it as HTML (see
+// kSometimesLiteralTags).
+const char* const kRawTextInBrowsersElements[] = {"noembed", "noframes",
+                                                  "noscript"};
+
 // HTML elements in the parser's 'special' category.
 const char* const kSpecialHtmlElements[] = {
     "address",    "applet",   "area",       "article",  "aside",   "base",
@@ -371,6 +377,7 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_NAME_SET_ORDERING(kTableClosedByTableStartTag);
   CHECK_NAME_SET_ORDERING(kTableSections);
   CHECK_NAME_SET_ORDERING(kTableRowAndSections);
+  CHECK_NAME_SET_ORDERING(kRawTextInBrowsersElements);
 #endif
 }
 
@@ -1790,7 +1797,38 @@ int HtmlLexer::FindTableEndTagTarget(StringPiece tag) const {
   return closes ? match : -1;
 }
 
+int HtmlLexer::FindRawTextElementTarget(StringPiece tag) const {
+  // Browsers parse the content of <noembed> and <noframes>, and of
+  // <noscript> when they run scripts, as text up to the end tag (HTML
+  // Standard, "in body" and "in head"), template contents included, so
+  // nothing opens inside the outermost one; this parser parses that content
+  // as HTML.  The end tag closes that outermost element whatever this parser
+  // has open above it, templates and integration points included.  A
+  // noscript inside SVG or MathML is a foreign element and is left out.
+  //
+  // Not modelled: a <script>, <textarea> or comment inside such an element
+  // still hides its end tag here, and a client that does not run scripts
+  // parses a nested body <noscript> as HTML, where its end tag closes the
+  // inner one.
+  for (int i = kStartStack; i < static_cast<int>(element_stack_.size()); ++i) {
+    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+        StringCaseEqual(element_stack_[i]->name_str(), tag)) {
+      return i;
+    }
+  }
+  return -1;
+}
+
 HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
+  if (NAME_IS_ONE_OF(tag, kRawTextInBrowsersElements)) {
+    // Browsers close the element here, past any template or integration
+    // point this parser has open inside it.
+    int target = FindRawTextElementTarget(tag);
+    if (target >= 0) {
+      return PopElementsDownTo(target);
+    }
+  }
+
   if (InForeignContent()) {
     if (NAME_IS_ONE_OF(tag, kForeignBreakoutEndTags)) {
       // </br> and </p> end foreign content, then are handled as HTML below.

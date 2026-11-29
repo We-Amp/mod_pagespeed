@@ -1411,6 +1411,74 @@ TEST_F(HtmlAnnotationTest, CloseTdPastClosedTableInForeignObject) {
       annotation());
 }
 
+// Browsers parse the content of <noscript> (when they run scripts),
+// <noembed> and <noframes> as text, so the end tag closes the element
+// whatever this parser has open inside it: browsers close it here, and the
+// parser now does too.  The output bytes do not change.
+TEST_F(HtmlAnnotationTest, CloseRawTextElementsPastTemplate) {
+  for (const char* name : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(name);
+    ResetAnnotation();
+    ValidateNoChanges("close_raw_text_element_past_template",
+                      StrCat("<", name, "><template><div></", name, ">x"));
+    EXPECT_EQ(StrCat("+", name, " +template +div -div(u) -template(u) -", name,
+                     "(e) 'x'"),
+              annotation());
+  }
+}
+
+TEST_F(HtmlAnnotationTest, CloseNoscriptPastNestedTemplates) {
+  ValidateNoChanges("close_noscript_past_nested_templates",
+                    "<noscript><template>a<template>b</noscript>x");
+  EXPECT_EQ(
+      "+noscript +template 'a' +template 'b' -template(u) -template(u) "
+      "-noscript(e) 'x'",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseNoscriptFromForeignObject) {
+  ValidateNoChanges("close_noscript_from_foreign_object",
+                    "<noscript><svg><foreignObject><div></noscript>x");
+  EXPECT_EQ(
+      "+noscript +svg +foreignObject +div -div(u) -foreignObject(u) -svg(u) "
+      "-noscript(e) 'x'",
+      annotation());
+}
+
+// Nothing opens inside the outer <noscript> in browsers, so the first
+// </noscript> closes the outer one.
+TEST_F(HtmlAnnotationTest, CloseOuterOfNestedNoscripts) {
+  ValidateNoChanges("close_outer_of_nested_noscripts",
+                    "<noscript><noscript></noscript><template>x</template>");
+  EXPECT_EQ(
+      "+noscript +noscript -noscript(u) -noscript(e) +template 'x' "
+      "-template(e)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseNoscriptPastTemplatedNoscript) {
+  ValidateNoChanges("close_noscript_past_templated_noscript",
+                    "<noscript><template><noscript></noscript>x</template>y");
+  EXPECT_EQ(
+      "+noscript +template +noscript -noscript(u) -template(u) "
+      "-noscript(e) 'x</template>y'",
+      annotation());
+}
+
+// With no <noscript> open, </noscript> in a template stays text.
+TEST_F(HtmlAnnotationTest, StrayCloseNoscriptInTemplate) {
+  ValidateNoChanges("stray_close_noscript_in_template",
+                    "<template><div></noscript>x</div></template>");
+  EXPECT_EQ("+template +div '</noscript>x' -div(e) -template(e)", annotation());
+}
+
+// A noscript inside SVG is an SVG element; its end tag closes it as before.
+TEST_F(HtmlAnnotationTest, CloseSvgNoscript) {
+  ValidateNoChanges("close_svg_noscript",
+                    "<svg><noscript><g></noscript>x</svg>");
+  EXPECT_EQ("+svg +noscript +g -g(u) -noscript(e) 'x' -svg(e)", annotation());
+}
+
 TEST_F(HtmlAnnotationTest, OverlappingStyleTags) {
   ValidateNoChanges("overlapping_style_tags", "n<b>b<i>bi</b>i</i>n");
 

@@ -309,6 +309,18 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAfterCellEndInForeignObject) {
       "</body>");
 }
 
+// </noscript> closes the noscript from inside a template: browsers close it
+// there, and the parser now does too.  The style after it is page CSS,
+// moved to head.
+TEST_F(CssMoveToHeadFilterTest, StyleAfterNoscriptWithTemplate) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  ValidateExpected("style_after_noscript_with_template",
+                   "<head></head><body><noscript><template></noscript>"
+                   "<style>i {color: gray}</style></body>",
+                   "<head><style>i {color: gray}</style></head><body>"
+                   "<noscript><template></noscript></body>");
+}
+
 // "@scope { ... }" without a scope-start selector styles only the subtree of
 // the <style>'s parent, so moving that <style> to head would make it style
 // the whole page. It stays, and like <style scoped> it is a barrier: moving
