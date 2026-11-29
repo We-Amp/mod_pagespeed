@@ -901,12 +901,13 @@ inline constexpr int kPsHtmlGuardNone = 0;
 inline constexpr int kPsHtmlGuardRequestHeader = 1;
 inline constexpr int kPsHtmlGuardPath = 2;
 
-// What ps_html_classify_cookies reports (1.15), and the built-in ignore
-// list's version, an input to the policy stamp.
+// What ps_html_classify_cookies reports (1.15), and the cookie rule's
+// version (the built-in ignore list, the session names and how names are
+// compared), an input to the policy stamp.
 inline constexpr int kPsHtmlCookiesNone = 0;
 inline constexpr int kPsHtmlCookiesIgnorableOnly = 1;
 inline constexpr int kPsHtmlCookiesBlocking = 2;
-inline constexpr int kPsHtmlCookieListVersion = 1;
+inline constexpr int kPsHtmlCookieListVersion = 2;
 
 // The operator's credentialed policy (ps_html_policy_stamp, 1.15).
 inline constexpr int kPsHtmlCredentialedAnonymousOnly = 0;

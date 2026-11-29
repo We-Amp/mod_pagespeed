@@ -1398,6 +1398,45 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsGuardsAndStamps) {
   EXPECT_FALSE(ApplyDaemonHtmlPolicySettingsForPort(&abi_, &config, &handler_));
   EXPECT_EQ(DaemonHtmlMode::kReportOnly, config.mode);
   EXPECT_EQ(1, handler_.MessagesOfType(kError));
+  EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+}
+
+// An addition the library accepts with a warning: the port's configuration
+// load logs a warning naming a session-shaped name (it has no effect) and a
+// note naming a prefix (the library flags every prefix), and the
+// configuration still applies.  An addition accepted without a warning logs
+// nothing.
+TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
+  abi_.mutable_injection()->has_set_15 = true;
+  abi_.mutable_injection()->ignore_cookie_warning = 1;
+  DaemonHtmlEngine::Config config;
+  config.mode = DaemonHtmlMode::kServeVariants;
+  config.ignore_cookie = {"token_*", "sid", "wordpress.logged_in*", "sid"};
+  EXPECT_TRUE(ApplyDaemonHtmlPolicySettingsForPort(&abi_, &config, &handler_));
+  EXPECT_EQ(DaemonHtmlMode::kServeVariants, config.mode);
+  EXPECT_EQ(0x5A5Au, config.policy_stamp);
+  EXPECT_EQ(3, CallsOf("ps_html_ignore_cookie_guard"));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2, handler_.MessagesOfType(kInfo));
+  EXPECT_EQ(0, handler_.MessagesOfType(kError));
+  const GoogleString logged = Logged();
+  EXPECT_NE(GoogleString::npos,
+            logged.find("DaemonHtmlCacheIgnoreCookie sid is accepted but has "
+                        "no effect"))
+      << logged;
+  EXPECT_NE(GoogleString::npos,
+            logged.find("DaemonHtmlCacheIgnoreCookie wordpress.logged_in* is "
+                        "accepted"))
+      << logged;
+  EXPECT_NE(GoogleString::npos,
+            logged.find("DaemonHtmlCacheIgnoreCookie token_* is accepted"))
+      << logged;
+
+  abi_.mutable_injection()->ignore_cookie_warning = 0;
+  config.ignore_cookie = {"utm_src"};
+  EXPECT_TRUE(ApplyDaemonHtmlPolicySettingsForPort(&abi_, &config, &handler_));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2, handler_.MessagesOfType(kInfo));
 }
 
 // The scheme nginx and IIS key a page on: the connection's, or with

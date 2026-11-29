@@ -1098,6 +1098,10 @@ bool DaemonHtmlCheckIgnoreCookieWithLibrary(StringPiece addition,
 // (none: nothing to apply).  When it refuses, logs the error naming the
 // addition and runs the configuration report-only: nothing is stored or
 // served under a policy the library refused.  Returns whether it applied.
+// When it applies, logs a warning for each name the library accepted with a
+// warning (a session-shaped name, which has no effect since a session cookie
+// is never ignored) and a note for each such prefix (the library flags every
+// prefix: it may match session-shaped names).
 // When given, *error receives the error on a refusal (a port that must also
 // report it elsewhere, such as the IIS event log).
 bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,

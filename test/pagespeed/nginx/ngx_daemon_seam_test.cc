@@ -1615,6 +1615,26 @@ TEST_F(NgxDaemonSeamTest, TheServerContextInitialisesItsFactoryPointer) {
                            "list";
 }
 
+// Pins that the existing call to the HTML cache's configuration step passes
+// the server context's message handler, so what that step logs (a refused
+// ignore-list addition, a session-shaped one; executed by
+// daemon_html_engine_test) reaches the error log when the worker starts.
+TEST_F(NgxDaemonSeamTest, HtmlPolicySettingsAreAppliedWithTheLogHandler) {
+  const GoogleString cc = StripWhitespace(ReadSource(kNgxServerContextCc));
+  const size_t init = cc.find("voidNgxServerContext::InitDaemonHtmlEngine(");
+  ASSERT_NE(GoogleString::npos, init)
+      << "the engine set-up was renamed; this pin needs updating";
+  const size_t apply = cc.find("ApplyDaemonHtmlPolicySettingsForPort(", init);
+  ASSERT_NE(GoogleString::npos, apply)
+      << "the engine set-up no longer applies the policy settings";
+  const size_t end = cc.find(";", apply);
+  ASSERT_NE(GoogleString::npos, end);
+  EXPECT_NE(GoogleString::npos,
+            cc.substr(apply, end - apply).find("message_handler()"))
+      << "the policy settings must be applied with the server's message "
+         "handler, or their errors and warnings are never logged";
+}
+
 // Issue #627: every server block naming the same socket and volume shares
 // one adapter, so a worker holds one handle on the volume -- and runs one set
 // of the storage layer's background threads -- however many server blocks

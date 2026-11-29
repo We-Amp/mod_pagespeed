@@ -56,6 +56,7 @@ pagespeed_cc_test(
         "instaweb_context_test.cc",
         "log_message_handler_test.cc",
         "simple_buffered_apache_fetch_test.cc",
+        "//test/pagespeed/system:recording_daemon_abi.h",
     ],
     copts = [
         "-I/usr/include/apache2/",
@@ -89,6 +90,7 @@ pagespeed_cc_test(
         # log_message_handler_test.cc includes spdlog sinks directly.
         "@spdlog//:spdlog",
         "//pagespeed/system:daemon_html_agent_class",
+        "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:optimization_thread_policy",
         "//test/pagespeed/apache:test_base",
         "//test/pagespeed/kernel/http:agent_vectors",
