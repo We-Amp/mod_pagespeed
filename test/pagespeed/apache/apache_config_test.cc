@@ -20,7 +20,9 @@
 #include "pagespeed/apache/apache_config.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/option_context.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
@@ -28,12 +30,15 @@
 #include "pagespeed/kernel/base/stdio_file_system.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/system/daemon_html_engine.h"
 #include "test/net/instaweb/rewriter/option_context_worst_case.h"
 #include "test/net/instaweb/rewriter/rewrite_options_test_base.h"
 #include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/null_thread_system.h"
+#include "test/pagespeed/system/recording_daemon_abi.h"
 
 namespace net_instaweb {
 
@@ -205,6 +210,88 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
             config_.daemon_html_cache_credentialed());
   EXPECT_TRUE(config_.daemon_html_cache_ignore_cookies());
   EXPECT_EQ("_my_ab _my_pref*", config_.daemon_html_cache_ignore_cookie());
+}
+
+// A library with C API 1.15 whose guard accepts session-shaped names and
+// prefixes with a warning, as the optimizer's does from cookie-rule version 2
+// on, and refuses PHPSESSID.
+class WarningPolicyGuardAbi : public RecordingDaemonAbi {
+ public:
+  WarningPolicyGuardAbi() : RecordingDaemonAbi(nullptr) {}
+  bool HasHtmlServe15Set() const override { return true; }
+  int HtmlIgnoreCookieGuard(const char* addition,
+                            int* out_warning) const override {
+    const GoogleString name(addition);
+    if (out_warning != nullptr) {
+      *out_warning = name == "sid" || name.back() == '*' ? 1 : 0;
+    }
+    return name == "PHPSESSID" ? 0 : 1;
+  }
+  int HtmlPolicyStamp(int, int, uint32_t, const char* const*, size_t,
+                      uint64_t* out) const override {
+    *out = 0x5A5A;
+    return 0;
+  }
+};
+
+// The server's configuration step (the one ApacheServerContext runs before
+// it builds the HTML cache engine) logs one warning naming each such
+// addition, and the configuration still stores and serves; a refused
+// addition still runs the configuration report-only, with no warning.
+TEST_F(ApacheConfigTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
+  for (const bool with_refused : {false, true}) {
+    ApacheConfig config("test", &thread_system_);
+    MockMessageHandler parse_handler(new NullMutex);
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              config.ParseAndSetOptionFromName1(
+                  "DaemonHtmlCache", "serve-variants", &msg, &parse_handler));
+    std::vector<const char*> names = {"sid", "wordpress.logged_in*", "token_*",
+                                      "utm_src"};
+    if (with_refused) names.push_back("PHPSESSID");
+    for (const char* name : names) {
+      ASSERT_EQ(RewriteOptions::kOptionOk,
+                config.ParseAndSetOptionFromName1("DaemonHtmlCacheIgnoreCookie",
+                                                  name, &msg, &parse_handler))
+          << name;
+    }
+    DaemonHtmlEngine::Config engine_config;
+    engine_config.mode = DaemonHtmlModeFor(config.daemon_html_cache());
+    FillDaemonHtmlServeSettings(config, &engine_config);
+    WarningPolicyGuardAbi abi;
+    MockMessageHandler handler(new NullMutex);
+    GoogleString logged;
+    StringWriter writer(&logged);
+    const bool applied =
+        ApplyDaemonHtmlPolicySettingsForPort(&abi, &engine_config, &handler);
+    handler.Dump(&writer);
+    EXPECT_EQ(!with_refused, applied);
+    if (with_refused) {
+      EXPECT_EQ(DaemonHtmlMode::kReportOnly, engine_config.mode);
+      EXPECT_EQ(1, handler.MessagesOfType(kError));
+      EXPECT_NE(GoogleString::npos,
+                logged.find("DaemonHtmlCacheIgnoreCookie PHPSESSID is refused"))
+          << logged;
+      EXPECT_EQ(0, handler.MessagesOfType(kWarning)) << logged;
+      continue;
+    }
+    EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine_config.mode);
+    EXPECT_EQ(0x5A5Au, engine_config.policy_stamp);
+    EXPECT_EQ(0, handler.MessagesOfType(kError)) << logged;
+    EXPECT_EQ(3, handler.MessagesOfType(kWarning)) << logged;
+    EXPECT_NE(GoogleString::npos,
+              logged.find("DaemonHtmlCacheIgnoreCookie sid is accepted but "
+                          "has no effect"))
+        << logged;
+    EXPECT_NE(GoogleString::npos,
+              logged.find("DaemonHtmlCacheIgnoreCookie wordpress.logged_in* "
+                          "is accepted"))
+        << logged;
+    EXPECT_NE(GoogleString::npos,
+              logged.find("DaemonHtmlCacheIgnoreCookie token_* is accepted"))
+        << logged;
+    EXPECT_EQ(GoogleString::npos, logged.find("utm_src is accepted")) << logged;
+  }
 }
 
 // Each is a directive in the httpd command table (one argument, virtual-host

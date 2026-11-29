@@ -1593,8 +1593,14 @@ void DaemonHtmlEngine::NoteForwardedProtoMismatch() {
       "RespectXForwardedProto on");
 }
 
-bool DaemonHtmlEngine::ApplyPolicySettings(const DaemonAbi& abi, Config* config,
-                                           GoogleString* error) {
+namespace {
+
+// DaemonHtmlEngine::ApplyPolicySettings; when `warned` is given it receives
+// each addition the library's guard accepted with a warning.
+bool ApplyDaemonHtmlPolicySettings(const DaemonAbi& abi,
+                                   DaemonHtmlEngine::Config* config,
+                                   GoogleString* error,
+                                   std::vector<GoogleString>* warned) {
   // The additions as a set, so the stamp and the classification see the
   // same list whatever the order or repetition of the lines.
   std::vector<GoogleString> additions = config->ignore_cookie;
@@ -1618,6 +1624,7 @@ bool DaemonHtmlEngine::ApplyPolicySettings(const DaemonAbi& abi, Config* config,
       }
       return false;
     }
+    if (warning != 0 && warned != nullptr) warned->push_back(addition);
   }
   std::vector<const char*> names;
   names.reserve(additions.size());
@@ -1638,6 +1645,13 @@ bool DaemonHtmlEngine::ApplyPolicySettings(const DaemonAbi& abi, Config* config,
   }
   config->policy_stamp = stamp;
   return true;
+}
+
+}  // namespace
+
+bool DaemonHtmlEngine::ApplyPolicySettings(const DaemonAbi& abi, Config* config,
+                                           GoogleString* error) {
+  return ApplyDaemonHtmlPolicySettings(abi, config, error, nullptr);
 }
 
 void DaemonHtmlEngine::EvaluateRequestPolicy(
@@ -4098,7 +4112,29 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
                                           GoogleString* error_out) {
   if (abi == nullptr) return true;
   GoogleString error;
-  if (DaemonHtmlEngine::ApplyPolicySettings(*abi, config, &error)) {
+  std::vector<GoogleString> warned;
+  if (ApplyDaemonHtmlPolicySettings(*abi, config, &error, &warned)) {
+    // The library accepts a session-shaped name or prefix, so that a
+    // configuration that loaded keeps loading, but a session cookie is never
+    // ignored: say so once for each such addition.
+    for (const GoogleString& addition : warned) {
+      if (handler == nullptr) break;
+      if (!addition.empty() && addition.back() == '*') {
+        handler->Message(
+            kWarning,
+            "DaemonHtmlCacheIgnoreCookie %s is accepted, but a cookie it "
+            "matches whose name is session-shaped is never ignored; a "
+            "session-shaped prefix has no effect",
+            addition.c_str());
+      } else {
+        handler->Message(
+            kWarning,
+            "DaemonHtmlCacheIgnoreCookie %s is accepted but has no effect: "
+            "the name is session-shaped, and a session cookie is never "
+            "ignored",
+            addition.c_str());
+      }
+    }
     return true;
   }
   if (error_out != nullptr) *error_out = error;

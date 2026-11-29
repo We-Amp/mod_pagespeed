@@ -11,7 +11,10 @@ licenses(["notice"])  # Apache 2
 # hands to the library.
 exports_files(
     ["recording_daemon_abi.h"],
-    visibility = ["//test/pagespeed/iis:__pkg__"],
+    visibility = [
+        "//test/pagespeed/apache:__pkg__",
+        "//test/pagespeed/iis:__pkg__",
+    ],
 )
 
 # The live runner's tests compare its key sets with this schema check's.

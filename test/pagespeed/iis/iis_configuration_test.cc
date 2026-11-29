@@ -1501,6 +1501,74 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheRefusedIgnoreCookieFailsTheSite) {
       EXPECT_EQ(0x5A5Au, config.policy_stamp);
       EXPECT_EQ(0, recorder.CountContaining("is refused"));
     }
+    EXPECT_EQ(0, recorder.CountContaining("is accepted"));
+  }
+}
+
+// A library whose guard accepts session-shaped names and prefixes with a
+// warning, as the optimizer's does from cookie-rule version 2 on: they have
+// no effect, since a session cookie is never ignored.
+class WarningPolicyGuardAbi : public PolicyGuardAbi {
+ public:
+  int HtmlIgnoreCookieGuard(const char* addition,
+                            int* out_warning) const override {
+    const std::string name(addition);
+    if (out_warning != nullptr) {
+      *out_warning = name == "sid" || name.back() == '*' ? 1 : 0;
+    }
+    return name == "PHPSESSID" ? 0 : 1;
+  }
+};
+
+// The site's configuration step logs one warning for each such addition
+// read from pagespeed.config, naming it, and the site still stores and
+// serves; a refused addition still fails the site as before.
+TEST_F(IisConfigurationTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
+  for (const bool with_refused : {false, true}) {
+    RecordingMessageHandler recorder;
+    ConfigurationFile* cf = CreateTestConfigFile(
+        std::string("pagespeed DaemonHtmlCache serve-variants\n"
+                    "pagespeed AgentOptimize on\n"
+                    "pagespeed DaemonHtmlCacheIgnoreCookie sid\n"
+                    "pagespeed DaemonHtmlCacheIgnoreCookie "
+                    "wordpress.logged_in*\n"
+                    "pagespeed DaemonHtmlCacheIgnoreCookie token_*\n"
+                    "pagespeed DaemonHtmlCacheIgnoreCookie utm_src\n") +
+            (with_refused ? "pagespeed DaemonHtmlCacheIgnoreCookie PHPSESSID\n"
+                          : ""),
+        &recorder, global_config_, nullptr);
+    std::map<std::string, std::string> input;
+    input["config"] = "base";
+    IisRewriteOptions rwo(nullptr);
+    TestConfigFileGetConfig(cf, input, rwo);
+    TestConfigFileRelease(cf);
+
+    net_instaweb::DaemonHtmlEngine::Config config;
+    config.mode = net_instaweb::DaemonHtmlModeFor(rwo.daemon_html_cache());
+    net_instaweb::FillDaemonHtmlServeSettings(rwo, &config);
+    WarningPolicyGuardAbi abi;
+    const bool applied = net_instaweb::ApplyDaemonHtmlPolicySettingsForPort(
+        &abi, &config, &recorder);
+    EXPECT_EQ(!with_refused, applied);
+    if (with_refused) {
+      EXPECT_EQ(net_instaweb::DaemonHtmlMode::kReportOnly, config.mode);
+      EXPECT_EQ(1, recorder.CountContaining(
+                       "DaemonHtmlCacheIgnoreCookie PHPSESSID is refused"));
+      EXPECT_EQ(0, recorder.CountContaining("is accepted"));
+      continue;
+    }
+    EXPECT_EQ(net_instaweb::DaemonHtmlMode::kServeVariants, config.mode);
+    EXPECT_EQ(0x5A5Au, config.policy_stamp);
+    EXPECT_EQ(0, recorder.CountContaining("is refused"));
+    EXPECT_EQ(1, recorder.CountContaining(
+                     "DaemonHtmlCacheIgnoreCookie sid is accepted but has no "
+                     "effect"));
+    EXPECT_EQ(1, recorder.CountContaining(
+                     "DaemonHtmlCacheIgnoreCookie wordpress.logged_in* is "
+                     "accepted"));
+    EXPECT_EQ(1, recorder.CountContaining(
+                     "DaemonHtmlCacheIgnoreCookie token_* is accepted"));
+    EXPECT_EQ(0, recorder.CountContaining("utm_src is accepted"));
   }
 }
 
