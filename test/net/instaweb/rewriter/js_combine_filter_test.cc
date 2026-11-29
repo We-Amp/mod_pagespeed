@@ -798,6 +798,107 @@ TEST_F(JsCombineFilterTest, IntegrityBarrierPartitionsCombination) {
   VerifyUse(scripts[6], kPseudoStrictUrl1);
 }
 
+// A script inside a <template> is inert (plain template) or runs as part of a
+// shadow tree (declarative shadow root): it is never combined, and scripts on
+// either side of the template are not combined across it.
+TEST_F(JsCombineFilterTest, TemplateIsCombinationBarrier) {
+  ValidateNoChanges("template_scripts",
+                    StrCat("<template><script src=", kJsUrl1,
+                           "></script>"
+                           "<script src=",
+                           kJsUrl2, "></script></template>"));
+  ValidateNoChanges("shadow_root_scripts",
+                    StrCat("<div><template shadowrootmode=open><script src=",
+                           kJsUrl1,
+                           "></script>"
+                           "<script src=",
+                           kJsUrl2, "></script></template></div>"));
+  ValidateNoChanges("template_between_scripts",
+                    StrCat("<script src=", kJsUrl1,
+                           "></script>"
+                           "<template><script src=",
+                           kJsUrl2,
+                           "></script></template>"
+                           "<script src=",
+                           kJsUrl3, "></script>"));
+}
+
+// The first combinable scripts being inside a template does not put the
+// combined script there: the scripts after the template are combined, and the
+// combination is written after the template.
+TEST_F(JsCombineFilterTest, ScriptsAfterTemplateStillCombined) {
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<template shadowrootmode=open><script src=",
+                               kJsUrl1,
+                               "></script>"
+                               "<script src=",
+                               kJsUrl2,
+                               "></script></template>"
+                               "<script src=",
+                               kJsUrl3,
+                               "></script>"
+                               "<script src=",
+                               kJsUrl4, "></script>"));
+  ASSERT_EQ(5, scripts.size());
+  EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+  EXPECT_TRUE(scripts[0].text_content.empty());
+  EXPECT_EQ(GoogleString(kJsUrl2), scripts[1].url);
+  EXPECT_TRUE(scripts[1].text_content.empty());
+  VerifyCombined(scripts[2], MultiUrl(kJsUrl3, kJsUrl4));
+  VerifyUse(scripts[3], kJsUrl3);
+  VerifyUse(scripts[4], kJsUrl4);
+  const size_t template_end = output_buffer_.find("</template>");
+  ASSERT_NE(GoogleString::npos, template_end);
+  EXPECT_LT(template_end, output_buffer_.find(scripts[2].url));
+}
+
+// </template> closes the template even from an element left open inside SVG
+// <foreignObject>, so the scripts after it are page scripts and are combined.
+TEST_F(JsCombineFilterTest, ScriptsAfterTemplateWithForeignObjectCombined) {
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<template><svg><foreignObject><div>"
+                               "<script src=",
+                               kJsUrl1,
+                               "></script></template>"
+                               "<script src=",
+                               kJsUrl2,
+                               "></script>"
+                               "<script src=",
+                               kJsUrl3, "></script>"));
+  ASSERT_EQ(4, scripts.size());
+  EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+  EXPECT_TRUE(scripts[0].text_content.empty());
+  VerifyCombined(scripts[1], MultiUrl(kJsUrl2, kJsUrl3));
+  VerifyUse(scripts[2], kJsUrl2);
+  VerifyUse(scripts[3], kJsUrl3);
+}
+
+// The template check holds across a flush between the <template> start and
+// its scripts.
+TEST_F(JsCombineFilterTest, TemplateBarrierAcrossFlush) {
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  SetupWriter();
+  html_parse()->StartParse(kTestDomain);
+  html_parse()->ParseText("<template shadowrootmode=open>");
+  html_parse()->Flush();
+  html_parse()->ParseText(StrCat("<script src=", kJsUrl1, "></script>"));
+  html_parse()->ParseText(StrCat("<script src=", kJsUrl2, "></script>"));
+  html_parse()->ParseText("</template>");
+  html_parse()->ParseText(StrCat("<script src=", kJsUrl3, "></script>"));
+  html_parse()->ParseText(StrCat("<script src=", kJsUrl4, "></script>"));
+  html_parse()->FinishParse();
+
+  ASSERT_EQ(5, scripts.size());
+  EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+  EXPECT_EQ(GoogleString(kJsUrl2), scripts[1].url);
+  VerifyCombined(scripts[2], MultiUrl(kJsUrl3, kJsUrl4));
+  VerifyUse(scripts[3], kJsUrl3);
+  VerifyUse(scripts[4], kJsUrl4);
+}
+
 // Make sure that rolling back a <script> that has both a source and inline data
 // out of the combination works even when we have more than one filter involved.
 // This used to crash under async flow.
