@@ -756,4 +756,35 @@ TEST_F(ScanFilterTest, BaseAfterTagNameCharactersIsNotThePageBase) {
                rewrite_driver()->base_url().Spec());
 }
 
+
+// A NUL in a tag name or before an end tag's attributes does not end the tag:
+// the <base> there is not an element. Also with a flush at every position.
+TEST_F(ScanFilterTest, BaseAfterNulInATagIsNotThePageBase) {
+  const GoogleString kInputs[] = {
+      GoogleString("<a\0 <base href=\"http://other.example.org/\">t", 44),
+      GoogleString("<p>x</p\0 <base href=\"http://other.example.org/\">y", 49),
+      GoogleString("<p>x</p \0<base href=\"http://other.example.org/\">y", 49),
+  };
+  for (const GoogleString& input : kInputs) {
+    const char kTestName[] = "nul_in_tag";
+    ValidateNoChanges(kTestName, input);
+    EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+                 rewrite_driver()->base_url().Spec());
+    SetupWriter();
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      const GoogleString url =
+          StrCat(kTestDomain, "nul_flush_", IntegerToString(i), ".html");
+      output_buffer_.clear();
+      html_parse()->StartParse(url);
+      html_parse()->ParseText(StringPiece(input).substr(0, i));
+      html_parse()->Flush();
+      html_parse()->ParseText(StringPiece(input).substr(i));
+      html_parse()->FinishParse();
+      EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+      EXPECT_STREQ(url, rewrite_driver()->base_url().Spec())
+          << "flush at " << i;
+    }
+  }
+}
+
 }  // namespace net_instaweb

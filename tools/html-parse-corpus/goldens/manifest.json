@@ -484,7 +484,7 @@
    "input": "seeds/null-bytes.html",
    "input_sha256": "750328dbac3e31c1cc626796f8dd41f9b33f9006a0ca4b256e7840d4af3765b8",
    "status": "ok",
-   "output_sha256": "190276d944fdf873318293fd8f27a311ba3b4a47dd484507ca0f3e6d146f68b7"
+   "output_sha256": "db57534bbf3124c9f1cafbc2856b42ad9bb10dad613eeafded2bb0d1054175f7"
   },
   {
    "input": "seeds/raw-text-end-tags.html",

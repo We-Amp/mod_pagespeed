@@ -424,10 +424,11 @@ bool HtmlLexer::IsLegalTagChar(char c) {
 }
 
 // After its first letter, a tag name runs to whitespace, '/' or '>' (HTML
-// Standard, "Tag name state"); any other character, '&', '.' or '"'
-// included, is part of the name.  A NUL is left out, as before.
+// Standard, "Tag name state"); any other character, '&', '.', '"' or a NUL
+// included, is part of the name.  (Browsers read a NUL there as U+FFFD; the
+// name keeps the byte, so the output bytes match the input.)
 bool HtmlLexer::IsTagNameChar(char c) {
-  return (c != '\0') && (c != '/') && (c != '>') && !IsHtmlSpace(c);
+  return (c != '/') && (c != '>') && !IsHtmlSpace(c);
 }
 
 // TODO(morlovich): This is even more bogus, since it's true for
@@ -527,7 +528,7 @@ void HtmlLexer::EvalTagCloseNoName(char c) {
 void HtmlLexer::EvalTagClose(char c) {
   if ((state_ != TAG_CLOSE_TERMINATE) && IsTagNameChar(c)) {  // "</x"
     token_ += c;
-  } else if (!token_.empty() && c != '\0' && c != '>' && !IsHtmlSpace(c) &&
+  } else if (!token_.empty() && c != '>' && !IsHtmlSpace(c) &&
              (state_ == TAG_CLOSE_TERMINATE || c == '/')) {
     // "</a b" or "</a/": browsers read attributes after an end tag's name and
     // ignore them; the end tag ends at the '>' that ends them.  They are read

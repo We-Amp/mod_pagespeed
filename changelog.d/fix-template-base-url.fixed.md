@@ -30,7 +30,7 @@
 - **End tags with attributes, and tag names with characters such as `&` or
   `.`, are read as browsers read them.** Browsers ignore attributes after an
   end tag's name (`</p class="x">` ends the paragraph), and a tag name runs to
-  whitespace, `/` or `>`. The parser read such an end tag, or a start tag
+  whitespace, `/` or `>` (a NUL byte is part of it). The parser read such an end tag, or a start tag
   such as `<a&`, as text and parsed what followed it as markup. The HTML
   written out is unchanged.
 - **XHTML pages served as XML are parsed as XML on nginx, Envoy and other

@@ -4978,4 +4978,22 @@ TEST_F(HtmlIgnoredSlashTest, EndTagWithAttributesAcrossFlushes) {
   CheckFlushes(kInput, kInput);
 }
 
+
+// A NUL is part of a tag name, and starts an attribute name, as in browsers
+// (which read it as U+FFFD). The <base> in these is an attribute name, not an
+// element; "</p\0" names no open element and stays text.
+TEST_F(HtmlIgnoredSlashTest, NulInTagNameOrEndTag) {
+  const GoogleString kInputs[] = {
+      GoogleString("<a\0 <base href=\"x\">t", 20),
+      GoogleString("<p>x</p\0 <base href=\"x\">y", 25),
+      GoogleString("<p>x</p \0<base href=\"x\">y", 25),
+  };
+  for (const GoogleString& input : kInputs) {
+    ValidateNoChanges("nul_in_tag", input);
+    EXPECT_EQ(GoogleString::npos, recorder_.starts().find("base"))
+        << recorder_.starts();
+    CheckFlushes(input, input);
+  }
+}
+
 }  // namespace net_instaweb

@@ -484,7 +484,6 @@ TEST_F(CommonFilterTest, BaseInsideNoscriptLeavesTheBaseUnknown) {
   driver->FinishParse();
 }
 
-
 // After a <plaintext> the base stays unknown, also after a later <base>.
 TEST_F(CommonFilterTest, BaseAfterPlaintextLeavesTheBaseUnknown) {
   GoogleUrl out;
