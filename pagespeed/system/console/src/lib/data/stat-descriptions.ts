@@ -138,7 +138,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_purge_remove_failed:
     "A purged stored copy could not be removed. Expected to stay at zero; shown as a warning.",
   daemon_html_serve_unavailable:
-    "HTML responses seen in serve-variants mode while serving is not allowed, usually as the optimizer library is below 1.14, the optimizer is not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
+    "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.14 (1.15 on Apache and IIS), not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:
     "Notifications sent to the optimizer about a stored HTML response, including a repeat request for a Markdown copy that was missing or out of date.",
   daemon_html_notify_limited:
@@ -186,7 +186,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_invalidate_failed:
     "Removals after an unsafe request that failed. Shown as a warning.",
   daemon_html_internal_refused:
-    "Lookups and stores refused for a subrequest or internal redirect the server port does not vouch for, or for a request whose target cannot be bound. The cause is in the decision log.",
+    "Lookups and stores refused for a request whose target cannot be bound, for example one another module answered before this one could read the target. The cause is in the decision log.",
   daemon_html_internal_stored:
     "Pages stored for a request an internal rewrite answered (a front controller, a fallback resource, a rewritten URL), bound to the target the server ran.",
   daemon_html_internal_served_html:

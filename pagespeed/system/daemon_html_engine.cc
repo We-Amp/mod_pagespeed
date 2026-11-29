@@ -1272,7 +1272,7 @@ struct DaemonHtmlEngine::RequestPolicy {
   // The request's stamp: the vhost's, bound to the request's target
   // (DaemonHtmlBoundPolicyStamp).  Written into a stored page and compared
   // on every lookup, for both bodies.
-  uint64_t stamp = 0;
+  uint64 stamp = 0;
 
   // The refusal before any read, credentials first, then the guard, then
   // the cookies; empty when the request may be read.  With
@@ -1878,8 +1878,9 @@ const char* DaemonHtmlEngine::BindingRefusal(
     return facts.internal_cause.empty() ? "internal"
                                         : facts.internal_cause.c_str();
   }
-  // A port that forgot the target must never turn a redirected pass, or a
-  // request it binds, into an unbound one.
+  // A port that forgot the target, or a request whose target it could not
+  // read (on Apache, a response a handler ordered before the module's
+  // answered), must never become an unbound one.
   if ((facts.front_controller_hop || facts.target_required) &&
       facts.internal_target.empty()) {
     return "empty_target";
@@ -2628,8 +2629,9 @@ void DaemonHtmlEngine::Commit(
   const bool anonymous =
       (verdict.flags & kPsHtmlStoreFlagRequestAnonymous) != 0;
   bool upgrade_restore = false;
-  // The key held a fresh entry recorded under another stamp (another
-  // target, or another policy): this store replaces it.
+  // The key held a current-format entry recorded under another stamp
+  // (another target, or another policy), fresh or not: this store
+  // replaces it.
   bool stamp_replaced = false;
   uint8_t hash[kPsHtmlHashBytes];
   Sha256(body, hash);
@@ -2869,6 +2871,8 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
     const StoreVerdict& final_view, DaemonHtmlPort* port) {
   // Only a request the engine evaluates removes: never an internal request
   // the port does not vouch for, nor one whose target cannot be bound.
+  // This repeats the StartRecording gate (a recording it refuses never
+  // reaches here), as a second barrier.
   if (BindingRefusal(facts) != nullptr) return;
   const bool clean_request =
       facts.method == "GET" && facts.url_agreed && !facts.has_authorization &&

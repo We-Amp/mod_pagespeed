@@ -121,6 +121,9 @@ VHOST_KNOBS = frozenset(
         "error_page",
         # DaemonHtmlCacheCredentialed (the token-binding op sets it).
         "credentialed",
+        # Apache: static pages reached through a server-level rewrite,
+        # FallbackResource or DirectoryIndex (the provider names the shapes).
+        "front_controller",
     ]
 )
 ORIGIN_KEYS = frozenset(

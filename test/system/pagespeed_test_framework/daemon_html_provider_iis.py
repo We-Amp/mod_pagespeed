@@ -612,6 +612,46 @@ class IisProvider(conf.Provider):
             raise conf.ProviderUnsupported("the server lists no PageSpeedModule")
         return modules
 
+    def _apply_auth(self, auth) -> bool:
+        """Basic authentication required at auth["location"] (none: every
+        location this provider protected is cleared).  Whether one is set."""
+        for location in sorted(self._auth_locations):
+            for section in ("basicAuthentication", "anonymousAuthentication"):
+                subprocess.run([APPCMD, "clear", "config", location,
+                                f"-section:system.webServer/security/authentication/{section}",
+                                "/commit:apphost"], capture_output=True)
+        self._auth_locations = set()
+        if not auth:
+            return False
+        if auth.get("require") != "valid-user" or (auth["user"], auth["password"]) != ("u", "p"):
+            raise conf.ProviderUnsupported(f"auth {auth}: the guest has the user u only")
+        location = SITE + "/" + auth["location"].strip("/")
+        _appcmd("set", "config", location,
+                "-section:system.webServer/security/authentication/basicAuthentication",
+                "/enabled:true", "/commit:apphost")
+        _appcmd("set", "config", location,
+                "-section:system.webServer/security/authentication/anonymousAuthentication",
+                "/enabled:false", "/commit:apphost")
+        self._auth_locations.add(location)
+        return True
+
+    def set_vhost(self, knobs: Dict[str, object]) -> None:
+        """Only `auth` changes within a row: the location is protected (or
+        cleared) at once, and this returns when the protected path answers
+        401 to a request without credentials."""
+        if set(knobs) - {"auth"}:
+            raise conf.ProviderUnsupported(f"set_vhost {sorted(knobs)} on the IIS rig")
+        auth = knobs.get("auth")
+        self._apply_auth(auth)
+        if not auth:
+            return
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if self.request("GET", auth["location"], None, []).status == 401:
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"{auth['location']} never asked for credentials")
+
     def _apply_site(self, live: dict, applied: Set[str]) -> None:
         vhost = live.get("vhost", {})
         bindings = [f"http/*:{HTTP_PORT}:{ROW_HOST}", f"https/*:{HTTPS_PORT}:{ROW_HOST}"]
@@ -631,24 +671,7 @@ class IisProvider(conf.Provider):
             bindings += [f"http/127.0.0.1:{HTTP_PORT}:", f"https/127.0.0.1:{HTTPS_PORT}:"]
             applied.add("ip_binding")
         _appcmd("set", "site", SITE, f"/bindings:{','.join(bindings)}")
-        for location in sorted(self._auth_locations):
-            for section in ("basicAuthentication", "anonymousAuthentication"):
-                subprocess.run([APPCMD, "clear", "config", location,
-                                f"-section:system.webServer/security/authentication/{section}",
-                                "/commit:apphost"], capture_output=True)
-        self._auth_locations = set()
-        auth = vhost.get("auth")
-        if auth:
-            if auth.get("require") != "valid-user" or (auth["user"], auth["password"]) != ("u", "p"):
-                raise conf.ProviderUnsupported(f"auth {auth}: the guest has the user u only")
-            location = SITE + "/" + auth["location"].strip("/")
-            _appcmd("set", "config", location,
-                    "-section:system.webServer/security/authentication/basicAuthentication",
-                    "/enabled:true", "/commit:apphost")
-            _appcmd("set", "config", location,
-                    "-section:system.webServer/security/authentication/anonymousAuthentication",
-                    "/enabled:false", "/commit:apphost")
-            self._auth_locations.add(location)
+        if self._apply_auth(vhost.get("auth")):
             applied.add("auth")
         procs = 2 if any("process" in s for s in live.get("steps", [])) else 1
         if procs != self.max_processes:

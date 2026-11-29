@@ -500,6 +500,31 @@ namespace net_instaweb
 
 
 
+// `count` UTF-16 units of `data` as UTF-8 in *out.  False, with *out
+// cleared, for an empty input or one the conversion refuses; with
+// WC_ERR_INVALID_CHARS in `flags` an unpaired surrogate is refused rather
+// than read as U+FFFD.
+static bool IisWideToUtf8(const wchar_t* data, size_t count, DWORD flags,
+                          GoogleString* out) {
+  out->clear();
+  if (data == nullptr || count == 0) {
+    return false;
+  }
+  const int len = WideCharToMultiByte(CP_UTF8, flags, data,
+                                      static_cast<int>(count), nullptr, 0,
+                                      nullptr, nullptr);
+  if (len <= 0) {
+    return false;
+  }
+  out->assign(len, '\0');
+  if (WideCharToMultiByte(CP_UTF8, flags, data, static_cast<int>(count),
+                          &(*out)[0], len, nullptr, nullptr) != len) {
+    out->clear();
+    return false;
+  }
+  return true;
+}
+
 // The decoded path IIS routes the request on, as UTF-8 without query: the
 // one kept beside X-PRISTINE-URL before any module could change the request,
 // else the request's own.
@@ -520,18 +545,8 @@ static GoogleString IisRoutedPath(IHttpContext* http_context) {
     path.assign(raw->CookedUrl.pAbsPath,
                 raw->CookedUrl.AbsPathLength / sizeof(WCHAR));
   }
-  if (path.empty()) {
-    return GoogleString();
-  }
-  const int len = WideCharToMultiByte(CP_UTF8, 0, path.data(),
-                                      static_cast<int>(path.size()), nullptr,
-                                      0, nullptr, nullptr);
-  if (len <= 0) {
-    return GoogleString();
-  }
-  GoogleString utf8(len, '\0');
-  WideCharToMultiByte(CP_UTF8, 0, path.data(), static_cast<int>(path.size()),
-                      &utf8[0], len, nullptr, nullptr);
+  GoogleString utf8;
+  IisWideToUtf8(path.data(), path.size(), 0, &utf8);
   return utf8;
 }
 
@@ -887,30 +902,34 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		}
 	}
 
-	// DaemonHtmlCache: the URL the request executes now, as UTF-8: its
-	// cooked absolute path and query, which IHttpRequest::SetUrl (URL
-	// Rewrite) updates.  Empty when it cannot be read.
+	// DaemonHtmlCache: the URL the request executes now: its cooked
+	// absolute path and query (which IHttpRequest::SetUrl, as URL Rewrite
+	// calls it, updates), each as UTF-8 behind its length ("<n>:<path>" then
+	// "<n>:<query>"), so a decoded "?" in the path never reads as a query.
+	// Empty when it cannot be read, or holds a lone surrogate: the request
+	// is then neither stored nor served.
 	static GoogleString IisCookedTarget(IHttpContext* http_context)
 	{
 		const HTTP_REQUEST* raw = http_context->GetRequest()->GetRawHttpRequest();
 		if (raw == nullptr || raw->CookedUrl.pAbsPath == nullptr) {
 			return GoogleString();
 		}
-		std::wstring wide(raw->CookedUrl.pAbsPath,
-			raw->CookedUrl.AbsPathLength / sizeof(WCHAR));
-		if (raw->CookedUrl.pQueryString != nullptr) {
-			wide.append(raw->CookedUrl.pQueryString,
-				raw->CookedUrl.QueryStringLength / sizeof(WCHAR));
-		}
-		const int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
-			static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-		if (len <= 0) {
+		GoogleString path;
+		if (!IisWideToUtf8(raw->CookedUrl.pAbsPath,
+				raw->CookedUrl.AbsPathLength / sizeof(WCHAR),
+				WC_ERR_INVALID_CHARS, &path)) {
 			return GoogleString();
 		}
-		GoogleString utf8(len, '\0');
-		WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
-			&utf8[0], len, nullptr, nullptr);
-		return utf8;
+		GoogleString query;
+		if (raw->CookedUrl.pQueryString != nullptr &&
+			raw->CookedUrl.QueryStringLength > 0 &&
+			!IisWideToUtf8(raw->CookedUrl.pQueryString,
+				raw->CookedUrl.QueryStringLength / sizeof(WCHAR),
+				WC_ERR_INVALID_CHARS, &query)) {
+			return GoogleString();
+		}
+		return StrCat(IntegerToString(static_cast<int>(path.size())), ":", path,
+			IntegerToString(static_cast<int>(query.size())), ":", query);
 	}
 
 	// DaemonHtmlCache: one request, as the HTML cache engine reads it.
@@ -1003,8 +1022,30 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// stored or served (empty_target).
 		facts->internal_target = inner->daemon_html_target();
 		facts->target_required = true;
-		facts->target_rewritten = !facts->internal_target.empty() &&
-			facts->internal_target != facts->path;
+		// Informational: URL Rewrite (or another module) changed the URL the
+		// request executes; the pristine and the cooked path are compared
+		// without their queries (one raw, one decoded, so an escaped path
+		// also reads as changed).
+		{
+			GoogleString cooked_path;
+			const HTTP_REQUEST* cooked = request->GetRawHttpRequest();
+			if (cooked != nullptr && cooked->CookedUrl.pAbsPath != nullptr) {
+				IisWideToUtf8(cooked->CookedUrl.pAbsPath,
+					cooked->CookedUrl.AbsPathLength / sizeof(WCHAR), 0, &cooked_path);
+			}
+			const size_t query = facts->path.find('?');
+			facts->target_rewritten = !cooked_path.empty() &&
+				cooked_path != facts->path.substr(0, query);
+		}
+		// A module that changed the URL after RESOLVE_REQUEST_CACHE, where
+		// the target was read, makes the answer come from a target the
+		// stamp does not name: the store re-reads it and refuses on any
+		// difference.
+		if (at_store && !facts->internal_target.empty() &&
+			IisCookedTarget(http_context) != facts->internal_target) {
+			facts->internal = true;
+			facts->internal_cause = "target_changed";
+		}
 		const IisAuthFacts auth = ReadIisAuthFacts(http_context);
 		facts->has_authorization = auth.has_authorization_header ||
 			request->GetHeader(HttpHeaderProxyAuthorization) != nullptr;

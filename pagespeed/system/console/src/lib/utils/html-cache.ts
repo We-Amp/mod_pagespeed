@@ -69,12 +69,13 @@ export const HTML_CACHE_TEXT = {
     "worker not in a markdown mode",
     "worker agent-optimize off",
     "the optimizer's shared cache is not open",
+    "on Apache or IIS, optimizer library below 1.15 (binding each stored page to its target needs it)",
   ],
-  variantsOnly: "Optimizer library below 1.15: serving variants only",
+  variantsOnly: "Optimizer library below 1.15: no stored page is served",
   variantsOnlyIntro:
-    "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so the module serves Markdown variants as in serve-variants and no stored page is answered. Update the optimizer library to serve stored pages.",
+    "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so no stored page is answered. On nginx the module still serves Markdown variants as in serve-variants; on Apache and IIS, which bind every stored page to its target, nothing is stored or served (report-only). Update the optimizer library to serve stored pages.",
   variantsOnlyHistory:
-    "HTML responses or Markdown requests were seen with the optimizer library below 1.15, so at most variants were served, at some point since the server started. If you have since updated the library, this count stops growing.",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the server started: at most variants were served on nginx, and nothing on Apache and IIS. If you have since updated the library, this count stops growing.",
   settings: "Settings in force",
   settingScope: "Scope",
   settingScopeNote: {

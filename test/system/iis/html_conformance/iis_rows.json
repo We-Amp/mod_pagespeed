@@ -4135,6 +4135,137 @@
      }
     ]
    }
+  },
+  {
+   "id": "iis-fc-auth-gated-target-after-warm",
+   "runners": [
+    "live"
+   ],
+   "why": "front controller: an authorization rule on the rewrite target applies before any answer from the cache",
+   "ports": [
+    "iis"
+   ],
+   "live": {
+    "mode": "serve-variants",
+    "agent_optimize": true,
+    "vhost": {
+     "url_rewrite_inbound": [
+      [
+       "^fcauth$",
+       "authpage"
+      ]
+     ]
+    },
+    "origin": {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html; charset=utf-8"
+      ],
+      [
+       "Cache-Control",
+       "max-age=300"
+      ],
+      [
+       "ETag",
+       "\"v1\""
+      ]
+     ],
+     "body_ref": "page"
+    },
+    "steps": [
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": []
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 401,
+       "headers_absent": [
+        "X-Robots-Tag"
+       ]
+      },
+      "pre": [
+       {
+        "set_vhost": {
+         "auth": {
+          "location": "/authpage",
+          "require": "valid-user",
+          "user": "u",
+          "password": "p"
+         }
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcauth",
+       "headers": []
+      },
+      "expect": {
+       "status": 401
+      }
+     }
+    ]
+   }
   }
  ]
 }

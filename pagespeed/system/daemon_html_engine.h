@@ -221,8 +221,10 @@ struct DaemonHtmlRequestFacts {
   // like a main request.  Needs a non-empty internal_target and the 1.15
   // set, or it is refused (empty_target, no_binding).
   bool front_controller_hop = false;
-  // The port binds every request to its target, so an empty
-  // internal_target is a port error: refused (empty_target).  Below C API
+  // The port binds every request to its target, so a request with an
+  // empty internal_target (the port could not read the target, for example
+  // a response another module's handler answered before this module's ran)
+  // is refused (empty_target).  Below C API
   // 1.15 nothing can bind, so such a request is only reported, never
   // stored or served (daemon_html_serve_unavailable).
   bool target_required = false;

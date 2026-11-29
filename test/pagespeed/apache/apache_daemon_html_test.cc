@@ -241,9 +241,6 @@ TEST_F(ApacheDaemonHtmlTest, AMarkerInAMergedLineIsFound) {
   EXPECT_EQ("X-Requested-With", ApacheDaemonHtmlAjaxMarker(in));
 }
 
-// A decoded path is a key only when the first "?" of the key is the real
-// boundary of the query: "/a%3Fb" decodes to "/a?b", which would read as
-// the path "/a" with the query "b".
 // The target binding: every field is length-prefixed, so no two sets of
 // handler, file, path info and query give the same target.
 TEST(ApacheDaemonHtmlTargetTest, FieldsNeverRunTogether) {
@@ -274,6 +271,9 @@ TEST_F(ApacheDaemonHtmlTest, TheTargetIsTheHandlerEntryNote) {
   EXPECT_EQ(noted, ApacheDaemonHtmlTarget(&request_));
 }
 
+// A decoded path is a key only when the first "?" of the key is the real
+// boundary of the query: "/a%3Fb" decodes to "/a?b", which would read as
+// the path "/a" with the query "b".
 TEST(ApacheDaemonHtmlKeyablePathTest, OnlyAPathThatCannotBeReadAsAnother) {
   EXPECT_TRUE(ApacheDaemonHtmlKeyablePath("/"));
   EXPECT_TRUE(ApacheDaemonHtmlKeyablePath("/a/b.html"));
