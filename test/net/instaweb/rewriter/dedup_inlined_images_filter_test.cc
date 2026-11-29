@@ -318,6 +318,63 @@ TEST_F(DedupInlinedImagesTest, CspAllowsInlineScript) {
                         absl::StrFormat(kInlinedScriptFormat, 3, 1, 2, 3)))));
 }
 
+// An image inside a <template> is neither the source nor a duplicate: the
+// restore script finds the source image by id in the main document only, and
+// the helper script would be inserted inside the template. Images outside are
+// still deduplicated, with the helper script outside the template.
+TEST_F(DedupInlinedImagesTest, TemplateImagesNotDeduped) {
+  const GoogleString image = StrCat("<img src='", kCuppaPngFilename, "'>");
+  const GoogleString inlined = StrCat("<img src='", kCuppaPngInlineData, "'>");
+  TestDedupImages(
+      "template_images_not_deduped", "", "",
+      StrCat("<template>", image, "</template>\n", image, "\n", image, "\n",
+             "<template shadowrootmode=\"open\">", image, "</template>"),
+      StrCat("<template>", inlined, "</template>\n", "<img src='",
+             kCuppaPngInlineData, "' id=\"pagespeed_img_01\">\n",
+             InsertScriptBefore(
+                 StrCat("<img id=\"pagespeed_img_02\">",
+                        absl::StrFormat(kInlinedScriptFormat, 3, 1, 2, 3))),
+             "\n<template shadowrootmode=\"open\">", inlined, "</template>"));
+}
+
+// The first duplicate being inside a template does not put the helper script
+// there: nothing is deduplicated.
+TEST_F(DedupInlinedImagesTest, FirstDuplicateInsideTemplate) {
+  const GoogleString image = StrCat("<img src='", kCuppaPngFilename, "'>");
+  const GoogleString inlined = StrCat("<img src='", kCuppaPngInlineData, "'>");
+  TestDedupImages("first_duplicate_inside_template", "", "",
+                  StrCat(image, "\n<template shadowrootmode=\"open\">", image,
+                         image, "</template>"),
+                  StrCat("<img src='", kCuppaPngInlineData,
+                         "' id=\"pagespeed_img_01\">\n",
+                         "<template shadowrootmode=\"open\">", inlined, inlined,
+                         "</template>"));
+}
+
+// The template check holds across a flush between the <template> start and
+// its image.
+TEST_F(DedupInlinedImagesTest, TemplateImagesNotDedupedAcrossFlush) {
+  const GoogleString image = StrCat("<img src='", kCuppaPngFilename, "'>");
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "template_flush.html"));
+  rewrite_driver()->ParseText("<body><template shadowrootmode=\"open\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      StrCat(image, "</template>", image, image, "</body>"));
+  rewrite_driver()->FinishParse();
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find(StrCat(
+                "<template shadowrootmode=\"open\"><img src='",
+                kCuppaPngInlineData, "'></template>", "<img src='",
+                kCuppaPngInlineData, "' id=\"pagespeed_img_01\">",
+                InsertScriptBefore(
+                    StrCat("<img id=\"pagespeed_img_02\">",
+                           absl::StrFormat(kInlinedScriptFormat, 3, 1, 2, 3))),
+                "</body>")))
+      << output_buffer_;
+}
+
 TEST_F(DedupInlinedImagesTest, DisabledForOldBlackberry) {
   // This UA doesn't support LazyloadImages so nor does it support deduping.
   SetCurrentUserAgent(UserAgentMatcherTestBase::kBlackBerryOS5UserAgent);
