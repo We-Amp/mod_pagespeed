@@ -53481,11 +53481,15 @@
               "body_ref": "page"
             },
             "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_store_classify"
+                }
+              ],
               "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_cache_remove_site"],
               "counters": {
                 "daemon_html_serve_unavailable": 1,
-                "daemon_html_stored": 0,
-                "daemon_html_evaluated": 1
+                "daemon_html_stored": 0
               },
               "log_lines": 0
             }
