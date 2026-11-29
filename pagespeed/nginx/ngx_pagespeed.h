@@ -181,11 +181,6 @@ struct ps_request_ctx_t {
   // at the latest when this context is released (a response with no body
   // filter pass).
   DaemonHtmlRecording* daemon_html_recording = nullptr;
-  // A subrequest's output went into this response while it was recorded
-  // (ssi include, the addition module's add_before_body and add_after_body):
-  // the recording never sees it, so the page is not stored
-  // (ps_daemon_html_tap_body).
-  bool daemon_html_subrequest_output = false;
   // DaemonHtmlCache: the rest of this request's HTML cache state (the
   // origin's lines taken at the first header filter, the port the
   // recording stores through, the Markdown answer being sent).  Owned;

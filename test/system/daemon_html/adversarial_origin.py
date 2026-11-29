@@ -282,7 +282,8 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/fresh", "/expires", "/me", "/public-me", "/bearer", "/bearer-mr",
     "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip", "/csrf-late",
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
-    "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include"})
+    "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
+    "/ssi-include-wait", "/ssi-include-split", "/split"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
@@ -600,6 +601,38 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         # running SSI on it makes a subrequest for /fresh.
         self._page(200, "max-age=60", "ssi-include",
                    "<!--# include virtual=\"/fresh\" -->")
+
+    def _get_ssi_include_wait(self, query):
+        # The same, with the include waited for: the SSI processor holds the
+        # rest of the page until the subrequest is done.
+        self._page(200, "max-age=60", "ssi-include-wait",
+                   "<!--# include virtual=\"/fresh\" wait=\"yes\" -->")
+
+    def _two_parts(self, title, body_html):
+        # The page in two writes a second apart, the first flushed before
+        # the pause: the server in front reads it in two parts, and a
+        # subrequest the first part starts is done before the second.
+        body = _html(title, body_html, _new_token(), self._cred())
+        cut = body.index(b"</h1>") + len(b"</h1>")
+        if body_html.encode("utf-8") in body:
+            cut = body.index(body_html.encode("utf-8")) + len(body_html.encode("utf-8"))
+        self._start(200, [("Cache-Control", "max-age=60"), ("Content-Type", HTML_TYPE),
+                          ("Content-Length", str(len(body)))])
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body[:cut])
+            self.wfile.flush()
+            time.sleep(1.0)
+            self.wfile.write(body[cut:])
+        self.log_request(200, len(body))
+
+    def _get_ssi_include_split(self, query):
+        # An include in the first of the two parts.
+        self._two_parts("ssi-include-split", "<!--# include virtual=\"/fresh\" -->")
+
+    def _get_split(self, query):
+        # A plain page in two parts (a filter adds subrequest output to it).
+        self._two_parts("split", "<p>Sent in two parts.</p>")
 
     def _get_thin(self, query):
         # Too little text for a Markdown copy (the worker withholds it): a

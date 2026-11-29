@@ -16,6 +16,7 @@ Run with: python -m pytest -v test_daemon_html_conformance_core.py
 import copy
 import ctypes
 import gzip
+import hashlib
 import threading
 from typing import Dict, List, Optional
 
@@ -500,6 +501,8 @@ class TestTheFile:
         # cannot leave the audit, or change how it is audited, unnoticed.
         audit = conf.mode_audit_rows(list(ROWS.values()))
         assert len(audit) == conf.MODE_AUDIT_ROWS
+        ids = "\n".join(sorted(r["id"] for r in audit))
+        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256
         assert not any("mode_audit_adjusted" in r for r in audit)
         by_source = {r["mode_audit"]: r for r in audit}
         for rid, copy_row in by_source.items():
@@ -515,7 +518,7 @@ class TestTheFile:
         for port in sorted(conf.CACHED_HTML_PORTS):
             cached = conf.mode_audit_rows(list(conf.live_rows(CASES, port)), port)
             assert len(cached) == conf.MODE_AUDIT_ROWS, port
-            assert {r["mode_audit"] for r in cached} == set(by_source), port
+            assert sorted(r["id"] for r in cached) == sorted(r["id"] for r in audit), port
             assert {r["id"] for r in cached if r.get("mode_audit_adjusted")} == \
                 conf.MODE_AUDIT_ADJUSTED_CACHED_HTML, port
             assert all(conf.validate_row(r, BODIES) == [] for r in cached), port

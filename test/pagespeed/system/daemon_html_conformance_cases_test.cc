@@ -175,11 +175,12 @@ const StringSet kVhostKnobsM2 = {"serve_scope",
                                  "probe_204",
                                  "proxy_cache",
                                  "subrequest_output",
-                                 "post_action"};
+                                 "post_action",
+                                 "proxy_unbuffered"};
 const StringSet kLiveOpsM2 = {"protect", "fill_read_queue",
                               "plant_forbidden_line", "rearm_breaker",
                               "write_hit_path_trip"};
-const StringSet kLiveStepKeysM2 = {"abort_after_ms"};
+const StringSet kLiveStepKeysM2 = {"abort_after_ms", "ports"};
 const StringSet kLiveExpectKeysM2 = {"hit",
                                      "status_in",
                                      "age_at_least",

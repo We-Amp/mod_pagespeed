@@ -14,8 +14,8 @@
     and the same compression as a miss. Body filters nginx runs ahead of the
     module (`sub_filter`, SSI) are not run again on their own output. A page
     whose output includes a subrequest's (SSI `include`, `add_before_body`,
-    `add_after_body`) is never stored, as a stored copy would lack it
-    (`daemon_html_refused_subrequest_output`). A stored page is never
+    `add_after_body`) is never stored, since the included part's own caching
+    rules would not be respected (`daemon_html_refused_subrequest_output`). A stored page is never
     answered with a stored `Set-Cookie`, `ETag` or `Last-Modified`.
   - A page answered from the cache is never recorded or stored again, so its
     lifetime ends on time. A page whose origin sends

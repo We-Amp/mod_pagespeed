@@ -3611,7 +3611,9 @@ void ps_daemon_html_serve_wake(void* sender) {
   }
 #endif
   if (r->done) {
-    // Finalized meanwhile (as nginx's own thread handlers do here).
+    // Finalized meanwhile, as nginx's own thread handlers check here.  Not
+    // reached by any path known: every finalize of a parked request has
+    // c->error set and goes through terminate (the branches above).
     c->write->handler(c->write);
     return;
   }
@@ -5512,18 +5514,19 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
 // (file buffers were read into memory above).
 void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
                              ngx_chain_t* in) {
-  // A subrequest's output in the response (ssi include, the addition
-  // module's add_before_body and add_after_body) never passes here as the
-  // page's: such a page is never stored, as a hit would lack that output.
-  // Either the output already went by (it passes this filter as the
-  // subrequest's, ps_html_rewrite_body_filter notes it), or a subrequest is
-  // still pending when the page ends (r->postponed).
+  // A page with a subrequest's output in it (ssi include, the addition
+  // module's add_before_body and add_after_body) is never stored: the
+  // included part's own freshness and caching rules would not be respected
+  // for the page's lifetime.  nginx's postpone filter, ahead of this one,
+  // hands a subrequest's output down as the main request's while that
+  // subrequest is the connection's active request, so any call made then
+  // refuses; a subrequest still pending when the page ends (r->postponed)
+  // refuses too.
   bool page_ends = false;
   for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
     if (cl->buf->last_buf) page_ends = true;
   }
-  if (ctx->daemon_html_subrequest_output ||
-      (page_ends && r->postponed != nullptr)) {
+  if (r->connection->data != r || (page_ends && r->postponed != nullptr)) {
     ctx->daemon_html_recording->Finish(true);
     delete ctx->daemon_html_recording;
     ctx->daemon_html_recording = nullptr;
@@ -5552,16 +5555,7 @@ ngx_int_t ps_html_rewrite_body_filter(ngx_http_request_t* r, ngx_chain_t* in) {
   }
 
   if (r != r->main) {
-    // Don't handle subrequests.  A subrequest's output that goes into a
-    // page being recorded keeps that page from being stored.
-    ps_request_ctx_t* main_ctx = ps_get_request_context(r->main);
-    if (main_ctx != nullptr && main_ctx->daemon_html_recording != nullptr) {
-      for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
-        if (ngx_buf_size(cl->buf) > 0) {
-          main_ctx->daemon_html_subrequest_output = true;
-        }
-      }
-    }
+    // Don't handle subrequests.
     return ngx_http_next_body_filter(r, in);
   }
   // Don't need to check for a cache flush; already did in

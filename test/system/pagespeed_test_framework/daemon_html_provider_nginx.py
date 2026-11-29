@@ -1113,11 +1113,14 @@ class NginxProvider(conf.Provider):
             {proxy}
         }}"""]
         locations += guard_locations
-        if vhost.get("subrequest_output") == "add_after_body":
-            locations.append("""
-        location = /__dhc_after_body {
-            return 200 "<p>after-body-output</p>";
-        }""")
+        so = vhost.get("subrequest_output")
+        if so in ("add_after_body", "add_before_body"):
+            where = so[len("add_"):]
+            text = where.replace("_", "-")
+            locations.append(f"""
+        location = /__dhc_{where} {{
+            return 200 "<p>{text}-output</p>";
+        }}""")
         if vhost.get("probe_204"):
             # A location the rewriter never touches, for the load rows'
             # latency probe.
@@ -1252,17 +1255,27 @@ class NginxProvider(conf.Provider):
                       "proxy_ignore_headers Cache-Control Expires;",
                       "add_header X-Cache-Status $upstream_cache_status always;"]
             if pc.get("use_stale"):
-                lines.append("proxy_cache_use_stale error timeout http_500;")
+                lines.append("proxy_cache_use_stale error timeout http_500 updating;")
+            if pc.get("background_update"):
+                # The request that finds the entry expired is answered stale
+                # while a subrequest updates it; one that comes while that
+                # update is under way is answered UPDATING.
+                lines.append("proxy_cache_background_update on;")
             if pc.get("revalidate"):
                 lines.append("proxy_cache_revalidate on;")
             applied.add("proxy_cache")
+        if vhost.get("proxy_unbuffered"):
+            lines.append("proxy_buffering off;")
+        if "proxy_unbuffered" in vhost:
+            applied.add("proxy_unbuffered")
         so = vhost.get("subrequest_output")
         if so:
-            if so != "add_after_body":
+            if so not in ("add_after_body", "add_before_body"):
                 raise conf.ProviderUnsupported(f"subrequest_output {so!r}")
             if "ngx_http_addition_filter_module" not in self.filters:
                 raise conf.ProviderUnsupported("nginx's addition filter did not build")
-            lines.append("add_after_body /__dhc_after_body;")
+            where = so[len("add_"):]
+            lines.append(f"{so} /__dhc_{where};")
         if "subrequest_output" in vhost:
             applied.add("subrequest_output")
         return lines
@@ -1742,8 +1755,23 @@ http {{
                 answered = bool(sock.recv(1))
             except (ssl.SSLWantReadError, BlockingIOError):
                 answered = False
+            held_before = self.adversarial.waiting("/slow") if self.uses_adversarial else 0
             # Close without a TLS close_notify exchange: the client is gone.
             sock.shutdown(socket.SHUT_RDWR)
+            if self.row.get("vhost", {}).get("post_action"):
+                # The interleaving the row is for: nginx sees the close and
+                # finalizes the request, which starts its post_action (held at
+                # the origin), all while the stored-page read is still held.
+                deadline = time.monotonic() + conf.READ_PENDING_TIMEOUT_S
+                while self.adversarial.waiting("/slow") <= held_before:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(
+                            "the post_action request never reached the origin while the "
+                            "stored-page read was held")
+                    time.sleep(0.02)
+                if self.serve_reads_pending() < 1:
+                    raise AssertionError("the stored-page read was no longer pending when "
+                                         "the post_action request reached the origin")
         finally:
             if sock is not None:
                 sock.close()

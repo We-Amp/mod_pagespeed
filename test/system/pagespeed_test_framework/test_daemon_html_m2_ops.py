@@ -1184,6 +1184,20 @@ class TestServeKeys:
         assert any(error in e for e in errors), errors
 
 
+class TestStepPorts:
+    def test_a_step_for_another_port_is_left_out(self):
+        other = {"request": GET_FRESH, "ports": ["apache"], "expect": {"status": 599}}
+        assert serve_run([WARM, other, {"request": GET_FRESH, "expect": {"hit": True}}]) == []
+        ours = dict(other, ports=["nginx"])
+        failures = serve_run([WARM, ours])
+        assert any("status 200, expected 599" in f for f in failures), failures
+
+    def test_ports_names_ports(self):
+        step = {"request": GET_FRESH, "ports": ["lighttpd"], "expect": {"status": 200}}
+        errors = conf.validate_row(serve_row([step]), BODIES)
+        assert any("ports is a list of ports" in e for e in errors), errors
+
+
 class TestPendingOnNginx:
     def test_the_whole_system_rows_stay_pending_everywhere(self):
         for rid in ("live-m2-differential-hit-vs-miss-proxy", "live-m2-token-binding-matrix",

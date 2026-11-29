@@ -170,6 +170,10 @@ VHOST_KNOBS = frozenset(
         # nginx: the row's location runs post_action to a location that is
         # held at the origin (the request lives on after its answer).
         "post_action",
+        # nginx: proxy_buffering off, so each read from the origin goes on
+        # down the filter chain as it arrives (a page sent in parts reaches
+        # the module in parts).
+        "proxy_unbuffered",
     ]
 )
 ORIGIN_KEYS = frozenset(
@@ -186,7 +190,11 @@ STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "win
                        # the provider's), and no sooner than this many ms
                        # after sending it; the step expects client_aborted
                        # and nothing else.
-                       "abort_after_ms"])
+                       "abort_after_ms",
+                       # The ports the step runs on (absent: every port the
+                       # row runs on); a step for another port is left out
+                       # of the row there, as if it were not written.
+                       "ports"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
 # `observe_s` seconds. A response matching `stale` is the pre-purge entry; it
@@ -692,9 +700,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 116
+LIVE_ROWS_PENDING = 120
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 262
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 266
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -762,6 +770,9 @@ MODE_AUDIT_ROWS = 136
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
+# The audit's ids, sorted and joined with newlines, as SHA-256: a row that
+# leaves the audit while another joins it changes this, not the size.
+MODE_AUDIT_IDS_SHA256 = "c27e3e0d4c850c83eb25049fe8317514147d3679e67254d45c6fbc58e9ed3300"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -1075,6 +1086,9 @@ def _holds_reads(step: dict) -> int:
 
 def _validate_held_reads(rid: str, where: str, step: dict) -> List[str]:
     errors: List[str] = []
+    if "ports" in step and (not isinstance(step["ports"], list) or not step["ports"]
+                            or not set(step["ports"]) <= set(PORTS)):
+        errors.append(f"{rid}: {where} ports is a list of ports")
     expect = step.get("expect", {})
     held = _holds_reads(step)
     if held > 1:
@@ -1290,6 +1304,8 @@ class RowRunner:
                 )
                 return self.failures
             for index, step in enumerate(self.live["steps"]):
+                if "ports" in step and self.provider.port not in step["ports"]:
+                    continue
                 try:
                     if step.get("background"):
                         pending.append(self._start_background(index, step))
