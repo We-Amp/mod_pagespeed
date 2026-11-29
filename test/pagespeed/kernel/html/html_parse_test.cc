@@ -1885,9 +1885,10 @@ TEST_F(HtmlAnnotationTest, LateDoctypeLeavesQuirksMode) {
 }
 
 // Where browsers close the paragraph but this parser leaves it open (a
-// formatting element in between, <form>, <table> when standards mode is not
-// known), a later block start tag closes nothing past that paragraph: the
-// elements above it were opened after browsers closed it.
+// formatting element in between, or, possibly, a <table> under a doctype
+// whose mode is not worked out), a later block start tag closes nothing past
+// that paragraph: the elements above it were opened after browsers closed
+// it.  <form> with no form open closes the paragraph like a block.
 TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
   ValidateNoChanges("stale_paragraph_after_formatting",
                     "<p><b><div></b><span><section></section><svg></span>"
@@ -1900,9 +1901,10 @@ TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
   ValidateNoChanges("stale_paragraph_after_form",
                     "<p><span><form></span><span><section></section><svg>"
                     "</span><style><img src=x></style>");
+  // With no form open, <form> closes the paragraph like a block.
   EXPECT_EQ(
-      "+p +span +form -form(u) -span(e) +span +section -section(e) +svg "
-      "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
+      "+p +span -span(u) -p(u) +form '</span>' +span +section -section(e) "
+      "+svg -svg(u) -span(e) +style '<img src=x>' -style(e) -form(u)",
       annotation());
   ResetAnnotation();
   // A doctype that the parser does not classify: the mode is not known.
@@ -1927,8 +1929,8 @@ TEST_F(HtmlAnnotationTest, EndTagOfStaleParagraphStaysText) {
        "'<img src=x>' -style(e) -p(u)"},
       {"<p><span><form></span><span></p><svg></span><style><img src=x>"
        "</style>",
-       "+p +span +form -form(u) -span(e) +span '</p>' +svg -svg(u) -span(e) "
-       "+style '<img src=x>' -style(e) -p(u)"},
+       "+p +span -span(u) -p(u) +form '</span>' +span '</p>' +svg -svg(u) "
+       "-span(e) +style '<img src=x>' -style(e) -form(u)"},
       {"<p><a href=x><ul></a><em></p><svg></em><style><img src=x></style>",
        "+p +a:href=x +ul -ul(u) -a(e) +em '</p>' +svg -svg(u) -em(e) +style "
        "'<img src=x>' -style(e) -p(u)"},
@@ -1980,6 +1982,69 @@ TEST_F(HtmlAnnotationTest, TableDirectlyInParagraph) {
       "+p -p(a) +table +tr +td 'a' -td(e) -tr(e) -table(e) 'b' +div 'c' "
       "-div(e)",
       annotation());
+}
+
+// A leading byte order mark, and an XML declaration, which browsers read as
+// a bogus comment, come before the doctype without fixing the mode.
+TEST_F(HtmlAnnotationTest, DoctypeAfterByteOrderMarkOrXmlDeclaration) {
+  ValidateNoChanges(
+      "doctype_after_bom",
+      "\xEF\xBB\xBF<!DOCTYPE html><p><table></table><span><div></div><svg>"
+      "</span><style><img src=x></style>");
+  EXPECT_EQ(
+      "'\xEF\xBB\xBF' +p -p(a) +table -table(e) +span +div -div(e) +svg "
+      "-svg(u) -span(e) +style '<img src=x>' -style(e)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges("doctype_after_xml_declaration",
+                    "<?xml version=\"1.0\"?><!DOCTYPE html PUBLIC "
+                    "\"-//W3C//DTD XHTML 1.0 Strict//EN\" "
+                    "\"http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd\">"
+                    "<p><span><table></table>x");
+  EXPECT_EQ(
+      "'<?xml version=\"1.0\"?>' +p +span -span(u) -p(u) +table -table(e) "
+      "'x'",
+      annotation());
+}
+
+// Inside an open form, browsers ignore a nested <form> start tag, so the
+// paragraph stays open and its end tag closes it, as before.
+TEST_F(HtmlAnnotationTest, NestedFormLeavesParagraphOpen) {
+  ValidateNoChanges(
+      "nested_form_leaves_paragraph_open",
+      "<form><p><span><form></form></p><svg></span><noscript/></svg>"
+      "<div class=hero>HERO</div>");
+  EXPECT_EQ(
+      "+form +p +span +form -form(e) -span(u) -p(e) +svg '</span>' +noscript "
+      "-noscript(b) -svg(e) +div:class=hero 'HERO' -div(e) -form(u)",
+      annotation());
+}
+
+// Under a doctype whose mode is not worked out here, a <table> may or may
+// not have closed the paragraph: a later block start tag closes nothing past
+// it, and its end tag closes it as before.  The same holds for doctypes that
+// browsers treat as quirks although DocType recognizes them: the IBM system
+// identifier, and a quoted identifier that the '>' cuts off.
+TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
+  const char* const kInputs[][2] = {
+      {"<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">"
+       "<p><span><table></table></p><svg></span><noscript/></svg>x",
+       "+p +span +table -table(e) -span(u) -p(e) +svg '</span>' +noscript "
+       "-noscript(b) -svg(e) 'x'"},
+      {"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Transitional//EN\" "
+       "\"http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd\">"
+       "<p><span><table></table></p>x",
+       "+p +span +table -table(e) -span(u) -p(e) 'x'"},
+      {"<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\" \"x>y\">"
+       "<p><span><table></table></p>x",
+       "'y\">' +p +span +table -table(e) -span(u) -p(e) 'x'"},
+  };
+  for (const auto& input : kInputs) {
+    SCOPED_TRACE(input[0]);
+    ResetAnnotation();
+    ValidateNoChanges("end_tag_of_possibly_closed_paragraph", input[0]);
+    EXPECT_EQ(input[1], annotation());
+  }
 }
 
 // The stray end tags stay text, also with a flush at any position.

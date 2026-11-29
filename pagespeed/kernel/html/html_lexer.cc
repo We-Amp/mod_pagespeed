@@ -611,7 +611,7 @@ void HtmlLexer::StartBogusComment(char c) {
 
 void HtmlLexer::EvalBogusComment(char c) {
   if (c == '>') {
-    EmitLiteral();
+    EmitLiteral(false /* is_text */);
     state_ = START;
   }
 }
@@ -974,9 +974,18 @@ void HtmlLexer::PassThrough(const char* text, int size) {
 }
 
 // Emits raw uninterpreted characters.
-void HtmlLexer::EmitLiteral() {
-  if (!document_mode_known_) {
-    for (char c : literal_) {
+void HtmlLexer::EmitLiteral(bool is_text) {
+  // Text other than whitespace fixes the document mode (as quirks, before a
+  // doctype).  A leading byte order mark is not text, and neither is a bogus
+  // comment ("<?xml ...?>", "<!x>", "</1>"), which browsers read as a
+  // comment.
+  if (is_text && !document_mode_known_) {
+    StringPiece text(literal_);
+    static const char kByteOrderMark[] = "\xEF\xBB\xBF";
+    if (text.starts_with(kByteOrderMark)) {
+      text.remove_prefix(sizeof(kByteOrderMark) - 1);
+    }
+    for (char c : text) {
       if (!IsHtmlSpace(c)) {
         DecideDocumentMode();
         break;
@@ -1080,7 +1089,11 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     bool table_in_paragraph = open_keyword == HtmlName::kP &&
                               next_keyword == HtmlName::kTable &&
                               document_mode_ != DocumentMode::kNoQuirks;
-    if (!table_in_paragraph &&
+    // Nor does a nested <form> start tag that browsers ignore.
+    bool ignored_form_in_paragraph = open_keyword == HtmlName::kP &&
+                                     next_keyword == HtmlName::kForm &&
+                                     FormStartTagIgnored();
+    if (!table_in_paragraph && !ignored_form_in_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
       TruncateStack(element_stack_.size() - 1);
       CloseElement(open_element, HtmlElement::AUTO_CLOSE);
@@ -1127,7 +1140,14 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   if (ns == ElementNamespace::kHtml) {
     MarkTableElementsClosedByStartTag(element_->name_str());
   }
+  // Checked before the push: the new element may itself be a template.
+  bool sets_form_pointer = ns == ElementNamespace::kHtml &&
+                           element_->keyword() == HtmlName::kForm &&
+                           !TemplateOpen();
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
+  if (sets_form_pointer) {
+    form_element_pointer_set_ = true;
+  }
   if (IsLiteralTag(element_->keyword())) {
     state_ =
         (element_->keyword() == HtmlName::kScript) ? SCRIPT_TAG : LITERAL_TAG;
@@ -1227,6 +1247,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   end_tag_name_.clear();
   document_mode_known_ = false;
   document_mode_ = DocumentMode::kQuirks;
+  form_element_pointer_set_ = false;
   // clear buffers
 }
 
@@ -1467,6 +1488,11 @@ void HtmlLexer::EvalAttrValSq(char c) {
 
 void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
   DecideDocumentMode();
+  // HTML Standard, "in body": </form> outside template contents clears the
+  // form element pointer, whether or not it closes anything.
+  if (StringCaseEqual(token_, "form") && !TemplateOpen()) {
+    form_element_pointer_set_ = false;
+  }
   HtmlElement* element = PopElementMatchingTag(token_);
   if (element != nullptr) {
     DCHECK(StringCaseEqual(token_, element->name_str()));
@@ -1503,8 +1529,10 @@ void HtmlLexer::EmitDirective() {
   // page in no-quirks or limited-quirks mode, where a <table> closes a
   // paragraph.  For another doctype the mode is not worked out here.
   if (doctype_.Parse(token_, content_type_) && !document_mode_known_) {
-    document_mode_ = doctype_ == DocType::kUnknown ? DocumentMode::kUnknown
-                                                   : DocumentMode::kNoQuirks;
+    document_mode_ =
+        (doctype_ == DocType::kUnknown || DoctypeMayForceQuirks(token_))
+            ? DocumentMode::kUnknown
+            : DocumentMode::kNoQuirks;
     DecideDocumentMode();
   }
   token_.clear();
@@ -1843,11 +1871,57 @@ HtmlLexer::OpenElementInfo HtmlLexer::MakeOpenElementInfo(
 
 void HtmlLexer::DecideDocumentMode() { document_mode_known_ = true; }
 
+bool HtmlLexer::DoctypeMayForceQuirks(StringPiece directive) {
+  // The directive ends at the first '>', also inside a quoted identifier,
+  // where browsers set the doctype's force-quirks flag ("abrupt doctype
+  // public/system identifier").
+  char quote = '\0';
+  for (char c : directive) {
+    if (quote != '\0') {
+      if (c == quote) {
+        quote = '\0';
+      }
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+    }
+  }
+  if (quote != '\0') {
+    return true;
+  }
+  // A system identifier that browsers treat as quirks whatever the public
+  // identifier is (HTML Standard, "the initial insertion mode").
+  static const char kIbmSystemId[] =
+      "http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd";
+  GoogleString lower(directive.data(), directive.size());
+  LowerString(&lower);
+  return lower.find(kIbmSystemId) != GoogleString::npos;
+}
+
+bool HtmlLexer::TemplateOpen() const {
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+        element_stack_[i]->keyword() == HtmlName::kTemplate) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HtmlLexer::FormStartTagIgnored() const {
+  // HTML Standard, "in body": a <form> start tag while the form element
+  // pointer is set, outside template contents, is ignored.
+  return form_element_pointer_set_ && !TemplateOpen();
+}
+
 void HtmlLexer::CloseParagraphForStartTag() {
   StringPiece name = element_->name_str();
   bool table = StringCaseEqual(name, "table");
   bool form = StringCaseEqual(name, "form");
   if (!table && !form && !NAME_IS_ONE_OF(name, kParagraphClosingStartTags)) {
+    return;
+  }
+  if (form && FormStartTagIgnored()) {
+    // Browsers ignore this start tag, so the paragraph stays open.
     return;
   }
   // Search for a <p> in button scope.  Inside an element whose content
@@ -1863,28 +1937,30 @@ void HtmlLexer::CloseParagraphForStartTag() {
     }
     StringPiece open_name = element_stack_[i]->name_str();
     if (StringCaseEqual(open_name, "p")) {
-      if (info.closed_in_browsers) {
-        // Browsers closed this paragraph at an earlier start tag; what lies
-        // above it here they opened after it, so nothing is closed.
+      if (info.closed_in_browsers || info.possibly_closed_in_browsers) {
+        // Browsers closed (or may have closed) this paragraph at an earlier
+        // start tag; what lies above it here they opened after it, so
+        // nothing is closed.
         return;
       }
       if (table && document_mode_ == DocumentMode::kQuirks) {
         // In quirks mode browsers keep the paragraph open around a table.
         return;
       }
-      if (crossed_formatting || form ||
-          (table && document_mode_ == DocumentMode::kUnknown)) {
-        // Browsers close the paragraph here (for <form>, unless they ignore
-        // the start tag of a nested form; for <table>, unless the doctype
-        // puts the page in quirks mode), but this parser leaves it open: past
-        // a formatting element browsers also reopen that element inside the
-        // new block, which this parser does not model; it does not track the
-        // form element pointer; and it does not work out the mode of every
-        // doctype.  Remember that the paragraph may be closed, so that a
-        // later start or end tag does not close the elements opened after
-        // it.  (In quirks mode under such a doctype, browsers keep the
-        // paragraph open, and its end tag then stays text here.)
+      if (crossed_formatting) {
+        // Browsers close the paragraph here and reopen the formatting
+        // element inside the new block, which this parser does not model, so
+        // it leaves the paragraph open.  Its end tag then matches nothing,
+        // and a later block start tag closes nothing past it.
         info.closed_in_browsers = true;
+        return;
+      }
+      if (table && document_mode_ == DocumentMode::kUnknown) {
+        // Under a doctype whose mode this parser does not work out, browsers
+        // close the paragraph unless the page is in quirks mode.  A later
+        // block start tag closes nothing past it; its end tag still matches,
+        // as browsers in quirks mode would have it.
+        info.possibly_closed_in_browsers = true;
         return;
       }
       // The elements above it close without an end tag; their end tags,

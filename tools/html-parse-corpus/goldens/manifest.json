@@ -44,9 +44,15 @@
   },
   {
    "input": "seeds/block-closes-paragraph.html",
-   "input_sha256": "47c76cd31119d67bc09007fab52a96f6734bd99cbde8aa98c5d97398ab1394d3",
+   "input_sha256": "55c313f0e6598a3f9582626c8ceebeb28c1063570ae209e39ee03656d2c44bbb",
    "status": "ok",
-   "output_sha256": "5d74aca05b0c37c084261df8fa514fb293819ca7622c5820908aef0af807e7e4"
+   "output_sha256": "2ef8e6d0859b61f7f2540fab4d2e4c5a2535c4d7f0563330694f729ffaeaf175"
+  },
+  {
+   "input": "seeds/bom-doctype-paragraph.html",
+   "input_sha256": "ebfedd1aa40a27fce1f27cf21d35a1a8db994f0829690a87a627dd38fa903038",
+   "status": "ok",
+   "output_sha256": "1f2af5a2fd9d3039bcccf8f13c726441437b83c0747f164fd884d03b24e1325f"
   },
   {
    "input": "seeds/brief-close.html",
@@ -557,6 +563,12 @@
    "input_sha256": "361e01df0382208457cecf7597c56daa0b5fe852ff892d18023007e953da94b6",
    "status": "ok",
    "output_sha256": "df8176ad7183a98bc40ff8f9e92e579ca91351d369aede4150672d90532a5d3d"
+  },
+  {
+   "input": "seeds/unknown-doctype-paragraph.html",
+   "input_sha256": "a185a0758321baee055afa8744f98c059143257008232ca4709d3f5f1c87f7e9",
+   "status": "ok",
+   "output_sha256": "8e6ce22b56e942eceacb899d46e5760f3a08acef3dadf9a5a1304fe2971c56ca"
   },
   {
    "input": "seeds/uppercase-names.html",
