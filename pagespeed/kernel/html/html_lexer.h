@@ -279,6 +279,12 @@ class HtmlLexer {
   // Whether browsers ignore a <form> start tag here (the form element
   // pointer is set, outside template contents).
   bool FormStartTagIgnored() const;
+  // Whether an HTML noscript, noembed, noframes or plaintext element is
+  // open, whose content browsers parse as text.
+  bool TextInBrowsersOpen() const;
+  // Bookkeeping for an end tag named name, from either end tag path: fixes
+  // the document mode and clears the form element pointer for </form>.
+  void NoteEndTag(StringPiece name);
   // For a table end tag (</caption>, </table>, </tbody>, </td>, </tfoot>,
   // </th>, </thead> or </tr>) handled by the HTML rules, the stack index of
   // the element it closes past an SVG or MathML integration point, where
@@ -386,6 +392,9 @@ class HtmlLexer {
   // The HTML Standard's form element pointer, as a flag: set at a <form>
   // start tag outside template contents, cleared at </form>.
   bool form_element_pointer_set_ = false;
+  // True until the first byte of the input has been handled, for a leading
+  // byte order mark.
+  bool document_start_ = true;
 
   std::vector<HtmlElement*> element_stack_;
   std::vector<OpenElementInfo> open_element_info_;  // parallel to the above

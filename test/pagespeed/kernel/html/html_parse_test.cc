@@ -2047,6 +2047,49 @@ TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
   }
 }
 
+// An end tag with attributes clears the form element pointer too, and a
+// <form> or </form> inside a noscript, whose content browsers parse as text,
+// leaves it as it is.
+TEST_F(HtmlAnnotationTest, FormElementPointer) {
+  const char* const kInputs[][2] = {
+      {"<form></form x><p><form></form><span><section></section><svg></span>"
+       "<style><img src=x></style>",
+       "+form -form(u) '</form x>' +p -p(a) +form -form(e) +span +section "
+       "-section(e) +svg -svg(u) -span(e) +style '<img src=x>' -style(e)"},
+      {"<noscript><form></noscript><p><form></form><span><section></section>"
+       "<svg></span><style><img src=x></style>",
+       "+noscript +form -form(u) -noscript(e) +p -p(a) +form -form(e) +span "
+       "+section -section(e) +svg -svg(u) -span(e) +style '<img src=x>' "
+       "-style(e)"},
+      {"<form><noscript></form></noscript><p><span><form></form><svg></span>"
+       "<noscript/></svg><div class=hero>HERO</div>",
+       "+form +noscript -noscript(u) -form(e) '</noscript>' +p +span +form "
+       "-form(e) +svg -svg(u) -span(e) +noscript '</svg>' +div:class=hero "
+       "'HERO' -div(e) -noscript(u) -p(u)"},
+  };
+  for (const auto& input : kInputs) {
+    SCOPED_TRACE(input[0]);
+    ResetAnnotation();
+    ValidateNoChanges("form_element_pointer", input[0]);
+    EXPECT_EQ(input[1], annotation());
+  }
+}
+
+// A byte order mark counts only at the very start of the input; after a
+// comment it is text, and the page is in quirks mode.  "</>", which browsers
+// drop, does not fix the mode.
+TEST_F(HtmlAnnotationTest, DocumentModeAfterCommentOrEmptyEndTag) {
+  ValidateNoChanges("bom_after_comment",
+                    "<!--c-->\xEF\xBB\xBF<!DOCTYPE html><p><span><table>"
+                    "</table>");
+  EXPECT_EQ("'\xEF\xBB\xBF' +p +span +table -table(e) -span(u) -p(u)",
+            annotation());
+  ResetAnnotation();
+  ValidateNoChanges("empty_end_tag_before_doctype",
+                    "</><!DOCTYPE html><p><span><table></table>");
+  EXPECT_EQ("'</>' +p +span -span(u) -p(u) +table -table(e)", annotation());
+}
+
 // The stray end tags stay text, also with a flush at any position.
 TEST_F(HtmlAnnotationTest, BlockClosesParagraphAcrossFlushes) {
   static const char kInput[] =

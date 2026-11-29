@@ -416,6 +416,7 @@ void HtmlLexer::EvalStart(char c) {
   if (c == '<') {
     literal_.resize(literal_.size() - 1);
     EmitLiteral();
+    document_start_ = false;
     literal_ += c;
     state_ = TAG;
     discard_until_start_state_for_error_recovery_ = false;
@@ -542,6 +543,11 @@ void HtmlLexer::EvalTagCloseNoName(char c) {
   } else if (c == '>') {
     SyntaxError("Invalid tag syntax: </>");
     token_.clear();
+    if (!document_mode_known_) {
+      // Browsers drop "</>".  It stays in the output as text, but it does
+      // not fix the document mode before a doctype.
+      EmitLiteral(false /* is_text */);
+    }
     EvalStart(c);
   } else {
     // Anything else after </ is handled as bogus comment.
@@ -982,7 +988,8 @@ void HtmlLexer::EmitLiteral(bool is_text) {
   if (is_text && !document_mode_known_) {
     StringPiece text(literal_);
     static const char kByteOrderMark[] = "\xEF\xBB\xBF";
-    if (text.starts_with(kByteOrderMark)) {
+    if (document_start_ && text.starts_with(kByteOrderMark)) {
+      // Only at the very start of the input.
       text.remove_prefix(sizeof(kByteOrderMark) - 1);
     }
     for (char c : text) {
@@ -993,6 +1000,7 @@ void HtmlLexer::EmitLiteral(bool is_text) {
     }
   }
   if (!literal_.empty()) {
+    document_start_ = false;
     html_parse_->AddEvent(new HtmlCharactersEvent(
         html_parse_->NewCharactersNode(Parent(), literal_), tag_start_line_));
     literal_.clear();
@@ -1140,10 +1148,12 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
   if (ns == ElementNamespace::kHtml) {
     MarkTableElementsClosedByStartTag(element_->name_str());
   }
-  // Checked before the push: the new element may itself be a template.
+  // Checked before the push: the new element may itself be a template.  A
+  // <form> that the nesting cap refused above never gets here, so it does
+  // not set the pointer: the input from there on passes through as text.
   bool sets_form_pointer = ns == ElementNamespace::kHtml &&
                            element_->keyword() == HtmlName::kForm &&
-                           !TemplateOpen();
+                           !TemplateOpen() && !TextInBrowsersOpen();
   PushElement(element_, MakeOpenElementInfo(*element_, ns));
   if (sets_form_pointer) {
     form_element_pointer_set_ = true;
@@ -1173,6 +1183,7 @@ void HtmlLexer::EmitEndTagWithAttributes() {
   end_tag_with_attributes_ = false;
   GoogleString end_tag;
   end_tag.swap(literal_);
+  NoteEndTag(end_tag_name_);
   HtmlElement* element = PopElementMatchingTag(end_tag_name_);
   if (element != nullptr) {
     element->set_end_line_number(line_);
@@ -1248,6 +1259,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   document_mode_known_ = false;
   document_mode_ = DocumentMode::kQuirks;
   form_element_pointer_set_ = false;
+  document_start_ = true;
   // clear buffers
 }
 
@@ -1486,13 +1498,19 @@ void HtmlLexer::EvalAttrValSq(char c) {
   }
 }
 
-void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
+void HtmlLexer::NoteEndTag(StringPiece name) {
   DecideDocumentMode();
   // HTML Standard, "in body": </form> outside template contents clears the
-  // form element pointer, whether or not it closes anything.
-  if (StringCaseEqual(token_, "form") && !TemplateOpen()) {
+  // form element pointer, whether or not it closes anything.  Inside an
+  // element whose content browsers parse as text it is text there.
+  if (StringCaseEqual(name, "form") && !TemplateOpen() &&
+      !TextInBrowsersOpen()) {
     form_element_pointer_set_ = false;
   }
+}
+
+void HtmlLexer::EmitTagClose(HtmlElement::Style style) {
+  NoteEndTag(token_);
   HtmlElement* element = PopElementMatchingTag(token_);
   if (element != nullptr) {
     DCHECK(StringCaseEqual(token_, element->name_str()));
@@ -1901,6 +1919,17 @@ bool HtmlLexer::TemplateOpen() const {
   for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
     if (open_element_info_[i].ns == ElementNamespace::kHtml &&
         element_stack_[i]->keyword() == HtmlName::kTemplate) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HtmlLexer::TextInBrowsersOpen() const {
+  for (int i = element_stack_.size() - 1; i >= kStartStack; --i) {
+    if (open_element_info_[i].ns == ElementNamespace::kHtml &&
+        NAME_IS_ONE_OF(element_stack_[i]->name_str(),
+                       kTextInBrowsersElements)) {
       return true;
     }
   }
