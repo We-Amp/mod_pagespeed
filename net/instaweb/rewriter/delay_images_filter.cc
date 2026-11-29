@@ -115,11 +115,16 @@ void DelayImagesFilter::MaybeAddImageOnloadJsSnippet(HtmlElement* element) {
 void DelayImagesFilter::EndDocument() { low_res_data_map_.clear(); }
 
 void DelayImagesFilter::EndElementImpl(HtmlElement* element) {
-  if (NearestTemplateAncestor(element) != nullptr) {
+  const HtmlName::Keyword keyword = element->keyword();
+  if ((keyword == HtmlName::kBody || keyword == HtmlName::kImg ||
+       keyword == HtmlName::kInput) &&
+      NearestTemplateAncestor(element) != nullptr) {
     // Images inside a <template> keep their src: the scripts that swap in
     // the high-resolution image look for images in the main document only,
-    // and a script inserted inside a plain template never runs. A <body>
-    // inside a template is no place for the page's scripts either.
+    // and a script inserted inside a plain template never runs. (The image
+    // rewriter adds no preview to such an image, so this is a backstop for
+    // images.) A <body> inside a template is no place for the page's
+    // scripts either.
     element->DeleteAttribute(HtmlName::kDataPagespeedLowResSrc);
     return;
   }

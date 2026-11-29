@@ -58,15 +58,15 @@ bool DeferIframeFilter::SkippedOnHydratedPages() const {
 void DeferIframeFilter::StartDocumentImpl() { script_inserted_ = false; }
 
 void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
+  if (noscript_element() != nullptr) {
+    return;
+  }
   // An iframe inside a <template> is left as it is: the conversion runtime
   // looks for deferred iframes in the main document only, and the runtime
   // script would be inserted inside the template, where it does not run
   // (plain template).
-  if (noscript_element() != nullptr ||
-      NearestTemplateAncestor(element) != nullptr) {
-    return;
-  }
-  if (element->keyword() == HtmlName::kIframe) {
+  if (element->keyword() == HtmlName::kIframe &&
+      NearestTemplateAncestor(element) == nullptr) {
     // Deferral renames the iframe to <pagespeed_iframe> and restores it
     // from injected inline scripts; if the page's CSP forbids inline
     // scripts the rename would break the iframe outright, so leave it
@@ -94,11 +94,11 @@ void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void DeferIframeFilter::EndElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr ||
-      NearestTemplateAncestor(element) != nullptr) {
+  if (noscript_element() != nullptr) {
     return;
   }
-  if (element->keyword() == HtmlName::kPagespeedIframe) {
+  if (element->keyword() == HtmlName::kPagespeedIframe &&
+      NearestTemplateAncestor(element) == nullptr) {
     HtmlElement* script = driver()->NewElement(element, HtmlName::kScript);
     driver()->AddAttribute(script, HtmlName::kType, "text/javascript");
     HtmlCharactersNode* script_content =
