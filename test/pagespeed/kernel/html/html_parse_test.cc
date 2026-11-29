@@ -2361,7 +2361,9 @@ TEST_F(HandlerCalledTest, StartEndElementCalled) {
 }
 
 TEST_F(HandlerCalledTest, CdataCalled) {
-  Parse("cdata_called", "<![CDATA[...]]>");
+  // A CDATA section is one in SVG content; in HTML content browsers read
+  // "<![CDATA[" as a bogus comment.
+  Parse("cdata_called", "<svg><![CDATA[...]]></svg>");
   // Looks like a directive, but isn't.
   EXPECT_FALSE(handler_called_filter_.called_directive_.Test());
   EXPECT_TRUE(handler_called_filter_.called_cdata_.Test());
@@ -5060,6 +5062,28 @@ TEST_F(HtmlIgnoredSlashTest, NonAsciiByteDoesNotStartATagName) {
     EXPECT_EQ("", recorder_.starts()) << locale;
   }
   std::setlocale(LC_CTYPE, saved.c_str());
+}
+
+// In HTML content "<![CDATA[" starts a bogus comment that ends at the first
+// '>', as in browsers, so what follows that '>' is markup. In SVG or MathML
+// content, and in an XML document, it is a CDATA section.
+TEST_F(HtmlIgnoredSlashTest, CdataInHtmlContentIsABogusComment) {
+  const char kInput[] = "<![CDATA[ > <base href=\"x\"> ]]>";
+  ValidateNoChanges("cdata_html", kInput);
+  EXPECT_EQ("base", recorder_.starts());
+  CheckFlushes(kInput, kInput);
+
+  ValidateNoChanges("cdata_svg",
+                    "<svg><![CDATA[ > <base href=\"x\"> ]]></svg>");
+  EXPECT_EQ("svg", recorder_.starts());
+
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  html_parse_.ParseText(kInput);
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_EQ("", recorder_.starts());
 }
 
 }  // namespace net_instaweb

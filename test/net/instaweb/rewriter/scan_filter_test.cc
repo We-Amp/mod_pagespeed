@@ -870,4 +870,36 @@ TEST_F(ScanFilterTest, BaseInTemplateInsideNoscriptLeavesTheBaseUnknown) {
   EXPECT_TRUE(rewrite_driver()->other_base_problem());
 }
 
+// In HTML content "<![CDATA[" starts a bogus comment ending at the first '>':
+// the <base> after it is the page's, as in browsers. Also with a flush at
+// every position. In SVG content it is a CDATA section, and the <base> is
+// text.
+TEST_F(ScanFilterTest, BaseAfterCdataStartInHtmlContentIsThePageBase) {
+  const char kNewBase[] = "http://example.com/index.html";
+  const GoogleString input =
+      StrCat("<![CDATA[ > <base href=\"", kNewBase, "\"> ]]>");
+  ValidateNoChanges("cdata_base", input);
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  SetupWriter();
+  for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+    output_buffer_.clear();
+    html_parse()->StartParse(
+        StrCat(kTestDomain, "cdata_flush_", IntegerToString(i), ".html"));
+    html_parse()->ParseText(StringPiece(input).substr(0, i));
+    html_parse()->Flush();
+    html_parse()->ParseText(StringPiece(input).substr(i));
+    html_parse()->FinishParse();
+    EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+    EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec())
+        << "flush at " << i;
+  }
+
+  const char kTestName[] = "svg_cdata_base";
+  ValidateNoChanges(
+      kTestName,
+      "<svg><![CDATA[ > <base href=\"http://other.example.org/\"> ]]></svg>");
+  EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+               rewrite_driver()->base_url().Spec());
+}
+
 }  // namespace net_instaweb

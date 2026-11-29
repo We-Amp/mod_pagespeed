@@ -768,6 +768,15 @@ void HtmlLexer::EvalCdataStart5(char c) {
 // Handle the case where "<![CDATA" was recently parsed.
 void HtmlLexer::EvalCdataStart6(char c) {
   if (c == '[') {
+    // Browsers honor a CDATA section only in SVG or MathML content (when the
+    // current node is not an HTML element) and in XML documents. In HTML
+    // content "<![CDATA[" starts a bogus comment that ends at the first '>'
+    // (HTML Standard, "Markup declaration open state"); its bytes pass through
+    // as text, so the output is unchanged.
+    if (!InForeignContent() && !content_type_.IsXmlLike()) {
+      StartBogusComment(c);
+      return;
+    }
     state_ = CDATA_BODY;
   } else {
     SyntaxError("Invalid CDATA syntax");

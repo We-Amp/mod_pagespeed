@@ -52,7 +52,7 @@
    "input": "seeds/cdata.html",
    "input_sha256": "c1b62f02eb8d458590fee38bd07d14f207c4f75aea9c88a9d4f010f491b52439",
    "status": "ok",
-   "output_sha256": "225dfe589ff18919cf7b1eb335a373c42b654a22b8f4e75ba6ed655df64076b0"
+   "output_sha256": "2174acd6735d17e27d561092f56d2e8608c913f31de0dac25f6997898e1e97f2"
   },
   {
    "input": "seeds/comment-forms.html",
