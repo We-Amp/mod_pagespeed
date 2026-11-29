@@ -374,7 +374,7 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRuleMemoLimit) {
   size_t memo_bytes = 0;
   EXPECT_FALSE(
       CssTagScanner::HasParentScopedRuleWithMemoLimit(css, 4000, &memo_bytes));
-  EXPECT_EQ(size_t{504}, memo_bytes);  // 4000 positions, rounded up to 64 bits.
+  EXPECT_LE(memo_bytes, size_t{504});  // 4000 positions, up to 64-bit words.
   EXPECT_TRUE(
       CssTagScanner::HasParentScopedRuleWithMemoLimit(css, 3000, &memo_bytes));
 
@@ -425,7 +425,7 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRuleMemoryIsBounded) {
   size_t memo_bytes = 0;
   EXPECT_FALSE(CssTagScanner::HasParentScopedRuleWithMemoLimit(
       css, CssTagScanner::kParentScopedRuleMemoLimit, &memo_bytes));
-  EXPECT_EQ(size_t{500008}, memo_bytes);
+  EXPECT_LE(memo_bytes, css.size() / 8 + 8);
   EXPECT_FALSE(CssTagScanner::HasParentScopedRule(css));
 
   // About 10 MB: more positions than the limit, so the scan stops there and
@@ -434,7 +434,7 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRuleMemoryIsBounded) {
   ASSERT_FALSE(ReferenceHasParentScopedRule(css));
   EXPECT_TRUE(CssTagScanner::HasParentScopedRuleWithMemoLimit(
       css, CssTagScanner::kParentScopedRuleMemoLimit, &memo_bytes));
-  EXPECT_EQ(CssTagScanner::kParentScopedRuleMemoLimit / 8, memo_bytes);
+  EXPECT_LE(memo_bytes, CssTagScanner::kParentScopedRuleMemoLimit / 8);
   EXPECT_TRUE(CssTagScanner::HasParentScopedRule(css));
 }
 

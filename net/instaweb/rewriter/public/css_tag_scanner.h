@@ -124,7 +124,7 @@ class CssTagScanner {
   static constexpr size_t kParentScopedRuleMemoLimit = size_t{1} << 23;
 
   // HasParentScopedRule with another limit on the positions it remembers.
-  // If memo_bytes is not null, stores the bytes the scan allocated for them.
+  // If memo_bytes is not null, stores the bytes the scan asked for them.
   // Meant for use in tests.
   static bool HasParentScopedRuleWithMemoLimit(const StringPiece& contents,
                                                size_t memo_limit,

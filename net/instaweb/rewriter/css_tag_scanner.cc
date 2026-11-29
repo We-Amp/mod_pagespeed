@@ -692,7 +692,10 @@ bool CssTagScanner::HasParentScopedRuleWithMemoLimit(
   // means the walk from there reaches a "(". The bits are allocated once,
   // for the positions from the first one needed up to the end of the text,
   // but for no more than memo_limit positions; a walk past them makes the
-  // scan answer true.
+  // scan answer true. The limit counts from the first comment skipped, so on
+  // a style over 8 MiB a walk that gets further than that past it answers
+  // true even for a rule with a scope-start selector (conservative: the
+  // stylesheet stays in place).
   size_t comment_search_from = npos;
   size_t comment_end = npos;
   std::vector<uint64_t> reaches_paren;
@@ -740,7 +743,7 @@ bool CssTagScanner::HasParentScopedRuleWithMemoLimit(
         memo_positions = std::min(contents.size() - at + 1, memo_limit);
         reaches_paren.assign((memo_positions + 63) / 64, 0);
         if (memo_bytes != nullptr) {
-          *memo_bytes = reaches_paren.capacity() * sizeof(uint64_t);
+          *memo_bytes = reaches_paren.size() * sizeof(uint64_t);
         }
       }
       // Walks reach positions in increasing order, and a later @scope starts
