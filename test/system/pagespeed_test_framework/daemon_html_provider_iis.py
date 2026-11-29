@@ -109,7 +109,12 @@ ASK_INTERVAL_S = 2.0
 #                             and no host (127.0.0.1)
 #   url_rewrite_inbound: [[pattern, url], ...]
 #                             URL Rewrite inbound rules, in order (the
-#                             guest's URL Rewrite module)
+#                             guest's URL Rewrite module); a rule may carry
+#                             a third element, its conditions, all of which
+#                             must hold: [[input, pattern], ...], or
+#                             [input, pattern, true] for a negated one
+#                             (input like {HTTP_X_TEST_VARIANT} or
+#                             {REQUEST_FILENAME} with pattern IsFile)
 #   url_rewrite_outbound: [[header, value], ...]
 #                             URL Rewrite outbound rules that set a response
 #                             header on every response
@@ -509,10 +514,25 @@ class IisProvider(conf.Provider):
         if inbound or outbound:
             if not os.path.exists(os.path.join(self.dir, "url-rewrite.txt")):
                 raise conf.ProviderUnsupported("the guest has no URL Rewrite module")
+            def conditions(rule):
+                if len(rule) < 3 or not rule[2]:
+                    return ""
+                adds = []
+                for cond in rule[2]:
+                    inp, pat = cond[0], cond[1]
+                    negate = len(cond) > 2 and cond[2]
+                    if pat in ("IsFile", "IsDirectory"):
+                        attr = f'matchType="{pat}"'
+                    else:
+                        attr = f'pattern="{_xml(pat)}"'
+                    neg = ' negate="true"' if negate else ""
+                    adds.append(f'<add input="{_xml(inp)}" {attr}{neg} />')
+                return f'<conditions logicalGrouping="MatchAll">{"".join(adds)}</conditions>'
             rules = "".join(
-                f'<rule name="in{i}" stopProcessing="true"><match url="{_xml(p)}" />'
-                f'<action type="Rewrite" url="{_xml(u)}" appendQueryString="false" /></rule>'
-                for i, (p, u) in enumerate(inbound))
+                f'<rule name="in{i}" stopProcessing="true"><match url="{_xml(r[0])}" />'
+                f'{conditions(r)}'
+                f'<action type="Rewrite" url="{_xml(r[1])}" appendQueryString="false" /></rule>'
+                for i, r in enumerate(inbound))
             out = "".join(
                 f'<rule name="out{i}"><match serverVariable="RESPONSE_{_xml(h.replace("-", "_"))}" pattern=".*" />'
                 f'<action type="Rewrite" value="{_xml(v)}" /></rule>'

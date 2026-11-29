@@ -244,6 +244,36 @@ TEST_F(ApacheDaemonHtmlTest, AMarkerInAMergedLineIsFound) {
 // A decoded path is a key only when the first "?" of the key is the real
 // boundary of the query: "/a%3Fb" decodes to "/a?b", which would read as
 // the path "/a" with the query "b".
+// The target binding: every field is length-prefixed, so no two sets of
+// handler, file, path info and query give the same target.
+TEST(ApacheDaemonHtmlTargetTest, FieldsNeverRunTogether) {
+  EXPECT_EQ("9:text/html14:/srv/page.html0:0:",
+            ApacheDaemonHtmlTargetOf("text/html", "/srv/page.html", nullptr,
+                                     nullptr));
+  EXPECT_NE(ApacheDaemonHtmlTargetOf("h", "/a", "/b", ""),
+            ApacheDaemonHtmlTargetOf("h", "/a/b", "", ""));
+  EXPECT_NE(ApacheDaemonHtmlTargetOf("h", "/index.php", "/one", nullptr),
+            ApacheDaemonHtmlTargetOf("h", "/index.php", "/two", nullptr));
+  EXPECT_NE(ApacheDaemonHtmlTargetOf("a", "b", "", ""),
+            ApacheDaemonHtmlTargetOf("", "ab", "", ""));
+}
+
+TEST_F(ApacheDaemonHtmlTest, TheTargetIsTheHandlerEntryNote) {
+  EXPECT_EQ("", ApacheDaemonHtmlTarget(&request_));
+  request_.handler = "proxy:fcgi://127.0.0.1:9000";
+  request_.filename = const_cast<char*>("/srv/fc/index.php");
+  request_.path_info = const_cast<char*>("/blog/post/");
+  ApacheDaemonHtmlNoteTarget(&request_);
+  const GoogleString noted = ApacheDaemonHtmlTarget(&request_);
+  EXPECT_EQ(ApacheDaemonHtmlTargetOf("proxy:fcgi://127.0.0.1:9000",
+                                     "/srv/fc/index.php", "/blog/post/",
+                                     nullptr),
+            noted);
+  // A handler that later changes the file changes nothing the store reads.
+  request_.filename = const_cast<char*>("/srv/fc/other.php");
+  EXPECT_EQ(noted, ApacheDaemonHtmlTarget(&request_));
+}
+
 TEST(ApacheDaemonHtmlKeyablePathTest, OnlyAPathThatCannotBeReadAsAnother) {
   EXPECT_TRUE(ApacheDaemonHtmlKeyablePath("/"));
   EXPECT_TRUE(ApacheDaemonHtmlKeyablePath("/a/b.html"));

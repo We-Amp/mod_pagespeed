@@ -3720,6 +3720,425 @@
      }
     ]
    }
+  },
+  {
+   "id": "iis-fc-url-rewrite-wordpress",
+   "runners": [
+    "live"
+   ],
+   "why": "front controller: pages a URL Rewrite front-controller rule answers are stored and served under the client URL",
+   "ports": [
+    "iis"
+   ],
+   "live": {
+    "mode": "serve-variants",
+    "agent_optimize": true,
+    "vhost": {
+     "url_rewrite_inbound": [
+      [
+       "^(.*)$",
+       "index.php",
+       [
+        [
+         "{REQUEST_FILENAME}",
+         "IsFile",
+         true
+        ],
+        [
+         "{REQUEST_FILENAME}",
+         "IsDirectory",
+         true
+        ]
+       ]
+      ]
+     ]
+    },
+    "origin": {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html; charset=utf-8"
+      ],
+      [
+       "Cache-Control",
+       "max-age=300"
+      ],
+      [
+       "ETag",
+       "\"v1\""
+      ]
+     ],
+     "body_ref": "page"
+    },
+    "steps": [
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/post/",
+       "headers": []
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/other/",
+       "headers": []
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/post/",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/post/",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8",
+       "counter_delta": {
+        "daemon_markdown_served": 1,
+        "daemon_markdown_internal_served": 1
+       }
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/other/",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog/other/",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "iis-fc-target-read",
+   "runners": [
+    "live"
+   ],
+   "why": "front controller: each page is bound to the URL the request executes after URL Rewrite",
+   "ports": [
+    "iis"
+   ],
+   "live": {
+    "mode": "serve-variants",
+    "agent_optimize": true,
+    "vhost": {
+     "url_rewrite_inbound": [
+      [
+       "^fcpage$",
+       "alt",
+       [
+        [
+         "{HTTP_X_TEST_VARIANT}",
+         "^b$"
+        ]
+       ]
+      ],
+      [
+       "^fcpage$",
+       "front"
+      ]
+     ]
+    },
+    "origin": {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html; charset=utf-8"
+      ],
+      [
+       "Cache-Control",
+       "max-age=300"
+      ],
+      [
+       "ETag",
+       "\"v1\""
+      ]
+     ],
+     "body_ref": "page"
+    },
+    "steps": [
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcpage",
+       "headers": []
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcpage",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcpage",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/fcpage",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ],
+        [
+         "X-Test-Variant",
+         "b"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/html",
+       "headers_absent": [
+        "X-Robots-Tag"
+       ],
+       "counter_delta": {
+        "daemon_html_fallthrough_policy_mismatch": 1
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "iis-fc-header-keyed-target",
+   "runners": [
+    "live"
+   ],
+   "why": "front controller: a rule keyed on a header never hands one target's page to the other target's visitors",
+   "ports": [
+    "iis"
+   ],
+   "live": {
+    "mode": "serve-variants",
+    "agent_optimize": true,
+    "vhost": {
+     "url_rewrite_inbound": [
+      [
+       "^keyed$",
+       "alt",
+       [
+        [
+         "{HTTP_X_TEST_VARIANT}",
+         "^b$"
+        ]
+       ]
+      ],
+      [
+       "^keyed$",
+       "front"
+      ]
+     ]
+    },
+    "origin": {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html; charset=utf-8"
+      ],
+      [
+       "Cache-Control",
+       "max-age=300"
+      ],
+      [
+       "ETag",
+       "\"v1\""
+      ]
+     ],
+     "body_ref": "page"
+    },
+    "steps": [
+     {
+      "request": {
+       "method": "GET",
+       "path": "/keyed",
+       "headers": [
+        [
+         "X-Test-Variant",
+         "b"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/keyed",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ],
+        [
+         "X-Test-Variant",
+         "b"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ]
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/keyed",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ],
+        [
+         "X-Test-Variant",
+         "b"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/keyed",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/html",
+       "headers_absent": [
+        "X-Robots-Tag"
+       ],
+       "counter_delta": {
+        "daemon_html_fallthrough_policy_mismatch": 1
+       }
+      }
+     }
+    ]
+   }
   }
  ]
 }

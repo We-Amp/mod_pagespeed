@@ -887,6 +887,32 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		}
 	}
 
+	// DaemonHtmlCache: the URL the request executes now, as UTF-8: its
+	// cooked absolute path and query, which IHttpRequest::SetUrl (URL
+	// Rewrite) updates.  Empty when it cannot be read.
+	static GoogleString IisCookedTarget(IHttpContext* http_context)
+	{
+		const HTTP_REQUEST* raw = http_context->GetRequest()->GetRawHttpRequest();
+		if (raw == nullptr || raw->CookedUrl.pAbsPath == nullptr) {
+			return GoogleString();
+		}
+		std::wstring wide(raw->CookedUrl.pAbsPath,
+			raw->CookedUrl.AbsPathLength / sizeof(WCHAR));
+		if (raw->CookedUrl.pQueryString != nullptr) {
+			wide.append(raw->CookedUrl.pQueryString,
+				raw->CookedUrl.QueryStringLength / sizeof(WCHAR));
+		}
+		const int len = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+			static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+		if (len <= 0) {
+			return GoogleString();
+		}
+		GoogleString utf8(len, '\0');
+		WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+			&utf8[0], len, nullptr, nullptr);
+		return utf8;
+	}
+
 	// DaemonHtmlCache: one request, as the HTML cache engine reads it.
 	// Taken after IIS authentication and authorization (at
 	// RESOLVE_REQUEST_CACHE for a serve, at the send for a store), for the
@@ -970,6 +996,15 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				facts->url_agreed = false;
 			}
 		}
+		// Every request is bound to the URL it executes after URL Rewrite,
+		// read once at RESOLVE_REQUEST_CACHE (both the serve and the store
+		// read that copy): a rule that sends some visitors to another URL
+		// never hands them that URL's page.  An unread target is never
+		// stored or served (empty_target).
+		facts->internal_target = inner->daemon_html_target();
+		facts->target_required = true;
+		facts->target_rewritten = !facts->internal_target.empty() &&
+			facts->internal_target != facts->path;
 		const IisAuthFacts auth = ReadIisAuthFacts(http_context);
 		facts->has_authorization = auth.has_authorization_header ||
 			request->GetHeader(HttpHeaderProxyAuthorization) != nullptr;
@@ -1584,6 +1619,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					DaemonHtmlAgentSignature::kNone);
 				inner->set_agent_class(agent_class.agent_class);
 				CountDaemonHtmlAgentClass(agent_class, &engine->agent_class_counters());
+				// The target the request is bound to: the URL it executes
+				// after URL Rewrite (which runs before this stage), read here
+				// once, so the serve below and the store at the send bind the
+				// same one.
+				inner->set_daemon_html_target(IisCookedTarget(pHttpContext));
 			}
 		}
 		if (range_request) {

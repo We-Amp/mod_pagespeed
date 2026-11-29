@@ -382,6 +382,16 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // status that fenced and removed their page, and removals that failed.
     "daemon_html_invalidated_unsafe",
     "daemon_html_invalidate_failed",
+    // Internal requests (subrequests and internal redirects) and the target
+    // binding: one the engine did not evaluate (the cause in the decision
+    // line), a page stored or served for a request an internal rewrite
+    // answered, and a store that replaced an entry recorded under another
+    // stamp (another target or policy).
+    "daemon_html_internal_refused",
+    "daemon_html_internal_stored",
+    "daemon_html_internal_served_html",
+    "daemon_markdown_internal_served",
+    "daemon_html_restored_stamp_mismatch",
     nullptr,
 };
 

@@ -229,6 +229,7 @@ describe("serve-variants", () => {
       "served_html", "served_html_c1", "served_html_c3", "served_html_markdown_preference", "served_html_unclassed",
       "agent_html_requests", "shadow_sampled", "would_serve_html", "would_serve_body_differs", "fresh_body_changed",
       "hit_recorded", "hit_forbidden_header", "unexpected_validate", "invalidated_unsafe", "invalidate_failed",
+      "internal_refused", "internal_stored", "internal_served_html", "restored_stamp_mismatch",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
@@ -236,6 +237,7 @@ describe("serve-variants", () => {
     const markdown = [
       "served", "not_modified", "served_without_preference", "transport_conflict", "served_br", "served_gzip",
       "served_identity", "encoded_copy_missing", "encoded_copy_unbound", "compress_demand_sent", "coded_fallback",
+      "internal_served",
     ].map(
       (n) => `daemon_markdown_${n}`,
     );
