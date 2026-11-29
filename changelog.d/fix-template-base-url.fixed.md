@@ -38,3 +38,9 @@
   the response's content type to the parser, so elsewhere an XHTML page was
   parsed by HTML rules, where `<script src="a.js"/>` would take the rest of
   the page as script text.
+- **`<![CDATA[` in HTML content is read as browsers read it.** Outside SVG and
+  MathML content, and outside XML documents, browsers do not honor a CDATA
+  section: `<![CDATA[` starts a comment-like run that ends at the first `>`,
+  and what follows is markup. The parser read up to `]]>`; it now does as
+  browsers do. CDATA in SVG, MathML and XML is unchanged, and the HTML written
+  out is unchanged.
