@@ -1245,6 +1245,20 @@ TEST_F(HtmlAnnotationTest, MarkupDeclarationMismatchIsABogusComment) {
       annotation());
 }
 
+// "]]>" ends a CDATA section also after more ']' characters, which are part
+// of it, as in browsers.
+TEST_F(HtmlAnnotationTest, CdataSectionEndAfterMoreBrackets) {
+  ValidateNoChanges(
+      "cdata_end_brackets",
+      "<svg><![CDATA[x]]]></svg><base href=\"x\">"
+      "<svg><![CDATA[]]]></svg>]]><title><base href=\"y\"></title>"
+      "<svg><![CDATA[a]]]]>b</svg>");
+  EXPECT_EQ(
+      "+svg -svg(e) +base:href=\"x\" -base(i) +svg -svg(e) ']]>' +title "
+      "'<base href=\"y\">' -title(e) +svg 'b' -svg(e)",
+      annotation());
+}
+
 // Past SVG inside a template, an end tag still stops at the template.
 TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
   ValidateNoChanges("stray_close_table_in_template_past_svg",
@@ -5084,6 +5098,15 @@ TEST_F(HtmlIgnoredSlashTest, CdataInHtmlContentIsABogusComment) {
   html_parse_.FinishParse();
   EXPECT_EQ(kInput, output_buffer_);
   EXPECT_EQ("", recorder_.starts());
+}
+
+TEST_F(HtmlIgnoredSlashTest, CdataSectionEndAfterMoreBracketsAcrossFlushes) {
+  const char kInput[] =
+      "<svg><![CDATA[x]]]></svg><base href=\"x\"><svg><![CDATA[]]]></svg>]]>"
+      "<title><base href=\"y\"></title><svg><![CDATA[a]]]]>b</svg>";
+  ValidateNoChanges("cdata_end_brackets_flushes", kInput);
+  EXPECT_EQ("svg base svg title svg", recorder_.starts());
+  CheckFlushes(kInput, kInput);
 }
 
 }  // namespace net_instaweb

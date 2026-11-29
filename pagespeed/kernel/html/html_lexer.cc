@@ -816,6 +816,10 @@ void HtmlLexer::EvalCdataEnd2(char c) {
   if (c == '>') {
     EmitCdata();
     state_ = START;
+  } else if (c == ']') {
+    // "]]]>" ends the section too: the first ']' is part of it (HTML Standard,
+    // "CDATA section end state"). There may be any number of them.
+    token_ += ']';
   } else {
     // thought we were ending a cdata cause we saw ']]', but
     // now we changed our minds.   No worries mate.  Those

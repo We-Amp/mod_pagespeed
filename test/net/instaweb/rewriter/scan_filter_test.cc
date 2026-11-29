@@ -902,4 +902,38 @@ TEST_F(ScanFilterTest, BaseAfterCdataStartInHtmlContentIsThePageBase) {
                rewrite_driver()->base_url().Spec());
 }
 
+// "]]]>" ends a CDATA section in SVG content, as in browsers: a <base> after
+// the </svg> that follows is the page's, and one in a <title> after "]]>"
+// text is that title's text. Also with a flush at every position.
+TEST_F(ScanFilterTest, CdataSectionEndAfterMoreBrackets) {
+  const char kNewBase[] = "http://example.com/index.html";
+  const GoogleString adopted =
+      StrCat("<svg><![CDATA[x]]]></svg><base href=\"", kNewBase, "\">");
+  const GoogleString ignored =
+      "<svg><![CDATA[]]]></svg>]]><title><base "
+      "href=\"http://other.example.org/\"></title>";
+  ValidateNoChanges("cdata_brackets_adopted", adopted);
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  ValidateNoChanges("cdata_brackets_ignored", ignored);
+  EXPECT_STREQ(StrCat(kTestDomain, "cdata_brackets_ignored.html"),
+               rewrite_driver()->base_url().Spec());
+  SetupWriter();
+  for (const GoogleString* input : {&adopted, &ignored}) {
+    for (int i = 1; i < static_cast<int>(input->size()); ++i) {
+      const GoogleString url =
+          StrCat(kTestDomain, "brackets_flush_", IntegerToString(i), ".html");
+      output_buffer_.clear();
+      html_parse()->StartParse(url);
+      html_parse()->ParseText(StringPiece(*input).substr(0, i));
+      html_parse()->Flush();
+      html_parse()->ParseText(StringPiece(*input).substr(i));
+      html_parse()->FinishParse();
+      EXPECT_EQ(*input, output_buffer_) << "flush at " << i;
+      EXPECT_STREQ(input == &adopted ? GoogleString(kNewBase) : url,
+                   rewrite_driver()->base_url().Spec())
+          << *input << " flush at " << i;
+    }
+  }
+}
+
 }  // namespace net_instaweb
