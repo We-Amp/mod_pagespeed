@@ -1079,7 +1079,7 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     // close the paragraph; CloseParagraphForStartTag() handles it.
     bool table_in_paragraph = open_keyword == HtmlName::kP &&
                               next_keyword == HtmlName::kTable &&
-                              !standards_mode_;
+                              document_mode_ != DocumentMode::kNoQuirks;
     if (!table_in_paragraph &&
         HtmlKeywords::IsAutoClose(open_keyword, next_keyword)) {
       TruncateStack(element_stack_.size() - 1);
@@ -1226,7 +1226,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   end_tag_with_attributes_ = false;
   end_tag_name_.clear();
   document_mode_known_ = false;
-  standards_mode_ = false;
+  document_mode_ = DocumentMode::kQuirks;
   // clear buffers
 }
 
@@ -1497,9 +1497,14 @@ void HtmlLexer::EmitDirective() {
       html_parse_->NewDirectiveNode(Parent(), token_), line_));
   // Update the doctype; note that if this is not a doctype directive, Parse()
   // will return false and not alter doctype_.  Browsers take the document
-  // mode only from a doctype that comes before any element or text.
+  // mode only from a doctype that comes before any element or text; without
+  // one the page is in quirks mode.  Each doctype that DocType recognizes
+  // (HTML5, and HTML 4.01 and XHTML 1.x with a system identifier) puts the
+  // page in no-quirks or limited-quirks mode, where a <table> closes a
+  // paragraph.  For another doctype the mode is not worked out here.
   if (doctype_.Parse(token_, content_type_) && !document_mode_known_) {
-    standards_mode_ = doctype_.IsVersion5();
+    document_mode_ = doctype_ == DocType::kUnknown ? DocumentMode::kUnknown
+                                                   : DocumentMode::kNoQuirks;
     DecideDocumentMode();
   }
   token_.clear();
@@ -1863,16 +1868,22 @@ void HtmlLexer::CloseParagraphForStartTag() {
         // above it here they opened after it, so nothing is closed.
         return;
       }
-      if (crossed_formatting || form || (table && !standards_mode_)) {
+      if (table && document_mode_ == DocumentMode::kQuirks) {
+        // In quirks mode browsers keep the paragraph open around a table.
+        return;
+      }
+      if (crossed_formatting || form ||
+          (table && document_mode_ == DocumentMode::kUnknown)) {
         // Browsers close the paragraph here (for <form>, unless they ignore
-        // the start tag of a nested form; for <table>, unless the page is in
-        // quirks mode), but this parser leaves it open: past a formatting
-        // element browsers also reopen that element inside the new block,
-        // which this parser does not model; it does not track the form
-        // element pointer; and it knows the document mode only from
-        // <!DOCTYPE html> before any element or text.  Remember that the
-        // paragraph may be closed, so that a later block start tag does not
-        // close the elements opened after it.
+        // the start tag of a nested form; for <table>, unless the doctype
+        // puts the page in quirks mode), but this parser leaves it open: past
+        // a formatting element browsers also reopen that element inside the
+        // new block, which this parser does not model; it does not track the
+        // form element pointer; and it does not work out the mode of every
+        // doctype.  Remember that the paragraph may be closed, so that a
+        // later start or end tag does not close the elements opened after
+        // it.  (In quirks mode under such a doctype, browsers keep the
+        // paragraph open, and its end tag then stays text here.)
         info.closed_in_browsers = true;
         return;
       }
@@ -2137,8 +2148,14 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
       // In tag-matching we will do case-insensitive comparisons, despite
       // the fact that we have a keywords enum.  Note that the symbol
       // table is case sensitive.
-      if (crossed_foreign &&
-          (do_not_pop || (formatting && crossed_special_html))) {
+      //
+      // An element that browsers have already closed (closed_in_browsers:
+      // a <p> or a table element) is no match: browsers do not close the
+      // elements above it here.  For </p> they insert an empty paragraph,
+      // so the end tag stays text here.
+      if (open_element_info_[i].closed_in_browsers ||
+          (crossed_foreign &&
+           (do_not_pop || (formatting && crossed_special_html)))) {
         return nullptr;
       }
       return PopElementsDownTo(i);

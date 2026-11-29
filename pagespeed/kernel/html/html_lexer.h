@@ -225,7 +225,8 @@ class HtmlLexer {
     // Set by MarkTableElementsClosedByStartTag(); it changes no event, and
     // only keeps FindTableEndTagTarget() from closing such an element.
     // Also set on a <p> that browsers may have closed at a block start tag
-    // this parser left it open for (see CloseParagraphForStartTag()).
+    // this parser left it open for (see CloseParagraphForStartTag()).  An
+    // end tag does not match an element with this bit set.
     bool closed_in_browsers = false;
   };
 
@@ -254,10 +255,10 @@ class HtmlLexer {
   // table elements that browsers close when they see it.
   void MarkTableElementsClosedByStartTag(StringPiece name);
   // For an HTML start tag that closes an open paragraph (a block such as
-  // <div>, <ul> or <h1>, or <table> in standards mode), closes the
+  // <div>, <ul> or <h1>, or <table> in no-quirks mode), closes the
   // <p> in button scope and the elements above it, without end tags.  Where
   // browsers close it but this parser cannot follow (a formatting element in
-  // between, <form>, <table> when standards mode is not known), marks the
+  // between, <form>, <table> when the mode is not known), marks the
   // <p> closed_in_browsers instead, and a later start tag closes nothing
   // past it.
   void CloseParagraphForStartTag();
@@ -362,10 +363,12 @@ class HtmlLexer {
 
   ContentType content_type_;
   DocType doctype_;
-  // Whether the document mode is fixed, and whether it is known to be
-  // standards mode (a <!DOCTYPE html> before any element or text).
+  // Whether the document mode is fixed (an element, end tag or text has been
+  // seen), and the mode: quirks without a leading doctype, no-quirks (or
+  // limited-quirks) for a doctype DocType recognizes, unknown otherwise.
+  enum class DocumentMode : std::uint8_t { kQuirks, kNoQuirks, kUnknown };
   bool document_mode_known_ = false;
-  bool standards_mode_ = false;
+  DocumentMode document_mode_ = DocumentMode::kQuirks;
 
   std::vector<HtmlElement*> element_stack_;
   std::vector<OpenElementInfo> open_element_info_;  // parallel to the above

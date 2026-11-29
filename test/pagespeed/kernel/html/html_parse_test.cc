@@ -894,8 +894,12 @@ TEST_F(HtmlAnnotationTest, StrayCloseTr) {
 
   // We use this (hopefully) self-explanatory annotation format to indicate
   // what's going on in the parse.
-  EXPECT_EQ("+table +tr +table '</tr>' -table(e) -tr(e) -table(e)",
-            annotation());
+  // Browsers close the outer table at the inner <table> start tag (it is in
+  // a row, not a cell), so the last </tr> and </table> match nothing and
+  // stay text.
+  EXPECT_EQ(
+      "+table +tr +table '</tr>' -table(e) '</tr></table>' -tr(u) -table(u)",
+      annotation());
 }
 
 TEST_F(HtmlAnnotationTest, IClosedByOpenTr) {
@@ -1517,8 +1521,8 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterRowStartInForeignObject) {
       "</svg></tr></foreignObject></svg></td></tr></table>");
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +tr +svg '</td>' +template 'x' "
-      "-template(e) -svg(e) -tr(e) -foreignObject(e) -svg(e) -td(e) -tr(e) "
-      "-table(e)",
+      "-template(e) -svg(e) -tr(e) -foreignObject(e) -svg(e) '</td></tr>' "
+      "-td(u) -tr(u) -table(e)",
       annotation());
 }
 
@@ -1533,7 +1537,7 @@ TEST_F(HtmlAnnotationTest, CloseCaptionAfterCellStart) {
   EXPECT_EQ(
       "+table +caption +td +svg +foreignObject +div +svg '</caption>' "
       "+template 'x' -template(e) -svg(e) -div(e) -foreignObject(e) -svg(e) "
-      "-td(e) -caption(e) -table(e)",
+      "-td(e) '</caption>' -caption(u) -table(e)",
       annotation());
 }
 
@@ -1546,7 +1550,7 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterThStartInForeignObject) {
       "</foreignObject></svg></td></tr></table>");
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +th +svg '</td>x' -svg(e) -th(e) "
-      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      "-foreignObject(e) -svg(e) '</td>' -td(u) -tr(e) -table(e)",
       annotation());
 }
 
@@ -1559,7 +1563,8 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterCaptionStartInForeignObject) {
       "</caption></foreignObject></svg></td></tr></table>");
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +caption +svg '</td>x' -svg(e) "
-      "-caption(e) -foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      "-caption(e) -foreignObject(e) -svg(e) '</td></tr>' -td(u) -tr(u) "
+      "-table(e)",
       annotation());
 }
 
@@ -1588,7 +1593,7 @@ TEST_F(HtmlAnnotationTest, CloseTdFromForeignObjectByteByByte) {
       "+table +tr +td +svg +foreignObject +div +svg -svg(u) -div(u) "
       "-foreignObject(u) -svg(u) -td(e) +template -template(e) +td +svg "
       "+foreignObject +tr +svg -svg(e) -tr(e) -foreignObject(e) -svg(e) "
-      "-td(e) -tr(e) -table(e)",
+      "-td(u) -tr(u) -table(e)",
       expected);
 
   ResetAnnotation();
@@ -1611,7 +1616,7 @@ TEST_F(HtmlAnnotationTest, CloseTdAfterClosedRowInForeignObject) {
                     "</svg></foreignObject></svg></td></tr></table>");
   EXPECT_EQ(
       "+table +tr +td +svg +foreignObject +tr -tr(e) +svg '</td>x' -svg(e) "
-      "-foreignObject(e) -svg(e) -td(e) -tr(e) -table(e)",
+      "-foreignObject(e) -svg(e) '</td></tr>' -td(u) -tr(u) -table(e)",
       annotation());
 }
 
@@ -1624,8 +1629,8 @@ TEST_F(HtmlAnnotationTest, CloseTbodyAfterTheadStartInForeignObject) {
       "</svg></td></thead></foreignObject></svg></td></tr></tbody></table>");
   EXPECT_EQ(
       "+table +tbody +tr +td +svg +foreignObject +thead +td +svg '</tbody>x' "
-      "-svg(e) -td(e) -thead(e) -foreignObject(e) -svg(e) -td(e) -tr(e) "
-      "-tbody(e) -table(e)",
+      "-svg(e) -td(e) -thead(e) -foreignObject(e) -svg(e) "
+      "'</td></tr></tbody>' -td(u) -tr(u) -tbody(u) -table(e)",
       annotation());
 }
 
@@ -1637,7 +1642,7 @@ TEST_F(HtmlAnnotationTest, CloseTableAfterTableStartInForeignObject) {
                     "</table>x</svg></foreignObject></svg></table>");
   EXPECT_EQ(
       "+table +svg +foreignObject +table +svg -svg(u) -table(e) +svg "
-      "'</table>x' -svg(e) -foreignObject(e) -svg(e) -table(e)",
+      "'</table>x' -svg(e) -foreignObject(e) -svg(e) '</table>' -table(u)",
       annotation());
 }
 
@@ -1826,14 +1831,15 @@ TEST_F(HtmlAnnotationTest, BlockDoesNotCloseParagraphPastScopeBoundary) {
 
 // Past a formatting element browsers close the paragraph and then reopen the
 // formatting element inside the block, which this parser does not model:
-// the tree stays as before.
+// the block nests as before.  The paragraph is closed in browsers, so its
+// end tag matches nothing and stays text.
 TEST_F(HtmlAnnotationTest, BlockDoesNotCloseParagraphPastFormatting) {
   ValidateNoChanges("block_past_b", "<p><b><div>x</div></b></p>");
-  EXPECT_EQ("+p +b +div 'x' -div(e) -b(e) -p(e)", annotation());
+  EXPECT_EQ("+p +b +div 'x' -div(e) -b(e) '</p>' -p(u)", annotation());
   ResetAnnotation();
   ValidateNoChanges("block_past_a_span",
                     "<p><a href=x><span><div>y</div></span></a></p>");
-  EXPECT_EQ("+p +a:href=x +span +div 'y' -div(e) -span(e) -a(e) -p(e)",
+  EXPECT_EQ("+p +a:href=x +span +div 'y' -div(e) -span(e) -a(e) '</p>' -p(u)",
             annotation());
 }
 
@@ -1899,16 +1905,62 @@ TEST_F(HtmlAnnotationTest, LaterBlockDoesNotCloseStaleParagraph) {
       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
       annotation());
   ResetAnnotation();
+  // A doctype that the parser does not classify: the mode is not known.
   ValidateNoChanges(
-      "stale_paragraph_after_table_html4_strict",
-      "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\" "
-      "\"http://www.w3.org/TR/html4/strict.dtd\"><p><span><table></table>"
-      "</span><span><section></section><svg></span><style><img src=x>"
-      "</style>");
+      "stale_paragraph_after_table_unknown_doctype",
+      "<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.0 Strict//EN\">"
+      "<p><span><table></table></span><span><section></section><svg></span>"
+      "<style><img src=x></style>");
   EXPECT_EQ(
       "+p +span +table -table(e) -span(e) +span +section -section(e) +svg "
       "-svg(u) -span(e) +style '<img src=x>' -style(e) -p(u)",
       annotation());
+}
+
+// The end tag of a paragraph that browsers have closed matches nothing:
+// browsers insert an empty paragraph there, and the elements opened after
+// they closed it stay open.
+TEST_F(HtmlAnnotationTest, EndTagOfStaleParagraphStaysText) {
+  static const char* const kInputs[][2] = {
+      {"<p><b><div></b><span></p><svg></span><style><img src=x></style>",
+       "+p +b +div -div(u) -b(e) +span '</p>' +svg -svg(u) -span(e) +style "
+       "'<img src=x>' -style(e) -p(u)"},
+      {"<p><span><form></span><span></p><svg></span><style><img src=x>"
+       "</style>",
+       "+p +span +form -form(u) -span(e) +span '</p>' +svg -svg(u) -span(e) "
+       "+style '<img src=x>' -style(e) -p(u)"},
+      {"<p><a href=x><ul></a><em></p><svg></em><style><img src=x></style>",
+       "+p +a:href=x +ul -ul(u) -a(e) +em '</p>' +svg -svg(u) -em(e) +style "
+       "'<img src=x>' -style(e) -p(u)"},
+  };
+  for (const auto& input : kInputs) {
+    SCOPED_TRACE(input[0]);
+    ResetAnnotation();
+    ValidateNoChanges("end_tag_of_stale_paragraph", input[0]);
+    EXPECT_EQ(input[1], annotation());
+    const StringPiece html(input[0]);
+    for (int i = 1; i < static_cast<int>(html.size()); ++i) {
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/s%d.html", i));
+      html_parse_.ParseText(html.substr(0, i));
+      html_parse_.Flush();
+      html_parse_.ParseText(html.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(html, output_buffer_) << "flush at " << i;
+    }
+  }
+}
+
+// With a doctype that puts the page in no-quirks mode, <table> closes the
+// paragraph through the <span>.
+TEST_F(HtmlAnnotationTest, TableClosesParagraphUnderHtml4StrictDoctype) {
+  ValidateNoChanges(
+      "table_closes_paragraph_html4_strict",
+      "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\" "
+      "\"http://www.w3.org/TR/html4/strict.dtd\"><p><span><table></table>"
+      "</span>x");
+  EXPECT_EQ("+p +span -span(u) -p(u) +table -table(e) '</span>x'",
+            annotation());
 }
 
 // A <table> directly inside a <p> closes it only in standards mode; in

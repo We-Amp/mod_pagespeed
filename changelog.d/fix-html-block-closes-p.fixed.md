@@ -6,5 +6,7 @@
   skipped it. The `<div>` (and the other block-level elements that close a
   paragraph) now closes the `<p>` and the inline elements inside it; their
   end tags later in the page are kept as text. A formatting element such as
-  `<b>` or `<a>` in between, and `<table>` without `<!DOCTYPE html>`, keep
-  the paragraph open as before. The HTML written out is unchanged.
+  `<b>` or `<a>` in between, and `<table>` in quirks mode, keep the
+  paragraph open as before; where browsers have closed that paragraph, a
+  later `</p>` or block start tag no longer closes the elements opened
+  after it. The HTML written out is unchanged.
