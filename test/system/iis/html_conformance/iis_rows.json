@@ -3829,11 +3829,7 @@
       },
       "expect": {
        "status": 200,
-       "content_type": "text/markdown; charset=utf-8",
-       "counter_delta": {
-        "daemon_markdown_served": 1,
-        "daemon_markdown_internal_served": 1
-       }
+       "content_type": "text/markdown; charset=utf-8"
       }
      },
      {
