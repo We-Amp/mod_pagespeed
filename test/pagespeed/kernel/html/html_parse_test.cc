@@ -1214,6 +1214,19 @@ TEST_F(HtmlAnnotationTest, TagNameCharacters) {
       annotation());
 }
 
+// After "</", anything but an ASCII letter or '>' starts a bogus comment,
+// which ends at the first '>' whatever quotes are in it.
+TEST_F(HtmlAnnotationTest, EndTagOpenWithoutALetterIsABogusComment) {
+  ValidateNoChanges("bogus_comment_end_tags",
+                    "</1 a='><!--'><base href=\"x\">-->"
+                    "</1 a='><template>'><base href=\"x\"></template>"
+                    "<p>a</1/>b</-x>c</\xe9x>d</p>");
+  EXPECT_EQ(
+      "'</1 a='>' '</1 a='>' +template ''>' +base:href=\"x\" -base(i) "
+      "-template(e) +p 'a</1/>b</-x>c</\xE9x>d' -p(e)",
+      annotation());
+}
+
 // Past SVG inside a template, an end tag still stops at the template.
 TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
   ValidateNoChanges("stray_close_table_in_template_past_svg",
@@ -4990,6 +5003,16 @@ TEST_F(HtmlIgnoredSlashTest, NulInTagNameOrEndTag) {
         << recorder_.starts();
     CheckFlushes(input, input);
   }
+}
+
+TEST_F(HtmlIgnoredSlashTest, EndTagOpenWithoutALetterAcrossFlushes) {
+  const char kInput[] =
+      "</1 a='><!--'><base href=\"x\">--></1 a='><template>'><base "
+      "href=\"x\"></template><p>a</1/>b</-x>c</\xe9x>d</p>";
+  ValidateNoChanges("bogus_comment_end_tags_flushes", kInput);
+  // The only <base> element is the one in the template.
+  EXPECT_EQ("template base(t) p", recorder_.starts());
+  CheckFlushes(kInput, kInput);
 }
 
 }  // namespace net_instaweb

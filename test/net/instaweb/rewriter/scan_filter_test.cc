@@ -786,4 +786,39 @@ TEST_F(ScanFilterTest, BaseAfterNulInATagIsNotThePageBase) {
   }
 }
 
+// After "</", a character that is not an ASCII letter starts a bogus comment
+// ending at the first '>': the quotes in "</1 a='>" do not reach past it, so
+// the <base> after it is inside a comment or a template. Also with a flush at
+// every position.
+TEST_F(ScanFilterTest, BaseAfterABogusCommentEndTagIsNotThePageBase) {
+  const GoogleString kInputs[] = {
+      "</1 a='><!--'><base href=\"http://other.example.org/\">-->",
+      "</1 a='><template>'><base href=\"http://other.example.org/\">"
+      "</template>",
+      "</-x a='><!--'><base href=\"http://other.example.org/\">-->",
+      "</\xe9x a='><!--'><base href=\"http://other.example.org/\">-->",
+  };
+  for (const GoogleString& input : kInputs) {
+    const char kTestName[] = "bogus_comment_end_tag";
+    ValidateNoChanges(kTestName, input);
+    EXPECT_STREQ(StrCat(kTestDomain, kTestName, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << input;
+    SetupWriter();
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      const GoogleString url =
+          StrCat(kTestDomain, "bogus_flush_", IntegerToString(i), ".html");
+      output_buffer_.clear();
+      html_parse()->StartParse(url);
+      html_parse()->ParseText(StringPiece(input).substr(0, i));
+      html_parse()->Flush();
+      html_parse()->ParseText(StringPiece(input).substr(i));
+      html_parse()->FinishParse();
+      EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+      EXPECT_STREQ(url, rewrite_driver()->base_url().Spec())
+          << input << " flush at " << i;
+    }
+  }
+}
+
 }  // namespace net_instaweb

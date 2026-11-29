@@ -453,7 +453,7 @@ void RewriteDriver::Clear() NO_THREAD_SAFETY_ANALYSIS {
   is_lazyload_script_flushed_ = false;
   base_was_set_ = false;
   refs_before_base_ = false;
-  other_base_problem_ = false;
+  other_base_problem_.store(false);
   containing_charset_.clear();
   document_bom_charset_.clear();
   fully_rewrite_on_flush_ = false;

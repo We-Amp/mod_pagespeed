@@ -509,7 +509,10 @@ void HtmlLexer::EvalTagBriefClose(char c) {
 // Called after </
 // HTML5 spec state name: End tag open state
 void HtmlLexer::EvalTagCloseNoName(char c) {
-  if (IsLegalTagChar(c)) {
+  // An end tag name starts with an ASCII letter (HTML Standard, "End tag open
+  // state"). Anything else but '>' starts a bogus comment that ends at the
+  // first '>', whatever quotes are in it: "</1 a='>" is all of it.
+  if (IsLegalTagFirstChar(c)) {
     token_ += c;
     state_ = TAG_CLOSE;
   } else if (c == '>') {
