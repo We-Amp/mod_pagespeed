@@ -9,7 +9,8 @@
   MathML element through an HTML element's end tag; a start tag that
   browsers ignore or handle apart there, such as a nested `<button>`,
   `<form>` or `<table>`, or `<body>`; and an element closed by another
-  tag where browsers keep it open, such as `<b>` or `<q>` at a `<li>`.
+  tag where browsers keep it open or reopen it, such as `<b>` or `<q>` at a
+  `<li>`.
   The same holds when a `<noscript>`, `<noembed>`, `<noframes>` or
   `<plaintext>` is open together with SVG or MathML. Well-formed inline
   SVG and MathML, and well-formed HTML inside `<foreignObject>`, are
