@@ -56,6 +56,10 @@ const char kPagespeedOriginalUrl[] = "mod_pagespeed_original_url";
 const char kPagespeedInPlaceUrlAgreement[] =
     "mod_pagespeed_in_place_url_agreement";
 
+// Saved beside it: the method of the request the client sent (see
+// InstawebContext::SaveClientMethod).
+const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
+
 // Generic deleter meant to be used with apr_pool_cleanup_register().
 template <class T>
 apr_status_t apache_cleanup(void* object) {
@@ -166,6 +170,20 @@ class InstawebContext {
   // The verdict SaveInPlaceUrlAgreement recorded for this request, or for the
   // request its URL came from.  False when none was recorded.
   static bool InPlaceUrlAgreed(request_rec* request);
+
+  // Saves the method of the request the client sent, at translate_name
+  // time, beside the URL agreement: the request's own method for a request
+  // that starts a chain, else the one the request it follows saved.  httpd
+  // rewrites the method of a request to GET before some internal redirects
+  // (an ErrorDocument, a CGI script's local Location), and the redirected
+  // request copies it, so a later request's own method may not be the
+  // client's.
+  static void SaveClientMethod(request_rec* request);
+
+  // The method SaveClientMethod saved for this request or the one it
+  // follows; without one, the first token of the request line (which an
+  // internal redirect carries over unchanged).  Never null.
+  static const char* ClientMethod(request_rec* request);
 
   // The device class (phone, tablet, desktop) a page view's property-cache
   // lookup is keyed by, which is also recorded on the driver.

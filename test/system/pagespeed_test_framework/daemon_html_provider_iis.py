@@ -109,7 +109,12 @@ ASK_INTERVAL_S = 2.0
 #                             and no host (127.0.0.1)
 #   url_rewrite_inbound: [[pattern, url], ...]
 #                             URL Rewrite inbound rules, in order (the
-#                             guest's URL Rewrite module)
+#                             guest's URL Rewrite module); a rule may carry
+#                             a third element, its conditions, all of which
+#                             must hold: [[input, pattern], ...], or
+#                             [input, pattern, true] for a negated one
+#                             (input like {HTTP_X_TEST_VARIANT} or
+#                             {REQUEST_FILENAME} with pattern IsFile)
 #   url_rewrite_outbound: [[header, value], ...]
 #                             URL Rewrite outbound rules that set a response
 #                             header on every response
@@ -509,10 +514,25 @@ class IisProvider(conf.Provider):
         if inbound or outbound:
             if not os.path.exists(os.path.join(self.dir, "url-rewrite.txt")):
                 raise conf.ProviderUnsupported("the guest has no URL Rewrite module")
+            def conditions(rule):
+                if len(rule) < 3 or not rule[2]:
+                    return ""
+                adds = []
+                for cond in rule[2]:
+                    inp, pat = cond[0], cond[1]
+                    negate = len(cond) > 2 and cond[2]
+                    if pat in ("IsFile", "IsDirectory"):
+                        attr = f'matchType="{pat}"'
+                    else:
+                        attr = f'pattern="{_xml(pat)}"'
+                    neg = ' negate="true"' if negate else ""
+                    adds.append(f'<add input="{_xml(inp)}" {attr}{neg} />')
+                return f'<conditions logicalGrouping="MatchAll">{"".join(adds)}</conditions>'
             rules = "".join(
-                f'<rule name="in{i}" stopProcessing="true"><match url="{_xml(p)}" />'
-                f'<action type="Rewrite" url="{_xml(u)}" appendQueryString="false" /></rule>'
-                for i, (p, u) in enumerate(inbound))
+                f'<rule name="in{i}" stopProcessing="true"><match url="{_xml(r[0])}" />'
+                f'{conditions(r)}'
+                f'<action type="Rewrite" url="{_xml(r[1])}" appendQueryString="false" /></rule>'
+                for i, r in enumerate(inbound))
             out = "".join(
                 f'<rule name="out{i}"><match serverVariable="RESPONSE_{_xml(h.replace("-", "_"))}" pattern=".*" />'
                 f'<action type="Rewrite" value="{_xml(v)}" /></rule>'
@@ -592,6 +612,48 @@ class IisProvider(conf.Provider):
             raise conf.ProviderUnsupported("the server lists no PageSpeedModule")
         return modules
 
+    def _apply_auth(self, auth) -> bool:
+        """Basic authentication required at auth["location"] (none: every
+        location this provider protected is cleared).  Whether one is set."""
+        for location in sorted(self._auth_locations):
+            for section in ("basicAuthentication", "anonymousAuthentication"):
+                subprocess.run([APPCMD, "clear", "config", location,
+                                f"-section:system.webServer/security/authentication/{section}",
+                                "/commit:apphost"], capture_output=True)
+        self._auth_locations = set()
+        if not auth:
+            return False
+        if auth.get("require") != "valid-user" or (auth["user"], auth["password"]) != ("u", "p"):
+            raise conf.ProviderUnsupported(f"auth {auth}: the guest has the user u only")
+        location = SITE + "/" + auth["location"].strip("/")
+        _appcmd("set", "config", location,
+                "-section:system.webServer/security/authentication/basicAuthentication",
+                "/enabled:true", "/commit:apphost")
+        _appcmd("set", "config", location,
+                "-section:system.webServer/security/authentication/anonymousAuthentication",
+                "/enabled:false", "/commit:apphost")
+        self._auth_locations.add(location)
+        return True
+
+    def set_vhost(self, knobs: Dict[str, object]) -> None:
+        """Only `auth` changes within a row: the location is protected (or
+        cleared) at once, and this returns when the protected path answers
+        401 to a request without credentials."""
+        if set(knobs) - {"auth"}:
+            raise conf.ProviderUnsupported(f"set_vhost {sorted(knobs)} on the IIS rig")
+        auth = knobs.get("auth")
+        # The locations protected before, as request paths ("/<path>").
+        cleared = ["/" + loc.split("/", 1)[1] for loc in self._auth_locations if "/" in loc]
+        self._apply_auth(auth)
+        probes = [auth["location"]] if auth else cleared
+        want_401 = bool(auth)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if all((self.request("GET", p, None, []).status == 401) == want_401 for p in probes):
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"{probes} never {'asked for' if want_401 else 'stopped asking for'} credentials")
+
     def _apply_site(self, live: dict, applied: Set[str]) -> None:
         vhost = live.get("vhost", {})
         bindings = [f"http/*:{HTTP_PORT}:{ROW_HOST}", f"https/*:{HTTPS_PORT}:{ROW_HOST}"]
@@ -611,24 +673,7 @@ class IisProvider(conf.Provider):
             bindings += [f"http/127.0.0.1:{HTTP_PORT}:", f"https/127.0.0.1:{HTTPS_PORT}:"]
             applied.add("ip_binding")
         _appcmd("set", "site", SITE, f"/bindings:{','.join(bindings)}")
-        for location in sorted(self._auth_locations):
-            for section in ("basicAuthentication", "anonymousAuthentication"):
-                subprocess.run([APPCMD, "clear", "config", location,
-                                f"-section:system.webServer/security/authentication/{section}",
-                                "/commit:apphost"], capture_output=True)
-        self._auth_locations = set()
-        auth = vhost.get("auth")
-        if auth:
-            if auth.get("require") != "valid-user" or (auth["user"], auth["password"]) != ("u", "p"):
-                raise conf.ProviderUnsupported(f"auth {auth}: the guest has the user u only")
-            location = SITE + "/" + auth["location"].strip("/")
-            _appcmd("set", "config", location,
-                    "-section:system.webServer/security/authentication/basicAuthentication",
-                    "/enabled:true", "/commit:apphost")
-            _appcmd("set", "config", location,
-                    "-section:system.webServer/security/authentication/anonymousAuthentication",
-                    "/enabled:false", "/commit:apphost")
-            self._auth_locations.add(location)
+        if self._apply_auth(vhost.get("auth")):
             applied.add("auth")
         procs = 2 if any("process" in s for s in live.get("steps", [])) else 1
         if procs != self.max_processes:

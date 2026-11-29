@@ -202,6 +202,50 @@ bool ApacheDaemonHtmlMainRequest(const request_rec* r) {
 
 namespace {
 
+// The request notes of the target binding: the target, and a mark that the
+// request's URI was not the client's path at the handler's entry.
+const char kTargetNote[] = "mod_pagespeed_daemon_html_target";
+const char kTargetRewrittenNote[] =
+    "mod_pagespeed_daemon_html_target_rewritten";
+
+void AppendTargetField(GoogleString* out, const char* field) {
+  const StringPiece value(field == nullptr ? "" : field);
+  StrAppend(out, IntegerToString(static_cast<int>(value.size())), ":", value);
+}
+
+}  // namespace
+
+GoogleString ApacheDaemonHtmlTargetOf(const char* handler, const char* filename,
+                                      const char* path_info, const char* args) {
+  GoogleString target;
+  AppendTargetField(&target, handler);
+  AppendTargetField(&target, filename);
+  AppendTargetField(&target, path_info);
+  AppendTargetField(&target, args);
+  return target;
+}
+
+void ApacheDaemonHtmlNoteTarget(request_rec* r) {
+  const GoogleString target =
+      ApacheDaemonHtmlTargetOf(r->handler, r->filename, r->path_info, r->args);
+  apr_table_set(r->notes, kTargetNote, target.c_str());
+  // Informational (the daemon_html_internal_* counters): an internal
+  // rewrite changed the URI (FallbackResource, DirectoryIndex, [PT]).
+  const char* path = r->parsed_uri.path;
+  if (r->uri != nullptr && path != nullptr && strcmp(r->uri, path) != 0) {
+    apr_table_setn(r->notes, kTargetRewrittenNote, "1");
+  } else {
+    apr_table_unset(r->notes, kTargetRewrittenNote);
+  }
+}
+
+GoogleString ApacheDaemonHtmlTarget(const request_rec* r) {
+  const char* target = apr_table_get(r->notes, kTargetNote);
+  return target == nullptr ? GoogleString() : GoogleString(target);
+}
+
+namespace {
+
 // The pool user-data key of the agent class.  A pool's user data is not
 // reachable from a client.
 const char kAgentClassKey[] = "mod_pagespeed_daemon_html_agent_class";
@@ -269,7 +313,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
                                       const GoogleUrl& url,
                                       DaemonHtmlRequestFacts* facts) {
   const apr_table_t* in = r->headers_in;
-  facts->method = r->method == nullptr ? "" : r->method;
+  // The client's method: httpd rewrites the method of some internal
+  // redirects to GET.
+  facts->method = InstawebContext::ClientMethod(r);
   if (url.IsWebValid()) {
     url.Scheme().CopyToString(&facts->scheme);
   }
@@ -293,6 +339,12 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   facts->site = ApacheDaemonHtmlSiteId(r->server, context);
   facts->url_agreed = keyable && ApacheDaemonHtmlMainRequest(r) &&
                       InstawebContext::InPlaceUrlAgreed(r);
+  // Every request is bound to the target its handler-entry note names; a
+  // request without the note is never stored or served (empty_target).
+  facts->internal_target = ApacheDaemonHtmlTarget(r);
+  facts->target_required = true;
+  facts->target_rewritten =
+      apr_table_get(r->notes, kTargetRewrittenNote) != nullptr;
   facts->has_authorization = Has(in, HttpAttributes::kAuthorization) ||
                              Has(in, HttpAttributes::kProxyAuthorization);
   facts->authenticated_user = r->user != nullptr;

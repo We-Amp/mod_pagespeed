@@ -580,6 +580,32 @@ bool InstawebContext::InPlaceUrlAgreed(request_rec* request) {
   return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
 }
 
+void InstawebContext::SaveClientMethod(request_rec* request) {
+  if (apr_table_get(request->notes, kPagespeedClientMethod) != nullptr) return;
+  const char* method = NoteFromRequestChain(request, kPagespeedClientMethod);
+  if (method == nullptr) {
+    // A request that starts a chain: its method is the client's, read
+    // before any later stage could rewrite it.
+    method = request->method == nullptr ? "" : request->method;
+  }
+  apr_table_set(request->notes, kPagespeedClientMethod, method);
+}
+
+const char* InstawebContext::ClientMethod(request_rec* request) {
+  const char* method = apr_table_get(request->notes, kPagespeedClientMethod);
+  if (method == nullptr) {
+    method = NoteFromRequestChain(request, kPagespeedClientMethod);
+  }
+  if (method != nullptr) return method;
+  // The request line's method: the_request is the client's request line,
+  // carried over by every internal redirect.
+  const char* line = request->the_request;
+  if (line == nullptr) return "";
+  const char* end = line;
+  while (*end != '\0' && *end != ' ' && *end != '\t') ++end;
+  return apr_pstrmemdup(request->pool, line, end - line);
+}
+
 void InstawebContext::SetExperimentStateAndCookie(request_rec* request,
                                                   RewriteOptions* options) {
   // If we didn't get a valid (i.e. currently-running experiment) value from

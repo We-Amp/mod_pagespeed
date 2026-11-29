@@ -121,6 +121,9 @@ VHOST_KNOBS = frozenset(
         "error_page",
         # DaemonHtmlCacheCredentialed (the token-binding op sets it).
         "credentialed",
+        # Apache: static pages reached through a server-level rewrite,
+        # FallbackResource or DirectoryIndex (the provider names the shapes).
+        "front_controller",
     ]
 )
 ORIGIN_KEYS = frozenset(
@@ -489,7 +492,7 @@ def live_rows(cases: dict) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 146
+LIVE_ROWS_THAT_RUN = 152
 LIVE_ROWS_PENDING = 100
 
 

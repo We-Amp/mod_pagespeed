@@ -51,7 +51,7 @@
     "live body: mode, agent_optimize, vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
     "pagespeed_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
-    "poll_interval_s, respect_xfp, chained_module_origin), origin {status, headers, body_ref,",
+    "poll_interval_s, respect_xfp, chained_module_origin, front_controller), origin {status, headers, body_ref,",
     "echo_conditionals, truncate_body (the body ends before its Content-Length)},",
     "and steps [{request {method, path, host, headers}, pre,",
     "process, background, window, expect}]. live pre ops: purge_url {url, form PURGE |",
@@ -26141,7 +26141,7 @@
     {
       "id": "m2-degrade-minor-14",
       "runners": ["engine"],
-      "why": "degrade: a library below 1.15 serves variants only",
+      "why": "degrade: a library below 1.15 serves variants only (a port that binds only some requests)",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -51856,6 +51856,3445 @@
       }
     },
     {
+      "id": "m2-fc-bound-store-writes-target-stamp",
+      "runners": ["engine"],
+      "why": "front controller: a bound store records the vhost stamp bound to its target",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true,
+              "target_rewritten": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "format": 3,
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_internal_stored": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-empty-target-keeps-config-stamp",
+      "runners": ["engine"],
+      "why": "front controller: an unbound request keeps the vhost stamp",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "format": 3,
+                    "policy_stamp": "5a17c0de00000001"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_internal_stored": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-same-target-hits",
+      "runners": ["engine"],
+      "why": "front controller: a request bound to the stored target is served, both bodies",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "fresh",
+            "wants_markdown": true,
+            "age_s": 10
+          },
+          {
+            "fn": "ps_html_markdown_etag",
+            "etag": "W/\"psm-0123456789abcdef\""
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "target_rewritten": true,
+              "internal_target": "/fc/index.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.policy_stamp": "1c0ab11d26ed43b3",
+                    "stored.entry_policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "as_origin"
+              },
+              "port_calls": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_served_html": 1,
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_served_credentialed_refused": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "target_rewritten": true,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.policy_stamp": "1c0ab11d26ed43b3",
+                    "stored.entry_policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "final"
+              },
+              "port_calls": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_markdown_served": 1,
+                "daemon_markdown_internal_served": 1,
+                "daemon_html_served_credentialed_refused": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-other-target-misses",
+      "runners": ["engine"],
+      "why": "front controller: another target's entry is a policy mismatch, then replaced",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "policy_mismatch",
+            "wants_markdown": false
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/alt.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.policy_stamp": "f0f2315f33f3571a",
+                    "stored.entry_policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "format": 3,
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                },
+                {
+                  "fn": "ps_cache_write_original_site"
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restore_skipped": 0,
+                "daemon_html_restored_stamp_mismatch": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-unbound-entry-bound-request-misses",
+      "runners": ["engine"],
+      "why": "front controller: an unbound entry never answers a bound request",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "policy_mismatch",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/index.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.policy_stamp": "1c0ab11d26ed43b3",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-bound-entry-first-pass-misses",
+      "runners": ["engine"],
+      "why": "front controller: a bound entry never answers an unbound first pass",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "policy_mismatch",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "stored.entry_policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-emit-refuses-foreign-stamp-html",
+      "runners": ["engine"],
+      "why": "front controller: a verdict that would serve another target's page is refused at emit, and trips the breaker",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/index.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_served_credentialed_refused": 1,
+                "daemon_html_breaker_tripped_content": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-emit-refuses-foreign-stamp-markdown",
+      "runners": ["engine"],
+      "why": "front controller: a verdict that would serve another target's Markdown copy is refused at emit, and trips the breaker",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "fresh",
+            "wants_markdown": true,
+            "age_s": 10
+          },
+          {
+            "fn": "ps_html_markdown_etag",
+            "etag": "W/\"psm-0123456789abcdef\""
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_served_credentialed_refused": 1,
+                "daemon_html_breaker_tripped_content": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-restore-skip-target-differs",
+      "runners": ["engine"],
+      "why": "front controller: the re-store skip keeps only an entry of the same target",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"],
+              "counters": {
+                "daemon_html_restore_skipped": 1
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "format": 3,
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                },
+                {
+                  "fn": "ps_cache_write_original_site"
+                }
+              ],
+              "counters": {
+                "daemon_html_restore_skipped": 0,
+                "daemon_html_restored_stamp_mismatch": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-unsafe-once-client-url",
+      "runners": ["engine"],
+      "why": "front controller: an unsafe request through a hop invalidates the client URL once",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_unsafe_method_invalidates",
+            "value": 1
+          },
+          {
+            "fn": "ps_cache_remove_site",
+            "rc": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "unsafe",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "internal_target": "/fc/index.php",
+              "front_controller_hop": true
+            },
+            "response": {
+              "status": 303
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_unsafe_method_invalidates",
+                  "args": {
+                    "method": "POST",
+                    "status": 303
+                  }
+                },
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ],
+              "fence_before_remove": true,
+              "removed": ["https://www.example.test/page"],
+              "removed_count": 1,
+              "counters": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-unsafe-unvouched-agreed-invalidates",
+      "runners": ["engine"],
+      "why": "front controller: an unvouched internal request whose client URL agreed still invalidates",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_unsafe_method_invalidates",
+            "value": 1
+          },
+          {
+            "fn": "ps_cache_remove_site",
+            "rc": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "unsafe",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "internal": true,
+              "internal_cause": "not_rewrite"
+            },
+            "response": {
+              "status": 200
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ],
+              "removed": ["https://www.example.test/page"],
+              "counters": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "kind": "unsafe",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": false,
+              "options_enabled_and_allowed": true,
+              "internal": true
+            },
+            "response": {
+              "status": 200
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_remove_site"],
+              "counters": {
+                "daemon_html_invalidated_unsafe": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-method-is-client-method",
+      "runners": ["engine"],
+      "why": "front controller: every method gate reads the client's method",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "refuse",
+            "reason": "method",
+            "lifetime_s": 0
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "method",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/index.php",
+              "front_controller_hop": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through",
+                "reason": "method"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "front_controller_hop": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_store_classify",
+                  "args": {
+                    "method": "POST"
+                  }
+                }
+              ],
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-purge-url-removes-bound-entry",
+      "runners": ["engine"],
+      "why": "front controller: a URL purge removes the client URL's bound entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "absent",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "admin_purge",
+            "request": {
+              "url": "https://www.example.test/page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ],
+              "purge_set_added": ["https://www.example.test/page"],
+              "admin_response": "ok"
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/index.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "stored.present": false
+                  }
+                }
+              ],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-old-library-hop-refused",
+      "runners": ["engine"],
+      "why": "front controller: below 1.15 a hop, and a target on a port that binds some requests, are refused",
+      "engine": {
+        "config": {
+          "mode": "serve-variants"
+        },
+        "library": {
+          "minor": 14
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "internal_target": "/fc/index.php",
+              "front_controller_hop": true
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "internal_target": "/fc/index.php"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "front_controller_hop": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php"
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-old-library-nginx-redirected-refused",
+      "runners": ["engine"],
+      "why": "front controller: below 1.15 a redirected request is refused, an unredirected one still served",
+      "engine": {
+        "config": {
+          "mode": "serve-variants"
+        },
+        "library": {
+          "minor": 14
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "fresh",
+            "wants_markdown": true,
+            "age_s": 300
+          },
+          {
+            "fn": "ps_html_markdown_etag",
+            "etag": "W/\"psm-0123456789abcdef\""
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "internal_target": "/index.php?q=/page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 1,
+                "daemon_markdown_served": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0
+            },
+            "expect": {
+              "serve": {
+                "kind": "final"
+              },
+              "port_calls": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 0,
+                "daemon_markdown_served": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-old-library-apache-iis-report-only",
+      "runners": ["engine"],
+      "why": "front controller: below 1.15 a port that binds every request only reports (serve-variants)",
+      "engine": {
+        "config": {
+          "mode": "serve-variants"
+        },
+        "library": {
+          "minor": 14
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_serve_cached_html_unavailable": 0,
+                "daemon_markdown_served": 0
+              },
+              "log_lines": 1
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_store_classify"
+                }
+              ],
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_cache_remove_site"],
+              "counters": {
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_stored": 0
+              },
+              "log_lines": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-degrade-minor-14-bound-every-request",
+      "runners": ["engine"],
+      "why": "degrade: below 1.15 a port that binds every request runs report-only in serve-cached-html",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 14
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 3,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted", "EmitAsOrigin"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1,
+                "daemon_html_serve_unavailable": 0
+              },
+              "log_lines": 1
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1
+              },
+              "log_lines": 0
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_store_classify"
+                }
+              ],
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_cache_remove_site"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1,
+                "daemon_html_serve_unavailable": 0,
+                "daemon_html_stored": 0
+              },
+              "log_lines": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-unvouched-internal-never-stored",
+      "runners": ["engine"],
+      "why": "front controller: an unvouched internal request is never stored (the refusal removal repeats the gate)",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "1c0ab11d26ed43b3",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal": true,
+              "internal_cause": "error_document",
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_html_store_classify"],
+              "counters": {
+                "daemon_html_internal_refused": 1,
+                "daemon_html_stored": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-hop-empty-target-refused",
+      "runners": ["engine"],
+      "why": "front controller: a hop without a target is refused",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "front_controller_hop": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "front_controller_hop": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_html_store_classify"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-target-required-empty-refused",
+      "runners": ["engine"],
+      "why": "front controller: a port that binds every request refuses an empty target",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0,
+              "target_required": true
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site", "ps_html_store_classify"],
+              "counters": {
+                "daemon_html_internal_refused": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-interleave-new-block-old-body",
+      "runners": ["engine"],
+      "why": "front controller: a new target's header block over the old target's body never serves",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": false,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "f0f2315f33f3571a",
+            "headers": [
+              ["X-Frame-Options", "DENY"],
+              ["Cache-Control", "max-age=300"]
+            ]
+          }
+        ],
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "internal_target": "/fc/alt.php",
+              "target_required": true,
+              "agent_class": 3
+            },
+            "expect": {
+              "calls_exclude": ["ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through",
+                "reason": "sidecar_unpaired"
+              },
+              "port_calls_exclude": ["EmitAsOrigin"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-fc-alternation-writes-bounded",
+      "runners": ["engine"],
+      "why": "front controller: alternating targets store once per request, notify only on a change",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["lifetime_explicit", "request_anonymous"]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 0
+              }
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/index.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "1c0ab11d26ed43b3"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          },
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "internal_target": "/fc/alt.php",
+              "target_required": true
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""],
+                ["X-Frame-Options", "DENY"]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_headers_sidecar_site",
+                  "args": {
+                    "policy_stamp": "f0f2315f33f3571a"
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_stored": 1,
+                "daemon_html_restored_stamp_mismatch": 1
+              },
+              "notify": []
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-m2-ajax-marker-x-prototype-version-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
@@ -52773,6 +56212,449 @@
               "content_type": "text/html",
               "headers_absent": ["Content-Encoding"],
               "counter_delta": {"daemon_markdown_fallthrough_range": 1}
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-vhost-rewrite",
+      "runners": ["live"],
+      "why": "front controller: a server-level RewriteRule to a local file is stored and served under the client URL",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "vhost-rewrite"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-vhost-rewrite-pt",
+      "runners": ["live"],
+      "why": "front controller: a server-level RewriteRule with [PT] is stored and served, bound to its target",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "vhost-rewrite-pt"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-fallbackresource",
+      "runners": ["live"],
+      "why": "front controller: a FallbackResource page is stored and served under the client URL",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "fallbackresource"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-directoryindex-unchanged",
+      "runners": ["live"],
+      "why": "front controller: a DirectoryIndex page is stored and served as before",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "directoryindex"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-header-keyed-target",
+      "runners": ["live"],
+      "why": "front controller: a server-level rule keyed on a header never hands one target's page to the other",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "header-keyed"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/page",
+              "headers": [
+                ["Accept", "text/markdown"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "headers_absent": ["X-Robots-Tag"],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-pathinfo-keyed-target",
+      "runners": ["live"],
+      "why": "front controller: two targets that differ only in path info are never served each other's page",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "pathinfo-keyed"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/pi",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/pi",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/pi",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/pi",
+              "headers": [
+                ["Accept", "text/markdown"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "headers_absent": ["X-Robots-Tag"],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 1
+              }
             }
           }
         ]

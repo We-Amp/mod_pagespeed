@@ -165,6 +165,34 @@ TEST_F(InPlaceUrlAgreementNoteTest, AnInternalRedirectKeepsTheVerdict) {
   EXPECT_TRUE(Save(followed, "http://www.example.com/styles/site.css"));
 }
 
+TEST_F(InPlaceUrlAgreementNoteTest, TheClientMethodSurvivesARewrittenMethod) {
+  // httpd sets the method of a request to GET before some internal
+  // redirects (an ErrorDocument, a CGI script's local Location), and the
+  // redirected request copies it: the method saved at the first request's
+  // translate_name is the client's.
+  request_rec* original = NewRequest("/blog/post/");
+  original->method = "POST";
+  original->the_request = apr_pstrdup(pool_, "POST /blog/post/ HTTP/1.1");
+  InstawebContext::SaveClientMethod(original);
+  original->method = "GET";
+  request_rec* redirected = NewRequest("/index.php");
+  redirected->method = "GET";
+  redirected->the_request = original->the_request;
+  redirected->prev = original;
+  InstawebContext::SaveClientMethod(redirected);
+  EXPECT_STREQ("POST", InstawebContext::ClientMethod(redirected));
+  EXPECT_STREQ("POST", InstawebContext::ClientMethod(original));
+}
+
+TEST_F(InPlaceUrlAgreementNoteTest, WithoutASavedMethodTheRequestLineIsRead) {
+  request_rec* request = NewRequest("/page");
+  request->method = "GET";
+  request->the_request = apr_pstrdup(pool_, "PUT /page HTTP/1.1");
+  EXPECT_STREQ("PUT", InstawebContext::ClientMethod(request));
+  request->the_request = nullptr;
+  EXPECT_STREQ("", InstawebContext::ClientMethod(request));
+}
+
 TEST_F(InPlaceUrlAgreementNoteTest, AnErrorDocumentAfterANotFoundIsItsOwn) {
   // As for the URL: what follows a request the module answered with a
   // not-found is httpd serving the site's ErrorDocument, read on its own.

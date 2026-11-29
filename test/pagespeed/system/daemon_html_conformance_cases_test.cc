@@ -89,7 +89,8 @@ const StringSet kVhostKnobs = {"header_add",
                                "trailer",
                                "gunzip",
                                "error_page",
-                               "credentialed"};
+                               "credentialed",
+                               "front_controller"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",

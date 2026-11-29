@@ -156,6 +156,14 @@ public:
 	int agent_class() const { return agent_class_; }
 	void set_agent_class(int agent_class) { agent_class_ = agent_class; }
 
+	// DaemonHtmlCache: the URL the request executes after URL Rewrite (its
+	// cooked path and query), read when this context is created, at
+	// RESOLVE_REQUEST_CACHE; the target every stored page and every lookup
+	// of the request is bound to.  Empty when it could not be read: the
+	// request is then never stored or served.
+	const GoogleString& daemon_html_target() const { return daemon_html_target_; }
+	void set_daemon_html_target(const GoogleString& target) { daemon_html_target_ = target; }
+
 	// DaemonHtmlCache serve-variants: the Markdown answer the main
 	// registration kept for the final-view registration to send
 	// (iis_daemon_html_serve.h).  Taken once.
@@ -204,6 +212,7 @@ private:
 	std::unique_ptr<IisDaemonHtmlCapture> daemon_html_capture_;
 	ClientConditionalStash client_conditionals_;
 	int agent_class_ = 0;
+	GoogleString daemon_html_target_;
 	std::unique_ptr<IisMarkdownAnswer> markdown_answer_;
 	bool daemon_html_commit_started_ = false;
 	GoogleString daemon_html_trace_url_;
