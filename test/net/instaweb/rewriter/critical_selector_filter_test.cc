@@ -487,6 +487,27 @@ TEST_F(CriticalSelectorFilterTest, Template) {
   ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
 }
 
+TEST_F(CriticalSelectorFilterTest, TemplateAcrossFlush) {
+  // The template check holds across a flush between the <template> start
+  // and its link.
+  GoogleString css2 = CssLinkHref("b.css");
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "template_flush.html"));
+  rewrite_driver()->ParseText(
+      "<head></head><body><my-card><template shadowrootmode=open>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(StrCat(CssLinkHref("a.css"),
+                                     "</template></my-card>", css2,
+                                     "<div>Stuff</div></body>"));
+  rewrite_driver()->FinishParse();
+
+  EXPECT_EQ(StrCat("<head></head><body><my-card><template shadowrootmode=open>",
+                   CssLinkHref("a.css"), "</template></my-card>",
+                   "<style>@media screen{*{margin:0}}</style>",  // b.css
+                   LoadRestOfCss(css2), "<div>Stuff</div></body>"),
+            output_buffer_);
+}
+
 TEST_F(CriticalSelectorFilterTest, ParentScopedRuleKeepsTheStylesheet) {
   // An @scope rule without a scope-start selector is scoped to the parent of
   // the stylesheet's link; neither an inline subset nor a deferred copy

@@ -790,8 +790,9 @@ bool HtmlParse::MoveCurrentInto(HtmlElement* new_parent) {
             ? new_parent
             : NearestTemplateAncestor(new_parent);
     if (NearestTemplateAncestor(current_node) != new_template) {
-      // Never move a node into, out of or across a <template>: template
-      // content is inert, and moving it changes what runs and what is styled.
+      // Never move a node into, out of or across a <template>: a template's
+      // content is inert or (a declarative shadow root) a separate tree, so
+      // moving it changes what runs and what is styled.
       return false;
     }
     if (MoveCurrentBeforeEvent(new_parent->end())) {

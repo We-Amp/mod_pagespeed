@@ -1444,6 +1444,27 @@ TEST_F(CssCombineFilterTest, CombineCssWithDeclarativeShadowRootBarrier) {
   CombineCss("combine_css_shadow_root", kShadowRootBarrier, "", true);
 }
 
+// The template check holds across a flush between the <template> start and
+// its link: the link after the template is not combined into the template.
+TEST_F(CssCombineFilterTest, CombineCssWithTemplateBarrierAcrossFlush) {
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(StrCat(kTestDomain, "d.css"), default_css_header, kYellow);
+  SetFetchResponse(StrCat(kTestDomain, "c.css"), default_css_header, kBlue);
+
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText("<body><template shadowrootmode=open>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      StrCat(Link("d.css"), "</template>", Link("c.css"), "</body>"));
+  rewrite_driver()->FinishParse();
+
+  EXPECT_EQ(StrCat("<body><template shadowrootmode=open>", Link("d.css"),
+                   "</template>", Link("c.css"), "</body>"),
+            output_buffer_);
+}
+
 TEST_F(CssCombineFilterTest, CombineCssWithMediaBarrier) {
   SetHtmlMimetype();
   static const char kMediaBarrier[] =

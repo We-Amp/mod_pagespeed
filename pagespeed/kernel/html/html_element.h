@@ -431,11 +431,12 @@ class HtmlElement : public HtmlNode {
 
 // Returns the nearest <template> element that node is inside of, or null.
 // This includes a declarative shadow root (<template shadowrootmode>).
-// Template content is inert: it is not part of the document until script
-// attaches it, and a declarative shadow root's content becomes only that
-// shadow tree. Scripts there do not run and stylesheets there do not style
-// the page, so rewriters must not move, combine or defer elements across
-// that boundary. Parent pointers stay valid across flush windows, so this
+// The content of a plain <template> is inert: it is not part of the document
+// until script attaches it (its scripts do not run, its stylesheets apply
+// nowhere). A declarative shadow root's content becomes only that shadow
+// tree: its scripts run as the page is parsed, but its stylesheets style
+// only the shadow tree, and the page's styles do not reach into it. So
+// rewriters must not move, combine or defer elements across that boundary. Parent pointers stay valid across flush windows, so this
 // may be called for any node the caller holds.
 const HtmlElement* NearestTemplateAncestor(const HtmlNode* node);
 
