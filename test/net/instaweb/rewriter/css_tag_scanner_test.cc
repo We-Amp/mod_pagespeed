@@ -235,6 +235,34 @@ TEST_F(CssTagScannerTest, TestHasParentScopedRule) {
   EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 upports (a) {}"));
   EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73 coped {p{}}"));
   EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@media screen {p{}}"));
+  // CR LF after a hex escape is one whitespace.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("@\\73\r\ncope {p{}}"));
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule("@\\73\r\n cope {p{}}"));
+  // The scan does not know about comments and strings; these false positives
+  // only keep a stylesheet where it is.
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("/* @scope { */ p{}"));
+  EXPECT_TRUE(CssTagScanner::HasParentScopedRule("a{content:'@scope {'}"));
+}
+
+TEST_F(CssTagScannerTest, TestHasParentScopedRuleIsLinear) {
+  // Many "@scope /*" inside one comment, followed by many comments before the
+  // scope-start selector: every @scope leads through the same comments. This
+  // must not take time quadratic in the size of the input.
+  const int kCount = 200000;
+  GoogleString css = "@scope /*";
+  for (int i = 0; i < kCount; ++i) {
+    css.append(" @scope /*");
+  }
+  css.append(" */");
+  for (int i = 0; i < kCount; ++i) {
+    css.append(" /* c */");
+  }
+  css.append(" (.a) {p{}}");
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(css));
+
+  // A very long at-keyword name.
+  GoogleString long_name = StrCat("@", GoogleString(4000000, 's'), " {}");
+  EXPECT_FALSE(CssTagScanner::HasParentScopedRule(long_name));
 }
 
 TEST_F(CssTagScannerTest, TestHasImport) {

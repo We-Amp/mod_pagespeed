@@ -627,10 +627,12 @@ bool IsCssIdentChar(char c) {
 
 // Reads the at-keyword name at the start of *rest, decoding CSS escapes and
 // lowering ASCII letters, and removes it from *rest. A non-ASCII character
-// (written or escaped) is kept as a byte that matches no ASCII name.
-GoogleString ConsumeAtKeywordName(StringPiece* rest) {
+// (written or escaped) is kept as a byte that matches no ASCII name. Only
+// names up to max_size matter to the caller: reading stops after
+// max_size + 1 characters, which is enough to tell a longer name apart.
+GoogleString ConsumeAtKeywordName(StringPiece* rest, size_t max_size) {
   GoogleString name;
-  while (!rest->empty()) {
+  while (!rest->empty() && name.size() <= max_size) {
     char c = (*rest)[0];
     if (c == '\\') {
       if (rest->size() < 2 || (*rest)[1] == '\n') {
@@ -647,8 +649,11 @@ GoogleString ConsumeAtKeywordName(StringPiece* rest) {
         ++digits;
       }
       if (digits > 0) {
-        if (!rest->empty() && IsHtmlSpace((*rest)[0])) {
-          rest->remove_prefix(1);  // One whitespace ends a hex escape.
+        // One whitespace ends a hex escape; CR LF counts as one.
+        if (rest->starts_with("\r\n")) {
+          rest->remove_prefix(2);
+        } else if (!rest->empty() && IsHtmlSpace((*rest)[0])) {
+          rest->remove_prefix(1);
         }
         name.push_back(value < 0x80 ? LowerChar(static_cast<char>(value))
                                     : '\x80');
@@ -669,33 +674,58 @@ GoogleString ConsumeAtKeywordName(StringPiece* rest) {
 }  // namespace
 
 bool CssTagScanner::HasParentScopedRule(const StringPiece& contents) {
+  const StringPiece kScope("scope");
+  const size_t npos = StringPiece::npos;
+  // Two memos keep this linear on input such as "@scope /*@scope /*...":
+  // where the last search for a comment end started and what it found, and
+  // the last stretch [skipped_from, skipped_to) found to hold nothing but
+  // whitespace and complete comments.
+  size_t comment_search_from = npos;
+  size_t comment_end = npos;
+  size_t skipped_from = npos;
+  size_t skipped_to = npos;
   size_t pos = -1;  // So that pos + 1 == 0 below.
-  while ((pos = contents.find("@", pos + 1)) != StringPiece::npos) {
-    StringPiece rest = contents.substr(pos + 1);
+  while ((pos = contents.find("@", pos + 1)) != npos) {
+    StringPiece name_and_rest = contents.substr(pos + 1);
     // The name is decoded, so an escaped "@\73 cope" counts, and "@scoped"
     // and the like are other at-rules.
-    if (ConsumeAtKeywordName(&rest) != "scope") {
+    if (ConsumeAtKeywordName(&name_and_rest, kScope.size()) != kScope) {
       continue;
     }
     // Skip whitespace and comments. Anything but the "(" that opens a
     // scope-start selector ("{", "to", the end of the text) means the rule
     // has none.
+    const size_t walk_from = contents.size() - name_and_rest.size();
+    size_t at = walk_from;
     for (;;) {
-      while (!rest.empty() && IsHtmlSpace(rest[0])) {
-        rest.remove_prefix(1);
+      while (at < contents.size() && IsHtmlSpace(contents[at])) {
+        ++at;
       }
-      if (rest.starts_with("/*")) {
-        size_t end = rest.find("*/", 2);
-        if (end == StringPiece::npos) {
-          rest = StringPiece();
-        } else {
-          rest.remove_prefix(end + 2);
-        }
-        continue;
+      if (contents.substr(at, 2) != "/*") {
+        break;
       }
-      break;
+      const size_t from = at + 2;
+      // A search that started at or before 'from' and ended at or after it
+      // found the first comment end from 'from' too.
+      if (comment_search_from == npos || from < comment_search_from ||
+          from > comment_end) {
+        comment_search_from = from;
+        comment_end = contents.find("*/", from);
+      }
+      if (comment_end == npos) {
+        return true;  // An unclosed comment: there is no "(" after it.
+      }
+      at = comment_end + 2;
+      if (skipped_from != npos && skipped_from <= at && at <= skipped_to) {
+        at = skipped_to;  // Already skipped from an earlier @scope.
+        break;
+      }
     }
-    if (rest.empty() || rest[0] != '(') {
+    if (at > walk_from) {
+      skipped_from = walk_from;
+      skipped_to = at;
+    }
+    if (at >= contents.size() || contents[at] != '(') {
       return true;
     }
   }
