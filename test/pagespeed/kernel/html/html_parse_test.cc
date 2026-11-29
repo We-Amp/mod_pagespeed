@@ -1065,6 +1065,21 @@ TEST_F(HtmlAnnotationTest, TemplateClosesOpenChildren) {
   EXPECT_EQ("+template +div -div(u) -template(e) 'a'", annotation());
 }
 
+TEST_F(HtmlAnnotationTest, StrayCloseInUpperCaseTemplate) {
+  ValidateNoChanges("stray_close_in_upper_case_template",
+                    "<DIV><TEMPLATE>a</DIV>b</TEMPLATE>c</DIV>");
+  EXPECT_EQ("+DIV +TEMPLATE 'a</DIV>b' -TEMPLATE(e) 'c' -DIV(e)", annotation());
+}
+
+TEST_F(HtmlAnnotationTest, StrayCloseTdInTemplateInTable) {
+  ValidateNoChanges("stray_close_td_in_template_in_table",
+                    "<table><tr><td><template>x</td>y</template>");
+  EXPECT_EQ(
+      "+table +tr +td +template 'x</td>y' -template(e) -td(u) -tr(u) "
+      "-table(u)",
+      annotation());
+}
+
 TEST_F(HtmlAnnotationTest, NestedTemplates) {
   ValidateNoChanges("nested_templates",
                     "<div><template>a<template>b</div>c</template>"
