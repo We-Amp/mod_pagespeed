@@ -79,7 +79,7 @@ $system = Split-Path -Parent (Split-Path -Parent $here)
 $framework = Join-Path $system "pagespeed_test_framework"
 $stage = Join-Path ([IO.Path]::GetTempPath()) ("dhc-stage-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force "$stage\system\pagespeed_test_framework", "$stage\system\daemon_html" | Out-Null
-foreach ($m in @("daemon_html_conformance.py", "daemon_html_provider_iis.py", "stats.py")) {
+foreach ($m in @("daemon_html_conformance.py", "daemon_html_m2_ops.py", "daemon_html_adversarial.py", "daemon_html_provider_iis.py", "stats.py")) {
     Copy-Item (Join-Path $framework $m) "$stage\system\pagespeed_test_framework\$m"
 }
 # The package's own __init__ imports the HTTP client the other tests use,
