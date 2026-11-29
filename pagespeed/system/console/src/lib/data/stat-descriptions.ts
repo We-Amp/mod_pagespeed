@@ -149,13 +149,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_trip_write_failed:
     "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
   daemon_html_serve_unavailable:
-    "HTML responses seen in serve-variants mode while serving is not allowed, usually as the optimizer library is below 1.14, the optimizer is not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
+    "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.14 (1.15 on Apache and IIS), not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:
     "Notifications sent to the optimizer about a stored HTML response, including a repeat request for a Markdown copy that was missing or out of date.",
   daemon_html_notify_limited:
     "Notifications to the optimizer held back by the per-URL rate limit.",
   daemon_html_serve_cached_html_unavailable:
-    "HTML responses and Markdown requests seen in serve-cached-html mode while the optimizer library is below C API 1.15; the mode runs as serve-variants at most. Counts since start; a warning.",
+    "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs as serve-variants at most, and on Apache and IIS it runs report-only. Counts since start; a warning.",
   daemon_html_agent_class_c1:
     "Classified requests from a signed or verified agent (class 1).",
   daemon_html_agent_class_c3:
@@ -196,6 +196,16 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Unsafe requests (POST, PUT, DELETE and similar) answered with a 2xx or 3xx status that fenced the page they name, and any page in Location or Content-Location, and asked for its removal.",
   daemon_html_invalidate_failed:
     "Removals after an unsafe request that failed. Shown as a warning.",
+  daemon_html_internal_refused:
+    "Lookups and stores refused for a request whose target cannot be bound, for example one another module answered first, and stores whose URL another module changed after it was read. The cause is in the decision log.",
+  daemon_html_internal_stored:
+    "Pages stored for a request an internal rewrite answered (a front controller, a fallback resource, a rewritten URL), bound to the target the server ran.",
+  daemon_html_internal_served_html:
+    "Stored pages answered for a request an internal rewrite answered, to a request the server sent to the same target.",
+  daemon_markdown_internal_served:
+    "Markdown copies answered for a request an internal rewrite answered, to a request the server sent to the same target.",
+  daemon_html_restored_stamp_mismatch:
+    "Stores that replaced a page recorded for another target or under other settings. A page whose rewrite rule alternates targets is stored again on each switch.",
   daemon_html_fallthrough_legacy_entry:
     "Requests that fell through because the stored page was written before C API 1.15 and carries no credential record. It is stored again on its next miss.",
   daemon_html_fallthrough_policy_mismatch:

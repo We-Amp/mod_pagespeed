@@ -771,6 +771,29 @@ GoogleString DaemonHtmlResolveReference(StringPiece scheme, StringPiece host,
   return StrCat(out_scheme, "://", authority, path, query);
 }
 
+uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]) {
+  uint64 v = 0;
+  for (int i = 0; i < 8; ++i) v = (v << 8) | digest[i];
+  // 0 is "no stamp" to the library: a bound stamp is never that.
+  return v == 0 ? 1 : v;
+}
+
+uint64 DaemonHtmlBoundPolicyStamp(uint64 stamp, StringPiece target) {
+  if (target.empty()) return stamp;
+  // The domain string and its NUL, the vhost's stamp as 8 bytes big-endian,
+  // then the target: a value of this function is never the input of
+  // another hash the module computes.
+  static const char kDomain[] = "mod_pagespeed html target v1";
+  GoogleString input(kDomain, sizeof(kDomain));  // the NUL included
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((stamp >> shift) & 0xff));
+  }
+  input.append(target.data(), target.size());
+  uint8_t digest[kPsHtmlHashBytes];
+  Sha256(input, digest);
+  return DaemonHtmlStampFromDigest(digest);
+}
+
 GoogleString DaemonHtmlRawRequestPath(StringPiece target) {
   if (target.empty()) return "/";
   if (target[0] != '/') {
@@ -1112,6 +1135,14 @@ struct DaemonHtmlEngine::Counters {
         unexpected_validate(s->GetVariable("daemon_html_unexpected_validate")),
         invalidated_unsafe(s->GetVariable("daemon_html_invalidated_unsafe")),
         invalidate_failed(s->GetVariable("daemon_html_invalidate_failed")),
+        internal_refused(s->GetVariable("daemon_html_internal_refused")),
+        internal_stored(s->GetVariable("daemon_html_internal_stored")),
+        internal_served_html(
+            s->GetVariable("daemon_html_internal_served_html")),
+        markdown_internal_served(
+            s->GetVariable("daemon_markdown_internal_served")),
+        restored_stamp_mismatch(
+            s->GetVariable("daemon_html_restored_stamp_mismatch")),
         breaker_tripped_hit_path(
             s->GetVariable("daemon_html_breaker_tripped_hit_path")),
         breaker_tripped_content(
@@ -1214,6 +1245,12 @@ struct DaemonHtmlEngine::Counters {
   // Unsafe-method invalidation.
   Variable* invalidated_unsafe;
   Variable* invalidate_failed;
+  // Internal requests and the target binding.
+  Variable* internal_refused;
+  Variable* internal_stored;
+  Variable* internal_served_html;
+  Variable* markdown_internal_served;
+  Variable* restored_stamp_mismatch;
   // The circuit breaker.
   Variable* breaker_tripped_hit_path;
   Variable* breaker_tripped_content;
@@ -1249,6 +1286,10 @@ struct DaemonHtmlEngine::RequestPolicy {
   bool cookie_refused = false;
   // The ignore-listed cookies, name and value, for the echo check.
   std::vector<std::pair<GoogleString, GoogleString>> ignorable_cookies;
+  // The request's stamp: the vhost's, bound to the request's target
+  // (DaemonHtmlBoundPolicyStamp).  Written into a stored page and compared
+  // on every lookup, for both bodies.
+  uint64 stamp = 0;
 
   // The refusal before any read, credentials first, then the guard, then
   // the cookies; empty when the request may be read.  With
@@ -1725,6 +1766,8 @@ void DaemonHtmlEngine::EvaluateRequestPolicy(
   *out = RequestPolicy();
   if (abi == nullptr || !abi->HasHtmlServe15Set()) return;
   out->applies = true;
+  out->stamp =
+      DaemonHtmlBoundPolicyStamp(config_.policy_stamp, facts.internal_target);
   auto refuse = [out](const char* reason, GoogleString detail) {
     if (!out->guard_reason.empty()) return;  // The first one is the verdict.
     out->guard_reason = reason;
@@ -1906,6 +1949,70 @@ void DaemonHtmlEngine::NoteRequestRefused(const DaemonHtmlRequestFacts& facts,
   const bool report_only = mode != nullptr && strcmp(mode, "report-only") == 0;
   LogServeSide("refuse", reason, facts.host, facts.path, 0, 0, 0, nullptr, -1,
                mode, report_only ? GoogleString() : detail);
+}
+
+const char* DaemonHtmlEngine::BindingRefusal(
+    const DaemonHtmlRequestFacts& facts) const {
+  if (facts.internal) {
+    return facts.internal_cause.empty() ? "internal"
+                                        : facts.internal_cause.c_str();
+  }
+  // A port that forgot the target, or a request whose target it could not
+  // read (on Apache, a response a handler ordered before the module's
+  // answered), must never become an unbound one.
+  if ((facts.front_controller_hop || facts.target_required) &&
+      facts.internal_target.empty()) {
+    return "empty_target";
+  }
+  // Below C API 1.15 nothing writes or compares a stamp, so a target cannot
+  // be bound: a hop, and a request bound to a target on a port that binds
+  // only some of its requests, are refused.  (A port that binds every
+  // request runs report-only then: TargetsUnbindable.)
+  const DaemonAbi* abi = deps_.substrate.abi;
+  const bool set15 = abi != nullptr && abi->HasHtmlServe15Set();
+  if (!set15 &&
+      (facts.front_controller_hop || !facts.internal_target.empty())) {
+    return "no_binding";
+  }
+  return nullptr;
+}
+
+void DaemonHtmlEngine::NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
+                                           const char* cause,
+                                           const char* mode) {
+  counters_->internal_refused->Add(1);
+  LogServeSide("refuse", "internal", facts.host, facts.path, 0, 0, 0, nullptr,
+               -1, mode, cause);
+}
+
+bool DaemonHtmlEngine::TargetsUnbindable(
+    const DaemonHtmlRequestFacts& facts) const {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  return facts.target_required &&
+         config_.mode >= DaemonHtmlMode::kServeVariants && abi != nullptr &&
+         abi->HasHtmlServeSet() && !abi->HasHtmlServe15Set();
+}
+
+void DaemonHtmlEngine::NoteTargetsUnbindable() {
+  // The counter of the mode that dropped: serve-cached-html counts its own,
+  // serve-variants the one every other blocked serve state counts.
+  (config_.mode == DaemonHtmlMode::kServeCachedHtml
+       ? counters_->serve_cached_html_unavailable
+       : counters_->serve_unavailable)
+      ->Add(1);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (unbindable_logged_) return;
+    unbindable_logged_ = true;
+  }
+  if (deps_.handler == nullptr) return;
+  deps_.handler->Message(
+      kWarning,
+      "DaemonHtmlCache: this server binds every stored page to the target "
+      "the request ran (handler, file or rewritten URL), which needs the "
+      "optimizer library's C API 1.15; with the library loaded here nothing "
+      "is stored or served from the HTML cache, Markdown copies included, "
+      "and responses are only reported (logged once)");
 }
 
 void DaemonHtmlEngine::NoteRewrittenUrlRefused() {
@@ -2283,12 +2390,16 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     return nullptr;
   }
   // A tripped breaker caps the mode: a content trip runs this as
-  // report-only (nothing stored), a hit-path trip as serve-variants.
+  // report-only (nothing stored), a hit-path trip as serve-variants.  A
+  // port that binds every request, below C API 1.15: report-only.
+  const bool unbindable = TargetsUnbindable(facts);
   const bool serve_mode = effective_mode() >= DaemonHtmlMode::kServeVariants &&
-                          config_.agent_optimize;
+                          config_.agent_optimize && !unbindable;
   bool may_store = false;
-  if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
-      UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
+  if (unbindable && config_.agent_optimize) {
+    NoteTargetsUnbindable();
+  } else if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
+             UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
     counters_->serve_cached_html_unavailable->Add(1);
   }
   if (serve_mode) NoteServe15Unavailable();
@@ -2307,6 +2418,12 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     // What the engine may store: this site's own requests, on one of its
     // exact names, read the same way by the server and this module.
     if (!IsSiteId(config_.site) || facts.site != config_.site) return nullptr;
+    // An internal request the port does not vouch for, and a request whose
+    // target cannot be bound, are never stored (whatever url_agreed says).
+    if (const char* cause = BindingRefusal(facts)) {
+      NoteInternalRefused(facts, cause, ServeModeName());
+      return nullptr;
+    }
     if (!facts.url_agreed) {
       counters_->refused_url_disagree->Add(1);
       LogServeSide("refuse", "url_disagree", facts.host, facts.path, 0, 0, 0,
@@ -2359,6 +2476,7 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     recording->cookie_classified_ = true;
     recording->blocking_cookie_ = policy.blocking_cookie;
     recording->ignorable_cookies_ = std::move(policy.ignorable_cookies);
+    recording->request_stamp_ = policy.stamp;
   }
   return recording;
 }
@@ -2673,13 +2791,13 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     DaemonHtmlRequestFacts facts = r->facts_;
     GoogleString body;
     body.swap(r->body_);
-    r->port_->RunBlocking(
-        DaemonHtmlCommit([this, facts = std::move(facts), url, hostname,
-                          verdict, store_view = std::move(store_view),
-                          ages = std::move(ages), body = std::move(body), hold,
-                          agent_request, ignorable = r->ignorable_cookies_] {
+    r->port_->RunBlocking(DaemonHtmlCommit(
+        [this, facts = std::move(facts), url, hostname, verdict,
+         store_view = std::move(store_view), ages = std::move(ages),
+         body = std::move(body), hold, agent_request,
+         ignorable = r->ignorable_cookies_, stamp = r->request_stamp_] {
           Commit(facts, url, hostname, verdict, store_view, ages, body,
-                 agent_request, ignorable);
+                 agent_request, ignorable, stamp);
         }));
     return;
   }
@@ -2693,8 +2811,8 @@ void DaemonHtmlEngine::Commit(
     const DaemonHtmlHeaderLines& store_view,
     const std::vector<GoogleString>& ages, const GoogleString& body,
     bool agent_request,
-    const std::vector<std::pair<GoogleString, GoogleString>>&
-        ignorable_cookies) {
+    const std::vector<std::pair<GoogleString, GoogleString>>& ignorable_cookies,
+    uint64 request_stamp) {
   const DaemonAbi* abi = deps_.substrate.abi;
   void* cache = Cache();
   if (cache == nullptr) return;
@@ -2705,6 +2823,10 @@ void DaemonHtmlEngine::Commit(
   const bool anonymous =
       (verdict.flags & kPsHtmlStoreFlagRequestAnonymous) != 0;
   bool upgrade_restore = false;
+  // The key held a current-format entry recorded under another stamp
+  // (another target, or another policy), fresh or not: this store
+  // replaces it.
+  bool stamp_replaced = false;
   uint8_t hash[kPsHtmlHashBytes];
   Sha256(body, hash);
   const GoogleString identity = VolumeIdentity(url, hostname, facts.scheme);
@@ -2783,17 +2905,23 @@ void DaemonHtmlEngine::Commit(
           upgrade_restore = !v2;
           record_matches =
               v2 && ((flags & kPsFlagAnonymousRecorded) != 0) == anonymous;
-          if (record_matches) {
+          if (v2) {
+            // The stamp this store writes is the request's, bound to its
+            // target: an entry stored for another target is written again,
+            // never kept.
             void* block = nullptr;
             uint64_t stored_stamp = 0;
-            record_matches =
+            const bool stamp_read =
                 abi->HeadersSidecarRead(cache, VolumeUrl(url).c_str(),
                                         hostname.c_str(), facts.scheme.c_str(),
                                         site, &block) == kPsOk &&
                 block != nullptr &&
-                abi->HeaderBlockPolicyStamp(block, &stored_stamp) == 1 &&
-                stored_stamp == config_.policy_stamp;
+                abi->HeaderBlockPolicyStamp(block, &stored_stamp) == 1;
             if (block != nullptr) abi->HeaderBlockFree(block);
+            stamp_replaced = stamp_read && stored_stamp != 0 &&
+                             stored_stamp != request_stamp;
+            record_matches =
+                record_matches && stamp_read && stored_stamp == request_stamp;
           }
         }
         bool skip = record_matches && stored_at > inserted_at;
@@ -2864,7 +2992,7 @@ void DaemonHtmlEngine::Commit(
     // Header block format 3: the policy stamp, which a serve compares, and
     // the origin's Cache-Control and Expires lines.
     sidecar.write_flags = kPsSidecarWritePolicyBlock;
-    sidecar.policy_stamp = config_.policy_stamp;
+    sidecar.policy_stamp = request_stamp;
   }
   const GoogleString volume_url = VolumeUrl(url);
   sidecar.url = volume_url.c_str();
@@ -2918,6 +3046,10 @@ void DaemonHtmlEngine::Commit(
   }
   Hook(kAfterRecheck);
   counters_->stored->Add(1);
+  if (facts.front_controller_hop || facts.target_rewritten) {
+    counters_->internal_stored->Add(1);
+  }
+  if (stamp_replaced) counters_->restored_stamp_mismatch->Add(1);
   if (upgrade_restore) counters_->upgrade_restores->Add(1);
   if (fresh_body_changed) counters_->fresh_body_changed->Add(1);
   LogServeSide("stored", GoogleString(), facts.host, facts.path, 200,
@@ -2931,6 +3063,11 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
     const DaemonHtmlRequestFacts& facts, const GoogleString& url,
     const GoogleString& hostname, int status, const StoreVerdict& store,
     const StoreVerdict& final_view, DaemonHtmlPort* port) {
+  // Only a request the engine evaluates removes: never an internal request
+  // the port does not vouch for, nor one whose target cannot be bound.
+  // This repeats the StartRecording gate (a recording it refuses never
+  // reaches here), as a second barrier.
+  if (BindingRefusal(facts) != nullptr) return;
   const bool clean_request =
       facts.method == "GET" && facts.url_agreed && !facts.has_authorization &&
       !facts.authenticated_user && !facts.has_cookie &&
@@ -3094,14 +3231,16 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
       !IsSiteId(config_.site) || facts.site != config_.site) {
     return pending;
   }
+  if (TargetsUnbindable(facts)) {
+    // A port that binds every request, below C API 1.15: report-only.
+    NoteTargetsUnbindable();
+    return pending;
+  }
   if (!serving()) {
     NoteUnavailable();
     return pending;
   }
   result.reason = "other";
-  // Main requests only: a subrequest or an internal redirect goes on as it
-  // is, for either body.
-  if (facts.internal) return pending;
   if (!facts.options_enabled_and_allowed || !IsVolumePath(facts.path) ||
       !HostExactlyConfigured(facts.host, config_.host_names)) {
     return pending;
@@ -3124,6 +3263,13 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // The library lacks the 1.15 set: this runs as serve-variants.
     counters_->serve_cached_html_unavailable->Add(1);
     NoteServe15Unavailable();
+  }
+  // An internal request the port does not vouch for, and a request whose
+  // target cannot be bound, go on as they are, for either body: never read.
+  if (const char* cause = BindingRefusal(facts)) {
+    NoteInternalRefused(facts, cause, nullptr);
+    result.reason = "internal";
+    return pending;
   }
   const bool agent_classed =
       facts.agent_class >= 1 && facts.agent_class <= kPsHtmlAgentClassMax;
@@ -3297,7 +3443,9 @@ void DaemonHtmlEngine::FillServeRequest(const DaemonHtmlRequestFacts& facts,
   request->agent_class = facts.agent_class;
   // Always sent, so the cap holds whatever the library's default.
   request->html_max_lifetime_s = config_.max_age_s;
-  request->policy_stamp = config_.policy_stamp;
+  // The request's stamp, bound to its target: an entry stored for another
+  // target is a policy_mismatch, for both bodies.
+  request->policy_stamp = policy.applies ? policy.stamp : config_.policy_stamp;
 }
 
 bool DaemonHtmlEngine::CredentialedForbids(
@@ -3311,7 +3459,7 @@ bool DaemonHtmlEngine::CredentialedForbids(
       (stored.flags & kPsHtmlFactsStoreV2) == 0 ||
       (!explicit_public &&
        (stored.flags & kPsHtmlFactsAnonymousRecorded) == 0) ||
-      stored.entry_policy_stamp != config_.policy_stamp;
+      stored.entry_policy_stamp != policy.stamp;
   return request_credentialed || entry_forbidden;
 }
 
@@ -3757,6 +3905,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     counters_->markdown_not_modified->Add(1);
   } else {
     counters_->markdown_served->Add(1);
+    if (facts.front_controller_hop || facts.target_rewritten) {
+      counters_->markdown_internal_served->Add(1);
+    }
     if (coded_set) {
       (sent_coding == kPsMarkdownEncodingBr     ? counters_->served_br
        : sent_coding == kPsMarkdownEncodingGzip ? counters_->served_gzip
@@ -3973,6 +4124,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     return fall_through;
   }
   counters_->served_html->Add(1);
+  if (facts.front_controller_hop || facts.target_rewritten) {
+    counters_->internal_served_html->Add(1);
+  }
   const int agent_class = facts.agent_class;
   Variable* by_class =
       markdown_preference ? counters_->served_html_markdown_preference
@@ -4040,10 +4194,13 @@ void DaemonHtmlEngine::OnUnsafeRequest(
   // and this module read the same way (no key is guessed otherwise).
   if (abi == nullptr || config_.mode < DaemonHtmlMode::kServeVariants ||
       !config_.agent_optimize || !abi->HasHtmlServe15Set() ||
-      !IsSiteId(config_.site) || facts.site != config_.site || facts.internal ||
+      !IsSiteId(config_.site) || facts.site != config_.site ||
       !HostExactlyConfigured(facts.host, config_.host_names)) {
     return;
   }
+  // Once per client request, on the client URL's key with the client's
+  // method: for a main request, a vouched hop, and an internal request
+  // whose client URL agreed (removal fails safe).  Never a store.
   if (!facts.url_agreed || !IsVolumePath(facts.path)) return;
   if (abi->HtmlUnsafeMethodInvalidates(facts.method.c_str(), status) != 1) {
     return;

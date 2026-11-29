@@ -1702,6 +1702,13 @@ apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
   if (global_config->unplugged()) {
     return DECLINED;
   }
+  // The HTML cache binds every stored page to the target this request runs,
+  // read here, at the entry of the first handler, before any handler could
+  // change it; the serve below and the store at the output filter both
+  // read this note.
+  if (server_context->daemon_html_engine() != nullptr) {
+    ApacheDaemonHtmlNoteTarget(request);
+  }
 
   // Flushing the cache mutates global_options, so this has to happen before we
   // construct the options that we use to decide whether IPRO is enabled.  Note
@@ -2055,6 +2062,7 @@ apr_status_t InstawebHandler::save_url_in_note(
                                         request),
       ap_get_server_name_for_url(request),
       core_config->merge_slashes != AP_CORE_CONFIG_OFF);
+  InstawebContext::SaveClientMethod(request);
 
   bool bypass_mod_rewrite = false;
   if (gurl.IsWebValid()) {

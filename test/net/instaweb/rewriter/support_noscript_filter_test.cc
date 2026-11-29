@@ -21,6 +21,7 @@
 
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -94,6 +95,59 @@ TEST_F(SupportNoscriptFilterTest, TestUnsupportedUserAgent) {
       "<img src=\"http://test.com/1.jpeg\"/></body>";
   SetCurrentUserAgent(kUnsupportedUserAgent);
   ValidateExpected("support_noscript", input_html, input_html);
+}
+
+// A <body> inside a <template> is not the page's body: the redirect goes into
+// the page's own <body>, and the template is left as it is.
+TEST_F(SupportNoscriptFilterTest, TestTemplateBody) {
+  const char kTemplates[] =
+      "<template><body><p>t</p></body></template>"
+      "<my-card><template shadowrootmode=\"open\"><body><p>s</p></body>"
+      "</template></my-card>";
+  GoogleString input_html =
+      StrCat("<head></head>", kTemplates,
+             "<body><img src=\"http://test.com/1.jpeg\"/></body>");
+  GoogleString output_html = StrCat(
+      "<head></head>", kTemplates,
+      "<body>"
+      "<noscript><meta HTTP-EQUIV=\"refresh\" content=\"0;"
+      "url='http://test.com/support_noscript.html?PageSpeed=noscript'\" />"
+      "<style><!--table,div,span,font,p{display:none} --></style>"
+      "<div style=\"display:block\">Please click "
+      "<a href=\"http://test.com/support_noscript.html?PageSpeed=noscript\">"
+      "here</a> if you are not redirected within a few seconds.</div>"
+      "</noscript><img src=\"http://test.com/1.jpeg\"/></body>");
+  SetCurrentUserAgent(kChromeUserAgent);
+  ValidateExpected("support_noscript", input_html, output_html);
+}
+
+// A page whose only <body> is inside a template gets no redirect, as a page
+// without a body does.
+TEST_F(SupportNoscriptFilterTest, TestOnlyTemplateBody) {
+  GoogleString input_html =
+      "<head></head><template shadowrootmode=\"open\"><body>"
+      "<img src=\"http://test.com/1.jpeg\"/></body></template>";
+  SetCurrentUserAgent(kChromeUserAgent);
+  ValidateExpected("support_noscript", input_html, input_html);
+}
+
+// The template check holds across a flush between the <template> start and
+// its <body>.
+TEST_F(SupportNoscriptFilterTest, TestTemplateBodyAcrossFlush) {
+  SetCurrentUserAgent(kChromeUserAgent);
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "support_noscript.html"));
+  rewrite_driver()->ParseText("<head></head><template>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "<body><p>t</p></body></template>"
+      "<body><img src=\"http://test.com/1.jpeg\"/></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find("<head></head><template><body><p>t</p></body>"
+                                "</template><body><noscript>"))
+      << output_buffer_;
 }
 
 }  // namespace net_instaweb

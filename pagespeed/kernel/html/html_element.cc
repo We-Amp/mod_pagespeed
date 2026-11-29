@@ -219,6 +219,7 @@ GoogleString HtmlElement::ToString() const {
       StrAppend(&buf, "/>");
       break;
     case UNCLOSED:
+    case UNCLOSED_AT_EOF:
       StrAppend(&buf, "> (unclosed)");
       break;
     case INVISIBLE:

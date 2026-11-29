@@ -200,9 +200,39 @@ struct DaemonHtmlRequestFacts {
   // The port computes it once per client request.  Sent in the
   // serve-cached-html mode.
   int agent_class = 0;
-  // A subrequest or an internal redirect.  The engine never evaluates one:
-  // it is neither looked up, stored nor invalidated.
+  // A subrequest or an internal redirect the port does not vouch for.  The
+  // engine never looks one up or stores it (daemon_html_internal_refused,
+  // with internal_cause in the decision line); an unsafe request among
+  // them still invalidates the client URL's key when url_agreed holds (the
+  // client URL agreed).
   bool internal = false;
+  // Why the port marked the request internal: a closed-set name such as
+  // subrequest, error_document or multi_hop (empty: "internal").
+  GoogleString internal_cause;
+  // The target this request's answer comes from, as the port binds it (on
+  // Apache the handler, file, path info and query the request runs; on IIS
+  // and nginx the rewritten URL).  With C API 1.15 every stored page and
+  // every lookup carries the per-request stamp DaemonHtmlBoundPolicyStamp
+  // (the vhost's stamp, bound to this target; the vhost's stamp itself when
+  // empty), so a page is only ever served to a request the server sends to
+  // the same target.
+  GoogleString internal_target;
+  // The port vouches for this request as one front-controller hop: an
+  // internal redirect, keyed and guarded on the client's request, evaluated
+  // like a main request.  Needs a non-empty internal_target and the 1.15
+  // set, or it is refused (empty_target, no_binding).
+  bool front_controller_hop = false;
+  // The port binds every request to its target, so a request with an
+  // empty internal_target (the port could not read the target, for example
+  // a response another module's handler answered before this module's ran)
+  // is refused (empty_target).  Below C API
+  // 1.15 nothing can bind, so such a request is only reported, never
+  // stored or served (daemon_html_serve_unavailable).
+  bool target_required = false;
+  // The port saw the target differ from the client's own path: an internal
+  // rewrite answered the request.  Informational only, for the
+  // daemon_html_internal_* counters; it decides nothing.
+  bool target_rewritten = false;
   // The port's per-request mark that the cache answered this request (the
   // same mark that keeps its capture from starting).  A recording start
   // whose facts carry it is refused and counted (daemon_html_hit_recorded):
@@ -220,6 +250,19 @@ struct DaemonHtmlRequestFacts {
 // request from the cache.  Each port feeds every request header line here and
 // keeps the first match in DaemonHtmlRequestFacts::ajax_marker.
 const char* DaemonHtmlAjaxMarker(StringPiece name, StringPiece value);
+
+// The per-request stamp of a request bound to `target`
+// (DaemonHtmlRequestFacts::internal_target): `stamp` (the vhost's) when the
+// target is empty, else the first 8 bytes, read big-endian, of
+// SHA-256("mod_pagespeed html target v1" NUL, `stamp` as 8 bytes big-endian,
+// `target`), never 0.  The library compares stamps for equality only, so an
+// entry stored for one target is never served to a request bound to
+// another.
+uint64 DaemonHtmlBoundPolicyStamp(uint64 stamp, StringPiece target);
+
+// The stamp the first 8 bytes of a digest give, read big-endian, with 0 (no
+// stamp) read as 1 (exposed for its test).
+uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]);
 
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
@@ -609,6 +652,9 @@ class DaemonHtmlRecording {
   bool cookie_classified_ = false;
   bool blocking_cookie_ = false;
   std::vector<std::pair<GoogleString, GoogleString>> ignorable_cookies_;
+  // With C API 1.15: the stamp the stored page records, bound to the
+  // request's target (DaemonHtmlBoundPolicyStamp).
+  uint64 request_stamp_ = 0;
 };
 
 // One serve, split for a server that must not block its event thread
@@ -906,6 +952,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                           const RequestPolicy& policy,
                           const GoogleString& reason,
                           const GoogleString& detail, const char* mode);
+  // Why the engine does not evaluate this request as an internal request
+  // or by its target binding (DaemonHtmlRequestFacts::internal,
+  // front_controller_hop, target_required), or nullptr: the cause, which
+  // the decision line carries in its detail.
+  const char* BindingRefusal(const DaemonHtmlRequestFacts& facts) const;
+  // Counts (daemon_html_internal_refused) and logs one such refusal.
+  void NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
+                           const char* cause, const char* mode);
+  // A port that binds every request, with a library below C API 1.15:
+  // nothing can bind its targets, so the request is only reported.  Logged
+  // once per engine.
+  bool TargetsUnbindable(const DaemonHtmlRequestFacts& facts) const;
+  void NoteTargetsUnbindable();
   // Logs once per vhost that a request carried an X-Original-URL (the header
   // IIS URL Rewrite adds to a rewritten request) other than its target.
   void NoteRewrittenUrlRefused();
@@ -965,13 +1024,16 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                     // A served page's agent class and scope (C API 1.15);
                     // -1: none.
                     int agent_class = -1, int serve_scope = -1);
+  // `request_stamp`: the stamp the entry records (RequestPolicy::stamp; 0
+  // below C API 1.15).
   void Commit(const DaemonHtmlRequestFacts& facts, const GoogleString& url,
               const GoogleString& hostname, const StoreVerdict& verdict,
               const DaemonHtmlHeaderLines& store_view,
               const std::vector<GoogleString>& age_lines,
               const GoogleString& body, bool agent_request,
               const std::vector<std::pair<GoogleString, GoogleString>>&
-                  ignorable_cookies);
+                  ignorable_cookies,
+              uint64 request_stamp);
   void MaybeRemoveOnRefusal(const DaemonHtmlRequestFacts& facts,
                             const GoogleString& url,
                             const GoogleString& hostname, int status,
@@ -1056,6 +1118,7 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   int markdown_codings_ = -1;
   bool xfp_logged_ = false;
   bool rewritten_url_logged_ = false;
+  bool unbindable_logged_ = false;
   bool hit_invariant_logged_ = false;
   // Pre-gated requests seen, for the shadow sample.
   std::atomic<uint64> pregated_{0};

@@ -1512,5 +1512,44 @@ TEST(DaemonHtmlModeTest, TheServeSettingsReachTheEngineConfig) {
   RewriteOptions::Terminate();
 }
 
+// The per-request stamp: the vhost's own when unbound; otherwise derived,
+// domain-separated, and never 0 ("no stamp" to the library).
+TEST(DaemonHtmlBoundPolicyStampTest, UnboundKeepsTheVhostStamp) {
+  EXPECT_EQ(0x5a17c0de00000001ULL,
+            DaemonHtmlBoundPolicyStamp(0x5a17c0de00000001ULL, ""));
+}
+
+TEST(DaemonHtmlBoundPolicyStampTest, BindDomainSeparated) {
+  const uint64 stamp = 0x5a17c0de00000001ULL;
+  const uint64 a = DaemonHtmlBoundPolicyStamp(stamp, "/fc/index.php");
+  // The construction exactly: SHA-256 over the domain string with its NUL,
+  // the stamp big-endian, then the target; the first 8 bytes big-endian.
+  GoogleString input("mod_pagespeed html target v1", 29);
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((stamp >> shift) & 0xff));
+  }
+  input += "/fc/index.php";
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  SHA256(reinterpret_cast<const uint8_t*>(input.data()), input.size(), digest);
+  EXPECT_EQ(DaemonHtmlStampFromDigest(digest), a);
+  EXPECT_EQ(0x1c0ab11d26ed43b3ULL, a);
+  // Without the domain string the value differs.
+  GoogleString plain = input.substr(29);
+  SHA256(reinterpret_cast<const uint8_t*>(plain.data()), plain.size(), digest);
+  EXPECT_NE(DaemonHtmlStampFromDigest(digest), a);
+  // Another target, another vhost stamp: another value.
+  EXPECT_NE(a, DaemonHtmlBoundPolicyStamp(stamp, "/fc/alt.php"));
+  EXPECT_NE(a, DaemonHtmlBoundPolicyStamp(stamp + 1, "/fc/index.php"));
+}
+
+TEST(DaemonHtmlBoundPolicyStampTest, StampNeverZero) {
+  const uint8_t zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(1u, DaemonHtmlStampFromDigest(zero));
+  const uint8_t one[8] = {0, 0, 0, 0, 0, 0, 0, 2};
+  EXPECT_EQ(2u, DaemonHtmlStampFromDigest(one));
+  const uint8_t high[8] = {0x80, 0, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(0x8000000000000000ULL, DaemonHtmlStampFromDigest(high));
+}
+
 }  // namespace
 }  // namespace net_instaweb

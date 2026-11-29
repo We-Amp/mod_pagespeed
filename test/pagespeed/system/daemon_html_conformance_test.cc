@@ -2252,6 +2252,13 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       EntryPointMissing("served_from_cache",
                         NamedOnEngine("served_from_cache"));
     }
+    // The target binding: the target, the port's vouching for one hop, and
+    // a port that binds every request.
+    f.internal_cause = r.get("internal_cause", "").asString();
+    f.internal_target = r.get("internal_target", "").asString();
+    f.front_controller_hop = r.get("front_controller_hop", false).asBool();
+    f.target_required = r.get("target_required", false).asBool();
+    f.target_rewritten = r.get("target_rewritten", false).asBool();
     if (r.isMember("agent_class")) {
       f.agent_class = r["agent_class"].asInt();
     } else {
@@ -2306,7 +2313,10 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         // The cached-HTML serve path.
         "agent_class", "user_agent", "signature", "internal_redirect",
         "internal", "served_from_cache", "cookie_lines", "proxy_authorization",
-        "request_headers", "raw_path"};
+        "request_headers", "raw_path",
+        // The target binding.
+        "internal_cause", "internal_target", "front_controller_hop",
+        "target_required", "target_rewritten"};
     return *keys;
   }
 
@@ -3657,7 +3667,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(488, kRegisteredRows);
+  EXPECT_EQ(510, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);

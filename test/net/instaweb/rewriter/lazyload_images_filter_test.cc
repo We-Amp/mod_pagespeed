@@ -1048,4 +1048,25 @@ TEST_F(LazyloadImagesFilterTest, TemplateImagesUntouchedAcrossFlush) {
             output_buffer_);
 }
 
+class LazyloadImagesFilterNoHtmlTagsTest : public LazyloadImagesFilterTest {
+ protected:
+  bool AddHtmlTags() const override { return false; }
+};
+
+// The script added at the end of <body> follows an element left open at the
+// end of the input, so that element's end tag is written before it.
+TEST_F(LazyloadImagesFilterNoHtmlTagsTest, EndTagsOmittedAtEndOfInput) {
+  InitLazyloadImagesFilter(false);
+  ValidateExpected(
+      "unclosed_template", "<body><img src=\"1.jpg\" /><template><div>x",
+      StrCat("<body>", GetLazyloadScriptHtml(),
+             GenerateRewrittenImageTag("img", "1.jpg", ""),
+             "<template><div>x</div></template>", GetLazyloadPostscriptHtml()));
+  ValidateExpected(
+      "unclosed_textarea", "<body><img src=\"1.jpg\" /><textarea>a<p>b",
+      StrCat("<body>", GetLazyloadScriptHtml(),
+             GenerateRewrittenImageTag("img", "1.jpg", ""),
+             "<textarea>a<p>b</textarea>", GetLazyloadPostscriptHtml()));
+}
+
 }  // namespace net_instaweb

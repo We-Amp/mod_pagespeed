@@ -201,6 +201,85 @@ TEST_F(RedirectOnSizeLimitFilterTest, TestFlushBeforeLimit) {
   CheckOutput(150, 160, true, input, input);
 }
 
+// Whatever the limit, the redirect script is never put inside a <template>,
+// where it would not run: the </template> end gets it instead.
+TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTemplate) {
+  const GoogleString input =
+      "<html><div>a</div>"
+      "<template><p>bbbbbbbbbb</p><p>cc</p></template>"
+      "<my-card><template shadowrootmode=\"open\"><p>dddddddddd</p>"
+      "</template></my-card><div>e</div></html>";
+  SetupDriver(-1);
+  Parse("in", input);
+  EXPECT_EQ(input, output_);
+
+  for (bool flush : {false, true}) {
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      ClearAndResetDriver(i);
+      if (flush && i > 2) {
+        html_parse()->StartParse("http://test.com/in.html");
+        int split = std::min(static_cast<int>(input.size()) - 1, i);
+        html_parse()->ParseText(input.substr(0, split));
+        html_parse()->Flush();
+        html_parse()->ParseText(input.substr(split));
+        html_parse()->FinishParse();
+      } else {
+        Parse("in", input);
+      }
+      // Every limit below the input size gets a redirect.
+      const size_t redirect = output_.find("window.location");
+      EXPECT_NE(GoogleString::npos, redirect)
+          << "limit " << i << (flush ? " with flush: " : ": ") << output_;
+      if (redirect == GoogleString::npos) {
+        continue;
+      }
+      // The redirect is not between a <template> and its </template>.
+      const size_t open = output_.rfind("<template", redirect);
+      if (open != GoogleString::npos) {
+        const size_t close = output_.find("</template>", open);
+        EXPECT_TRUE(close != GoogleString::npos && close < redirect)
+            << "limit " << i << (flush ? " with flush: " : ": ") << output_;
+      }
+    }
+  }
+}
+
+// A <template> that is never closed, with the limit crossed in a final chunk
+// that holds only text: the template's close is written and the redirect is
+// never inside the template. Checked for a plain and a declarative shadow
+// root template, with and without a flush before the text.
+TEST_F(RedirectOnSizeLimitFilterTest, UnclosedTemplateTextOnlyFinalChunk) {
+  SetupDriver(-1);
+  for (const char* tmpl :
+       {"<template>", "<template shadowrootmode=\"open\">"}) {
+    const GoogleString prefix = StrCat("<html><body>", tmpl, "<p>x</p>");
+    const GoogleString text = "yyyyyyyyyyyyyyyyyyyy";
+    const int input_size = prefix.size() + text.size();
+    for (bool flush : {false, true}) {
+      for (int i = prefix.size(); i < input_size; ++i) {
+        ClearAndResetDriver(i);
+        html_parse()->StartParse("http://test.com/in.html");
+        html_parse()->ParseText(prefix);
+        if (flush) {
+          html_parse()->Flush();
+        }
+        html_parse()->ParseText(text);
+        html_parse()->FinishParse();
+        // Without a flush the filter sees the whole document after the limit
+        // is reached, so the redirect goes first in <html>. With one, the
+        // template's close is the first element event after the limit.
+        const GoogleString content =
+            StrCat("<body>", tmpl, "<p>x</p>", text, "</template>");
+        const GoogleString expected =
+            flush ? StrCat("<html>", content, kScript, "</body></html>")
+                  : StrCat("<html>", kScript, content, "</body></html>");
+        EXPECT_EQ(expected, output_)
+            << "limit " << i << (flush ? " with flush" : "");
+      }
+    }
+  }
+}
+
 TEST_F(RedirectOnSizeLimitFilterTest, TestEscapingAndFlush) {
   SetupDriver(100);
   static const char kOutput[] =

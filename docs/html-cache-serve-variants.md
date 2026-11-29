@@ -18,7 +18,11 @@ module and the worker have to agree:
 
 - The optimizer library installed with the module must publish C API 1.14 or
   later. With an older one the module logs why when the state changes and
-  stays in `report-only`.
+  stays in `report-only`. On Apache and IIS it must publish C API 1.15: these
+  servers bind every stored page to the target the request ran (on Apache
+  the handler, file, path info and query; on IIS the URL after URL Rewrite),
+  which needs it, and with an older library they log one warning and stay in
+  `report-only`.
 - The optimizer worker must run with `--html-mode markdown-static` (or
   `markdown-rendered`) and `--agent-optimize`. `html_mode` is a setting of the
   whole worker, not of one site. The worker derives the copy from the stored

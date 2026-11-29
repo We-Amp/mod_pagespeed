@@ -121,6 +121,9 @@ VHOST_KNOBS = frozenset(
         "error_page",
         # DaemonHtmlCacheCredentialed (the token-binding op sets it).
         "credentialed",
+        # Apache: static pages reached through a server-level rewrite,
+        # FallbackResource or DirectoryIndex (the provider names the shapes).
+        "front_controller",
         # DaemonHtmlCacheServeScope (agents | all), DaemonHtmlCacheMaxAge in
         # seconds, DaemonHtmlCacheIgnoreCookies (true | false).
         "serve_scope",
@@ -672,7 +675,7 @@ def lane_live_rows(cases: dict) -> List[dict]:
 # row cannot leave the run unnoticed: marking a row pending, adding one, or
 # naming a port in a row's ready_ports changes these in the same change.
 # LIVE_ROWS_READY counts, per port, the pending rows that port runs.
-LIVE_ROWS_THAT_RUN = 159
+LIVE_ROWS_THAT_RUN = 165
 LIVE_ROWS_PENDING = 92
 LIVE_ROWS_READY = {"apache": 0, "nginx": 67, "iis": 0}
 

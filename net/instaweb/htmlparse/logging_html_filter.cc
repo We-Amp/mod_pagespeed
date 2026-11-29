@@ -71,7 +71,8 @@ void LoggingFilter::EndElement(HtmlElement* element) {
       break;
     }
     case HtmlElement::INVISIBLE:  // NOLINT(bugprone-branch-clone)
-    case HtmlElement::UNCLOSED: {
+    case HtmlElement::UNCLOSED:
+    case HtmlElement::UNCLOSED_AT_EOF: {
       // We assumed unmatchedness at StartElement, so do nothing.
       break;
     }

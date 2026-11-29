@@ -86,6 +86,23 @@ GoogleString ApacheDaemonHtmlSiteId(const server_rec* server,
 // internal redirect.
 bool ApacheDaemonHtmlMainRequest(const request_rec* r);
 
+// The target binding (DaemonHtmlRequestFacts::internal_target).  Every
+// request is bound to what httpd runs for it: r->handler, r->filename,
+// r->path_info and r->args, each as <decimal length>:<bytes> (so no two sets
+// of fields give the same target), read at the module handler's entry,
+// where httpd has set r->handler and no handler has run yet (a balancer
+// member choice included), and kept in a note of `r`.  The serve and the
+// store read that note and nothing else, so both bind the same target, and
+// a rewrite that sends a request to another handler, file, path info or
+// query (a server-level RewriteRule, FallbackResource, a condition on a
+// cookie, header or address) never serves another target's page.
+void ApacheDaemonHtmlNoteTarget(request_rec* r);
+// The note ApacheDaemonHtmlNoteTarget wrote for `r` itself, or empty.
+GoogleString ApacheDaemonHtmlTarget(const request_rec* r);
+// The note's value for these fields (exposed for its test).
+GoogleString ApacheDaemonHtmlTargetOf(const char* handler, const char* filename,
+                                      const char* path_info, const char* args);
+
 // The request's agent class for the HTML cache serve scope
 // (pagespeed/system/daemon_html_agent_class.h), computed and counted once per
 // client request.  It is kept with the pool of the request the client sent,
@@ -112,7 +129,9 @@ GoogleString ApacheDaemonHtmlAjaxMarker(const apr_table_t* headers_in);
 // options_enabled_and_allowed false and the option context empty).  The
 // path is httpd's normalized, percent-decoded path (the one its access
 // checks ran on) and the raw query; a path ApacheDaemonHtmlKeyablePath
-// refuses leaves url_agreed false.
+// refuses leaves url_agreed false.  The method is the client's
+// (InstawebContext::ClientMethod), the target the handler-entry note
+// (ApacheDaemonHtmlTarget), and every request is bound (target_required).
 void FillApacheDaemonHtmlRequestFacts(request_rec* r,
                                       ApacheServerContext* context,
                                       const RewriteOptions* options,

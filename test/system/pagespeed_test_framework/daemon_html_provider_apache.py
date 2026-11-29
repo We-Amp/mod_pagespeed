@@ -65,7 +65,24 @@ KNOBS = frozenset([
     "header_add", "header_always", "header_early", "expires", "auth",
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
     "compress_markdown", "third_party_filter", "poll_interval_s",
-    "chained_module_origin",
+    "chained_module_origin", "front_controller",
+])
+
+# The front_controller knob: static pages under /fc/ in the docroot (index.html
+# with the row's origin body, alt.html with page_v2), served by httpd itself
+# with a 300 s lifetime (mod_expires), reached through the named shape:
+#   vhost-rewrite      a server-level RewriteRule to a local path (/fc/page)
+#   vhost-rewrite-pt   the same with [PT] (/fc/page)
+#   header-keyed       X-Test-Variant: b sends /fc/page to alt.html, any other
+#                      request to index.html ([NV], server level)
+#   pathinfo-keyed     X-Test-Variant: b sends /fc/pi to index.html/b, any
+#                      other request to index.html/a (only the path info
+#                      differs)
+#   fallbackresource   FallbackResource /fc/index.html for /fc/
+#   directoryindex     DirectoryIndex index.html for /fc/
+FRONT_CONTROLLER_SHAPES = frozenset([
+    "vhost-rewrite", "vhost-rewrite-pt", "header-keyed", "pathinfo-keyed",
+    "fallbackresource", "directoryindex",
 ])
 
 
@@ -272,6 +289,11 @@ class ApacheProvider(conf.Provider):
             "  ProxyPass /pagespeed_admin !",
             "  ProxyPass /pagespeed_global_admin !",
             "  ProxyPass /mod_pagespeed_statistics !",
+        ]
+        shape = knobs.get("front_controller")
+        if shape:
+            v += self._front_controller(shape)
+        v += [
             "  ProxyPassMatch ^/(.+)$ " + backend + "/$1",
         ]
         if inner:
@@ -358,6 +380,50 @@ class ApacheProvider(conf.Provider):
         v += ["</VirtualHost>", ""]
         return "\n".join(v)
 
+    def _front_controller(self, shape: str) -> List[str]:
+        if shape not in FRONT_CONTROLLER_SHAPES:
+            raise ProviderUnsupported(f"front_controller {shape!r}")
+        root = f"{self.state_dir}/docroot"
+        out = [
+            '  ProxyPassMatch "^/fc(/|$)" !',
+            f'  <Directory "{root}/fc">',
+            "    Require all granted",
+            # mod_expires, which runs ahead of the store snapshot (a Header
+            # line would run after it, and the page would have no lifetime).
+            "    ExpiresActive On",
+            '    ExpiresDefault "access plus 300 seconds"',
+            "    AcceptPathInfo On",
+        ]
+        if shape == "fallbackresource":
+            out.append("    FallbackResource /fc/index.html")
+        if shape == "directoryindex":
+            out.append("    DirectoryIndex index.html")
+        out.append("  </Directory>")
+        if shape == "vhost-rewrite":
+            out += ["  RewriteEngine On",
+                    f'  RewriteRule "^/fc/page$" "{root}/fc/index.html" [L]']
+        elif shape == "vhost-rewrite-pt":
+            out += ["  RewriteEngine On",
+                    '  RewriteRule "^/fc/page$" "/fc/index.html" [PT,L]']
+        elif shape == "header-keyed":
+            out += ["  RewriteEngine On",
+                    '  RewriteCond "%{HTTP:X-Test-Variant}" "=b" [NV]',
+                    f'  RewriteRule "^/fc/page$" "{root}/fc/alt.html" [L]',
+                    f'  RewriteRule "^/fc/page$" "{root}/fc/index.html" [L]']
+        elif shape == "pathinfo-keyed":
+            out += ["  RewriteEngine On",
+                    '  RewriteCond "%{HTTP:X-Test-Variant}" "=b" [NV]',
+                    f'  RewriteRule "^/fc/pi$" "{root}/fc/index.html/b" [L]',
+                    f'  RewriteRule "^/fc/pi$" "{root}/fc/index.html/a" [L]']
+        return out
+
+    def _write_front_controller_pages(self, bodies: Dict[str, str]) -> None:
+        root = f"{self.state_dir}/docroot/fc"
+        subprocess.run(["sudo", "mkdir", "-p", root], check=True)
+        origin = self.live["origin"]
+        self._sudo_write(f"{root}/index.html", bodies[origin["body_ref"]])
+        self._sudo_write(f"{root}/alt.html", bodies["page_v2"])
+
     def _write_and_reload(self, mode: str) -> None:
         self.generation += 1
         text = self._vhost(mode)
@@ -414,6 +480,8 @@ class ApacheProvider(conf.Provider):
             bool(origin.get("echo_conditionals")),
             bool(origin.get("truncate_body")))
         self.last_accept = {}
+        if live.get("vhost", {}).get("front_controller"):
+            self._write_front_controller_pages(bodies)
         self._start_window()
         self._write_and_reload(live["mode"])
         # Every request the reload sent is logged; the row's window starts

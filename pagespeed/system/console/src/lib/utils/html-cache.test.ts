@@ -180,6 +180,7 @@ describe("serve-variants", () => {
       "worker not in a markdown mode",
       "worker agent-optimize off",
       "the optimizer's shared cache is not open",
+      "on Apache or IIS, optimizer library below 1.15 (binding each stored page to its target needs it)",
     ]);
     expect(HTML_CACHE_TEXT.agentOptimizeOff).toContain("AgentOptimize off");
     // The intro does not claim storing or serving in every state.
@@ -237,6 +238,7 @@ describe("serve-variants", () => {
       "served_html", "served_html_c1", "served_html_c3", "served_html_markdown_preference", "served_html_unclassed",
       "agent_html_requests", "shadow_sampled", "would_serve_html", "would_serve_body_differs", "fresh_body_changed",
       "hit_recorded", "hit_forbidden_header", "unexpected_validate", "invalidated_unsafe", "invalidate_failed",
+      "internal_refused", "internal_stored", "internal_served_html", "restored_stamp_mismatch",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
@@ -244,6 +246,7 @@ describe("serve-variants", () => {
     const markdown = [
       "served", "not_modified", "served_without_preference", "transport_conflict", "served_br", "served_gzip",
       "served_identity", "encoded_copy_missing", "encoded_copy_unbound", "compress_demand_sent", "coded_fallback",
+      "internal_served",
     ].map(
       (n) => `daemon_markdown_${n}`,
     );
@@ -554,7 +557,11 @@ describe("serve-cached-html", () => {
   it("names the degraded state of a library below 1.15 while the counter rises, then as history", () => {
     const stats = { daemon_html_serve_cached_html_unavailable: 4 };
     expect(htmlCacheVariantsOnly(stats)).toBe(4);
-    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: serving variants only");
+    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: no stored HTML page is served");
+    // Apache and IIS serve nothing below 1.15; the text never claims variants there.
+    expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("on Apache and IIS");
+    expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("nothing is stored or served");
+    expect(HTML_CACHE_TEXT.variantsOnlyHistory).toContain("nothing on Apache and IIS");
     const rising = htmlCacheView(stats, "serve-cached-html", null, 1);
     expect(rising.variantsOnlyNow).toBe(true);
     const first = htmlCacheView(stats, "serve-cached-html", null, null);

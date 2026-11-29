@@ -48,8 +48,11 @@ void HandleNoscriptRedirectFilter::Init() {
 void HandleNoscriptRedirectFilter::StartDocument() { Init(); }
 
 void HandleNoscriptRedirectFilter::StartElement(HtmlElement* element) {
+  // A canonical link inside a <template> is not the page's: it does not
+  // count as one being present.
   if (!canonical_inserted_ && !canonical_present_ &&
-      element->keyword() == HtmlName::kLink) {
+      element->keyword() == HtmlName::kLink &&
+      NearestTemplateAncestor(element) == nullptr) {
     // Checks if a <link rel=canonical href=...> is present.
     HtmlElement::Attribute* rel_attr = element->FindAttribute(HtmlName::kRel);
     HtmlElement::Attribute* href_attr = element->FindAttribute(HtmlName::kHref);
@@ -60,8 +63,11 @@ void HandleNoscriptRedirectFilter::StartElement(HtmlElement* element) {
 }
 
 void HandleNoscriptRedirectFilter::EndElement(HtmlElement* element) {
+  // A <head> inside a <template> is template content, not the page's head:
+  // the link would have no effect there.
   if (!canonical_inserted_ && !canonical_present_ &&
-      element->keyword() == HtmlName::kHead) {
+      element->keyword() == HtmlName::kHead &&
+      NearestTemplateAncestor(element) == nullptr) {
     // We insert the <link rel=canonical href=original_url> at the end of the
     // first head, if the first head did not already contain a
     // <link rel=canonical href=...>
