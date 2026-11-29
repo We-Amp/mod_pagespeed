@@ -90,6 +90,12 @@ class CacheExtender::Context : public SingleRewriteContext {
   const char* id() const override { return extender_->id(); }
   OutputResourceKind kind() const override { return kOnTheFlyResource; }
 
+  const char* FetchFallbackDeclineReason() const override {
+    return declined_long_lifetime_
+               ? "not cache-extended: already has a long lifetime"
+               : nullptr;
+  }
+
   void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                ResponseHeaders* headers) override {
     SingleRewriteContext::FixFetchFallbackHeaders(cached_result, headers);
@@ -115,6 +121,8 @@ class CacheExtender::Context : public SingleRewriteContext {
  private:
   RewriteDriver::InputRole input_role_;
   CacheExtender* extender_;
+  // Set by RewriteSingle, read by the fetch path after the rewrite is done.
+  bool declined_long_lifetime_ = false;
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
 };
@@ -136,7 +144,8 @@ bool CacheExtender::ShouldRewriteResource(const ResponseHeaders* headers,
                                           int64 now_ms,
                                           const ResourcePtr& input_resource,
                                           const StringPiece& url,
-                                          CachedResult* result) const {
+                                          CachedResult* result,
+                                          bool* declined_long_lifetime) const {
   const ContentType* input_resource_type = input_resource->type();
   if (input_resource_type == nullptr) {
     return false;
@@ -176,8 +185,12 @@ bool CacheExtender::ShouldRewriteResource(const ResponseHeaders* headers,
   // to return true so that we can reconstruct the cache-extension and
   // serve the result with long public caching.  Without IsProxyMapped,
   // we'd serve the result with cache-control:private,max-age=300.
-  return (lawyer->IsProxyMapped(origin_gurl) ||
-          lawyer->WillDomainChange(origin_gurl));
+  const bool rewrite = lawyer->IsProxyMapped(origin_gurl) ||
+                       lawyer->WillDomainChange(origin_gurl);
+  if (!rewrite && declined_long_lifetime != nullptr) {
+    *declined_long_lifetime = true;
+  }
+  return rewrite;
 }
 
 void CacheExtender::StartElementImpl(HtmlElement* element) {
@@ -315,7 +328,8 @@ void CacheExtender::Context::RewriteSingle(
     AddLinkRelCanonical(input_resource, output_resource->response_headers());
   }
   RewriteDone(extender_->RewriteLoadedResource(input_resource, output_resource,
-                                               mutable_output_partition(0)),
+                                               mutable_output_partition(0),
+                                               &declined_long_lifetime_),
               0);
 }
 
@@ -366,7 +380,10 @@ RewriteResult CacheExtender::RewriteLoadedResource(
     const ResourcePtr& input_resource, const OutputResourcePtr& output_resource,
     // TODO(jmaessen): does this belong in CacheExtender::Context? to this
     // method and ShouldRewriteResource.
-    CachedResult* result) {
+    CachedResult* result, bool* declined_long_lifetime) {
+  if (declined_long_lifetime != nullptr) {
+    *declined_long_lifetime = false;
+  }
   CHECK(input_resource->loaded());
 
   MessageHandler* message_handler = driver()->message_handler();
@@ -391,8 +408,8 @@ RewriteResult CacheExtender::RewriteLoadedResource(
     // If you change this behavior that test MUST be updated as it covers
     // security.
     not_cacheable_count_->Add(1);
-  } else if (ShouldRewriteResource(headers, now_ms, input_resource, url,
-                                   result)) {
+  } else if (ShouldRewriteResource(headers, now_ms, input_resource, url, result,
+                                   declined_long_lifetime)) {
     // We must be careful what Content-Types we allow to be cache extended.
     // Specifically, we do not want to cache extend any Content-Types that
     // could execute scripts when loaded in a browser because that could

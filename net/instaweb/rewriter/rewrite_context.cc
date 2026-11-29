@@ -952,9 +952,16 @@ class RewriteContext::FetchContext {
       if (rewrite_context_->CanFetchFallbackToOriginal(kFallbackEmergency)) {
         ResourcePtr input_resource(rewrite_context_->slot(0)->resource());
         if (input_resource.get() != nullptr && input_resource->HttpStatusOk()) {
-          handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
-                            input_resource->UrlForDebug().c_str(),
-                            output_resource_->UrlEvenIfHashNotSet().c_str());
+          const char* declined = rewrite_context_->FetchFallbackDeclineReason();
+          if (declined != nullptr) {
+            handler_->Message(kInfo, "%s %s; serving the original for %s",
+                              input_resource->UrlForDebug().c_str(), declined,
+                              output_resource_->UrlEvenIfHashNotSet().c_str());
+          } else {
+            handler_->Message(kWarning, "Rewrite %s failed while fetching %s",
+                              input_resource->UrlForDebug().c_str(),
+                              output_resource_->UrlEvenIfHashNotSet().c_str());
+          }
           // TODO(sligocki): Log variable for number of failed rewrites in
           // fetch path.
 
@@ -985,12 +992,24 @@ class RewriteContext::FetchContext {
                               output_resource_->UrlEvenIfHashNotSet().c_str());
           }
         } else {
-          handler_->Warning(
-              output_resource_->name().as_string().c_str(), 0,
-              "Resource based on %s but cannot access the original",
-              input_resource.get() != nullptr
-                  ? input_resource->UrlForDebug().c_str()
-                  : "(null resource)");
+          LogUnavailableInput(input_resource);
+        }
+      } else {
+        // No fallback to an original (several inputs, or the filter must not
+        // serve one): name the input that could not be had, or else the
+        // failed rewrite itself.
+        bool logged = false;
+        for (int i = 0, n = rewrite_context_->num_slots(); i < n; ++i) {
+          ResourcePtr input(rewrite_context_->slot(i)->resource());
+          if (input.get() == nullptr || !input->HttpStatusOk()) {
+            LogUnavailableInput(input);
+            logged = true;
+            break;
+          }
+        }
+        if (!logged) {
+          handler_->Message(kWarning, "Rewrite of %s failed while fetching",
+                            output_resource_->UrlEvenIfHashNotSet().c_str());
         }
       }
     }
@@ -1001,6 +1020,41 @@ class RewriteContext::FetchContext {
       async_fetch_->HeadersComplete();
     }
     rewrite_context_->FetchCallbackDone(ok);
+  }
+
+  // Logs why `input` could not be used for this fetch. A 404 or 410 from the
+  // origin means the original is gone (typically an old .pagespeed. URL a
+  // crawler kept): an ordinary 404, logged at info. Any other 4xx (401, 403,
+  // 407, 429: authentication, a firewall or a rate limit) and every failed
+  // fetch (5xx, connection error, timeout) or unreadable input is a warning.
+  void LogUnavailableInput(const ResourcePtr& input) {
+    const GoogleString output_url = output_resource_->UrlEvenIfHashNotSet();
+    if (input.get() != nullptr &&
+        input->fetch_response_status() == kFetchStatus4xxError) {
+      const int status = input->response_headers()->status_code();
+      if (status == HttpStatus::kNotFound || status == HttpStatus::kGone) {
+        handler_->Message(kInfo,
+                          "serving 404: original of %s no longer exists (%s)",
+                          output_url.c_str(), input->UrlForDebug().c_str());
+        return;
+      }
+      if (status >= 400 && status < 500) {
+        handler_->Message(
+            kWarning, "origin answered %d for the original of %s (%s)", status,
+            output_url.c_str(), input->UrlForDebug().c_str());
+        return;
+      }
+      // A failure remembered from an earlier fetch, without its status.
+      handler_->Message(kInfo,
+                        "serving 404: the origin recently answered 4xx for "
+                        "the original of %s (%s)",
+                        output_url.c_str(), input->UrlForDebug().c_str());
+      return;
+    }
+    handler_->Warning(output_resource_->name().as_string().c_str(), 0,
+                      "Resource based on %s but cannot access the original",
+                      input.get() != nullptr ? input->UrlForDebug().c_str()
+                                             : "(null resource)");
   }
 
   // Sends failure message because user requested resource with hash mismatch

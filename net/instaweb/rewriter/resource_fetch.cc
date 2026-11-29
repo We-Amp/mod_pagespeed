@@ -199,9 +199,11 @@ void ResourceFetch::HandleDone(bool success) {
     VLOG(1) << "Resource " << resource_url_.Spec() << " : "
             << response_headers()->status_code();
   } else {
-    // This is a fetcher failure, like connection refused, not just an error
-    // status code.
-    LOG(WARNING) << "Fetch failed for resource url " << resource_url_.Spec();
+    // The resource could not be produced: its input is missing, the input
+    // fetch failed, or the URL does not decode. Whoever knew why has logged
+    // it (the fetcher for a network failure, the rewrite context for a
+    // missing or unreadable input), so this is debug detail only.
+    VLOG(1) << "Fetch failed for resource url " << resource_url_.Spec();
     if (!response_headers()->headers_complete()) {
       response_headers()->SetStatusAndReason(HttpStatus::kNotFound);
     }

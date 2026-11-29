@@ -666,6 +666,12 @@ class RewriteContext {
   virtual void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                        ResponseHeaders* headers);
 
+  // Why a fetch whose input loaded fine serves that input instead of a
+  // rewritten copy, when the rewrite declined on purpose (for example
+  // "not cache-extended: already has a long lifetime"). nullptr when the
+  // rewrite failed: the fallback is then logged as a failed rewrite.
+  virtual const char* FetchFallbackDeclineReason() const { return nullptr; }
+
   // Callback once the fetch is done. This calls Driver()->FetchComplete() if
   // notify_driver_on_fetch_done is true.
   virtual void FetchCallbackDone(bool success);

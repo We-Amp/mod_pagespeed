@@ -199,11 +199,14 @@ class ApacheServerContext : public SystemServerContext {
 
   ApacheRequestContext* NewApacheRequestContext(request_rec* request);
 
-  // Reports an error status to the HTTP resource request, and logs
-  // the error as a Warning to the log file, and bumps a stat as
-  // needed.
+  // Reports a not-found status to the HTTP resource request, counts it in
+  // resource_404_count, and logs the exact request path at info. Info, not a
+  // warning: a 404 for a resource is an answer to the client, and a cause
+  // worth a warning (a failed input fetch, an unreadable input) is logged
+  // where it is known. The line keeps the path the client sent, which the
+  // other lines only show in its canonical (percent-encoded) form.
   void ReportResourceNotFound(StringPiece message, request_rec* request) {
-    ReportNotFoundHelper(kWarning, message, request,
+    ReportNotFoundHelper(kInfo, message, request,
                          rewrite_stats()->resource_404_count());
   }
 
