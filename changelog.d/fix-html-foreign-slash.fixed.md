@@ -14,4 +14,5 @@
   The same holds when a `<noscript>`, `<noembed>`, `<noframes>` or
   `<plaintext>` is open together with SVG or MathML. Well-formed inline
   SVG and MathML, and well-formed HTML inside `<foreignObject>`, are
-  optimized as before, and pages without SVG or MathML are not affected.
+  optimized as before; on pages without SVG or MathML only `<plaintext/>`
+  changes.
