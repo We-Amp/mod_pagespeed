@@ -1893,6 +1893,12 @@ HtmlElement* HtmlLexer::PopElementMatchingTag(const StringPiece& tag) {
     } else if (template_end &&
                NAME_IS_ONE_OF(element->name_str(), kTextInBrowsersElements)) {
       // Browsers parse </template> as text inside these elements.
+      //
+      // Not modelled: an end tag for the element that this parser does not
+      // see as one, as in <template><noscript><!--</noscript>--></template>.
+      // Browsers close the noscript at the end tag in the comment and then
+      // the template; this parser keeps both open, and what follows stays
+      // template and noscript content.
       return nullptr;
     } else if (StringCaseEqual(element->name_str(), tag)) {
       // In tag-matching we will do case-insensitive comparisons, despite

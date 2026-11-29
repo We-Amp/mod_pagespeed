@@ -1588,6 +1588,15 @@ TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoembed) {
       annotation());
 }
 
+// A noscript end tag hidden in a comment: browsers close the noscript there
+// and then the template; this parser keeps both open.
+TEST_F(HtmlAnnotationTest, CloseTemplateAfterHiddenNoscriptEndTag) {
+  ValidateNoChanges("close_template_after_hidden_noscript_end_tag",
+                    "<template><noscript><!--</noscript>--></template>");
+  EXPECT_EQ("+template +noscript '</template>' -noscript(u) -template(u)",
+            annotation());
+}
+
 TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoscript) {
   ValidateNoChanges("close_template_stops_at_noscript",
                     "<template><noscript></template>x</noscript></template>");
