@@ -429,6 +429,16 @@ class HtmlElement : public HtmlNode {
   HtmlElement& operator=(const HtmlElement&) = delete;
 };
 
+// Returns the nearest <template> element that node is inside of, or null.
+// This includes a declarative shadow root (<template shadowrootmode>).
+// Template content is inert: it is not part of the document until script
+// attaches it, and a declarative shadow root's content becomes only that
+// shadow tree. Scripts there do not run and stylesheets there do not style
+// the page, so rewriters must not move, combine or defer elements across
+// that boundary. Parent pointers stay valid across flush windows, so this
+// may be called for any node the caller holds.
+const HtmlElement* NearestTemplateAncestor(const HtmlNode* node);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_HTML_HTML_ELEMENT_H_

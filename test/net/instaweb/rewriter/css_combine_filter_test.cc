@@ -1372,6 +1372,45 @@ TEST_F(CssCombineFilterTest, CombineCssWithFakeNoscriptBarrier) {
   CombineCss("combine_css_fake_noscript", kNonBarrier, "", false);
 }
 
+// A stylesheet inside a template applies only where the template content is
+// attached (for a declarative shadow root, that shadow tree), so it must not
+// be combined with the page's stylesheets.
+TEST_F(CssCombineFilterTest, CombineCssWithTemplateBarrier) {
+  SetHtmlMimetype();
+  static const char kTemplateBarrier[] =
+      "<template>\n"
+      "  <link rel='stylesheet' href='d.css' type='text/css'>\n"
+      "</template>\n";
+
+  GoogleString d_css_url = StrCat(kDomain, "d.css");
+  static const char kDCssBody[] = ".c4 {\n color: green;\n}\n";
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(d_css_url, default_css_header, kDCssBody);
+
+  UseMd5Hasher();
+  CombineCss("combine_css_template", kTemplateBarrier, "", true);
+}
+
+TEST_F(CssCombineFilterTest, CombineCssWithDeclarativeShadowRootBarrier) {
+  SetHtmlMimetype();
+  static const char kShadowRootBarrier[] =
+      "<my-card><template shadowrootmode='open'>\n"
+      "  <link rel='stylesheet' href='d.css' type='text/css'>\n"
+      "  <link rel='stylesheet' href='e.css' type='text/css'>\n"
+      "</template></my-card>\n";
+
+  ResponseHeaders default_css_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+  SetFetchResponse(StrCat(kDomain, "d.css"), default_css_header,
+                   ".c4 {\n color: green;\n}\n");
+  SetFetchResponse(StrCat(kDomain, "e.css"), default_css_header,
+                   ".c5 {\n color: gray;\n}\n");
+
+  UseMd5Hasher();
+  CombineCss("combine_css_shadow_root", kShadowRootBarrier, "", true);
+}
+
 TEST_F(CssCombineFilterTest, CombineCssWithMediaBarrier) {
   SetHtmlMimetype();
   static const char kMediaBarrier[] =

@@ -785,6 +785,15 @@ bool HtmlParse::MoveCurrentInto(HtmlElement* new_parent) {
     LOG(DFATAL) << "MoveCurrentInto() called at queue_.end()";
   } else if (new_parent->live()) {
     HtmlNode* current_node = (*current_)->GetNode();
+    const HtmlElement* new_template =
+        new_parent->keyword() == HtmlName::kTemplate
+            ? new_parent
+            : NearestTemplateAncestor(new_parent);
+    if (NearestTemplateAncestor(current_node) != new_template) {
+      // Never move a node into, out of or across a <template>: template
+      // content is inert, and moving it changes what runs and what is styled.
+      return false;
+    }
     if (MoveCurrentBeforeEvent(new_parent->end())) {
       current_node->set_parent(new_parent);
       moved = true;
@@ -801,6 +810,12 @@ bool HtmlParse::MoveCurrentBefore(HtmlNode* element) {
     LOG(DFATAL) << "MoveCurrentBefore() called at queue_.end()";
   } else if (element->live()) {
     HtmlNode* current_node = (*current_)->GetNode();
+    if (NearestTemplateAncestor(current_node) !=
+        NearestTemplateAncestor(element)) {
+      // Never move a node into, out of or across a <template> (see
+      // MoveCurrentInto).
+      return false;
+    }
     if (MoveCurrentBeforeEvent(element->begin())) {
       current_node->set_parent(element->parent());
       moved = true;

@@ -466,6 +466,27 @@ TEST_F(CriticalSelectorFilterTest, NoScript) {
   ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
 }
 
+TEST_F(CriticalSelectorFilterTest, Template) {
+  // A stylesheet inside a template (here a declarative shadow root, and a
+  // plain template nested in it) applies only to the template's own tree,
+  // which the page's critical selectors do not describe, and the loader
+  // cannot reach it there. It is left alone; the page's own link is deferred.
+  GoogleString css1 = StrCat(
+      "<my-card><template shadowrootmode=open>",
+      "<style>:host {display: block}</style>", CssLinkHref("a.css"),
+      "<template>", CssLinkHref("a.css"), "</template></template></my-card>");
+  GoogleString css2 = CssLinkHref("b.css");
+
+  GoogleString html = StrCat("<head></head><body>", css1, css2,
+                             "<div>Stuff</div></body>");
+
+  ValidateExpected("template", html,
+                   StrCat("<head></head><body>", css1,
+                          "<style>@media screen{*{margin:0}}</style>",  // b.css
+                          LoadRestOfCss(css2), "<div>Stuff</div></body>"));
+  ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
+}
+
 TEST_F(CriticalSelectorFilterTest, Alternate) {
   // An alternate stylesheet does not block rendering; it is left alone.
   GoogleString alternate = "<link rel=\"alternate stylesheet\" href=\"a.css\">";

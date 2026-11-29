@@ -374,4 +374,14 @@ void HtmlElement::Attribute::ComputeDecodedValue() const {
   decoded_value_computed_ = true;
 }
 
+const HtmlElement* NearestTemplateAncestor(const HtmlNode* node) {
+  for (const HtmlElement* ancestor = node->parent(); ancestor != nullptr;
+       ancestor = ancestor->parent()) {
+    if (ancestor->keyword() == HtmlName::kTemplate) {
+      return ancestor;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace net_instaweb

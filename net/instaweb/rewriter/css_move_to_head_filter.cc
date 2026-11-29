@@ -60,6 +60,22 @@ void CssMoveToHeadFilter::StartDocumentImpl() {
 void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
   HtmlElement::Attribute* href;
   const char* media;
+  switch (element->keyword()) {
+    case HtmlName::kHead:
+    case HtmlName::kScript:
+    case HtmlName::kStyle:
+    case HtmlName::kLink:
+      if (NearestTemplateAncestor(element) != nullptr) {
+        // Template content is inert, and a declarative shadow root's styles
+        // apply only inside that shadow tree. Nothing in it is moved out
+        // (styles around it still move: it is no barrier), and a <script>
+        // or </head> in it is no anchor to move page styles to.
+        return;
+      }
+      break;
+    default:
+      return;
+  }
   if (move_to_element_ == nullptr) {
     // We record the first we see, either </head> or <script>. That will be
     // the anchor for where to move all styles.

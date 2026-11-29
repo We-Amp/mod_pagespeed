@@ -87,6 +87,18 @@ TEST_F(RewriterTest, MergeHead) {
                    "<body>bye</body>");
 }
 
+TEST_F(RewriterTest, DontMergeHeadInsideTemplate) {
+  AddFilter(RewriteOptions::kCombineHeads);
+  // A <head> inside a <template> is template content, not a second head of
+  // the page; a real second head is still merged.
+  ValidateExpected("template_head",
+                   "<head a>1</head><template><head b><link x></head>"
+                   "</template><head c><link y></head>",
+                   "<head a>1<link y></head><template><head b><link x></head>"
+                   "</template>");
+  EXPECT_EQ(0, message_handler_.SeriousMessages());
+}
+
 TEST_F(RewriterTest, HandlingOfInvalidUrls) {
   UseMd5Hasher();
   AddFilter(RewriteOptions::kRewriteCss);

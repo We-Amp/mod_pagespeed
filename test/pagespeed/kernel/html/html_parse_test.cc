@@ -1957,6 +1957,66 @@ TEST_F(EventListManipulationTest, TestMoveCurrentBefore) {
   CheckExpected("<span><div>132</div></span>");
 }
 
+// Template content is inert: no node is moved into, out of or across a
+// <template>, and the refused move leaves the events as they were.
+TEST_F(EventListManipulationTest, TestMoveCurrentIntoRefusesTemplateBoundary) {
+  HtmlTestingPeer::set_coalesce_characters(&html_parse_, false);
+  HtmlElement* head = html_parse_.NewElement(nullptr, HtmlName::kHead);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node1_, node1_, head));
+  HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node2_, -1));
+  HtmlElement* style = html_parse_.NewElement(nullptr, HtmlName::kStyle);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node2_, node2_, style));
+  HtmlElement* templ = html_parse_.NewElement(nullptr, HtmlName::kTemplate);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(style, style, templ));
+  HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node3_, -1));
+  HtmlElement* div = html_parse_.NewElement(nullptr, HtmlName::kDiv);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node3_, node3_, div));
+  CheckExpected(
+      "<head>1</head><template><style>2</style></template><div>3</div>");
+  EXPECT_EQ(templ, NearestTemplateAncestor(style));
+  EXPECT_EQ(templ, NearestTemplateAncestor(node2_));
+  EXPECT_EQ(nullptr, NearestTemplateAncestor(templ));
+  EXPECT_EQ(nullptr, NearestTemplateAncestor(div));
+
+  // Out of the template.
+  HtmlTestingPeer::SetCurrent(&html_parse_, style);
+  EXPECT_FALSE(html_parse_.MoveCurrentInto(head));
+  // Into the template.
+  HtmlTestingPeer::SetCurrent(&html_parse_, div);
+  EXPECT_FALSE(html_parse_.MoveCurrentInto(templ));
+  CheckExpected(
+      "<head>1</head><template><style>2</style></template><div>3</div>");
+
+  // Outside any template the move still happens.
+  HtmlTestingPeer::SetCurrent(&html_parse_, div);
+  EXPECT_TRUE(html_parse_.MoveCurrentInto(head));
+  CheckExpected("<head>1<div>3</div></head><template><style>2</style>"
+                "</template>");
+}
+
+TEST_F(EventListManipulationTest,
+       TestMoveCurrentBeforeRefusesTemplateBoundary) {
+  HtmlTestingPeer::set_coalesce_characters(&html_parse_, false);
+  HtmlElement* script = html_parse_.NewElement(nullptr, HtmlName::kScript);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node1_, node1_, script));
+  HtmlElement* templ = html_parse_.NewElement(nullptr, HtmlName::kTemplate);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(script, script, templ));
+  HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node2_, -1));
+  HtmlElement* style = html_parse_.NewElement(nullptr, HtmlName::kStyle);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node2_, node2_, style));
+  CheckExpected("<template><script>1</script></template><style>2</style>");
+
+  // Before a node inside the template.
+  HtmlTestingPeer::SetCurrent(&html_parse_, style);
+  EXPECT_FALSE(html_parse_.MoveCurrentBefore(script));
+  CheckExpected("<template><script>1</script></template><style>2</style>");
+
+  // Before the template itself, which is outside it, is fine.
+  HtmlTestingPeer::SetCurrent(&html_parse_, style);
+  EXPECT_TRUE(html_parse_.MoveCurrentBefore(templ));
+  CheckExpected("<style>2</style><template><script>1</script></template>");
+}
+
 TEST_F(EventListManipulationTest, TestCoalesceOnAdd) {
   CheckExpected("1");
   HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node2_, -1));

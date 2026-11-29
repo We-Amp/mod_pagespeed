@@ -517,6 +517,12 @@ void CssCombineFilter::StartElementImpl(HtmlElement* element) {
       NextCombination("noscript");
       return;
     }
+    // A link inside a <template> styles only the template's own tree (for a
+    // declarative shadow root, that shadow tree), so it is a barrier too.
+    if (NearestTemplateAncestor(element) != nullptr) {
+      NextCombination("template");
+      return;
+    }
     // Figure out if media types match.
     if (context_->new_combination()) {
       context_->SetMedia(media);
