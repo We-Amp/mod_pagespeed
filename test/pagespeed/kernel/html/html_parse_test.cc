@@ -1109,6 +1109,102 @@ TEST_F(HtmlAnnotationTest, StrayCloseTableInTemplatePastSvg) {
             annotation());
 }
 
+// </template> closes the nearest open template even from an HTML element
+// inside an SVG or MathML integration point, as browsers do.
+TEST_F(HtmlAnnotationTest, CloseTemplateFromForeignObject) {
+  ValidateNoChanges("close_template_from_foreign_object",
+                    "<template><svg><foreignObject><div></template>after");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +div -div(u) -foreignObject(u) -svg(u) "
+      "-template(e) 'after'",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTemplateFromForeignObjectPastSpecial) {
+  ValidateNoChanges("close_template_from_foreign_object_past_special",
+                    "<template><div><svg><foreignObject><p></template>after");
+  EXPECT_EQ(
+      "+template +div +svg +foreignObject +p -p(u) -foreignObject(u) -svg(u) "
+      "-div(u) -template(e) 'after'",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTemplateFromMathTextIntegrationPoint) {
+  ValidateNoChanges("close_template_from_math_text_integration_point",
+                    "<template><math><mi><p></template>after");
+  EXPECT_EQ("+template +math +mi +p -p(u) -mi(u) -math(u) -template(e) 'after'",
+            annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseTemplateFromHtmlAnnotationXml) {
+  ValidateNoChanges("close_template_from_html_annotation_xml",
+                    "<template><math><annotation-xml encoding=\"text/html\">"
+                    "<div></template>after");
+  EXPECT_EQ(
+      "+template +math +annotation-xml:encoding=\"text/html\" +div -div(u) "
+      "-annotation-xml(u) -math(u) -template(e) 'after'",
+      annotation());
+}
+
+// A template inside foreignObject closes first; the next </template> then
+// closes the outer one.
+TEST_F(HtmlAnnotationTest, NestedTemplateInForeignObject) {
+  ValidateNoChanges("nested_template_in_foreign_object",
+                    "<template><svg><foreignObject><template><div></template>a"
+                    "</template>b");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +template +div -div(u) -template(e) 'a' "
+      "-foreignObject(u) -svg(u) -template(e) 'b'",
+      annotation());
+}
+
+// Other end tags still stop at the integration point, as the in-scope and
+// special-element rules say: they stay literal text and nothing closes.
+TEST_F(HtmlAnnotationTest, CloseSvgFromForeignObjectIgnored) {
+  ValidateNoChanges("close_svg_from_foreign_object_ignored",
+                    "<svg><foreignObject><div></svg>after");
+  EXPECT_EQ(
+      "+svg +foreignObject +div '</svg>after' -div(u) -foreignObject(u) "
+      "-svg(u)",
+      annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseMathFromMiIgnored) {
+  ValidateNoChanges("close_math_from_mi_ignored", "<math><mi><p></math>after");
+  EXPECT_EQ("+math +mi +p '</math>after' -p(u) -mi(u) -math(u)", annotation());
+}
+
+TEST_F(HtmlAnnotationTest, CloseDivFromForeignObjectIgnored) {
+  ValidateNoChanges("close_div_from_foreign_object_ignored",
+                    "<div><svg><foreignObject><span></div>after");
+  EXPECT_EQ(
+      "+div +svg +foreignObject +span '</div>after' -span(u) "
+      "-foreignObject(u) -svg(u) -div(u)",
+      annotation());
+}
+
+// With no template open, </template> inside foreignObject stays text.
+TEST_F(HtmlAnnotationTest, StrayCloseTemplateInForeignObject) {
+  ValidateNoChanges("stray_close_template_in_foreign_object",
+                    "<div><svg><foreignObject><p></template>a");
+  EXPECT_EQ(
+      "+div +svg +foreignObject +p '</template>a' -p(u) -foreignObject(u) "
+      "-svg(u) -div(u)",
+      annotation());
+}
+
+// Well-formed foreignObject content closes as before.
+TEST_F(HtmlAnnotationTest, ClosedForeignObjectInTemplate) {
+  ValidateNoChanges(
+      "closed_foreign_object_in_template",
+      "<template><svg><foreignObject><div>x</div></foreignObject></svg>"
+      "</template>after");
+  EXPECT_EQ(
+      "+template +svg +foreignObject +div 'x' -div(e) -foreignObject(e) "
+      "-svg(e) -template(e) 'after'",
+      annotation());
+}
+
 TEST_F(HtmlAnnotationTest, OverlappingStyleTags) {
   ValidateNoChanges("overlapping_style_tags", "n<b>b<i>bi</b>i</i>n");
 
