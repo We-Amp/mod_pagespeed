@@ -200,8 +200,12 @@ void CriticalImagesBeaconFilter::EndElementImpl(HtmlElement* element) {
   }
   // TODO(jud): Verify this logic works correctly with input tags, then remove
   // the check for img tag here.
+  // An image inside a <template> is left as it is: the beacon checks images
+  // in the main document only, and the beacon script would be inserted
+  // before it, inside the template, where it does not run (plain template).
   if (element->keyword() != HtmlName::kImg ||
-      !driver()->IsRewritable(element)) {
+      !driver()->IsRewritable(element) ||
+      NearestTemplateAncestor(element) != nullptr) {
     return;
   }
   // Add a data-pagespeed-url-hash attribute to the image with the hash of the

@@ -264,6 +264,26 @@ class CriticalImagesBeaconFilterTest : public RewriteTestBase {
     return str;
   }
 
+  // Expects every <template> in the output to hold no beacon markup: no url
+  // hash, no onload handler and no beacon script.
+  void VerifyTemplatesUntouched() {
+    size_t pos = 0;
+    int templates = 0;
+    while ((pos = output_buffer_.find("<template", pos)) !=
+           GoogleString::npos) {
+      size_t end = output_buffer_.find("</template>", pos);
+      ASSERT_NE(GoogleString::npos, end) << output_buffer_;
+      const GoogleString content = output_buffer_.substr(pos, end - pos);
+      EXPECT_THAT(content, Not(HasSubstr("data-pagespeed-url-hash")));
+      EXPECT_THAT(content,
+                  Not(HasSubstr(CriticalImagesBeaconFilter::kImageOnloadCode)));
+      EXPECT_THAT(content, Not(HasSubstr("<script")));
+      pos = end;
+      ++templates;
+    }
+    EXPECT_LT(0, templates) << output_buffer_;
+  }
+
   bool https_mode_;
   GoogleUrl image_gurl_;
 };
@@ -654,6 +674,62 @@ TEST(InjectedImageOnloadHandlerTest, HandlersAreGuarded) {
     // Characters that HTML serialization escapes would change the attribute.
     EXPECT_EQ(GoogleString::npos, code.find_first_of("&<>\"'")) << code;
   }
+}
+
+// Images inside a <template> are not instrumented: the beacon checks images in
+// the main document only. The first image being inside a template does not put
+// the beacon script there; it goes before the first image outside.
+TEST_F(CriticalImagesBeaconFilterTest, TemplateImagesNotInstrumented) {
+  PrepareInjection();
+  const GoogleString image =
+      StrCat("<img src=\"", kChefGifFile, "\" ", kChefGifDims, ">");
+  GoogleString html = StrCat("<head></head><body><template>", image,
+                             "</template><my-card>"
+                             "<template shadowrootmode=\"open\">",
+                             image, "</template></my-card>");
+  AddImageTags(&html);
+  StrAppend(&html, "</body>");
+  ParseUrl(GetTestUrl(), html);
+  VerifyInjection(1);
+  VerifyWithNoImageRewrite();
+  VerifyTemplatesUntouched();
+  // The beacon script comes after the templates, before the first image
+  // outside them.
+  const size_t script = output_buffer_.find("<script");
+  ASSERT_NE(GoogleString::npos, script) << output_buffer_;
+  EXPECT_LT(output_buffer_.rfind("</template>"), script) << output_buffer_;
+  EXPECT_THAT(output_buffer_.substr(output_buffer_.find("</my-card>")),
+              HasSubstr(CriticalImagesBeaconFilter::kImageOnloadCode));
+}
+
+// A page whose only images are inside templates gets no beacon script.
+TEST_F(CriticalImagesBeaconFilterTest, OnlyTemplateImages) {
+  PrepareInjection();
+  const GoogleString image =
+      StrCat("<img src=\"", kChefGifFile, "\" ", kChefGifDims, ">");
+  ParseUrl(GetTestUrl(), StrCat("<head></head><body><template>", image,
+                                "</template><template shadowrootmode=\"open\">",
+                                image, "</template></body>"));
+  VerifyNoInjection(0);
+  VerifyTemplatesUntouched();
+}
+
+// The template check holds across a flush between the <template> start and
+// its image.
+TEST_F(CriticalImagesBeaconFilterTest, TemplateImagesAcrossFlush) {
+  PrepareInjection();
+  SetDriverRequestHeaders();
+  SetupWriter();
+  const GoogleString image =
+      StrCat("<img src=\"", kChefGifFile, "\" ", kChefGifDims, ">");
+  rewrite_driver()->StartParse(GetTestUrl());
+  rewrite_driver()->ParseText(
+      "<head></head><body><template shadowrootmode=\"open\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(StrCat(image, "</template>", image, "</body>"));
+  rewrite_driver()->FinishParse();
+  VerifyInjection(1);
+  VerifyTemplatesUntouched();
 }
 
 }  // namespace net_instaweb
