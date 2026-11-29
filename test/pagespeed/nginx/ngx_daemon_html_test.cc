@@ -6,8 +6,8 @@
 #include <pthread.h>
 
 #include <atomic>
-#include <functional>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -261,9 +261,7 @@ TEST_F(NgxDaemonHtmlTest, WithoutASequenceNoServeReadIsPosted) {
 TEST_F(NgxDaemonHtmlTest, TheTestSeamsAreInertWhenUnset) {
   EXPECT_TRUE(DaemonHtmlServeReadHoldFile().empty());
   EXPECT_TRUE(DaemonHtmlRecordHitsFile().empty());
-  EXPECT_TRUE(DaemonHtmlForbiddenLineFile().empty());
   EXPECT_FALSE(DaemonHtmlRecordHitsActive());
-  EXPECT_FALSE(DaemonHtmlForbiddenLineActive());
 }
 
 // A client certificate the client presented is a credential, verified or

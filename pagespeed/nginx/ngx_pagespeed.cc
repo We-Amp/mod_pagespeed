@@ -5369,7 +5369,6 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   recording->SetOriginHeaders(state->has_origin_lines ? state->origin_lines
                                                       : final_lines);
   recording->NoteFinalHeaders(std::move(final_lines));
-  ctx->daemon_html_subrequests_at_start = r->main->subrequests;
   return recording;
 }
 ngx_http_output_header_filter_pt ngx_http_next_header_filter;
@@ -5513,12 +5512,18 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
 // (file buffers were read into memory above).
 void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
                              ngx_chain_t* in) {
-  // A subrequest made since the recording started (ssi include, the
-  // addition module's add_before_body and add_after_body) puts output into
-  // the response that never passes here: such a page is never stored, as a
-  // hit would lack that output.
-  if (static_cast<int>(r->main->subrequests) !=
-      ctx->daemon_html_subrequests_at_start) {
+  // A subrequest's output in the response (ssi include, the addition
+  // module's add_before_body and add_after_body) never passes here as the
+  // page's: such a page is never stored, as a hit would lack that output.
+  // Either the output already went by (it passes this filter as the
+  // subrequest's, ps_html_rewrite_body_filter notes it), or a subrequest is
+  // still pending when the page ends (r->postponed).
+  bool page_ends = false;
+  for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
+    if (cl->buf->last_buf) page_ends = true;
+  }
+  if (ctx->daemon_html_subrequest_output ||
+      (page_ends && r->postponed != nullptr)) {
     ctx->daemon_html_recording->Finish(true);
     delete ctx->daemon_html_recording;
     ctx->daemon_html_recording = nullptr;
@@ -5547,7 +5552,16 @@ ngx_int_t ps_html_rewrite_body_filter(ngx_http_request_t* r, ngx_chain_t* in) {
   }
 
   if (r != r->main) {
-    // Don't handle subrequests.
+    // Don't handle subrequests.  A subrequest's output that goes into a
+    // page being recorded keeps that page from being stored.
+    ps_request_ctx_t* main_ctx = ps_get_request_context(r->main);
+    if (main_ctx != nullptr && main_ctx->daemon_html_recording != nullptr) {
+      for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
+        if (ngx_buf_size(cl->buf) > 0) {
+          main_ctx->daemon_html_subrequest_output = true;
+        }
+      }
+    }
     return ngx_http_next_body_filter(r, in);
   }
   // Don't need to check for a cache flush; already did in
@@ -7861,9 +7875,11 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
           sites[cfg_s->server_context->cache_path()],
           g_daemon_html_admin_runner, g_daemon_html_budget);
       DaemonHtmlEngine* engine = cfg_s->server_context->daemon_html_engine();
-      if (engine != nullptr && !DaemonHtmlForbiddenLineFile().empty()) {
-        engine->set_forbidden_line_for_testing(
-            [] { return DaemonHtmlForbiddenLineActive(); });
+      // Test equipment, read once per process (the engine logs one error
+      // line while it is set).
+      const char* planted = getenv(kDaemonHtmlPlantedForbiddenLineEnv);
+      if (engine != nullptr && planted != nullptr && *planted != '\0') {
+        engine->SetPlantedForbiddenLineFileForTesting(planted);
       }
       // Where every serve's reads start: this thread (the event loop's) must
       // never be one of them.
@@ -7892,7 +7908,7 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
     }
     for (const char* env :
          {kDaemonHtmlServeReadHoldEnv, kDaemonHtmlServeReadDelayEnv,
-          kDaemonHtmlRecordHitsEnv, kDaemonHtmlForbiddenLineEnv}) {
+          kDaemonHtmlRecordHitsEnv}) {
       const char* value = getenv(env);
       if (value != nullptr && *value != '\0') {
         ngx_log_error(NGX_LOG_ERR, cycle->log, 0,

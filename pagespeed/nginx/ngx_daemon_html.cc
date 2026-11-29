@@ -37,8 +37,6 @@ const char kDaemonHtmlServeReadHoldEnv[] =
 const char kDaemonHtmlServeReadDelayEnv[] =
     "PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS";
 const char kDaemonHtmlRecordHitsEnv[] = "PAGESPEED_TEST_HTML_RECORD_HITS_FILE";
-const char kDaemonHtmlForbiddenLineEnv[] =
-    "PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE";
 
 void NgxDaemonHtmlInitStats(Statistics* statistics) {
   if (statistics == nullptr) return;
@@ -101,15 +99,6 @@ bool FileExists(const GoogleString& file) {
 
 bool DaemonHtmlRecordHitsActive() {
   return FileExists(DaemonHtmlRecordHitsFile());
-}
-
-const GoogleString& DaemonHtmlForbiddenLineFile() {
-  static const GoogleString& file = EnvFile(kDaemonHtmlForbiddenLineEnv);
-  return file;
-}
-
-bool DaemonHtmlForbiddenLineActive() {
-  return FileExists(DaemonHtmlForbiddenLineFile());
 }
 
 namespace {

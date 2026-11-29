@@ -142,17 +142,6 @@ const GoogleString& DaemonHtmlRecordHitsFile();
 // Whether that file exists now (false when the seam is unset).
 bool DaemonHtmlRecordHitsActive();
 
-// A test seam, read once per process: while the file
-// PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE names exists, the engine reads a
-// stored page's header block as if it also carried a Set-Cookie line
-// (DaemonHtmlEngine::set_forbidden_line_for_testing), so the hit is refused
-// before anything is sent and the breaker trips.  Unset, the engine gets no
-// hook at all.
-extern const char kDaemonHtmlForbiddenLineEnv[];
-const GoogleString& DaemonHtmlForbiddenLineFile();
-// Whether that file exists now (false when the seam is unset).
-bool DaemonHtmlForbiddenLineActive();
-
 // The queue the serve reads run on: one sequence of its own.
 class NgxDaemonHtmlServeReader {
  public:
