@@ -102,18 +102,18 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
              CssTagScanner::ParseCssElement(element, &href, &media)) {
     if (noscript_element() != nullptr ||
         (element->keyword() == HtmlName::kStyle &&
-         element->FindAttribute(HtmlName::kScoped) != nullptr)) {
+         (element->FindAttribute(HtmlName::kScoped) != nullptr ||
+          element == parent_scoped_style_))) {
       // Do not move anything out of a <noscript> element, and do not move
-      // <style scoped> elements.  These act as a barrier preventing subsequent
-      // styles from moving to head.
+      // <style scoped> elements or a <style> holding an @scope rule without
+      // a scope-start selector (that rule styles only the subtree of the
+      // style's parent; moved, it would style the whole page). These act as
+      // a barrier preventing subsequent styles from moving to head: moved
+      // above such a style, they would change order with its other rules.
+      // A <link> to a parent-scoped stylesheet cannot be told apart here,
+      // since its content is not known yet; it is moved like any other.
       move_to_element_ = nullptr;
-    } else if (element != parent_scoped_style_) {
-      // (A <style> holding an @scope rule without a scope-start selector
-      // styles only the subtree of its parent; moving it would make it style
-      // the whole page, so it stays. It is no barrier: styles after it still
-      // move, as a scoped rule wins over an unscoped one of equal specificity
-      // whatever their order. A <link> to such a stylesheet cannot be told
-      // apart here, since its content is not known yet; it is moved.)
+    } else {
       css_elements_moved_->Add(1);
       // MoveCurrent* methods will check that that we are allowed to move these
       // elements into the approriate places.

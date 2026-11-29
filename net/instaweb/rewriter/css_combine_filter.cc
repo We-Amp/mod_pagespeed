@@ -358,7 +358,9 @@ class CssCombineFilter::Context : public RewriteContext {
 
   GoogleString CacheKeySuffix() const override {
     // Bumped so that entries stored by earlier versions are not reused.
-    return "v1";
+    // v2: a stylesheet with a parent-scoped @scope rule is not appended to a
+    // combination.
+    return "v2";
   }
 
  private:

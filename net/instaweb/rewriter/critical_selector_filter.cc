@@ -801,9 +801,11 @@ void CriticalSelectorFilter::StartDocumentImpl() {
   keep_unknown_selectors_ = finder->TracksCandidateSelectors();
 
   // Compute corresponding cache key suffix: the inline subset depends on
-  // which selectors are critical and on which have been judged at all.
+  // which selectors are critical and on which have been judged at all. The
+  // leading version is bumped when Summarize() changes what it keeps
+  // (v2: a stylesheet with a parent-scoped @scope rule stays blocking).
   GoogleString all_selectors =
-      StrCat(JoinCollection(critical_selectors_, ","), "\n",
+      StrCat("v2\n", JoinCollection(critical_selectors_, ","), "\n",
              JoinCollection(known_selectors_, ","), "\n",
              keep_unknown_selectors_ ? "1" : "0");
   cache_key_suffix_ = context->lock_hasher()->Hash(all_selectors);

@@ -214,8 +214,9 @@ TEST_F(CssMoveToHeadFilterTest, DoesntMoveOutOfTemplates) {
   ValidateExpected("templates", input_html, expected_html);
 }
 
-// A script inside a template never runs, so it is not the first script of
-// the page: styles are neither moved into the template nor moved out of it.
+// A script inside a template is not the place to move page styles to: page
+// CSS cannot go into a shadow tree (or into inert template content). Styles
+// are neither moved into the template nor moved out of it.
 TEST_F(CssMoveToHeadFilterTest, MoveAboveScriptsIgnoresTemplateContent) {
   AddFilter(RewriteOptions::kMoveCssAboveScripts);
 
@@ -223,7 +224,7 @@ TEST_F(CssMoveToHeadFilterTest, MoveAboveScriptsIgnoresTemplateContent) {
       "<head></head>"
       "<body>"
       "<template shadowrootmode='open'>"
-      "<script src='inert.js'></script>"
+      "<script src='in-template.js'></script>"
       "<style>p {color: blue}</style>"
       "</template>"
       "<script src='live.js'></script>"
@@ -233,7 +234,7 @@ TEST_F(CssMoveToHeadFilterTest, MoveAboveScriptsIgnoresTemplateContent) {
       "<head></head>"
       "<body>"
       "<template shadowrootmode='open'>"
-      "<script src='inert.js'></script>"
+      "<script src='in-template.js'></script>"
       "<style>p {color: blue}</style>"
       "</template>"
       "<style>a {color: red}</style>"
@@ -271,7 +272,7 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
       "<head></head><body><my-card><template shadowrootmode='open'>");
   rewrite_driver()->Flush();
   rewrite_driver()->ParseText(
-      "<script src='inert.js'></script>"
+      "<script src='in-template.js'></script>"
       "<style>p {color: blue}</style>"
       "</template></my-card>"
       "<script src='live.js'></script>"
@@ -281,7 +282,7 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
 
   EXPECT_EQ(
       "<head></head><body><my-card><template shadowrootmode='open'>"
-      "<script src='inert.js'></script>"
+      "<script src='in-template.js'></script>"
       "<style>p {color: blue}</style>"
       "</template></my-card>"
       "<style>a {color: red}</style>"
@@ -293,7 +294,9 @@ TEST_F(CssMoveToHeadFilterTest, TemplateAcrossFlush) {
 
 // "@scope { ... }" without a scope-start selector styles only the subtree of
 // the <style>'s parent, so moving that <style> to head would make it style
-// the whole page. It stays; the styles around it still move.
+// the whole page. It stays, and like <style scoped> it is a barrier: moving
+// the later style above it would flip the order of the two "i" rules, and
+// the text would turn red instead of blue.
 TEST_F(CssMoveToHeadFilterTest, DoesntMoveParentScopedStyle) {
   AddFilter(RewriteOptions::kMoveCssToHead);
 
@@ -301,14 +304,16 @@ TEST_F(CssMoveToHeadFilterTest, DoesntMoveParentScopedStyle) {
       "<head></head>"
       "<body>"
       "<style>div {color: green}</style>"
-      "<div class='card'><style>@scope {p {color: red}}</style><p>x</p></div>"
-      "<style>a {color: blue}</style>"
+      "<div class='card'>"
+      "<style>@scope {p {color: red}} i {color: red}</style><p>x</p></div>"
+      "<style>i {color: blue}</style>"
       "</body>";
   static const char expected_html[] =
-      "<head><style>div {color: green}</style>"
-      "<style>a {color: blue}</style></head>"
+      "<head><style>div {color: green}</style></head>"
       "<body>"
-      "<div class='card'><style>@scope {p {color: red}}</style><p>x</p></div>"
+      "<div class='card'>"
+      "<style>@scope {p {color: red}} i {color: red}</style><p>x</p></div>"
+      "<style>i {color: blue}</style>"
       "</body>";
   ValidateExpected("parent_scoped", input_html, expected_html);
 }
