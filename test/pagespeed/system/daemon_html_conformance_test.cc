@@ -232,7 +232,8 @@ const char kDefaultPolicyStamp[] = "5a17c0de00000001";
 
 // Whether a config names any setting of the cached-HTML serve path; such a
 // row must state its library's minor (RunnerShape).  Without one a row runs
-// on the 1.14 library the earlier rows were written against.
+// on a 1.15 library, the one every server needs to serve from the cache; a
+// row about an earlier library states its minor.
 bool NamesServeCachedHtmlSettings(const Json::Value& config) {
   for (const char* key : {"serve_scope", "max_age_s", "credentialed",
                           "ignore_cookies", "ignore_cookie", "policy_stamp"}) {
@@ -1731,7 +1732,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         stub_abi != nullptr ? Json::Value(Json::arrayValue)
                             : engine_body_["verdicts"],
         engine_body_["library"], &site_names_, BodyHashNames(),
-        kHtmlServeSetMinor,  // a row of the 1.15 settings states its own
+        kHtmlServe15SetMinor,  // a row of an earlier library states its own
         StampOf(config.get("policy_stamp", kDefaultPolicyStamp)));
     abi_->set_on_remove([this](const GoogleString& url) {
       // Whether the request target was fenced when its removal began.
@@ -1880,7 +1881,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
   // describes; a wrong mapping would turn a degrade row into a normal one.
   static void ExpectStubMatchesRow(const DaemonAbi& abi,
                                    const Json::Value& library) {
-    const int minor = library.get("minor", 14).asInt();
+    const int minor = library.get("minor", kHtmlServe15SetMinor).asInt();
     const bool bound =
         minor >= kHtmlServeSetMinor && library.get("set_bound", true).asBool();
     EXPECT_EQ(minor, abi.VersionMinor()) << "stub minor";
@@ -2843,6 +2844,18 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       EXPECT_EQ(expect["log_lines"].asInt(), log_lines)
           << JoinCollection(handler_.messages(), "\n");
     }
+    if (expect.isMember("log_contains")) {
+      // A line logged in this step holds the text.
+      const std::vector<GoogleString>& m = handler_.messages();
+      const GoogleString want = expect["log_contains"].asString();
+      bool found = false;
+      for (size_t i = m.size() - std::min<size_t>(m.size(), log_lines);
+           i < m.size(); ++i) {
+        found = found || m[i].find(want) != GoogleString::npos;
+      }
+      EXPECT_TRUE(found) << "no line of the step holds \"" << want << "\":\n"
+                         << JoinCollection(m, "\n");
+    }
     if (expect.isMember("admin_response")) {
       EXPECT_EQ(expect["admin_response"].asString(),
                 admin_ok_ ? "ok" : "error");
@@ -3303,6 +3316,7 @@ class RunnerShape {
           "counters",
           "serve",
           "log_lines",
+          "log_contains",
           "admin_response",
           "purge_set_added",
           "volume_epoch_s",
@@ -3677,7 +3691,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(511, kRegisteredRows);
+  EXPECT_EQ(514, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
@@ -3694,28 +3708,28 @@ const std::map<GoogleString, StubSetup>& StubRows() {
       {"degrade-library-minor-12",
        {"libdaemon_stub_html_serve.so", {{"PS_STUB_MINOR", "12"}}}},
       {"degrade-symbol-missing",
-       {"libdaemon_stub_html_serve_partial.so", {{"PS_STUB_MINOR", "14"}}}},
+       {"libdaemon_stub_html_serve_partial.so", {{"PS_STUB_MINOR", "15"}}}},
       {"degrade-worker-mode-full",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"}, {"PS_STUB_HTML_MODE", "3"}}}},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"}, {"PS_STUB_HTML_MODE", "3"}}}},
       {"degrade-worker-mode-off",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"}, {"PS_STUB_HTML_MODE", "0"}}}},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"}, {"PS_STUB_HTML_MODE", "0"}}}},
       {"degrade-worker-agent-optimize-off",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"}, {"PS_STUB_AGENT_ENTITLED", "0"}}}},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"}, {"PS_STUB_AGENT_ENTITLED", "0"}}}},
       // Both views store (action 1); the header block write fails (PS_ERR_IO).
       {"store-sidecar-write-failure-stores-nothing",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"},
          {"PS_STUB_HTML_ACTION", "1"},
          {"PS_STUB_SIDECAR_WRITE_STATUS", "2"}}}},
       {"epoch-write-failure-fails-admin-purge",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"}, {"PS_STUB_EPOCH_WRITE_STATUS", "2"}}}},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"}, {"PS_STUB_EPOCH_WRITE_STATUS", "2"}}}},
       {"url-purge-remove-failure-fails-response",
-       {"libdaemon_stub_html_serve.so",
-        {{"PS_STUB_MINOR", "14"}, {"PS_STUB_REMOVE_STATUS", "2"}}}},
+       {"libdaemon_stub_html_serve_15.so",
+        {{"PS_STUB_MINOR", "15"}, {"PS_STUB_REMOVE_STATUS", "2"}}}},
   };
   return *rows;
 }

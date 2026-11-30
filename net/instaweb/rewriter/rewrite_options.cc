@@ -1487,9 +1487,9 @@ void RewriteOptions::AddProperties() {
                   "Markdown copies and, on a server that does not serve "
                   "them yet, runs as report-only; or serve-cached-html, "
                   "which serves the Markdown copies as serve-variants does "
-                  "(serving a stored page itself comes in a later release) "
-                  "and runs as serve-variants with an optimizer library "
-                  "before C API 1.15.",
+                  "(serving a stored page itself comes in a later release). "
+                  "Both serving modes need an optimizer library with C API "
+                  "1.15 and run as report-only with an older one.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);

@@ -24,7 +24,7 @@ export const HTML_CACHE_TEXT = {
   waiting: "On. No HTML response has been evaluated yet.",
   intro: "Report only: nothing is stored or served because of these numbers.",
   introServe:
-    "Serve variants: where this server, the optimizer library and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
+    "Serve variants: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
   inferred: "(inferred from the counters)",
   decisionLog: "Per-request decisions are in the decision log under LogDir/daemon-html on the server.",
   unavailableSince: "requests could not use serving since the server started",
@@ -65,17 +65,16 @@ export const HTML_CACHE_TEXT = {
     "The module is not serving, so it runs as report-only. Usually one of these holds; the server log names which one:",
   degradedHistory: "Serving was not active at some point since the server started. If you have since fixed the cause, this count stops growing. Possible causes:",
   degradedCauses: [
-    "optimizer library below 1.14",
+    "optimizer library below 1.15",
     "worker not in a markdown mode",
     "worker agent-optimize off",
     "the optimizer's shared cache is not open",
-    "on Apache or IIS, optimizer library below 1.15 (binding each stored page to its target needs it)",
   ],
-  variantsOnly: "Optimizer library below 1.15: no stored HTML page is served",
+  variantsOnly: "Optimizer library below 1.15: nothing is stored or served",
   variantsOnlyIntro:
-    "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so no stored page is answered. On nginx the module still serves Markdown variants as in serve-variants; on Apache and IIS, which bind every stored page to its target, nothing is stored or served (report-only). Update the optimizer library to serve stored pages.",
+    "The mode is serve-cached-html but the optimizer library is older than C API 1.15, so this server runs report-only: nothing is stored or served from the HTML cache, Markdown copies included. Update the optimizer library to serve.",
   variantsOnlyHistory:
-    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the server started: at most variants were served on nginx, and nothing on Apache and IIS. If you have since updated the library, this count stops growing.",
+    "HTML responses or Markdown requests were seen with the optimizer library below 1.15 at some point since the server started: nothing was stored or served then. If you have since updated the library, this count stops growing.",
   settings: "Settings in force",
   settingScope: "Scope",
   settingScopeNote: {
@@ -96,7 +95,7 @@ export const HTML_CACHE_TEXT = {
   settingAdditions: "Cookie names added to the ignore list",
   settingNone: "none",
   settingUnknown: "unknown",
-  settingsLibrary: "The credentialed option and the ignore list need optimizer C API 1.15; with an older library every cookie counts as a cookie.",
+  settingsLibrary: "The credentialed option and the ignore list need optimizer C API 1.15, as serving does; with an older library nothing is stored or served.",
   served: "Stored pages served",
   servedByClass: "by class of request",
   classC1: "signed agents",
@@ -146,7 +145,7 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_served_credentialed_refused", "A serve the credentialed policy forbids was refused at the last step. Must stay at zero."],
   ["daemon_html_would_serve_body_differs", "A page the shadow sample says scope all would have served was answered by the origin with another body while still fresh. Expected near zero on pages that do not vary within their lifetime; read it, next to the would-serve count, before widening the scope to all."],
   ["daemon_html_invalidate_failed", "A stored page could not be removed after an unsafe request."],
-  ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests while the optimizer library is below 1.15: serve-cached-html runs as serve-variants at most, and on Apache and IIS, which bind every stored page to its target, it runs report-only."],
+  ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests while the optimizer library is below 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served."],
   ["daemon_html_breaker_file_unreadable", "The circuit breaker's record could not be read; the site ran report-only until it could."],
   ["daemon_html_trip_write_failed", "A circuit breaker trip could not be written to its record; the process stayed tripped and tried again."],
   ["daemon_markdown_transport_conflict", "A Markdown answer still carried a Content-Encoding or Content-Range header (a compression or range filter ignored the module's no-compress mark). Must stay at zero. On Apache a stage that applies the compressed copy's own coding a second time is not detected."],

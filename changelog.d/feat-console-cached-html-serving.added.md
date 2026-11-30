@@ -7,6 +7,6 @@
   share scope `all` would serve and the pages whose origin body then differed; the
   new fall-through and refusal reasons; unsafe-method invalidations; and the
   counters that must stay at zero as warnings. With an optimizer library below
-  C API 1.15 it says that only variants are served. Every new counter is
+  C API 1.15 it says that nothing is stored or served. Every new counter is
   described on the statistics page. No page body, cookie value, client address
   or user agent is shown.

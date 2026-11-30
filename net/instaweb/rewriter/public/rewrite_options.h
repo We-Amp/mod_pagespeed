@@ -291,9 +291,9 @@ class RewriteOptions {
   // store and serve yet runs it exactly as report-only.  Serve-cached-html
   // is to also serve a stored page itself, within DaemonHtmlCacheServeScope
   // and DaemonHtmlCacheMaxAge (not built yet: it serves the Markdown copies
-  // as serve-variants does); it needs optimizer C API 1.15 and runs as
-  // serve-variants with an older library.  The modes are ordered: a mode at
-  // or after serve-variants stores and serves Markdown copies.
+  // as serve-variants does).  Both serving modes need optimizer C API 1.15
+  // and run as report-only with an older library.  The modes are ordered: a
+  // mode at or after serve-variants stores and serves Markdown copies.
   enum DaemonHtmlCacheMode {
     kDaemonHtmlCacheOff,
     kDaemonHtmlCacheReportOnly,

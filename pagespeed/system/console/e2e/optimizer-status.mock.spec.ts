@@ -248,7 +248,7 @@ test("serve-variants: mode, engine counters, the degraded causes as history and 
   await ready(page);
   const panel = page.locator("#optimizer-html-cache");
   await expect(page.getByTestId("html-cache-mode")).toContainText("serve-variants");
-  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.14");
+  await expect(page.getByTestId("html-cache-degraded-history")).toContainText("optimizer library below 1.15");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("worker not in a markdown mode");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("worker agent-optimize off");
   await expect(page.getByTestId("html-cache-degraded-history")).toContainText("3 requests could not use serving since the server started");

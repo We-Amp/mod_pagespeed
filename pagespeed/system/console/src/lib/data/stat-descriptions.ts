@@ -149,13 +149,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_trip_write_failed:
     "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
   daemon_html_serve_unavailable:
-    "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.14 (1.15 on Apache and IIS), not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
+    "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.15, not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:
     "Notifications sent to the optimizer about a stored HTML response, including a repeat request for a Markdown copy that was missing or out of date.",
   daemon_html_notify_limited:
     "Notifications to the optimizer held back by the per-URL rate limit.",
   daemon_html_serve_cached_html_unavailable:
-    "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs as serve-variants at most, and on Apache and IIS it runs report-only. Counts since start; a warning.",
+    "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served. Counts since start; a warning.",
   daemon_html_agent_class_c1:
     "Classified requests from a signed or verified agent (class 1).",
   daemon_html_agent_class_c3:

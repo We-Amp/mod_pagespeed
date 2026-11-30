@@ -28,15 +28,18 @@
 //     sent as stored, never compressed here.
 //
 // WHEN IT ACTS AT ALL.  Only in the serve-variants mode or a later one
-// (serve-cached-html, which needs the library's 1.15 set and otherwise runs
-// as serve-variants: effective_mode) with AgentOptimize on, and only while
-// four conditions hold, read at creation and on every
-// purge-poll tick (never per request): the library binds the whole HTML
-// serve set (DaemonAbi::HasHtmlServeSet), the worker's HTML mode is one of
-// the two markdown modes, and the worker reports agent-optimize on.  Any
-// other state is report-only: nothing is written or served, the
-// daemon_html_serve_unavailable counter moves for each HTML response, and
-// one line is logged for each change of state, naming the condition.
+// (serve-cached-html) with AgentOptimize on, on every server only with a
+// library that binds the C API 1.15 set (DaemonAbi::HasHtmlServe15Set,
+// fixed when the library is loaded), and only while these conditions hold,
+// read at creation and on every purge-poll tick (never per request): the
+// library binds the whole HTML serve set (DaemonAbi::HasHtmlServeSet), the
+// worker's HTML mode is one of the two markdown modes, and the worker
+// reports agent-optimize on.  Any other state is report-only: nothing is
+// written or served, a
+// counter moves for each HTML response (daemon_html_serve_unavailable, or
+// daemon_html_serve_cached_html_unavailable for serve-cached-html below
+// 1.15), and one line is logged for each change of state, naming the
+// condition.
 //
 // REPORT-ONLY.  In report-only (the mode, or the state above) every HTML
 // response a port records is classified, counted (daemon_html_evaluated,
@@ -112,8 +115,8 @@ enum class DaemonHtmlMode {
   // Serves the Markdown copies exactly as kServeVariants does, and answers
   // an HTML request from the stored page, which the port replays through
   // the rewriter (DaemonHtmlPort::EmitAsOrigin), when the library says the
-  // page is fresh and shareable for it.  Runs as kServeVariants while the
-  // library lacks the 1.15 set (see DaemonHtmlEngine::effective_mode).
+  // page is fresh and shareable for it.  Like kServeVariants, it runs
+  // report-only while the library lacks the 1.15 set.
   kServeCachedHtml,
 };
 
@@ -233,9 +236,8 @@ struct DaemonHtmlRequestFacts {
   // The port binds every request to its target, so a request with an
   // empty internal_target (the port could not read the target, for example
   // a response another module's handler answered before this module's ran)
-  // is refused (empty_target).  Below C API
-  // 1.15 nothing can bind, so such a request is only reported, never
-  // stored or served (daemon_html_serve_unavailable).
+  // is refused (empty_target).  Below C API 1.15 nothing can bind, and
+  // every server runs report-only then.
   bool target_required = false;
   // The port saw the target differ from the client's own path: an internal
   // rewrite answered the request.  Informational only, for the
@@ -919,16 +921,18 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // daemon_markdown_transport_conflict, which must stay 0.
   void NoteTransportConflict();
 
-  // Whether the engine stores and serves now.
+  // Whether the engine stores and serves now: never below C API 1.15
+  // (Serve15SetMissing), as read with the serving conditions.
   bool serving() const;
   // The mode the engine runs: the configured one, except that
-  // serve-cached-html runs as serve-variants while the library lacks the 1.15
-  // set (DaemonAbi::HasHtmlServe15Set), read with the other serving
-  // conditions, and that a tripped breaker caps it (serve-variants for the
-  // hit-path class, report-only for the content class).  The library is
-  // never sent the serve-cached-html mode then.  The binding is fixed when
-  // the library is loaded, so in a server that part changes only with a
-  // server restart.
+  // serve-cached-html reads as serve-variants while the library lacks the
+  // 1.15 set (DaemonAbi::HasHtmlServe15Set), read with the other serving
+  // conditions, so the library is never sent the serve-cached-html mode
+  // then, and that a tripped breaker caps it (serve-variants for the
+  // hit-path class, report-only for the content class).  Below 1.15
+  // nothing is stored or served in any mode (Serve15SetMissing).  The
+  // binding is fixed when the library is loaded, so in a server that part
+  // changes only with a server restart.
   DaemonHtmlMode effective_mode() const;
   const Config& config() const { return config_; }
   // The agent class counters, resolved once for this engine's statistics;
@@ -983,11 +987,15 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Counts (daemon_html_internal_refused) and logs one such refusal.
   void NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
                            const char* cause, const char* mode);
-  // A port that binds every request, with a library below C API 1.15:
-  // nothing can bind its targets, so the request is only reported.  Logged
-  // once per engine.
-  bool TargetsUnbindable(const DaemonHtmlRequestFacts& facts) const;
-  void NoteTargetsUnbindable();
+  // A configuration that serves (serve-variants or serve-cached-html) with a
+  // library that binds the HTML serve set but not the C API 1.15 set:
+  // nothing can bind a stored page to its target or check its record, so
+  // on every server the vhost runs report-only.  Counted per request
+  // (daemon_html_serve_cached_html_unavailable for serve-cached-html,
+  // daemon_html_serve_unavailable for serve-variants) and logged once per
+  // state (NoteServe15Unavailable).
+  bool Serve15SetMissing() const;
+  void NoteServe15SetMissing();
   // Logs once per vhost that a request carried an X-Original-URL (the header
   // IIS URL Rewrite adds to a rewritten request) other than its target.
   void NoteRewrittenUrlRefused();
@@ -1008,7 +1016,7 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // conditions hold.
   void NoteUnavailable(const char* no_cache_reason = nullptr);
   // The 1.15 set: read with the serving conditions, and its absence logged
-  // once per state for a configuration that stores and serves.
+  // once per state for a configuration that serves (Serve15SetMissing).
   void ReadServe15Condition(bool log_change);
   void NoteServe15Unavailable();
   // Logs once per vhost that a request carried an X-Forwarded-Proto that is
@@ -1127,6 +1135,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   mutable std::mutex mutex_;
   // The serving conditions: the serve set and the worker's state.
   bool set_bound_ = false;
+  // Serve15SetMissing, as read with the conditions.
+  bool serve15_missing_ = false;
   bool worker_markdown_ = false;
   bool worker_agent_entitled_ = false;
   GoogleString unavailable_reason_;
@@ -1134,14 +1144,14 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
   GoogleString set15_reason_;
-  bool set15_logged_ = false;
+  // Read without the lock on the per-request path; written under it.
+  std::atomic<bool> set15_logged_{false};
   // The 1.16 set, and the codings the worker publishes
   // (ReadSharedConfigMarkdownCodings; -1 = none, or the set is unbound).
   bool set16_bound_ = false;
   int markdown_codings_ = -1;
   bool xfp_logged_ = false;
   bool rewritten_url_logged_ = false;
-  bool unbindable_logged_ = false;
   bool hit_invariant_logged_ = false;
   // Pre-gated requests seen, for the shadow sample.
   std::atomic<uint64> pregated_{0};
