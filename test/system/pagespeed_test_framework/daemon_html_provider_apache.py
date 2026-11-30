@@ -135,6 +135,9 @@ KNOBS = frozenset([
 #                       the origin for /fc/alt.php instead
 #   htaccess-ssi        /fc/ssi/ runs ssi.php, whose output includes
 #                       ssi-fragment.txt (mod_include, Options +Includes)
+#   htaccess-plain      /fc/plain/ rewritten to /fc/plain.php, which sends
+#                       no Cache-Control line (mod_expires, when the row
+#                       loads it, gives the lifetime)
 #   htaccess-action     /fc/act/ rewritten to /fc/page.act, which an Action
 #                       handler sends on to /fc/index.php (two internal
 #                       redirects)
@@ -143,7 +146,7 @@ FRONT_CONTROLLER_HOP_SHAPES = frozenset([
     "htaccess-keyed-ua", "htaccess-keyed-header", "htaccess-keyed-header-vary",
     "two-hop", "error-document", "cgi-local-redirect", "htaccess-keyed-address",
     "htaccess-pathinfo-keyed", "htaccess-residual-env", "htaccess-ssi",
-    "htaccess-action",
+    "htaccess-action", "htaccess-plain",
 ])
 FRONT_CONTROLLER_SHAPES = frozenset([
     "vhost-rewrite", "vhost-rewrite-pt", "header-keyed", "pathinfo-keyed",
@@ -589,7 +592,7 @@ class ApacheProvider(conf.Provider):
                 f"front_controller {shape!r} needs the adversarial origin")
         work = os.path.join(self._work_dir(), "fc")
         os.makedirs(work, exist_ok=True)
-        for name in ("index", "alt", "bot", "local", "short", "ssi"):
+        for name in ("index", "alt", "bot", "local", "short", "ssi", "plain"):
             path = adversarial.write_fc_cgi_shim(
                 os.path.join(work, f"{name}.php"), "127.0.0.1", self.app.port)
             subprocess.run(["sudo", "install", "-m", "0755", path,
@@ -619,6 +622,9 @@ class ApacheProvider(conf.Provider):
             htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
                         "RewriteRule ^ssi/$ /fc/ssi.php [L]\n")
             self._sudo_write(f"{root}/ssi-fragment.txt", SSI_FRAGMENT)
+        elif shape == "htaccess-plain":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^plain/$ /fc/plain.php [L]\n")
         elif shape == "htaccess-action":
             htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
                         "RewriteRule ^act/$ /fc/page.act [L]\n")
@@ -925,8 +931,15 @@ class ApacheProvider(conf.Provider):
         with self.answered_lock:
             want = dict(self.answered)
         deadline = time.monotonic() + self.settle_timeout_s
+        # mod_remoteip (the htaccess-keyed-address shape) gives each request
+        # the address X-Forwarded-For names, without a port: httpd logs its
+        # remote port as 0, so only the number of finished requests is known.
+        portless = (self.live.get("vhost", {}).get("front_controller")
+                    == "htaccess-keyed-address")
         while True:
             got = self._logged()
+            if portless and sum(got.values()) >= sum(want.values()):
+                return
             if all(got.get(p, 0) >= n for p, n in want.items()):
                 return
             if time.monotonic() > deadline:

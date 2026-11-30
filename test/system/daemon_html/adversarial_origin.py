@@ -62,6 +62,8 @@ method with 200 and Location: /fc/index.php (a CGI gateway's local
 redirect). /fc/short.php is /fc/index.php with a lifetime of 8 s.
 /fc/ssi.php is /fc/index.php with a server-side include of the file
 ssi-fragment.txt beside the script, whose text is itself an SSI directive.
+/fc/plain.php is /fc/index.php without a Cache-Control line, as a stock
+WordPress page is sent: the server gives it its lifetime, if anything does.
 
 Control endpoints (never cacheable: Cache-Control: no-store)
 ------------------------------------------------------------
@@ -302,7 +304,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 # A front controller's scripts (AdversarialHandler._front_controller).
 FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
-              "/fc/short.php", "/fc/ssi.php")
+              "/fc/short.php", "/fc/ssi.php", "/fc/plain.php")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
 
@@ -497,8 +499,8 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD"):
             return self._page(303, "no-store", "See other", body,
                               extra=[("Location", uri or "/")])
-        self._page(200, "max-age=8" if name == "short" else "max-age=300",
-                   "front controller " + name, body)
+        lifetime = {"short": "max-age=8", "plain": None}.get(name, "max-age=300")
+        self._page(200, lifetime, "front controller " + name, body)
 
     def _simple(self, path):
         cc, extra, text = SIMPLE[path]
