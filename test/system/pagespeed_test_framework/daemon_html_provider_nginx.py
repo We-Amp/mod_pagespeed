@@ -122,7 +122,7 @@ WITHHELD_ID = 0xCC
 # lane nginx does not have them built in.
 LANE_FILTERS = ("ngx_http_lane_filter_module", "ngx_http_sub_filter_module",
                 "ngx_http_gunzip_filter_module", "ngx_http_auth_request_module",
-                "ngx_http_addition_filter_module")
+                "ngx_http_addition_filter_module", "ngx_http_realip_module")
 # The brotli and the gzip copy of the Markdown copy.
 CODED_IDS = {"br": 0xDC, "gzip": 0xEC}
 # The worker's default compression levels, which restart_worker restores
@@ -162,12 +162,28 @@ HASH_BYTES = 32
 #   two-hop-rewrite           rewrite ... last, then try_files
 #   two-hop-try-files         try_files to a location with its own fallback
 #   x-accel                   the origin's X-Accel-Redirect: /fc-xa/...
+#   x-accel-named             the origin's X-Accel-Redirect: @fcxa
+#   cookie-keyed              a _ga cookie falls back to /fc/alt.php
+#   geo-keyed                 a client address in 192.0.2.0/24 (realip from
+#                             X-Forwarded-For) falls back to /fc/alt.php
+#   root-keyed                X-Test-Variant: b picks another document root;
+#                             both fall back to /fc/index.php
+#   wordpress-target-auth-request  auth_request (denying) in the .php location
+#   wordpress-index           index index.php, then the WordPress try_files
+#                             ($uri/ answers /fc without a redirect)
+#   post-rewrite              a POST, or X-Test-Variant: b, is rewritten to
+#                             /fc/index.php before the serve point
+#   rewrite-break-first       rewrite ... break in the client location, then
+#                             try_files
+#   rewrite-break-hop         rewrite ... break in the .php location
 FRONT_CONTROLLER_SHAPES = frozenset([
     "wordpress", "wordpress-target-denied", "wordpress-target-auth",
     "client-denied", "drupal", "index", "header-keyed", "ua-keyed",
     "residual-env", "first-pass-remap", "second-pass-remap",
     "recursive-error-page", "error-page", "named-location",
-    "two-hop-rewrite", "two-hop-try-files", "x-accel",
+    "two-hop-rewrite", "two-hop-try-files", "x-accel", "x-accel-named",
+    "cookie-keyed", "geo-keyed", "root-keyed", "wordpress-target-auth-request",
+    "wordpress-index", "post-rewrite", "rewrite-break-first", "rewrite-break-hop",
 ])
 
 
@@ -614,11 +630,13 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
     gunzip_c = os.path.join(nginx_src, "src/http/modules/ngx_http_gunzip_filter_module.c")
     auth_c = os.path.join(nginx_src, "src/http/modules/ngx_http_auth_request_module.c")
     addition_c = os.path.join(nginx_src, "src/http/modules/ngx_http_addition_filter_module.c")
+    realip_c = os.path.join(nginx_src, "src/http/modules/ngx_http_realip_module.c")
     if "ngx_http_lane_filter_module" in built and all(
             name in built or not os.path.exists(c) for name, c in (
                 ("ngx_http_gunzip_filter_module", gunzip_c),
                 ("ngx_http_auth_request_module", auth_c),
-                ("ngx_http_addition_filter_module", addition_c))):
+                ("ngx_http_addition_filter_module", addition_c),
+                ("ngx_http_realip_module", realip_c))):
         return built
     version = subprocess.run([nginx_bin, "-V"], capture_output=True, text=True)
     args = []
@@ -674,6 +692,17 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
                     "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_addition_filter_module.c\"\n"
                     ". auto/module\n")
 
+    realip_dir = os.path.join(out_dir, "realip_addon")
+    os.makedirs(realip_dir, exist_ok=True)
+    if os.path.exists(realip_c):
+        shutil.copy(realip_c, realip_dir)
+        with open(os.path.join(realip_dir, "config"), "w") as f:
+            f.write("ngx_addon_name=ngx_http_realip_module\n"
+                    "ngx_module_type=HTTP\n"
+                    "ngx_module_name=ngx_http_realip_module\n"
+                    "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_realip_module.c\"\n"
+                    ". auto/module\n")
+
     def attempt(addons: List[str]) -> bool:
         tree = os.path.join(out_dir, "nginx-src")
         shutil.rmtree(tree, ignore_errors=True)
@@ -702,6 +731,8 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
         extra.append(auth_dir)
     if os.path.exists(addition_c) and "--with-http_addition_module" not in args:
         extra.append(addition_dir)
+    if os.path.exists(realip_c) and "--with-http_realip_module" not in args:
+        extra.append(realip_dir)
     if not (os.path.exists(sub_c) and os.path.exists(gunzip_c) and extra
             and attempt([lane_src, sub_dir, gunzip_dir] + extra)) and not (
             os.path.exists(sub_c) and os.path.exists(gunzip_c)
@@ -1335,6 +1366,34 @@ class NginxProvider(conf.Provider):
         elif shape == "wordpress-target-auth":
             php_extra = ('auth_basic "lane";\n            '
                          f"auth_basic_user_file {self._htpasswd()};")
+        elif shape == "wordpress-target-auth-request":
+            if ("ngx_http_auth_request_module" not in self.filters
+                    and not self.auth_request_built_in):
+                raise conf.ProviderUnsupported("nginx's auth_request module did not build")
+            php_extra = "auth_request /__dhc_fc_auth;"
+            extra.append("""
+        location = /__dhc_fc_auth {
+            internal;
+            return 403;
+        }""")
+        elif shape == "wordpress-index":
+            # try_files answers a directory URL without a trailing slash
+            # from $uri/ (no redirect), then index sends it to the script.
+            client = f"index index.php;\n            {client}"
+        elif shape == "post-rewrite":
+            # A POST (or a request marked X-Test-Variant: b) is rewritten to
+            # the script before the serve point; anything else takes the
+            # try_files hop.
+            client = (f"if ($request_method = POST) {{ rewrite ^ {fallback} last; }}\n"
+                      f"            if ($http_x_test_variant = b) {{ rewrite ^ {fallback} last; }}\n"
+                      f"            {client}")
+        elif shape == "rewrite-break-first":
+            # The client URL's location rewrites with break, then try_files.
+            client = f"rewrite ^/blog/(.*)$ /b2/$1 break;\n            {client}"
+        elif shape == "rewrite-break-hop":
+            # The hop's own location rewrites the script with break, before
+            # the serve point.
+            php_extra = "rewrite ^/fc/index\\.php$ /fc/alt.php break;"
         elif shape == "drupal":
             client = "try_files $uri /fc/index.php?q=$uri&$args;"
         elif shape == "index":
@@ -1425,6 +1484,51 @@ class NginxProvider(conf.Provider):
             fastcgi_ignore_headers X-Accel-Redirect;
             {self._fastcgi("/fc/index.php")}
         }}""")
+        elif shape == "x-accel-named":
+            # The same, to a named location.
+            client = proxy
+            extra.append(f"""
+        location @fcxa {{
+            fastcgi_ignore_headers X-Accel-Redirect;
+            {self._fastcgi("/fc/index.php")}
+        }}""")
+        elif shape == "cookie-keyed":
+            http = f"""
+    map $cookie__ga {var} {{
+        "" /fc/index.php;
+        default /fc/alt.php;
+    }}
+"""
+            client = f"try_files $uri {var}?$args;"
+        elif shape == "geo-keyed":
+            # The client address, as realip reads it from X-Forwarded-For
+            # (the lane's requests all come from the loopback address).
+            if "ngx_http_realip_module" not in self.filters:
+                raise conf.ProviderUnsupported("nginx's realip module did not build")
+            http = f"""
+    set_real_ip_from 127.0.0.1;
+    real_ip_header X-Forwarded-For;
+    geo {var} {{
+        default /fc/index.php;
+        192.0.2.0/24 /fc/alt.php;
+    }}
+"""
+            client = f"try_files $uri {var}?$args;"
+        elif shape == "root-keyed":
+            # Two document roots, chosen by a request header; both fall back
+            # to the same /fc/index.php.
+            other = root + "-b"
+            os.makedirs(os.path.join(other, "fc"), exist_ok=True)
+            for name in ("index.php", "alt.php"):
+                with open(os.path.join(other, "fc", name), "w") as f:
+                    f.write("")
+            http = f"""
+    map $http_x_test_variant {var} {{
+        b {other};
+        default {root};
+    }}
+"""
+            root = var
         elif shape == "client-denied":
             extra.append(f"""
         location /blog/ {{

@@ -100,20 +100,35 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, ServeGateReadsTheClientMethod) {
   EXPECT_EQ(GoogleString::npos, serve.find("r->method!=NGX_HTTP_GET"));
 }
 
-// The client slot is written on a first pass only; a later pass takes its
-// verdict at the same handler.
+// The client slot is written on a first pass only, at POST_READ and again
+// at the PRECONTENT handler, which alone marks it as one a later pass may be
+// vouched from; a later pass takes its verdict at the same handler.
 TEST(NgxDaemonHtmlFrontControllerPinTest, SlotWrittenOnTheFirstPassOnly) {
-  const GoogleString note = Body(
-      ReadStripped(), "voidps_daemon_html_note_pass(ngx_http_request_t*r)");
+  const GoogleString src = ReadStripped();
+  const GoogleString note =
+      Body(src, "voidps_daemon_html_note_pass(ngx_http_request_t*r)");
   ASSERT_FALSE(note.empty());
   const size_t first = note.find("if(!r->internal){");
-  const size_t add = note.find("ngx_pool_cleanup_add(r->pool,");
+  const size_t write = note.find(
+      "slot=ps_daemon_html_write_slot(r);if(slot!=nullptr)slot->first_pass_"
+      "seen=true;");
   const size_t verdict = note.find("/*at_precontent=*/true");
   ASSERT_NE(GoogleString::npos, first);
-  ASSERT_NE(GoogleString::npos, add);
+  ASSERT_NE(GoogleString::npos, write);
   ASSERT_NE(GoogleString::npos, verdict);
-  EXPECT_LT(first, add);
-  EXPECT_LT(add, verdict);
+  EXPECT_LT(first, write);
+  EXPECT_LT(write, verdict);
+  const GoogleString post_read = Body(
+      src, "ngx_int_tps_daemon_html_post_read_handler(ngx_http_request_t*r)");
+  ASSERT_FALSE(post_read.empty());
+  EXPECT_NE(GoogleString::npos,
+            post_read.find("if(r==r->main&&!r->internal){"));
+  // Only a slot the PRECONTENT handler saw vouches for a later pass.
+  const GoogleString cause =
+      Body(src, "constchar*ps_daemon_html_pass_cause(ngx_http_request_t*r,");
+  EXPECT_NE(GoogleString::npos,
+            cause.find("if(slot==nullptr||!slot->first_pass_seen)return\"no_"
+                       "first_pass\";"));
 }
 
 }  // namespace
