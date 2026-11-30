@@ -53,7 +53,10 @@ void ScanFilter::StartDocument() {
   seen_refs_ = false;
   seen_base_ = false;
   seen_plaintext_ = false;
+  base_order_.Reset();
+  base_is_candidate_ = false;
   seen_meta_tag_charset_ = false;
+  pass_through_tail_.clear();
 
   // Set the driver's containing charset to whatever the headers set it to; if
   // they don't set it to anything, blank the driver's so we know it's not set.
@@ -146,6 +149,19 @@ void ScanFilter::Characters(HtmlCharactersNode* characters) {
     }
   }
   seen_any_nodes_ = true;  // ignore any subsequent BOMs.
+  // Text the parser passes through may hold a <frameset> start tag, which
+  // may drop the page's <base> in browsers (see BaseOrderTracker); without a
+  // <base>, NoteHiddenEndTag() already leaves the base URL not known. The
+  // tail of the previous text keeps a tag split between two nodes.
+  if (seen_base_ && driver_->passing_through()) {
+    GoogleString text = StrCat(pass_through_tail_, characters->contents());
+    if (FindIgnoreCase(text, "<frameset") != StringPiece::npos) {
+      driver_->set_other_base_problem();
+    }
+    const size_t keep = sizeof("<frameset") - 2;
+    pass_through_tail_ =
+        text.size() > keep ? text.substr(text.size() - keep) : text;
+  }
   if (detect_hydration_ && characters->parent() != nullptr &&
       characters->parent()->keyword() == HtmlName::kScript &&
       HydrationSignalInInlineScript(characters->contents())) {
@@ -163,8 +179,24 @@ void ScanFilter::StartElement(HtmlElement* element) {
   if (element->keyword() == HtmlName::kPlaintext) {
     seen_plaintext_ = true;
   }
+  // A <frameset> after the page's <base> may drop it in browsers that act on
+  // the <frameset>, and a <base> this parser reads as SVG or MathML may be
+  // HTML to them; see BaseOrderTracker.
+  if (base_order_.NoteStartTag(element)) {
+    driver_->InsertDebugComment(
+        "A frameset may drop the page's base, proceeding conservatively.",
+        element);
+    driver_->set_other_base_problem();
+  } else if (base_order_.ForeignBaseIsUnknown(element)) {
+    driver_->InsertDebugComment(
+        "A base in SVG or MathML after a table, select or frameset may be the "
+        "page's base, proceeding conservatively.",
+        element);
+    driver_->set_other_base_problem();
+  }
   // <base>
   if (element->keyword() == HtmlName::kBase) {
+    base_is_candidate_ = false;
     // Browsers ignore some <base> elements; see
     // CommonFilter::BrowsersIgnoreBase.
     if (seen_plaintext_ || CommonFilter::BrowsersIgnoreBase(element)) {
@@ -195,6 +227,24 @@ void ScanFilter::StartElement(HtmlElement* element) {
       }
       return;
     }
+    // After a <table>, <select> or <frameset> start tag, browsers may drop
+    // or move a <base>, or close an element this parser keeps open; see
+    // BaseOrderTracker. Unless the page's <base> came before all of them,
+    // whether this one is the page's is not known, so neither is the page's
+    // base URL.
+    const BaseOrderTracker::Verdict verdict = base_order_.Classify();
+    if (verdict != BaseOrderTracker::Verdict::kCandidate) {
+      if (verdict == BaseOrderTracker::Verdict::kUnknown &&
+          element->FindAttribute(HtmlName::kHref) != nullptr) {
+        driver_->InsertDebugComment(
+            "A base after a table, select or frameset may not be the page's "
+            "base, proceeding conservatively.",
+            element);
+        driver_->set_other_base_problem();
+      }
+      return;
+    }
+    base_is_candidate_ = true;
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
     // See http://www.whatwg.org/specs/web-apps/current-work/multipage
     // /semantics.html#the-base-element
@@ -247,6 +297,7 @@ void ScanFilter::StartElement(HtmlElement* element) {
       driver_->options()->domain_lawyer()->AddProxySuffix(driver_->google_url(),
                                                           &new_base);
       driver_->SetBaseUrlIfUnset(new_base);
+      base_order_.NoteAdopted();
       seen_base_ = true;
       if (seen_refs_) {
         driver_->set_refs_before_base();
@@ -316,8 +367,7 @@ void ScanFilter::StartElement(HtmlElement* element) {
 }
 
 void ScanFilter::EndElement(HtmlElement* element) {
-  if (element->keyword() == HtmlName::kBase && !seen_plaintext_ &&
-      !CommonFilter::BrowsersIgnoreBase(element) &&
+  if (element->keyword() == HtmlName::kBase && base_is_candidate_ &&
       !driver_->options()->domain_lawyer()->proxy_suffix().empty()) {
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
     if (href != nullptr) {

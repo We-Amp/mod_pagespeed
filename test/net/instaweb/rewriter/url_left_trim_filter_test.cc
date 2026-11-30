@@ -423,6 +423,60 @@ TEST_F(UrlLeftTrimFilterTest, TrimInAndAfterANoscriptFallback) {
                    "<img src=\"b.png\">");
 }
 
+// Browsers may drop a <base> inside a <select> or after a <frameset>, and
+// move one inside a table (not in a cell) to before the table, where it can
+// come before a <base> adopted earlier. The page's base URL is then not
+// known, so same-site URLs are not trimmed to relative ones.
+TEST_F(UrlLeftTrimFilterTest, NoTrimAfterBaseBrowsersMayDropOrMove) {
+  const char* const kPages[] = {
+      "<select><base href=\"http://other.example.org/\"></select>",
+      "<frameset><base href=\"http://other.example.org/\"></frameset>",
+      "<frameset></frameset><base href=\"http://other.example.org/\">",
+      "<table><tr><base href=\"http://other.example.org/\"></tr></table>",
+      ("<table><tr><td><base href=\"http://test.com/\"></td></tr>"
+       "<base href=\"http://other.example.org/\"></table>"),
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    ValidateNoChanges(StrCat("dropped_or_moved_base_", IntegerToString(n++)),
+                      StrCat(page,
+                             "<img src=\"http://test.com/a.png\">"
+                             "<a href=\"http://test.com/b\">b</a>"));
+  }
+}
+
+// A <base> in <head> is the page's, also with a table after it, so URLs
+// after it are trimmed against it. One in a table cell is not known to be the
+// page's (browsers may close the cell earlier), so nothing is trimmed.
+TEST_F(UrlLeftTrimFilterTest, TrimAfterBaseInHeadNotAfterBaseInTableCell) {
+  const GoogleString head = "<head><base href=\"http://test.com/d/\"></head>";
+  ValidateExpected("head_base",
+                   StrCat(head, "<img src=\"http://test.com/d/a.png\">"),
+                   StrCat(head, "<img src=\"a.png\">"));
+  const GoogleString table = "<table><tr><td>x</td></tr></table>";
+  ValidateExpected("head_base_table",
+                   StrCat(head, table, "<img src=\"http://test.com/d/a.png\">"),
+                   StrCat(head, table, "<img src=\"a.png\">"));
+  ValidateNoChanges("cell_base",
+                    "<table><tr><td><base href=\"http://test.com/d/\"></td>"
+                    "</tr></table><img src=\"http://test.com/d/a.png\">");
+}
+
+// After the page's <base>, a <base> browsers drop or move out of a table
+// changes nothing: URLs are trimmed against the page's <base>.
+TEST_F(UrlLeftTrimFilterTest, TrimAfterBaseDroppedOrMovedAfterThePageBase) {
+  int n = 0;
+  for (const char* stray :
+       {"<select><base href=\"http://other.example.org/\"></select>",
+        "<table><tr><base href=\"http://other.example.org/\"></tr></table>"}) {
+    const GoogleString head = "<head><base href=\"http://test.com/d/\"></head>";
+    ValidateExpected(
+        StrCat("stray_base_", IntegerToString(n++)),
+        StrCat(head, stray, "<img src=\"http://test.com/d/a.png\">"),
+        StrCat(head, stray, "<img src=\"a.png\">"));
+  }
+}
+
 // A <base> inside a <template> is never the page's: trimming goes on.
 TEST_F(UrlLeftTrimFilterTest, TrimAfterBaseInsideTemplate) {
   ValidateExpected(

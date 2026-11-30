@@ -228,6 +228,8 @@ class RulePackFilter : public net_instaweb::EmptyHtmlFilter {
 
   bool head_decided_ = false;
   bool head_dropped_ = false;
+  // Which <base> browsers may drop or move, as in the rewriting filters.
+  net_instaweb::BaseOrderTracker base_order_;
   PagePlan head_plan_;
   // The kinds that decide at the end of the document.
   bool document_decided_ = false;

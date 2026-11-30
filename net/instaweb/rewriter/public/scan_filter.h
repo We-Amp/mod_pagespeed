@@ -20,8 +20,10 @@
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_SCAN_FILTER_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_SCAN_FILTER_H_
 
+#include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/html/empty_html_filter.h"
+#include "pagespeed/kernel/html/html_element.h"
 
 namespace net_instaweb {
 
@@ -72,6 +74,12 @@ class ScanFilter : public EmptyHtmlFilter {
   bool seen_refs_;
   bool seen_base_;
   bool seen_plaintext_ = false;  // an HTML <plaintext> start tag was seen
+  // Which <base> browsers may drop or move (see BaseOrderTracker).
+  BaseOrderTracker base_order_;
+  // The current <base> may be the page's (checked again at its end tag).
+  bool base_is_candidate_ = false;
+  // The last bytes of text passed through, see Characters().
+  GoogleString pass_through_tail_;
   bool seen_meta_tag_charset_;
   bool detect_hydration_ = false;
 };

@@ -470,6 +470,57 @@ bool IsSometimesLiteralElement(const HtmlElement* element);
 // NearestTemplateAncestor, this may be called for any node the caller holds.
 const HtmlElement* NearestSometimesLiteralAncestor(const HtmlNode* node);
 
+// Follows, in document order, the start tags after which browsers may drop
+// a <base>, move it, or drop the page's <base>, which this parser's tree does
+// not show reliably: an HTML <table> or <select> start tag outside a
+// <template> (browsers move a <base> out of a table, may close a cell or a
+// select where this parser does not, and drop a <base> inside a select under
+// the older select parsing), and a <frameset> start tag (see
+// IsFramesetBrowsersMayHonor), which drops a <base> after it and, where it
+// replaces the body, a <base> in the body. The rewriting filters and rule
+// packs share it, so that they agree on which <base> is the page's.
+class BaseOrderTracker {
+ public:
+  enum class Verdict {
+    kCandidate,  // may be the page's <base>, as on any page
+    kIgnore,     // not the page's: the adopted <base> comes first
+    kUnknown,    // whether it is the page's is not known
+  };
+
+  void Reset() { *this = BaseOrderTracker(); }
+
+  // Call for every start tag, before classifying a <base> it may be. Returns
+  // true when this start tag makes the page's base URL not known: a
+  // <frameset> after an adopted <base>.
+  bool NoteStartTag(const HtmlElement* element);
+
+  // For a <base> with an href that browsers do not otherwise ignore.
+  Verdict Classify() const;
+
+  // The page's <base> was adopted (a <base> classified kCandidate).
+  void NoteAdopted();
+
+  // Whether element is a <base> with an href that this parser reads as SVG
+  // or MathML, outside a <template>, after a table, select or frameset start
+  // tag and with no <base> adopted before them. Browsers may read it as HTML
+  // there (a <select> drops the <svg> start tag, say), so the page's base URL
+  // is not known.
+  bool ForeignBaseIsUnknown(const HtmlElement* element) const;
+
+ private:
+  bool seen_table_or_select_ = false;
+  bool seen_frameset_ = false;
+  bool adopted_ = false;
+};
+
+// Whether element is a <frameset> start tag that browsers may act on: an HTML
+// one. Browsers drop a <base> after one (or keep it where they ignore the
+// <frameset>). One inside a <noscript>, <noembed> or <noframes> counts, since
+// a browser may read that content as markup, and so does one inside a
+// <template>, which parsers do not all keep in the template; one in SVG or
+// MathML content (outside an HTML integration point) does not.
+bool IsFramesetBrowsersMayHonor(const HtmlElement* element);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_HTML_HTML_ELEMENT_H_
