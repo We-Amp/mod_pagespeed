@@ -1957,11 +1957,10 @@ const char* DaemonHtmlEngine::BindingRefusal(
 }
 
 void DaemonHtmlEngine::NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
-                                           const char* cause,
-                                           const char* mode) {
+                                           const char* cause) {
   counters_->internal_refused->Add(1);
   LogServeSide("refuse", "internal", facts.host, facts.path, 0, 0, 0, nullptr,
-               -1, mode, cause);
+               -1, ServeModeName(), cause);
 }
 
 bool DaemonHtmlEngine::Serve15SetMissing() const {
@@ -2390,7 +2389,7 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     // An internal request the port does not vouch for, and a request whose
     // target cannot be bound, are never stored (whatever url_agreed says).
     if (const char* cause = BindingRefusal(facts)) {
-      NoteInternalRefused(facts, cause, ServeModeName());
+      NoteInternalRefused(facts, cause);
       return nullptr;
     }
     if (!facts.url_agreed) {
@@ -3235,8 +3234,9 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   }
   // An internal request the port does not vouch for, and a request whose
   // target cannot be bound, go on as they are, for either body: never read.
-  if (const char* cause = BindingRefusal(facts)) {
-    NoteInternalRefused(facts, cause, nullptr);
+  // Counted once, at the store decision (StartRecording), like a request
+  // whose URL the server reads another way.
+  if (BindingRefusal(facts) != nullptr) {
     result.reason = "internal";
     return pending;
   }

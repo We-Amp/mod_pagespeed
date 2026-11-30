@@ -984,9 +984,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // front_controller_hop, target_required), or nullptr: the cause, which
   // the decision line carries in its detail.
   const char* BindingRefusal(const DaemonHtmlRequestFacts& facts) const;
-  // Counts (daemon_html_internal_refused) and logs one such refusal.
+  // Counts (daemon_html_internal_refused) and logs one such refusal: once
+  // per request, at the store decision; the lookup refuses without counting.
   void NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
-                           const char* cause, const char* mode);
+                           const char* cause);
   // A configuration that serves (serve-variants or serve-cached-html) with a
   // library that binds the HTML serve set but not the C API 1.15 set:
   // nothing can bind a stored page to its target or check its record, so

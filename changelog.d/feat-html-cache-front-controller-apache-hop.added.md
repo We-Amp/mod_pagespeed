@@ -10,7 +10,8 @@
   through more than one internal redirect, an `ErrorDocument`, or a redirect
   another handler made (an `Action` handler, a CGI script's local
   `Location`) are never stored or served, and are counted in
-  `daemon_html_internal_refused` with the cause in the decision log. An
+  `daemon_html_internal_refused`, once per request, with the cause in the
+  decision log. An
   unsafe request (`POST`, `PUT`, `DELETE`, ...) that ends in an internal
   redirect invalidates the client's URL once, with the client's method,
   also where the server rewrote the method of the redirected request.
