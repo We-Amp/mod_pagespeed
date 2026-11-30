@@ -121,15 +121,16 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
       // since its content is not known yet; it is moved like any other.
       move_to_element_ = nullptr;
     } else {
-      css_elements_moved_->Add(1);
       // MoveCurrent* methods will check that that we are allowed to move these
-      // elements into the approriate places.
-      if (element_is_head_) {
-        // Move styles to end of head.
-        driver()->MoveCurrentInto(move_to_element_);
-      } else {
-        // Move styles directly before that first script.
-        driver()->MoveCurrentBefore(move_to_element_);
+      // elements into the approriate places. Only a style that was moved is
+      // counted.
+      const bool moved = element_is_head_
+                             // Move styles to end of head.
+                             ? driver()->MoveCurrentInto(move_to_element_)
+                             // Move styles directly before that first script.
+                             : driver()->MoveCurrentBefore(move_to_element_);
+      if (moved) {
+        css_elements_moved_->Add(1);
       }
     }
   }

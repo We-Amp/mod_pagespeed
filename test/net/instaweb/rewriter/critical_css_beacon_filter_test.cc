@@ -447,6 +447,31 @@ TEST_F(CriticalCssBeaconFilterTest, DontExtractFromNoScript) {
   ValidateExpectedUrl(kTestDomain, input_html, expected_html);
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: no selectors are taken from CSS there, while
+// a stylesheet beside such an element is still beaconed.
+class CriticalCssBeaconTextElementTest : public CriticalCssBeaconFilterTest {
+ protected:
+  void CheckNotExtracted(StringPiece tag) {
+    GoogleString input_html =
+        InputHtml(StrCat(CssLinkHref("a.css"), "<", tag, ">",
+                         CssLinkHref("b.css"), "</", tag, ">"));
+    GoogleString expected_html =
+        BeaconHtml(StrCat(CssLinkHref("a.css"), "<", tag, ">",
+                          CssLinkHrefOpt("b.css"), "</", tag, ">"),
+                   kSelectorsA);
+    ValidateExpectedUrl(kTestDomain, input_html, expected_html);
+  }
+};
+
+TEST_F(CriticalCssBeaconTextElementTest, Noembed) {
+  CheckNotExtracted("noembed");
+}
+
+TEST_F(CriticalCssBeaconTextElementTest, Noframes) {
+  CheckNotExtracted("noframes");
+}
+
 TEST_F(CriticalCssBeaconFilterTest, DontExtractFromAlternate) {
   GoogleString input_html = InputHtml(StrCat(
       CssLinkHref("a.css"), "<link rel=\"alternate stylesheet\" href=b.css>"));

@@ -217,7 +217,10 @@ RewriterHtmlApplication::Status LazyloadImagesFilter::ShouldApply(
 }
 
 void LazyloadImagesFilter::StartElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr) {
+  // Browsers read the content of <noscript>, <noembed> and <noframes> as text
+  // (<noscript> when scripts run): nothing there is rewritten, and no script
+  // is inserted there, where it would never run.
+  if (IsInsideSometimesLiteralElement(element)) {
     return;
   }
   if (skip_rewrite_ == nullptr) {
@@ -270,7 +273,7 @@ void LazyloadImagesFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void LazyloadImagesFilter::EndElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr || skip_rewrite_ != nullptr) {
+  if (IsInsideSometimesLiteralElement(element) || skip_rewrite_ != nullptr) {
     if (skip_rewrite_ == element) {
       skip_rewrite_ = nullptr;
     }

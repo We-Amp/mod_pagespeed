@@ -9,4 +9,9 @@
   they already did for `<noscript>`. Meta tags, resource URLs and inlined
   images inside a `<noembed>` or `<noframes>` likewise no longer set response
   headers (`convert_meta_tags`), feed DNS prefetch or preload hints, or serve
-  as the source for deduplicated images.
+  as the source for deduplicated images. A page whose first lazy-loaded
+  image sits inside a `<noembed>` or `<noframes>` no longer leaves its other
+  images unloaded: `lazyload_images`, `inline_preview_images` and
+  `defer_iframe` leave images and iframes there as they are and add their
+  scripts outside, and `prioritize_critical_css` and its beacon skip
+  stylesheets there, as they did for `<noscript>`.

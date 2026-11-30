@@ -3364,6 +3364,22 @@ class TextElementMoveTest : public EventListManipulationTest {
 // and the refused move leaves the events as they were.
 TEST_F(TextElementMoveTest, Noscript) { CheckBoundary(HtmlName::kNoscript); }
 
+// A move that stays inside the same <noscript> is still made.
+TEST_F(TextElementMoveTest, MoveWithinTheSameNoscript) {
+  HtmlTestingPeer::set_coalesce_characters(&html_parse_, false);
+  HtmlElement* head = html_parse_.NewElement(nullptr, HtmlName::kHead);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node1_, node1_, head));
+  HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node2_, -1));
+  HtmlElement* style = html_parse_.NewElement(nullptr, HtmlName::kStyle);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(node2_, node2_, style));
+  HtmlElement* noscript = html_parse_.NewElement(nullptr, HtmlName::kNoscript);
+  EXPECT_TRUE(html_parse_.AddParentToSequence(head, style, noscript));
+  CheckExpected("<noscript><head>1</head><style>2</style></noscript>");
+  HtmlTestingPeer::SetCurrent(&html_parse_, style);
+  EXPECT_TRUE(html_parse_.MoveCurrentInto(head));
+  CheckExpected("<noscript><head>1<style>2</style></head></noscript>");
+}
+
 TEST_F(TextElementMoveTest, Noembed) { CheckBoundary(HtmlName::kNoembed); }
 
 TEST_F(TextElementMoveTest, Noframes) { CheckBoundary(HtmlName::kNoframes); }

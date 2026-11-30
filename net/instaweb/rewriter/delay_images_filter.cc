@@ -118,13 +118,15 @@ void DelayImagesFilter::EndElementImpl(HtmlElement* element) {
   const HtmlName::Keyword keyword = element->keyword();
   if ((keyword == HtmlName::kBody || keyword == HtmlName::kImg ||
        keyword == HtmlName::kInput) &&
-      NearestTemplateAncestor(element) != nullptr) {
+      (NearestTemplateAncestor(element) != nullptr ||
+       IsInsideSometimesLiteralElement(element))) {
     // Images inside a <template> keep their src: the scripts that swap in
     // the high-resolution image look for images in the main document only,
     // and a script inserted inside a plain template never runs. (The image
     // rewriter adds no preview to such an image, so this is a backstop for
     // images.) A <body> inside a template is no place for the page's
-    // scripts either.
+    // scripts either. The same holds inside a <noscript>, <noembed> or
+    // <noframes>, whose content browsers may read as text.
     element->DeleteAttribute(HtmlName::kDataPagespeedLowResSrc);
     return;
   }

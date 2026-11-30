@@ -88,6 +88,17 @@ TEST_F(CssMoveToHeadFilterTest, DoesntMoveIntoUnclosedSvgInHead) {
                    "<body><p>x</p></body>");
 }
 
+// A move the parser refuses is not counted as one.
+TEST_F(CssMoveToHeadFilterTest, RefusedMoveIsNotCounted) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  Variable* moved = statistics()->GetVariable("css_elements_moved");
+  moved->Clear();
+  ValidateNoChanges("svg_in_head_count",
+                    "<head><svg><g></head>"
+                    "<body><p>x</p><style>.a{color:red}</style></body>");
+  EXPECT_EQ(0, moved->Get());
+}
+
 TEST_F(CssMoveToHeadFilterTest, DoesntMoveOutOfNoScript) {
   AddFilter(RewriteOptions::kMoveCssToHead);
 
@@ -730,6 +741,16 @@ TEST_F(CssMoveToHeadFilterTest, TextElementScriptIsNoAnchor) {
         StrCat("script_anchor_", tag),
         StrCat("<head></head><body><", tag, "><script src=x.js></script></",
                tag, "><style>a {color: red}</style></body>"));
+    // A real script after the element is the anchor instead.
+    ValidateExpected(StrCat("script_anchor_control_", tag),
+                     StrCat("<head></head><body><", tag,
+                            "><script src=x.js></script></", tag,
+                            "><script src=y.js></script>"
+                            "<style>a {color: red}</style></body>"),
+                     StrCat("<head></head><body><", tag,
+                            "><script src=x.js></script></", tag,
+                            "><style>a {color: red}</style>"
+                            "<script src=y.js></script></body>"));
   }
 }
 

@@ -558,7 +558,9 @@ CssSummarizerBase::Context* CssSummarizerBase::CreateContextAndSummaryInfo(
   }
   rel.CopyToString(&new_summary.rel);
   new_summary.is_external = external;
-  new_summary.is_inside_noscript = (noscript_element() != nullptr);
+  // Also set inside a <noembed> or <noframes>, whose content browsers read
+  // as text like that of a <noscript> when scripts run.
+  new_summary.is_inside_noscript = IsInsideSometimesLiteralElement(element);
   new_summary.inline_style_mode =
       InlineStyleModeForDocument(driver(), meta_charset_);
 

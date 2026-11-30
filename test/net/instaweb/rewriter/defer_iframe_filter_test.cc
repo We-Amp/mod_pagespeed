@@ -127,6 +127,31 @@ TEST_F(DeferIframeFilterTest, TestIframeInNoscript) {
   ValidateExpected("defer_iframe", input_html, input_html);
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: an iframe there is left alone and the
+// runtime script is not inserted there; a later iframe outside still gets
+// both.
+TEST_F(DeferIframeFilterTest, TestIframeInTextElements) {
+  StringPiece defer_iframe_js_code =
+      server_context()->static_asset_manager()->GetAsset(
+          StaticAssetEnum::DEFER_IFRAME, options());
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    const GoogleString text =
+        StrCat("<", tag, "><iframe src=\"http://test.com/1.html\"></iframe></",
+               tag, ">");
+    ValidateExpected(
+        StrCat("defer_iframe_text_", tag),
+        StrCat("<head></head><body>", text,
+               "<iframe src=\"http://test.com/2.html\"></iframe>"
+               "</body>"),
+        StrCat("<head></head><body>", text, "<script type=\"text/javascript\">",
+               defer_iframe_js_code, "pagespeed.deferIframeInit();</script>",
+               GeneratePagespeedIframeTag("http://test.com/2.html"),
+               "</body>"));
+  }
+}
+
 TEST_F(DeferIframeFilterTest, TestMultipleIframePresent) {
   StringPiece defer_iframe_js_code =
       server_context()->static_asset_manager()->GetAsset(

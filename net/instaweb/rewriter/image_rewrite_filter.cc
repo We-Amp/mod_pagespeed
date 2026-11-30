@@ -1805,11 +1805,12 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
     return;
   }
 
-  Context* context = new Context(
-      0 /* No CSS inlining, it's html */, this, driver(),
-      nullptr /*not nested */, resource_context.release(),
-      Context::Place::kHtmlAttr, image_counter_++,
-      noscript_element() != nullptr, is_resized_using_rendered_dimensions);
+  Context* context =
+      new Context(0 /* No CSS inlining, it's html */, this, driver(),
+                  nullptr /*not nested */, resource_context.release(),
+                  Context::Place::kHtmlAttr, image_counter_++,
+                  IsInsideSometimesLiteralElement(element),
+                  is_resized_using_rendered_dimensions);
   ResourceSlotPtr slot(driver()->GetSlot(input_resource, element, src));
   context->AddSlot(slot);
 
@@ -1836,7 +1837,7 @@ void ImageRewriteFilter::BeginRewriteSrcSet(HtmlElement* element,
         new Context(0 /* No CSS inlining, it's html */, this, driver(),
                     nullptr /*not nested */, resource_context.release(),
                     Context::Place::kSrcset, image_counter_++,
-                    noscript_element() != nullptr,
+                    IsInsideSometimesLiteralElement(element),
                     false /*not resizing with rendered dim */);
     context->AddSlot(RefCountedPtr<ResourceSlot>(slot));
     ComputePreserveUrls(driver()->options(), slot);
