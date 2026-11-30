@@ -59084,7 +59084,7 @@
       "ports": [
         "nginx"
       ],
-      "why": "async read: a client abort while a read is pending, with post_action held at the origin",
+      "why": "async read: a client abort while a read is pending, post_action held at the origin and run once",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -59125,7 +59125,8 @@
             },
             "abort_after_ms": 1,
             "expect": {
-              "client_aborted": true
+              "client_aborted": true,
+              "origin_requests_delta": 1
             }
           },
           {

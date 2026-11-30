@@ -1099,11 +1099,12 @@ def _validate_held_reads(rid: str, where: str, step: dict) -> List[str]:
         v = step["abort_after_ms"]
         if not isinstance(v, int) or isinstance(v, bool) or v < 0:
             errors.append(f"{rid}: {where} abort_after_ms is a count of ms")
-        if (not isinstance(expect, dict) or set(expect) != {"client_aborted"}
+        if (not isinstance(expect, dict) or "client_aborted" not in expect
+                or not set(expect) <= {"client_aborted", "origin_requests_delta"}
                 or expect["client_aborted"] is not True or held
                 or step.get("background") or "window" in step):
             errors.append(f"{rid}: {where} an aborted request expects client_aborted "
-                          "(true) and nothing else")
+                          "(true) and at most origin_requests_delta")
     elif isinstance(expect, dict) and "client_aborted" in expect:
         errors.append(f"{rid}: {where} client_aborted needs abort_after_ms")
     return errors
@@ -1517,11 +1518,20 @@ class RowRunner:
         self.provider.settle()
         if "abort_after_ms" in step:
             request = step["request"]
+            aborted_origin_before = len(self.provider.origin_requests())
             if not self.provider.request_aborted(
                     request["method"], request["path"], request.get("host"),
                     self._request_headers(request), int(step["abort_after_ms"]),
                     step.get("process")):
                 self._fail(index, "an answer arrived before the client closed the connection")
+            if "origin_requests_delta" in expect:
+                # What the origin received for the aborted request, the
+                # request a post_action runs for it included, once settled.
+                self.provider.settle()
+                got = len(self.provider.origin_requests()) - aborted_origin_before
+                if got != expect["origin_requests_delta"]:
+                    self._fail(index, f"the origin received {got} requests, expected "
+                                      f"{expect['origin_requests_delta']}")
             return
         origin_before = len(self.provider.origin_requests())
         # The class counters around the one request, after the pre ops.

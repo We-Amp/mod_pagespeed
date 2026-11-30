@@ -1168,7 +1168,7 @@ class TestServeKeys:
          "client_aborted needs abort_after_ms"),
         ({"request": GET_FRESH, "abort_after_ms": 1, "expect": {"client_aborted": True,
                                                                  "status": 200}},
-         "expects client_aborted (true) and nothing else"),
+         "expects client_aborted (true) and at most origin_requests_delta"),
         ({"request": GET_FRESH, "pre": [{"fill_read_queue": {}}, {"purge_url": {
             "url": "/fresh", "during_read": True}}], "expect": {"status": 200}},
          "holds stored-page reads twice"),
