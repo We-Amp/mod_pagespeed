@@ -63942,7 +63942,7 @@
       "id": "live-fc-nginx-try-files-wordpress",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: the WordPress server block (try_files to /index.php over fastcgi_pass) stores and serves each pretty URL under its own key, for both bodies, and a POST invalidates both",
+      "why": "front controller: WordPress try_files over fastcgi_pass stores and serves each URL, both bodies; POST invalidates",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64124,7 +64124,7 @@
       "id": "live-fc-nginx-index-directory",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a directory URL nginx's index module redirects to /fc/index.php is stored and served under the client URL",
+      "why": "front controller: a directory URL the index module sends to /fc/index.php is stored and served",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64182,7 +64182,7 @@
       "id": "live-fc-nginx-drupal-q-args",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: Drupal's try_files $uri /index.php?q=$uri&$args binds each page to a target carrying the client path",
+      "why": "front controller: Drupal's /index.php?q=$uri&$args binds each page to a target carrying the client path",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64289,7 +64289,7 @@
       "id": "live-fc-nginx-first-pass-remap-still-refused",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a page try_files answers from another file on the first pass (no redirect) is not stored: the URL agreement is read when the store decides",
+      "why": "front controller: a page try_files answers from another file without a redirect is not stored",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64341,7 +64341,7 @@
       "id": "live-fc-nginx-second-pass-remap",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a hop whose own location answers from another script stores under that script's target, which the serve (bound at the hop's serve point) never matches: a miss, never another page",
+      "why": "front controller: a remap in the hop's own location stores under another target: a miss, never another page",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64552,7 +64552,7 @@
       "id": "live-fc-nginx-client-abort-second-pass",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a client that goes away while the hop's read is pending ends the request cleanly; the next request is a hit",
+      "why": "front controller: a client gone while the hop's read is pending ends cleanly; the next request is a hit",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64620,7 +64620,7 @@
       "id": "live-fc-nginx-recursive-error-page-pinned",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: error_page 404 = /index.php with recursive_error_pages on cannot be told from try_files and is served as one hop (pinned)",
+      "why": "front controller: error_page 404 = /index.php with recursive_error_pages is served as one hop (pinned)",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64675,7 +64675,7 @@
       "id": "live-fc-nginx-refusal-counted",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: an internal pass that is not one vouched hop (here a named location) is counted in daemon_html_internal_refused at its serve point and at the store, on every request, where nginx used to decline silently",
+      "why": "front controller: an internal pass that is not a vouched hop (a named location) is counted, never stored",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64732,7 +64732,7 @@
       "id": "live-fc-nginx-error-page-refused",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a page error_page 404 =200 sends to /index.php carries an error status the module leaves alone: never stored or served",
+      "why": "front controller: error_page 404 =200 /index.php carries an error status: never stored or served",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64785,7 +64785,7 @@
       "id": "live-fc-nginx-named-location-refused",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: try_files to a named location is not a vouched hop: never stored or served",
+      "why": "front controller: try_files to a named location is never stored or served",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65012,7 +65012,7 @@
       "id": "live-fc-nginx-post-error-page-never-served",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a POST that error_page sends on as a GET is never answered from the cache, and invalidates the client URL with the client's method",
+      "why": "front controller: a POST error_page sends on as a GET is never served and invalidates the client URL",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65064,7 +65064,7 @@
       "id": "live-fc-nginx-header-keyed-target",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a target chosen by a request header (a map into the try_files fallback) never hands one target's page to the other, over interleaved requests; each switch is a policy_mismatch at the client URL's pass and at the hop",
+      "why": "front controller: a header-chosen fallback never hands one target's page to the other, interleaved",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65240,7 +65240,7 @@
       "id": "live-fc-nginx-ua-keyed-target",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a target chosen by the User-Agent (a map into the try_files fallback) never hands the agent's page to a browser or back",
+      "why": "front controller: a User-Agent-chosen fallback never hands the agent's page to a browser or back",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65344,7 +65344,7 @@
       "id": "live-fc-nginx-auth-gated-target-after-warm",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: once the target's location denies, a stored page is never served past it (the serve runs after the target's access phase)",
+      "why": "front controller: access control added to the target's location applies to a stored page",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65439,7 +65439,7 @@
       "id": "live-fc-nginx-auth-client-location-after-warm",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: once the client URL's location denies, the request is refused before the hop and never served from the cache",
+      "why": "front controller: access control added to the client URL's location refuses before the hop",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -65629,7 +65629,7 @@
       "id": "live-fc-nginx-residual-same-target-env",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller, the documented residual: one target whose answer varies on a FastCGI parameter a map sets (not on the target) shares one stored page between the variants; the row pins that the binding does not cover it",
+      "why": "front controller residual: an answer varied by a fastcgi_param a map sets shares one target's page",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",

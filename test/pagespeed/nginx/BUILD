@@ -433,6 +433,20 @@ pagespeed_cc_test(
     ],
 )
 
+# Source pins: the HTML cache's front-controller handling and its nginx
+# version floor (the port cannot be linked into a test; see above).
+pagespeed_cc_test(
+    name = "ngx_daemon_html_front_controller_pin_test",
+    srcs = ["ngx_daemon_html_front_controller_pin_test.cc"],
+    data = [
+        "//pagespeed/nginx:ngx_pagespeed_src",
+    ],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # Source pins: the nginx request headers carry the request method, and the
 # proxy branch serves GET and HEAD only.
 pagespeed_cc_test(

@@ -154,9 +154,15 @@ TEST(NgxDaemonHtmlAgentClassTest, ComputedInThePhaseHandlerAndReadByFacts) {
   const GoogleString phase = Body(
       src, "ngx_int_tps_phase_handler(ngx_http_request_t*r,ngx_http_phase_handler_t*ph)");
   ASSERT_FALSE(phase.empty());
-  const size_t call = phase.find("if(r==r->main){ps_daemon_html_agent_class(r);}");
+  const size_t call =
+      phase.find("if(r==r->main){ps_daemon_html_agent_class(r);");
   ASSERT_NE(GoogleString::npos, call);
   EXPECT_LT(call, phase.find("ps_content_handler(r)"));
+  // The client slot (or a later pass's verdict) right after it, before the
+  // content handler, where the serve point is.
+  const size_t pass = phase.find("ps_daemon_html_note_pass(r);}", call);
+  ASSERT_NE(GoogleString::npos, pass);
+  EXPECT_LT(pass, phase.find("ps_content_handler(r)"));
   const GoogleString facts =
       Body(src, "voidps_daemon_html_request_facts(ngx_http_request_t*r,");
   ASSERT_FALSE(facts.empty());
