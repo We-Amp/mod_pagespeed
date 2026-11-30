@@ -280,6 +280,47 @@ TEST_F(RedirectOnSizeLimitFilterTest, UnclosedTemplateTextOnlyFinalChunk) {
   }
 }
 
+// Whatever the limit, the redirect script is never put inside a <noscript>,
+// <noembed> or <noframes>, whose content browsers may read as text.
+TEST_F(RedirectOnSizeLimitFilterTest, NotInsideTextElements) {
+  SetupDriver(-1);
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    const GoogleString input =
+        StrCat("<html><div>a</div><", tag, "><p>bbbbbbbbbb</p><p>cc</p></", tag,
+               "><div>e</div></html>");
+    const GoogleString open_tag = StrCat("<", tag, ">");
+    const GoogleString close_tag = StrCat("</", tag, ">");
+    for (bool flush : {false, true}) {
+      for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+        ClearAndResetDriver(i);
+        if (flush && i > 2) {
+          html_parse()->StartParse("http://test.com/in.html");
+          int split = std::min(static_cast<int>(input.size()) - 1, i);
+          html_parse()->ParseText(input.substr(0, split));
+          html_parse()->Flush();
+          html_parse()->ParseText(input.substr(split));
+          html_parse()->FinishParse();
+        } else {
+          Parse("in", input);
+        }
+        const size_t redirect = output_.find("window.location");
+        EXPECT_NE(GoogleString::npos, redirect)
+            << "limit " << i << (flush ? " with flush: " : ": ") << output_;
+        if (redirect == GoogleString::npos) {
+          continue;
+        }
+        const size_t open = output_.rfind(open_tag, redirect);
+        if (open != GoogleString::npos) {
+          const size_t close = output_.find(close_tag, open);
+          EXPECT_TRUE(close != GoogleString::npos && close < redirect)
+              << "limit " << i << (flush ? " with flush: " : ": ") << output_;
+        }
+      }
+    }
+  }
+}
+
 TEST_F(RedirectOnSizeLimitFilterTest, TestEscapingAndFlush) {
   SetupDriver(100);
   static const char kOutput[] =

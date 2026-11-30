@@ -203,6 +203,9 @@ void CriticalImagesBeaconFilter::EndElementImpl(HtmlElement* element) {
   // An image inside a <template> is left as it is: the beacon checks images
   // in the main document only, and the beacon script would be inserted
   // before it, inside the template, where it does not run (plain template).
+  // An image inside a <noscript>, <noembed> or <noframes> still gets its
+  // hash, but CanAddPagespeedOnloadToImage keeps the onload handler and the
+  // beacon script out of it.
   if (element->keyword() != HtmlName::kImg ||
       !driver()->IsRewritable(element) ||
       NearestTemplateAncestor(element) != nullptr) {

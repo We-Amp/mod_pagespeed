@@ -14,4 +14,8 @@
   images unloaded: `lazyload_images`, `inline_preview_images` and
   `defer_iframe` leave images and iframes there as they are and add their
   scripts outside, and `prioritize_critical_css` and its beacon skip
-  stylesheets there, as they did for `<noscript>`.
+  stylesheets there, as they did for `<noscript>`. The critical images beacon,
+  `prioritize_critical_images` and the redirect added when a page exceeds the
+  HTML size limit likewise leave the content of all three elements alone, so
+  critical image data is collected when the page's first image sits inside a
+  `<noembed>` or `<noframes>`.

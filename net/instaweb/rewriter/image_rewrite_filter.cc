@@ -2011,14 +2011,16 @@ bool ImageRewriteFilter::FinishRewriteImageUrl(
   bool low_res_src_inserted = false;
   bool try_low_res_src_insertion = false;
   ImageType low_res_image_type = IMAGE_UNKNOWN;
-  // No preview for an image inside a <template>: inline_preview_images
-  // leaves those as they are (see DelayImagesFilter), so they must not use up
-  // the inlining budget or the count of preview images.
+  // No preview for an image inside a <template>, <noscript>, <noembed> or
+  // <noframes>: inline_preview_images leaves those as they are (see
+  // DelayImagesFilter), so they must not use up the inlining budget or the
+  // count of preview images.
   if (options->Enabled(RewriteOptions::kDelayImages) &&
       src->keyword() == HtmlName::kSrc &&
       (element->keyword() == HtmlName::kImg ||
        element->keyword() == HtmlName::kInput) &&
-      NearestTemplateAncestor(element) == nullptr) {
+      NearestTemplateAncestor(element) == nullptr &&
+      !IsInsideSometimesLiteralElement(element)) {
     try_low_res_src_insertion = true;
     int max_preview_image_index = options->max_inlined_preview_images_index();
     if (!image_inlined && !slot->preserve_urls() && is_critical_image &&
