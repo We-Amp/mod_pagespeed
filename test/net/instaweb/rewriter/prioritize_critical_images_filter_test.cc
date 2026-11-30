@@ -637,6 +637,32 @@ TEST_F(PrioritizeCriticalImagesFilterTest, SkipsDataUrlMissingSrcAndNoscript) {
              PrioritizeCriticalImagesFilter::kPrioritizeCriticalImagesApplied));
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): a critical image there gets no priority and
+// takes no slot of the cap, so the two critical images after it still do.
+TEST_F(PrioritizeCriticalImagesFilterTest, TextElementImagesTakeNoCapSlot) {
+  InitPrioritizeCriticalImagesFilter();
+  StringSet* critical_images = new StringSet;
+  critical_images->insert("http://test.com/critical1.jpg");
+  critical_images->insert("http://test.com/critical2.jpg");
+  critical_images->insert("http://test.com/critical3.jpg");
+  SetCriticalImages(critical_images);
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    const GoogleString text =
+        StrCat("<", tag, "><img src=\"critical1.jpg\"/></", tag, ">");
+    ValidateExpected(
+        StrCat("text_", tag),
+        StrCat("<head></head><body>", text,
+               "<img src=\"critical2.jpg\"/>"
+               "<img src=\"critical3.jpg\"/></body>"),
+        StrCat("<head></head><body>", text,
+               "<img src=\"critical2.jpg\" fetchpriority=\"high\"/>"
+               "<img src=\"critical3.jpg\" fetchpriority=\"high\"/>"
+               "</body>"));
+  }
+}
+
 TEST_F(PrioritizeCriticalImagesFilterTest, DisallowedUrlNotAnnotated) {
   options()->Disallow("*disallowed*");
   InitPrioritizeCriticalImagesFilter();

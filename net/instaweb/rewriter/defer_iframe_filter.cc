@@ -58,7 +58,10 @@ bool DeferIframeFilter::SkippedOnHydratedPages() const {
 void DeferIframeFilter::StartDocumentImpl() { script_inserted_ = false; }
 
 void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr) {
+  // Browsers read the content of <noscript>, <noembed> and <noframes> as text
+  // (<noscript> when scripts run): an iframe there is left as it is, and the
+  // runtime script is not inserted there, where it would never run.
+  if (IsInsideSometimesLiteralElement(element)) {
     return;
   }
   // An iframe inside a <template> is left as it is: the conversion runtime
@@ -94,7 +97,7 @@ void DeferIframeFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void DeferIframeFilter::EndElementImpl(HtmlElement* element) {
-  if (noscript_element() != nullptr) {
+  if (IsInsideSometimesLiteralElement(element)) {
     return;
   }
   if (element->keyword() == HtmlName::kPagespeedIframe &&

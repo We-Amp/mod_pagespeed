@@ -1805,11 +1805,12 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
     return;
   }
 
-  Context* context = new Context(
-      0 /* No CSS inlining, it's html */, this, driver(),
-      nullptr /*not nested */, resource_context.release(),
-      Context::Place::kHtmlAttr, image_counter_++,
-      noscript_element() != nullptr, is_resized_using_rendered_dimensions);
+  Context* context =
+      new Context(0 /* No CSS inlining, it's html */, this, driver(),
+                  nullptr /*not nested */, resource_context.release(),
+                  Context::Place::kHtmlAttr, image_counter_++,
+                  IsInsideSometimesLiteralElement(element),
+                  is_resized_using_rendered_dimensions);
   ResourceSlotPtr slot(driver()->GetSlot(input_resource, element, src));
   context->AddSlot(slot);
 
@@ -1836,7 +1837,7 @@ void ImageRewriteFilter::BeginRewriteSrcSet(HtmlElement* element,
         new Context(0 /* No CSS inlining, it's html */, this, driver(),
                     nullptr /*not nested */, resource_context.release(),
                     Context::Place::kSrcset, image_counter_++,
-                    noscript_element() != nullptr,
+                    IsInsideSometimesLiteralElement(element),
                     false /*not resizing with rendered dim */);
     context->AddSlot(RefCountedPtr<ResourceSlot>(slot));
     ComputePreserveUrls(driver()->options(), slot);
@@ -2010,14 +2011,16 @@ bool ImageRewriteFilter::FinishRewriteImageUrl(
   bool low_res_src_inserted = false;
   bool try_low_res_src_insertion = false;
   ImageType low_res_image_type = IMAGE_UNKNOWN;
-  // No preview for an image inside a <template>: inline_preview_images
-  // leaves those as they are (see DelayImagesFilter), so they must not use up
-  // the inlining budget or the count of preview images.
+  // No preview for an image inside a <template>, <noscript>, <noembed> or
+  // <noframes>: inline_preview_images leaves those as they are (see
+  // DelayImagesFilter), so they must not use up the inlining budget or the
+  // count of preview images.
   if (options->Enabled(RewriteOptions::kDelayImages) &&
       src->keyword() == HtmlName::kSrc &&
       (element->keyword() == HtmlName::kImg ||
        element->keyword() == HtmlName::kInput) &&
-      NearestTemplateAncestor(element) == nullptr) {
+      NearestTemplateAncestor(element) == nullptr &&
+      !IsInsideSometimesLiteralElement(element)) {
     try_low_res_src_insertion = true;
     int max_preview_image_index = options->max_inlined_preview_images_index();
     if (!image_inlined && !slot->preserve_urls() && is_critical_image &&

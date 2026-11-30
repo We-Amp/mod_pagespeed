@@ -702,6 +702,86 @@ TEST_F(CriticalImagesBeaconFilterTest, TemplateImagesNotInstrumented) {
               HasSubstr(CriticalImagesBeaconFilter::kImageOnloadCode));
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run). The page's first image being inside one does
+// not put the beacon script or an onload handler there; they go to the first
+// image outside.
+class CriticalImagesBeaconTextElementTest
+    : public CriticalImagesBeaconFilterTest {
+ protected:
+  GoogleString Page(StringPiece tag) {
+    GoogleString html =
+        StrCat("<head></head><body><", tag, "><img src=\"", kChefGifFile, "\" ",
+               kChefGifDims, "></", tag, ">");
+    AddImageTags(&html);
+    StrAppend(&html, "</body>");
+    return html;
+  }
+
+  // Expects nothing of the beacon inside the element, and the beacon script
+  // after it.
+  void VerifyNothingInside(StringPiece tag) {
+    const size_t open = output_buffer_.find(StrCat("<", tag, ">"));
+    const size_t close = output_buffer_.find(StrCat("</", tag, ">"));
+    ASSERT_NE(GoogleString::npos, open) << output_buffer_;
+    ASSERT_NE(GoogleString::npos, close) << output_buffer_;
+    const GoogleString content = output_buffer_.substr(open, close - open);
+    EXPECT_THAT(content, Not(HasSubstr("<script")));
+    EXPECT_THAT(content,
+                Not(HasSubstr(CriticalImagesBeaconFilter::kImageOnloadCode)));
+    const size_t script = output_buffer_.find("<script");
+    ASSERT_NE(GoogleString::npos, script) << output_buffer_;
+    EXPECT_LT(close, script) << output_buffer_;
+    EXPECT_THAT(output_buffer_.substr(close),
+                HasSubstr(CriticalImagesBeaconFilter::kImageOnloadCode));
+  }
+
+  void CheckFirstImageInside(StringPiece tag) {
+    PrepareInjection();
+    ParseUrl(GetTestUrl(), Page(tag));
+    VerifyInjection(1);
+    VerifyNothingInside(tag);
+  }
+};
+
+TEST_F(CriticalImagesBeaconTextElementTest, Noscript) {
+  CheckFirstImageInside("noscript");
+}
+
+TEST_F(CriticalImagesBeaconTextElementTest, Noembed) {
+  CheckFirstImageInside("noembed");
+}
+
+TEST_F(CriticalImagesBeaconTextElementTest, Noframes) {
+  CheckFirstImageInside("noframes");
+}
+
+// With js-mode lazyload, a first image inside a <noframes> does not keep
+// critical image data from arriving: the beacon runs, and on the next visit
+// lazyload is active and lazyloads the images outside the element.
+TEST_F(CriticalImagesBeaconTextElementTest, LazyloadAfterFirstImageInNoframes) {
+  options()->EnableFilter(RewriteOptions::kLazyloadImages);
+  options()->set_lazyload_images_mode(RewriteOptions::kLazyloadImagesModeJs);
+  PrepareInjection();
+  ParseUrl(GetTestUrl(), Page("noframes"));
+  VerifyInjection(1);
+  VerifyNothingInside("noframes");
+
+  // The beacon reports no critical image.
+  SimulateBeaconResponse("1234");
+  factory()->mock_timer()->AdvanceMs(options()->beacon_reinstrument_time_sec() *
+                                     1000);
+  ResetDriver();
+  ParseUrl(GetTestUrl(), Page("noframes"));
+  VerifyInjection(2);
+  EXPECT_THAT(output_buffer_, HasSubstr("data-pagespeed-lazy-src=\""));
+  const size_t close = output_buffer_.find("</noframes>");
+  ASSERT_NE(GoogleString::npos, close) << output_buffer_;
+  EXPECT_THAT(output_buffer_.substr(0, close),
+              Not(HasSubstr("data-pagespeed-lazy-src=\"")));
+  EXPECT_THAT(output_buffer_.substr(0, close), Not(HasSubstr("<script")));
+}
+
 // A page whose only images are inside templates gets no beacon script.
 TEST_F(CriticalImagesBeaconFilterTest, OnlyTemplateImages) {
   PrepareInjection();

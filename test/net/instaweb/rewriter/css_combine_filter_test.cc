@@ -1395,6 +1395,42 @@ TEST_F(CssCombineFilterTest, CombineCssWithNoscriptBarrier) {
   CombineCss("combine_css_noscript", kNoscriptBarrier, "", true);
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: a link there is neither combined with the
+// page's stylesheets nor combined over.
+class CssCombineTextElementBarrierTest : public CssCombineFilterTest {
+ protected:
+  void CheckBarrier(StringPiece tag) {
+    SetHtmlMimetype();
+    GoogleString barrier =
+        StrCat("<", tag,
+               ">\n"
+               "  <link rel='stylesheet' href='d.css' type='text/css'>\n"
+               "</",
+               tag, ">\n");
+    ResponseHeaders default_css_header;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &default_css_header);
+    SetFetchResponse(StrCat(kDomain, "d.css"), default_css_header,
+                     ".c4 {\n color: green;\n}\n");
+    UseMd5Hasher();
+    CombineCss(StrCat("combine_css_", tag), barrier, "", true);
+  }
+};
+
+TEST_F(CssCombineTextElementBarrierTest, Noscript) { CheckBarrier("noscript"); }
+
+TEST_F(CssCombineTextElementBarrierTest, Noembed) { CheckBarrier("noembed"); }
+
+TEST_F(CssCombineTextElementBarrierTest, Noframes) { CheckBarrier("noframes"); }
+
+// Without the barrier the same links are combined, c.css included.
+TEST_F(CssCombineTextElementBarrierTest, LinksOutsideAreCombined) {
+  SetHtmlMimetype();
+  UseMd5Hasher();
+  CombineCss("combine_css_no_text_element", "<noembed>x</noembed>\n", "",
+             false);
+}
+
 TEST_F(CssCombineFilterTest, CombineCssWithFakeNoscriptBarrier) {
   SetHtmlMimetype();
   static const char kNonBarrier[] =

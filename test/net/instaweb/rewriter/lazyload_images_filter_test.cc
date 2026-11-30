@@ -338,6 +338,37 @@ TEST_F(LazyloadImagesFilterTest, MultipleBodies) {
              GetLazyloadPostscriptHtml(), "<script></script>", "</body>"));
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run). An image there, even the page's first, is
+// left as it is and the loader script is not inserted there, where it would
+// never run: the next image outside still lazyloads, with the loader before
+// it.
+class LazyloadImagesTextElementTest : public LazyloadImagesFilterTest {
+ protected:
+  void CheckFirstImageInside(StringPiece tag) {
+    InitLazyloadImagesFilter(false);
+    const GoogleString text =
+        StrCat("<", tag, "><img src=\"0.jpg\"/><script></script></", tag, ">");
+    ValidateExpected(StrCat("lazyload_text_", tag),
+                     StrCat("<body>", text, "<img src=\"1.jpg\" /></body>"),
+                     StrCat("<body>", text, GetLazyloadScriptHtml(),
+                            GenerateRewrittenImageTag("img", "1.jpg", ""),
+                            GetLazyloadPostscriptHtml(), "</body>"));
+  }
+};
+
+TEST_F(LazyloadImagesTextElementTest, Noscript) {
+  CheckFirstImageInside("noscript");
+}
+
+TEST_F(LazyloadImagesTextElementTest, Noembed) {
+  CheckFirstImageInside("noembed");
+}
+
+TEST_F(LazyloadImagesTextElementTest, Noframes) {
+  CheckFirstImageInside("noframes");
+}
+
 TEST_F(LazyloadImagesFilterTest, NoHeadTag) {
   InitLazyloadImagesFilter(false);
   ValidateExpected("lazyload_images",

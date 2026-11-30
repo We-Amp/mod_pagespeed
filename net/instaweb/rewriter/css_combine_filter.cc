@@ -523,9 +523,10 @@ void CssCombineFilter::StartElementImpl(HtmlElement* element) {
       NextCombination(message);
       return;
     }
-    // We cannot combine with a link in <noscript> tag and we cannot combine
-    // over a link in a <noscript> tag, so this is a barrier.
-    if (noscript_element() != nullptr) {
+    // We cannot combine with a link in a <noscript>, <noembed> or <noframes>
+    // (browsers may read their content as text) and we cannot combine over
+    // one, so this is a barrier.
+    if (IsInsideSometimesLiteralElement(element)) {
       NextCombination("noscript");
       return;
     }

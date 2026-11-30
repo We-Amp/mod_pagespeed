@@ -235,18 +235,7 @@ bool CommonFilter::BrowsersIgnoreBase(const HtmlElement* base) {
 }
 
 bool CommonFilter::IsInsideSometimesLiteralElement(const HtmlElement* element) {
-  for (const HtmlElement* ancestor = element->parent(); ancestor != nullptr;
-       ancestor = ancestor->parent()) {
-    switch (ancestor->keyword()) {
-      case HtmlName::kNoembed:
-      case HtmlName::kNoframes:
-      case HtmlName::kNoscript:
-        return true;
-      default:
-        break;
-    }
-  }
-  return false;
+  return NearestSometimesLiteralAncestor(element) != nullptr;
 }
 
 const GoogleUrl& CommonFilter::base_url() const { return driver_->base_url(); }
@@ -328,7 +317,9 @@ bool CommonFilter::ExtractMetaTagDetails(const HtmlElement& element,
 bool CommonFilter::CanAddPagespeedOnloadToImage(const HtmlElement& element) {
   const HtmlElement::Attribute* onload_attribute =
       element.FindAttribute(HtmlName::kOnload);
-  return (noscript_element() == nullptr &&
+  // No onload handler inside a <noscript>, <noembed> or <noframes>, whose
+  // content browsers may read as text.
+  return (!IsInsideSometimesLiteralElement(&element) &&
           (onload_attribute == nullptr ||
            (onload_attribute->DecodedValueOrNull() != nullptr &&
             strcmp(onload_attribute->DecodedValueOrNull(),

@@ -99,6 +99,30 @@ TEST_F(RewriterTest, DontMergeHeadInsideTemplate) {
   EXPECT_EQ(0, message_handler_.SeriousMessages());
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): a <head> there is not a second head of the
+// page and is left where it is, together with its children.
+TEST_F(RewriterTest, DontMergeHeadInsideTextElements) {
+  AddFilter(RewriteOptions::kCombineHeads);
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    ValidateExpected(
+        StrCat("text_head_", tag),
+        StrCat("<head a>1</head><", tag,
+               "><head b><script src=a.js></script></head></", tag,
+               "><head c><link y></head>"),
+        StrCat("<head a>1<link y></head><", tag,
+               "><head b><script src=a.js></script></head></", tag, ">"));
+    // The same head outside the element is merged, children and all.
+    ValidateExpected(StrCat("text_head_control_", tag),
+                     StrCat("<head a>1</head><", tag, ">x</", tag,
+                            "><head b><script src=a.js></script></head>"),
+                     StrCat("<head a>1<script src=a.js></script></head><", tag,
+                            ">x</", tag, ">"));
+  }
+  EXPECT_EQ(0, message_handler_.SeriousMessages());
+}
+
 TEST_F(RewriterTest, HandlingOfInvalidUrls) {
   UseMd5Hasher();
   AddFilter(RewriteOptions::kRewriteCss);

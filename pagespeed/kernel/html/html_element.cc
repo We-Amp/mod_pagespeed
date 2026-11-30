@@ -386,4 +386,25 @@ const HtmlElement* NearestTemplateAncestor(const HtmlNode* node) {
   return nullptr;
 }
 
+bool IsSometimesLiteralElement(const HtmlElement* element) {
+  switch (element->keyword()) {
+    case HtmlName::kNoembed:
+    case HtmlName::kNoframes:
+    case HtmlName::kNoscript:
+      return true;
+    default:
+      return false;
+  }
+}
+
+const HtmlElement* NearestSometimesLiteralAncestor(const HtmlNode* node) {
+  for (const HtmlElement* ancestor = node->parent(); ancestor != nullptr;
+       ancestor = ancestor->parent()) {
+    if (IsSometimesLiteralElement(ancestor)) {
+      return ancestor;
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace net_instaweb

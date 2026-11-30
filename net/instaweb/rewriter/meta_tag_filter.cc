@@ -63,9 +63,10 @@ void MetaTagFilter::EndElementImpl(HtmlElement* element) {
   // If response_headers_ are null, they got reset due to a flush, so don't
   // try to convert any tags into response_headers_ (which were already
   // finalized). Also don't add meta tags to response_headers_ if they're
-  // inside a noscript tag.
-  if (response_headers_ == nullptr || noscript_element() != nullptr ||
-      element->keyword() != HtmlName::kMeta) {
+  // inside a <noscript>, <noembed> or <noframes>, whose content browsers may
+  // read as text.
+  if (response_headers_ == nullptr || element->keyword() != HtmlName::kMeta ||
+      IsInsideSometimesLiteralElement(element)) {
     return;
   }
   if (ExtractAndUpdateMetaTagDetails(element, response_headers_)) {

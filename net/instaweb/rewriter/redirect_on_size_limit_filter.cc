@@ -62,8 +62,9 @@ void RedirectOnSizeLimitFilter::InsertScriptIfNeeded(HtmlElement* element,
   // Not next to an element inside a <template>: there the redirect script
   // would not run (plain template) or would run inside a shadow tree. It goes
   // after the template's own close instead (the parser stops before any
-  // later element).
-  if (!redirect_inserted_ && noscript_element() == nullptr &&
+  // later element). Nor inside a <noscript>, <noembed> or <noframes>, whose
+  // content browsers may read as text.
+  if (!redirect_inserted_ && !IsInsideSometimesLiteralElement(element) &&
       driver()->size_limit_exceeded() && CspPermitsInlineScript() &&
       NearestTemplateAncestor(element) == nullptr) {
     std::unique_ptr<GoogleUrl> url_with_psa_off(

@@ -458,6 +458,18 @@ class HtmlElement : public HtmlNode {
 // any node the caller holds.
 const HtmlElement* NearestTemplateAncestor(const HtmlNode* node);
 
+// Whether element is a <noscript>, <noembed> or <noframes>: browsers read the
+// content of <noembed> and <noframes> as text, and that of <noscript> as text
+// when scripts are enabled. The parser still parses that content as markup.
+bool IsSometimesLiteralElement(const HtmlElement* element);
+
+// Returns the nearest <noscript>, <noembed> or <noframes> element that node
+// is inside of, or null (see IsSometimesLiteralElement). What browsers read
+// as text there is not part of the live page, so rewriters must not move,
+// combine or copy elements across that boundary. Like
+// NearestTemplateAncestor, this may be called for any node the caller holds.
+const HtmlElement* NearestSometimesLiteralAncestor(const HtmlNode* node);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_HTML_HTML_ELEMENT_H_

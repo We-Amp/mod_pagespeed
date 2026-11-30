@@ -343,6 +343,40 @@ TEST_F(DelayImagesFilterTest, DelayImageInsideNoscript) {
   MatchOutputAndCountBytes(input_html, output_html);
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: an image there gets no preview and no
+// script is inserted there, so a later image outside is still delayed, with
+// the script before it.
+// One test per element: the image results are cached, so a run for one
+// element must not see the results of another.
+class DelayImagesTextElementTest : public DelayImagesFilterTest {
+ protected:
+  void CheckImageAfter(StringPiece tag) {
+    options()->DisableFilter(RewriteOptions::kInlineImages);
+    AddFilter(RewriteOptions::kDelayImages);
+    AddFileToMockFetcher("http://test.com/1.webp", kSampleWebpFile,
+                         kContentTypeWebp, 100);
+    AddFileToMockFetcher("http://test.com/1.jpeg", kSampleJpgFile,
+                         kContentTypeJpeg, 100);
+    const GoogleString text = StrCat(
+        "<", tag, "><img src=\"http://test.com/1.webp\"/></", tag, ">");
+    MatchOutputAndCountBytes(
+        StrCat("<head></head><body>", text,
+               "<img src=\"http://test.com/1.jpeg\"/></body>"),
+        StrCat("<head></head><body>", GetNoscript(), text,
+               GetImageOnloadScriptBlock(),
+               GenerateRewrittenImageTag("http://test.com/1.jpeg",
+                                         kSampleJpegData),
+               "</body>"));
+  }
+};
+
+TEST_F(DelayImagesTextElementTest, Noscript) { CheckImageAfter("noscript"); }
+
+TEST_F(DelayImagesTextElementTest, Noembed) { CheckImageAfter("noembed"); }
+
+TEST_F(DelayImagesTextElementTest, Noframes) { CheckImageAfter("noframes"); }
+
 TEST_F(DelayImagesFilterTest, DelayImageWithUnsupportedUserAgent) {
   AddFilter(RewriteOptions::kDelayImages);
   SetupUserAgentTest("unsupported");

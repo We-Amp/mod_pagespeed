@@ -171,7 +171,9 @@ void DedupInlinedImagesFilter::EndElementImpl(HtmlElement* element) {
 
 bool DedupInlinedImagesFilter::IsDedupCandidate(HtmlElement* element,
                                                 StringPiece* src_iff_true) {
-  // Ignore images inside a <noscript> as inserting any JS is pointless.
+  // Ignore images inside a <noscript> as inserting any JS is pointless, and
+  // images inside a <noembed> or <noframes>: browsers read their content as
+  // text, so a duplicate elsewhere could not be restored from one there.
   // Ignore images inside a <template>: the restore script finds the source
   // image by id in the main document only, and the helper script would be
   // inserted inside the template, where it does not run (plain template).
@@ -183,7 +185,8 @@ bool DedupInlinedImagesFilter::IsDedupCandidate(HtmlElement* element,
   // Ignore images that are smaller than the cutoff, current set to roughly
   // the size of the JS snippet we insert (ignoring the functions JS overhead).
   // TODO(matterbury): Also handle input tags.
-  if (noscript_element() == nullptr && element->keyword() == HtmlName::kImg &&
+  if (element->keyword() == HtmlName::kImg &&
+      !IsInsideSometimesLiteralElement(element) &&
       NearestTemplateAncestor(element) == nullptr && CspPermitsInlineScript()) {
     const StringPiece src(element->AttributeValue(HtmlName::kSrc));
     if (IsDataImageUrl(src) && src.size() > kMinimumImageCutoff) {

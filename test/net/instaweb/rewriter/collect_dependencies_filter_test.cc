@@ -2058,6 +2058,40 @@ TEST_F(CollectDependenciesFilterTest, ReportedInputsOverBudgetWithDebug) {
             output_buffer_.find(RewriteContext::kPageBudgetDebugMessage));
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): nothing there is a dependency of the page,
+// while the same stylesheet beside such an element still is.
+class CollectDependenciesTextElementTest
+    : public CollectDependenciesFilterTest {
+ protected:
+  void CheckIgnored(StringPiece tag) {
+    rewrite_driver()->AddFilters();
+    ValidateNoChanges(StrCat("text_", tag),
+                      StrCat("<", tag,
+                             "><link rel=stylesheet href=c.css>"
+                             "<script src=d.js></script></",
+                             tag, "><link rel=stylesheet href=a.css>"));
+    ResetDriver();
+    DependencyTracker* tracker = rewrite_driver()->dependency_tracker();
+    rewrite_driver()->StartParse(kTestDomain);
+    ASSERT_TRUE(tracker->read_in_info() != nullptr);
+    ASSERT_EQ(1, tracker->read_in_info()->dependency_size());
+    EXPECT_EQ("http://test.com/a.css",
+              tracker->read_in_info()->dependency(0).url());
+    rewrite_driver()->FinishParse();
+  }
+};
+
+TEST_F(CollectDependenciesTextElementTest, Noscript) {
+  CheckIgnored("noscript");
+}
+
+TEST_F(CollectDependenciesTextElementTest, Noembed) { CheckIgnored("noembed"); }
+
+TEST_F(CollectDependenciesTextElementTest, Noframes) {
+  CheckIgnored("noframes");
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

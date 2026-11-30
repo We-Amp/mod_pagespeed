@@ -124,8 +124,11 @@ void PrioritizeCriticalImagesFilter::StartDocumentImpl() {
 }
 
 void PrioritizeCriticalImagesFilter::EndElementImpl(HtmlElement* element) {
+  // Images inside a <noscript>, <noembed> or <noframes>, whose content
+  // browsers may read as text, get no priority and take no slot of the cap.
   if (element->keyword() != HtmlName::kImg ||
-      !driver()->IsRewritable(element) || noscript_element() != nullptr) {
+      !driver()->IsRewritable(element) ||
+      IsInsideSometimesLiteralElement(element)) {
     return;
   }
   if (num_high_priority_images_ >= kMaxPrioritizedImages) {

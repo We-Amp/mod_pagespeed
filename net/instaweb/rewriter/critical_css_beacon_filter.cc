@@ -97,10 +97,11 @@ bool CriticalCssBeaconFilter::MustSummarize(HtmlElement* element) const {
     return false;
   }
 
-  // Don't summarize non-screen-affecting or <noscript> CSS at all; the time we
+  // Don't summarize non-screen-affecting or <noscript> CSS at all (nor CSS in
+  // a <noembed> or <noframes>, which browsers read as text); the time we
   // spend doing that is better devoted to summarizing CSS selectors we will
   // actually consider critical.
-  return (noscript_element() == nullptr) &&
+  return !IsInsideSometimesLiteralElement(element) &&
          css_util::CanMediaAffectScreen(
              element->AttributeValue(HtmlName::kMedia));
 }

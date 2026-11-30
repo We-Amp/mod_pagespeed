@@ -227,6 +227,38 @@ TEST_F(MetaTagFilterTest, TestNoScript) {
   EXPECT_STREQ("text/html", headers()->Lookup1(HttpAttributes::kContentType));
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: a meta tag there sets no header.
+class MetaTagTextElementTest : public MetaTagFilterTest {
+ protected:
+  void CheckNotConverted(StringPiece tag) {
+    ValidateNoChanges(StrCat("text_", tag),
+                      StrCat("<html><head><", tag,
+                             "><meta http-equiv=\"Content-Type\" "
+                             "content=\"text/html; charset=UTF-8\"></",
+                             tag, "></head><body></body></html>"));
+    ASSERT_EQ(1, headers()->NumAttributes());
+    EXPECT_STREQ("text/html", headers()->Lookup1(HttpAttributes::kContentType));
+  }
+};
+
+TEST_F(MetaTagTextElementTest, Noscript) { CheckNotConverted("noscript"); }
+
+TEST_F(MetaTagTextElementTest, Noembed) { CheckNotConverted("noembed"); }
+
+TEST_F(MetaTagTextElementTest, Noframes) { CheckNotConverted("noframes"); }
+
+// The same meta tag beside such an element still sets the header.
+TEST_F(MetaTagTextElementTest, MetaBesideTextElementIsConverted) {
+  ValidateNoChanges(
+      "text_control",
+      "<html><head><noembed>x</noembed>"
+      "<meta http-equiv=\"Content-Type\" "
+      "content=\"text/html; charset=UTF-8\"></head><body></body></html>");
+  EXPECT_TRUE(StringCaseEqual(headers()->Lookup1(HttpAttributes::kContentType),
+                              "text/html; charset=UTF-8"));
+}
+
 const char kMetaTagNoQuotes[] =
     "<html><head>"
     "<meta http-equiv=Content-Type content=text/html; charset=UTF-8>"

@@ -466,6 +466,28 @@ TEST_F(CriticalSelectorFilterTest, NoScript) {
   ValidateRewriterLogging(RewriterHtmlApplication::ACTIVE);
 }
 
+// Browsers read the content of <noembed> and <noframes> as text, like that
+// of <noscript> when scripts run: a stylesheet there is left alone too.
+TEST_F(CriticalSelectorFilterTest, TextElements) {
+  for (const char* tag : {"noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    GoogleString css1 =
+        "<style>*,p {display: none; } span {display: inline; }</style>";
+    GoogleString css2 =
+        StrCat("<", tag, ">", CssLinkHref("a.css"), "</", tag, ">");
+    GoogleString css3 = CssLinkHref("b.css");
+    GoogleString html = StrCat("<head>", css1, css2, css3,
+                               "</head>"
+                               "<body><div>Stuff</div></body>");
+    ValidateExpected(
+        StrCat("text_", tag), html,
+        StrCat("<head>", css1, css2,
+               "<style>@media screen{*{margin:0}}</style>", LoadRestOfCss(css3),
+               "</head>"
+               "<body><div>Stuff</div></body>"));
+  }
+}
+
 TEST_F(CriticalSelectorFilterTest, Template) {
   // A stylesheet inside a template (here a declarative shadow root, and a
   // plain template nested in it) applies only to the template's own tree,
@@ -1662,9 +1684,12 @@ TEST_F(CriticalSelectorLessThanTest, MarkupPlacementsAreInlinedSafelyOrKept) {
           EXPECT_NE(GoogleString::npos, text.find("\\3c ")) << p.id << ": "
                                                             << text;
         } else {
-          // Only a link the filter never defers is left alone, or one that is
-          // text: after <textarea/> it is the textarea's text.
+          // Only a link the filter never defers is left alone (one inside a
+          // <noscript>, <noembed> or <noframes>), or one that is text: after
+          // <textarea/> it is the textarea's text.
           EXPECT_TRUE(StringPiece(p.id) == "noscript" ||
+                      StringPiece(p.id) == "noembed" ||
+                      StringPiece(p.id) == "noframes" ||
                       StringPiece(p.id) == "textarea")
               << p.id << ": " << css;
         }

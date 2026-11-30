@@ -25,6 +25,7 @@
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
@@ -85,6 +86,17 @@ TEST_F(CssMoveToHeadFilterTest, DoesntMoveIntoUnclosedSvgInHead) {
                    "<body><p>x</p><style>.a{color:red}</style></body>",
                    "<head><style>.a{color:red}</style></head>"
                    "<body><p>x</p></body>");
+}
+
+// A move the parser refuses is not counted as one.
+TEST_F(CssMoveToHeadFilterTest, RefusedMoveIsNotCounted) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  Variable* moved = statistics()->GetVariable("css_elements_moved");
+  moved->Clear();
+  ValidateNoChanges("svg_in_head_count",
+                    "<head><svg><g></head>"
+                    "<body><p>x</p><style>.a{color:red}</style></body>");
+  EXPECT_EQ(0, moved->Get());
 }
 
 TEST_F(CssMoveToHeadFilterTest, DoesntMoveOutOfNoScript) {
@@ -689,6 +701,99 @@ TEST_F(CssMoveToHeadFilterTest, MoveAboveScriptsOverFlushEdge) {
       "  </body>\n"
       "</html>\n",
       output_buffer_);
+}
+
+// Browsers read the content of <noembed> and <noframes> as text, and that of
+// <noscript> as text when scripts run. Nothing is moved out of them, and a
+// </head> or <script> inside one is no anchor for the page's styles.
+const char* const kSometimesLiteralTags[] = {"noscript", "noembed", "noframes"};
+
+TEST_F(CssMoveToHeadFilterTest, ToHeadDoesntMoveOutOfTextElements) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    ValidateNoChanges(StrCat("to_head_", tag),
+                      StrCat("<head></head><body><", tag,
+                             "><style>a {color: red}</style>"
+                             "<link rel=stylesheet href=a.css></",
+                             tag, "></body>"));
+  }
+}
+
+TEST_F(CssMoveToHeadFilterTest, AboveScriptsDoesntMoveOutOfTextElements) {
+  AddFilter(RewriteOptions::kMoveCssAboveScripts);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    ValidateNoChanges(
+        StrCat("above_scripts_", tag),
+        StrCat("<head></head><body><script src=x.js></script><", tag,
+               "><style>a {color: red}</style>"
+               "<link rel=stylesheet href=a.css></",
+               tag, "></body>"));
+  }
+}
+
+TEST_F(CssMoveToHeadFilterTest, TextElementScriptIsNoAnchor) {
+  AddFilter(RewriteOptions::kMoveCssAboveScripts);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    ValidateNoChanges(
+        StrCat("script_anchor_", tag),
+        StrCat("<head></head><body><", tag, "><script src=x.js></script></",
+               tag, "><style>a {color: red}</style></body>"));
+    // A real script after the element is the anchor instead.
+    ValidateExpected(StrCat("script_anchor_control_", tag),
+                     StrCat("<head></head><body><", tag,
+                            "><script src=x.js></script></", tag,
+                            "><script src=y.js></script>"
+                            "<style>a {color: red}</style></body>"),
+                     StrCat("<head></head><body><", tag,
+                            "><script src=x.js></script></", tag,
+                            "><style>a {color: red}</style>"
+                            "<script src=y.js></script></body>"));
+  }
+}
+
+TEST_F(CssMoveToHeadFilterTest, TextElementHeadIsNoAnchor) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    // The style goes to the head the filters add for the page instead.
+    ValidateExpected(StrCat("head_anchor_", tag),
+                     StrCat("<body><", tag, "><head></head></", tag,
+                            "><style>a {color: red}</style></body>"),
+                     StrCat("<head><style>a {color: red}</style></head><body><",
+                            tag, "><head></head></", tag, "></body>"));
+  }
+}
+
+// The same styles outside those elements are still moved, in both modes.
+TEST_F(CssMoveToHeadFilterTest, StylesBesideTextElementsStillMove) {
+  AddFilter(RewriteOptions::kMoveCssToHead);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    ValidateExpected(StrCat("to_head_control_", tag),
+                     StrCat("<head></head><body><", tag, "><p>x</p></", tag,
+                            "><style>a {color: red}</style>"
+                            "<link rel=stylesheet href=a.css></body>"),
+                     StrCat("<head><style>a {color: red}</style>"
+                            "<link rel=stylesheet href=a.css></head><body><",
+                            tag, "><p>x</p></", tag, "></body>"));
+  }
+}
+
+TEST_F(CssMoveToHeadFilterTest, StylesBesideTextElementsStillMoveAboveScript) {
+  AddFilter(RewriteOptions::kMoveCssAboveScripts);
+  for (const char* tag : kSometimesLiteralTags) {
+    SCOPED_TRACE(tag);
+    ValidateExpected(
+        StrCat("above_scripts_control_", tag),
+        StrCat("<head></head><body><script src=x.js></script><", tag,
+               "><p>x</p></", tag, "><style>a {color: red}</style></body>"),
+        StrCat("<head></head><body><style>a {color: red}</style>"
+               "<script src=x.js></script><",
+               tag, "><p>x</p></", tag, "></body>"));
+  }
 }
 
 }  // namespace
