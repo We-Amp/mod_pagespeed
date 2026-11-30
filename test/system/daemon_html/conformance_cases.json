@@ -59071,7 +59071,6 @@
           "header_add": [
             ["X-T", "1"]
           ],
-          "expires_by_type": "text/html \"access plus 5 minutes\"",
           "deflate": true,
           "front_controller": "htaccess-wordpress"
         },
