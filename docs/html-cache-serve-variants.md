@@ -74,8 +74,9 @@ Do the steps in this order.
    would gain nothing from `serve-variants`.
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
-   why (for example, that the worker's `html_mode` is not a Markdown mode) each
-   time that state changes, and keeps running as `report-only`;
+   why (for example, that the worker's `html_mode` is not a Markdown mode, or
+   that the optimizer library is older than C API 1.15) each time that state
+   changes, and keeps running as `report-only`;
    `daemon_html_serve_unavailable` counts the HTML responses seen in that
    state.
 5. Check with a `GET` that prefers Markdown:

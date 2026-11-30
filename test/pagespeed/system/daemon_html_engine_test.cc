@@ -1047,6 +1047,9 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsReportOnlyBelowFifteen) {
       "the optimizer library reports C API 1.14";
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   EXPECT_NE(DaemonHtmlMode::kServeCachedHtml, engine->effective_mode());
+  // Not serving, and the admin status names the mode the vhost runs.
+  EXPECT_FALSE(engine->serving());
+  EXPECT_STREQ("report-only", engine->BreakerModeName());
   InlinePort port;
   DaemonHtmlRequestFacts facts = MarkdownRequest();
   facts.agent_class = 3;
@@ -1079,9 +1082,14 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsReportOnlyBelowFifteen) {
 
   // The set is read on every tick.  A real binding is fixed when the library
   // is loaded, so in a server only a restart changes it; the fake flips.
+  // The tick that reads the state logs only the 1.15 warning: never that
+  // the library and worker allow serving.
+  EXPECT_EQ(GoogleString::npos, Logged().find("allow serving"));
+
   abi_.mutable_injection()->has_set_15 = true;
   engine->OnPurgePollTick();
   EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, engine->effective_mode());
+  EXPECT_STREQ("serve-cached-html", engine->BreakerModeName());
 }
 
 // With the 1.15 set, serve-cached-html sends mode 3 with the 1.15 request:
@@ -1338,7 +1346,7 @@ TEST_F(DaemonHtmlEngineTest, ACookieWithoutLinesIsBlockingOnFifteen) {
 // Either ignore-cookie setting away from its default needs 1.15: below it
 // nothing is stored or served at all, and the engine says so once.  With
 // 1.15 it is applied and nothing is logged.
-TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingWarnsOnlyBelow15) {
+TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingAppliedOnlyOn15) {
   abi_.mutable_injection()->has_set_15 = false;
   for (int which = 0; which < 2; ++which) {
     const int before = handler_.MessagesOfType(kWarning);

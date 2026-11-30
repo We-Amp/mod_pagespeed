@@ -1487,7 +1487,8 @@ void* DaemonHtmlEngine::Cache() const {
 
 bool DaemonHtmlEngine::serving() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return set_bound_ && worker_markdown_ && worker_agent_entitled_;
+  return set_bound_ && worker_markdown_ && worker_agent_entitled_ &&
+         !serve15_missing_;
 }
 
 DaemonHtmlMode DaemonHtmlEngine::UncappedMode() const {
@@ -1537,6 +1538,9 @@ void DaemonHtmlEngine::CacheKey(const DaemonHtmlRequestFacts& facts,
 void DaemonHtmlEngine::ReadConditions(bool log_change) {
   const DaemonAbi* abi = deps_.substrate.abi;
   const bool set = abi != nullptr && abi->HasHtmlServeSet();
+  // Below C API 1.15 a serving configuration runs report-only; that state
+  // is logged by ReadServe15Condition alone.
+  const bool below15 = Serve15SetMissing();
   ReadServe15Condition(log_change);
   bool markdown = false;
   bool entitled = false;
@@ -1577,12 +1581,13 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
   bool now_serving = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool was_serving =
-        set_bound_ && worker_markdown_ && worker_agent_entitled_;
-    now_serving = set && markdown && entitled;
+    const bool was_serving = set_bound_ && worker_markdown_ &&
+                             worker_agent_entitled_ && !serve15_missing_;
+    now_serving = set && markdown && entitled && !below15;
     const bool changed =
         was_serving != now_serving || reason != unavailable_reason_;
     set_bound_ = set;
+    serve15_missing_ = below15;
     worker_markdown_ = markdown;
     worker_agent_entitled_ = entitled;
     set16_bound_ = set && abi->HasHtmlServe16Set();
@@ -1590,7 +1595,9 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
     unavailable_reason_ = reason;
     if (changed) {
       unavailable_logged_ = false;
-      if (log_change) {
+      // Not serving only because the 1.15 set is missing: its own warning
+      // (NoteServe15Unavailable) is the one line.
+      if (log_change && (now_serving || !reason.empty())) {
         log = true;
         unavailable_logged_ = !now_serving;
       }
@@ -1622,7 +1629,7 @@ void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (set15 != set15_bound_ || reason != set15_reason_) {
-      set15_logged_ = false;
+      set15_logged_.store(false, std::memory_order_release);
     }
     set15_bound_ = set15;
     set15_reason_ = reason;
@@ -1631,14 +1638,19 @@ void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {
 }
 
 void DaemonHtmlEngine::NoteServe15Unavailable() {
+  // Logged once per state: the per-request path stops here, without the
+  // lock.
+  if (set15_logged_.load(std::memory_order_acquire)) return;
   // Only a configuration that serves is affected; a library without the
   // 1.14 set is reported by the serving conditions instead.
   if (!Serve15SetMissing()) return;
   GoogleString reason;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (set15_bound_ || set15_logged_) return;
-    set15_logged_ = true;
+    if (set15_bound_ || set15_logged_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    set15_logged_.store(true, std::memory_order_release);
     reason = set15_reason_;
   }
   if (deps_.handler == nullptr) return;
@@ -1984,6 +1996,7 @@ void DaemonHtmlEngine::NoteRewrittenUrlRefused() {
 }
 
 const char* DaemonHtmlEngine::ServeModeName() const {
+  if (Serve15SetMissing()) return "report-only";
   const DaemonHtmlMode mode = effective_mode();
   return mode == DaemonHtmlMode::kServeCachedHtml ? "serve-cached-html"
          : mode >= DaemonHtmlMode::kServeVariants ? "serve-variants"
@@ -2287,6 +2300,8 @@ DaemonHtmlBreakerStatus DaemonHtmlEngine::BreakerStatus() const {
 }
 
 const char* DaemonHtmlEngine::BreakerModeName() const {
+  // Below C API 1.15 a serving configuration runs report-only.
+  if (Serve15SetMissing()) return "report-only";
   switch (effective_mode()) {
     case DaemonHtmlMode::kServeCachedHtml:
       return "serve-cached-html";
@@ -3185,12 +3200,11 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
       !IsSiteId(config_.site) || facts.site != config_.site) {
     return pending;
   }
-  if (Serve15SetMissing()) {
-    // Below C API 1.15 every serving configuration runs report-only.
-    NoteServe15SetMissing();
-    return pending;
-  }
-  if (!serving()) {
+  // Below C API 1.15 every serving configuration runs report-only: nothing
+  // is read, and only a request a serving server would look up is counted
+  // (below).
+  const bool below15 = Serve15SetMissing();
+  if (!below15 && !serving()) {
     NoteUnavailable();
     return pending;
   }
@@ -3210,6 +3224,13 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // on a port that answers with the stored page: nothing is read, judged
     // or counted for another one.
     result.reason = "";  // Not a Markdown request at all.
+    return pending;
+  }
+  if (below15) {
+    // Below 1.15 the stored page is never served (cached_html is false), so
+    // this is a Markdown request: counted, never read.
+    NoteServe15SetMissing();
+    result.reason = "mode";
     return pending;
   }
   // An internal request the port does not vouch for, and a request whose

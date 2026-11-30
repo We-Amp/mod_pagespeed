@@ -159,7 +159,8 @@
     "{value} and ps_html_unsafe_method_invalidates",
     "{value}; ps_cache_remove_site rc may name not_found or io. Expect adds serve",
     "kind as_origin with body_ref, header_order and suppress_recording;",
-    "headers_absent, classify_calls (ps_html_serve_classify calls in the step),",
+    "log_contains (a line logged in the step holds the text), headers_absent,",
+    "classify_calls (ps_html_serve_classify calls in the step),",
     "decision_lines {contains, absent}, recording_started, config_error",
     "({contains} or null), fence_before_remove, removed_count,",
     "fence_map_size_max, fences_kept, oldest_fenced, newest_fenced, agent_class,",
@@ -9196,6 +9197,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -9218,7 +9224,86 @@
               "module": [],
               "body_ref": "page"
             },
-            "expect": {"calls_exclude": ["ps_cache_remove_site"]}
+            "expect": {
+              "calls": [
+                {"fn": "ps_html_store_classify", "args": {"view": "final"}}
+              ],
+              "calls_exclude": ["ps_cache_remove_site"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-remove-request-ignorable-cookie",
+      "runners": ["engine"],
+      "why": "store: only a clean request removes (an ignore-listed cookie alone)",
+      "engine": {
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": []
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": ["GA1.2.3"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "private",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "cookie": true,
+              "cookie_lines": ["_ga=GA1.2.3"]
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {"fn": "ps_html_store_classify", "args": {"view": "final"}}
+              ],
+              "calls_exclude": ["ps_cache_remove_site"]
+            }
           }
         ]
       }
@@ -9258,6 +9343,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -9280,7 +9370,12 @@
               "module": [],
               "body_ref": "page"
             },
-            "expect": {"calls_exclude": ["ps_cache_remove_site"]}
+            "expect": {
+              "calls": [
+                {"fn": "ps_html_store_classify", "args": {"view": "final"}}
+              ],
+              "calls_exclude": ["ps_cache_remove_site"]
+            }
           }
         ]
       }
@@ -9320,6 +9415,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -9342,7 +9442,12 @@
               "module": [],
               "body_ref": "page"
             },
-            "expect": {"calls_exclude": ["ps_cache_remove_site"]}
+            "expect": {
+              "calls": [
+                {"fn": "ps_html_store_classify", "args": {"view": "final"}}
+              ],
+              "calls_exclude": ["ps_cache_remove_site"]
+            }
           }
         ]
       }
@@ -10965,7 +11070,8 @@
                 "ps_cache_remove_site"
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
-              "log_lines": 1
+              "log_lines": 1,
+              "log_contains": "serving is unavailable"
             }
           },
           {
@@ -26593,7 +26699,7 @@
               "calls_exclude": ["ps_html_serve_classify"],
               "port_calls_exclude": ["EmitAsOrigin"],
               "counters": {
-                "daemon_html_serve_cached_html_unavailable": 1
+                "daemon_html_serve_cached_html_unavailable": 0
               },
               "serve": {
                 "kind": "fall_through"
@@ -26689,7 +26795,7 @@
               "calls_exclude": ["ps_html_serve_classify"],
               "port_calls_exclude": ["EmitAsOrigin"],
               "counters": {
-                "daemon_html_serve_cached_html_unavailable": 1
+                "daemon_html_serve_cached_html_unavailable": 0
               },
               "serve": {
                 "kind": "fall_through"
@@ -54337,7 +54443,7 @@
               },
               "port_calls_exclude": ["EmitAsOrigin"],
               "counters": {
-                "daemon_html_serve_cached_html_unavailable": 1
+                "daemon_html_serve_cached_html_unavailable": 0
               },
               "log_lines": 0
             }
@@ -54381,6 +54487,140 @@
                 "daemon_html_stored": 0
               },
               "log_lines": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-degrade-minor-14-only-markdown-counted",
+      "runners": ["engine"],
+      "why": "degrade: below 1.15 a static file's GET is not counted; a Markdown request is (serve-variants)",
+      "engine": {
+        "config": {
+          "mode": "serve-variants"
+        },
+        "library": {
+          "minor": 14
+        },
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/style.css",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/css,*/*;q=0.1"],
+              "agent_class": 0
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "counters": {
+                "daemon_html_serve_unavailable": 0,
+                "daemon_html_serve_cached_html_unavailable": 0
+              },
+              "log_lines": 0
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "counters": {
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_serve_cached_html_unavailable": 0
+              },
+              "log_lines": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "m2-degrade-minor-14-only-markdown-counted-cached",
+      "runners": ["engine"],
+      "why": "degrade: below 1.15 a static file's GET is not counted; a Markdown request is (serve-cached-html)",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 14
+        },
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/style.css",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/css,*/*;q=0.1"],
+              "agent_class": 0
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "counters": {
+                "daemon_html_serve_unavailable": 0,
+                "daemon_html_serve_cached_html_unavailable": 0
+              },
+              "log_lines": 0
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"],
+              "agent_class": 0
+            },
+            "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "counters": {
+                "daemon_html_serve_unavailable": 0,
+                "daemon_html_serve_cached_html_unavailable": 1
+              },
+              "log_lines": 1
             }
           }
         ]

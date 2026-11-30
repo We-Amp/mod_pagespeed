@@ -147,7 +147,7 @@ const StringSet kEngineStepKeysM2 = {"repeat", "count",
                                      "port_serves_as_origin"};
 const StringSet kEngineOpsM2 = {"disable_credential_skip", "unsafe"};
 const StringSet kEngineExpectKeysM2 = {
-    "headers_absent",       "classify_calls",     "decision_lines",
+    "log_contains",         "headers_absent",       "classify_calls",     "decision_lines",
     "recording_started",    "config_error",       "fence_before_remove",
     "removed_count",        "fence_map_size_max", "fences_kept",
     "oldest_fenced",        "newest_fenced",      "agent_class",

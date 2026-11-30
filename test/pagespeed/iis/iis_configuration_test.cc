@@ -323,7 +323,8 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheModesParse) {
   TestConfigFileRelease(cf);
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeCachedHtml,
             later.daemon_html_cache());
-  EXPECT_EQ(0, recorder.CountContaining("runs as serve-variants"));
+  EXPECT_EQ(0, recorder.CountContaining("runs as serve-variants") +
+                   recorder.CountContaining("runs report-only"));
   EXPECT_EQ(0, recorder.CountContaining("Error handling config line"));
 
   // The legacy "name value" line form reads them the same way, also with no
@@ -343,7 +344,8 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheModesParse) {
   TestConfigFileRelease(legacy_cf);
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeCachedHtml,
             legacy.daemon_html_cache());
-  EXPECT_EQ(0, legacy_recorder.CountContaining("runs as serve-variants"));
+  EXPECT_EQ(0, legacy_recorder.CountContaining("runs as serve-variants") +
+                   legacy_recorder.CountContaining("runs report-only"));
   EXPECT_EQ(0, legacy_recorder.CountContaining("takes effect with"));
   // The invalid value is refused with the parser's warning; the valid one
   // stays.
@@ -441,7 +443,8 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheLaterReleaseLineTable) {
       const int later =
           recorder.CountContaining(
               "takes effect with DaemonHtmlCache serve-cached-html") +
-          recorder.CountContaining("it runs as serve-variants");
+          recorder.CountContaining("it runs as serve-variants") +
+          recorder.CountContaining("runs report-only");
       EXPECT_EQ(0, later) << line;
       if (c.loads) {
         EXPECT_EQ(0, recorder.CountContaining("Error handling config line"))

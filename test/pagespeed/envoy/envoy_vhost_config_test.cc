@@ -125,7 +125,10 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheModesParse) {
                                      "serve-cached-html", &rec));
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeCachedHtml,
             options.daemon_html_cache());
-  EXPECT_EQ(0, rec.Count("runs as serve-variants"));
+  // No degrade warning at parse time, in the retired wording or the
+  // current one (a library below C API 1.15 is reported when it is loaded).
+  EXPECT_EQ(0, rec.Count("runs as serve-variants") +
+                   rec.Count("runs report-only"));
   EXPECT_EQ(0, rec.Count("Failed"));
 }
 
@@ -224,8 +227,9 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheLaterReleaseValueTable) {
                                               c.value, &rec))
         << c.key << " " << c.value;
     // Accepted with effect: no warning of its own.
-    EXPECT_EQ(
-        0, rec.Count("takes effect with") + rec.Count("runs as serve-variants"))
+    EXPECT_EQ(0, rec.Count("takes effect with") +
+                     rec.Count("runs as serve-variants") +
+                     rec.Count("runs report-only"))
         << c.key << " " << c.value;
     EXPECT_EQ(c.loads ? 0 : 1, rec.Count("Failed to set option"))
         << c.key << " " << c.value;

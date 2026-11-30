@@ -921,7 +921,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // daemon_markdown_transport_conflict, which must stay 0.
   void NoteTransportConflict();
 
-  // Whether the engine stores and serves now.
+  // Whether the engine stores and serves now: never below C API 1.15
+  // (Serve15SetMissing), as read with the serving conditions.
   bool serving() const;
   // The mode the engine runs: the configured one, except that
   // serve-cached-html reads as serve-variants while the library lacks the
@@ -1134,6 +1135,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   mutable std::mutex mutex_;
   // The serving conditions: the serve set and the worker's state.
   bool set_bound_ = false;
+  // Serve15SetMissing, as read with the conditions.
+  bool serve15_missing_ = false;
   bool worker_markdown_ = false;
   bool worker_agent_entitled_ = false;
   GoogleString unavailable_reason_;
@@ -1141,7 +1144,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
   GoogleString set15_reason_;
-  bool set15_logged_ = false;
+  // Read without the lock on the per-request path; written under it.
+  std::atomic<bool> set15_logged_{false};
   // The 1.16 set, and the codings the worker publishes
   // (ReadSharedConfigMarkdownCodings; -1 = none, or the set is unbound).
   bool set16_bound_ = false;

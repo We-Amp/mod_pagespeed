@@ -2844,6 +2844,18 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
       EXPECT_EQ(expect["log_lines"].asInt(), log_lines)
           << JoinCollection(handler_.messages(), "\n");
     }
+    if (expect.isMember("log_contains")) {
+      // A line logged in this step holds the text.
+      const std::vector<GoogleString>& m = handler_.messages();
+      const GoogleString want = expect["log_contains"].asString();
+      bool found = false;
+      for (size_t i = m.size() - std::min<size_t>(m.size(), log_lines);
+           i < m.size(); ++i) {
+        found = found || m[i].find(want) != GoogleString::npos;
+      }
+      EXPECT_TRUE(found) << "no line of the step holds \"" << want << "\":\n"
+                         << JoinCollection(m, "\n");
+    }
     if (expect.isMember("admin_response")) {
       EXPECT_EQ(expect["admin_response"].asString(),
                 admin_ok_ ? "ok" : "error");
@@ -3304,6 +3316,7 @@ class RunnerShape {
           "counters",
           "serve",
           "log_lines",
+          "log_contains",
           "admin_response",
           "purge_set_added",
           "volume_epoch_s",
@@ -3678,7 +3691,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(511, kRegisteredRows);
+  EXPECT_EQ(514, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
