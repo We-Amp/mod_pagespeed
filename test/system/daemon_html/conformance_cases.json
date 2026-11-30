@@ -58464,7 +58464,7 @@
       "id": "live-fc-apache-cgi-local-redirect-post",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: a POST a CGI script redirects locally invalidates the client URL once; the redirected request is refused as not a rewrite at the lookup and at the store, and nothing is stored",
+      "why": "front controller: a POST a CGI script redirects locally invalidates once; the redirect is refused and never stored",
       "ports": ["apache"],
       "live": {
         "mode": "serve-cached-html",
