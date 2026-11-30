@@ -58417,7 +58417,7 @@
       "id": "live-fc-apache-error-document-refused",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: an ErrorDocument a script answers is never stored nor served",
+      "why": "front controller: an ErrorDocument a script answers with 200 is never stored nor served",
       "ports": ["apache"],
       "live": {
         "mode": "serve-cached-html",
@@ -58439,7 +58439,7 @@
               ]
             },
             "expect": {
-              "status": 404,
+              "status": 200,
               "stored": false
             }
           },
@@ -58452,7 +58452,7 @@
               ]
             },
             "expect": {
-              "status": 404,
+              "status": 200,
               "hit": false,
               "origin_requests_delta": 1
             }
@@ -58517,7 +58517,7 @@
             "expect": {
               "status": 200,
               "hit": false,
-              "origin_requests_delta": 1
+              "origin_requests_delta": 2
             }
           }
         ]
