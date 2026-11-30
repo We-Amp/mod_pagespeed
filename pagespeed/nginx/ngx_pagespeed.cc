@@ -2943,12 +2943,12 @@ bool ps_daemon_html_live_agreement(ngx_http_request_t* r, const GoogleUrl& url,
 // arguments and the file the location maps the URI to;
 // ps_daemon_html_hop_target), when all of these hold: it is the main
 // request, internal; the slot exists, its first pass reached PRECONTENT
-// with the URL agreement, and made no URI change; this pass made exactly one (r->uri_changes counts down from
-// NGX_HTTP_MAX_URI_CHANGES + 1); no error status or error page led here;
-// no upstream is attached at PRECONTENT (X-Accel-Redirect keeps it across
-// its redirect); and the location is not a named one.  The verdict of each
-// later pass is taken at its PRECONTENT handler and kept here for its
-// header filter.
+// with the URL agreement, and made no URI change; this pass made exactly
+// one (r->uri_changes counts down from NGX_HTTP_MAX_URI_CHANGES + 1); no
+// error status or error page led here; no upstream is attached at
+// PRECONTENT (X-Accel-Redirect keeps it across its redirect); and the
+// location is not a named one.  The verdict of each later pass is taken at
+// its PRECONTENT handler and kept here for its header filter.
 struct PsDaemonHtmlClientSlot {
   // The first pass's URL agreement, computed as for a first pass: at
   // POST_READ, and again at the first pass's PRECONTENT handler when the
