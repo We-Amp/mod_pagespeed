@@ -43,6 +43,8 @@ namespace {
 // note is not reachable from a client.
 const char kServedFromCacheNote[] = "mod_pagespeed_daemon_html_served";
 const char kUnsafeReportedNote[] = "mod_pagespeed_daemon_html_unsafe";
+// On the request that reported it: the request that answers.
+const char kUnsafeReporterNote[] = "mod_pagespeed_daemon_html_unsafe_reporter";
 // mod_ssl's variable lookup, as it registers it (mod_ssl.h).
 using SslVarLookupFn = char* (*)(apr_pool_t*, server_rec*, conn_rec*,
                                  request_rec*, char*);
@@ -245,7 +247,7 @@ ApacheDaemonHtmlPass ApacheDaemonHtmlClassifyPass(const request_rec* r,
   }
   // ap_die sets the error status on the request before it redirects to an
   // ErrorDocument, and the redirected request starts with that status.
-  if (prev->status != HTTP_OK) {
+  if (prev->status != HTTP_OK || r->status != HTTP_OK) {
     *cause = "error_document";
     return ApacheDaemonHtmlPass::kInternal;
   }
@@ -253,9 +255,14 @@ ApacheDaemonHtmlPass ApacheDaemonHtmlClassifyPass(const request_rec* r,
       strcmp(prev->handler, kRewriteRedirectHandler) != 0 ||
       prev->filename == nullptr ||
       strncmp(prev->filename, kRewriteRedirectPrefix,
-              sizeof(kRewriteRedirectPrefix) - 1) != 0 ||
-      r->server != prev->server) {
+              sizeof(kRewriteRedirectPrefix) - 1) != 0) {
     *cause = "not_rewrite";
+    return ApacheDaemonHtmlPass::kInternal;
+  }
+  // httpd keeps the server across an internal redirect; refused should that
+  // ever change.
+  if (r->server != prev->server) {
+    *cause = "other_server";
     return ApacheDaemonHtmlPass::kInternal;
   }
   return ApacheDaemonHtmlPass::kHop;
@@ -265,6 +272,14 @@ bool ApacheDaemonHtmlClientMethodIsGet(request_rec* r) {
   if (r->prev == nullptr && r->main == nullptr) return true;
   const char* method = InstawebContext::ClientMethod(r);
   return strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+}
+
+bool ApacheDaemonHtmlChainUser(const request_rec* r) {
+  for (const request_rec* q = r; q != nullptr;
+       q = q->main != nullptr ? q->main : q->prev) {
+    if (q->user != nullptr) return true;
+  }
+  return false;
 }
 
 bool ApacheDaemonHtmlServable(const request_rec* r) {
@@ -468,8 +483,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   }
   facts->site = ApacheDaemonHtmlSiteId(r->server, context);
   // The client URL's agreement, saved at the first request's translate_name
-  // and read through the chain.
-  facts->url_agreed = keyable && InstawebContext::InPlaceUrlAgreed(r);
+  // and read through the chain: never one a later request computed for its
+  // own URL, which would agree with itself.
+  facts->url_agreed = keyable && InstawebContext::ClientUrlAgreed(r);
   // A subrequest or an internal redirect is evaluated only as one vouched
   // front-controller hop; any other is refused by the engine with its cause.
   const char* cause = nullptr;
@@ -495,14 +511,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
                              Has(in, HttpAttributes::kProxyAuthorization);
   // A client certificate is a credential too: an application can answer
   // from its subject (SSL_CLIENT_*) without httpd setting r->user.
-  // httpd runs authentication again for a redirected request, or copies
-  // its result: a user on any request of the chain counts.
-  bool user = false;
-  for (const request_rec* q = r; q != nullptr && !user;
-       q = q->main != nullptr ? q->main : q->prev) {
-    user = q->user != nullptr;
-  }
-  facts->authenticated_user = user || ApacheDaemonHtmlClientCertificate(r);
+  // A user on any request of the chain counts.
+  facts->authenticated_user =
+      ApacheDaemonHtmlChainUser(r) || ApacheDaemonHtmlClientCertificate(r);
   facts->has_cookie =
       Has(in, HttpAttributes::kCookie) || Has(in, HttpAttributes::kCookie2);
   facts->accept_lines = Lines(in, HttpAttributes::kAccept);
@@ -740,11 +751,16 @@ void ApacheDaemonHtmlNoteUnsafeRequest(request_rec* r) {
   if (r == nullptr || r->main != nullptr) return;
   while (r->next != nullptr) r = r->next;
   apr_table_t* client_notes = ClientRequest(r)->notes;
+  // Once, by the request that answers.  A request that reported at its
+  // first brigade and was redirected after it (a handler that sent output
+  // first) reported with its own status: the request that answers reports
+  // again, from the log hook.
   if (!ApacheDaemonHtmlUnsafeMethod(InstawebContext::ClientMethod(r)) ||
-      apr_table_get(client_notes, kUnsafeReportedNote) != nullptr) {
+      apr_table_get(r->notes, kUnsafeReporterNote) != nullptr) {
     return;
   }
   apr_table_setn(client_notes, kUnsafeReportedNote, "1");
+  apr_table_setn(r->notes, kUnsafeReporterNote, "1");
   ApacheServerContext* context = UnsafeRequestContext(r);
   if (context == nullptr) return;
   const ApacheConfig* config = context->global_config();

@@ -399,6 +399,7 @@ TEST(ApacheDaemonHtmlPassTest, OnlyOneRewriteHopIsVouched) {
   first.filename = const_cast<char*>("redirect:/blog/index.php");
   request_rec last = {};
   last.server = &server;
+  last.status = HTTP_OK;
   last.prev = &first;
   const char* cause = nullptr;
   EXPECT_EQ(ApacheDaemonHtmlPass::kMain,
@@ -415,6 +416,12 @@ TEST(ApacheDaemonHtmlPassTest, OnlyOneRewriteHopIsVouched) {
             ApacheDaemonHtmlClassifyPass(&last, &cause));
   EXPECT_STREQ("error_document", cause);
   first.status = HTTP_OK;
+  // The redirected request starts with an error status.
+  last.status = HTTP_NOT_FOUND;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&last, &cause));
+  EXPECT_STREQ("error_document", cause);
+  last.status = HTTP_OK;
 
   // Another handler redirected (an Action handler, a CGI local Location).
   first.handler = "cgi-script";
@@ -429,7 +436,7 @@ TEST(ApacheDaemonHtmlPassTest, OnlyOneRewriteHopIsVouched) {
   server_rec other = {};
   last.server = &other;
   ApacheDaemonHtmlClassifyPass(&last, &cause);
-  EXPECT_STREQ("not_rewrite", cause);
+  EXPECT_STREQ("other_server", cause);
   last.server = &server;
 
   // A second hop.
@@ -448,6 +455,27 @@ TEST(ApacheDaemonHtmlPassTest, OnlyOneRewriteHopIsVouched) {
             ApacheDaemonHtmlClassifyPass(&sub, &cause));
   EXPECT_STREQ("subrequest", cause);
   EXPECT_FALSE(ApacheDaemonHtmlServable(&sub));
+}
+
+// A user httpd authenticated on any request of the chain counts: on the
+// final request only, on the client request only, or on a subrequest's
+// main request.
+TEST(ApacheDaemonHtmlPassTest, AUserAnywhereOnTheChainCounts) {
+  request_rec client = {};
+  request_rec last = {};
+  last.prev = &client;
+  request_rec sub = {};
+  sub.main = &last;
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(&sub));
+  last.user = const_cast<char*>("alice");
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&sub));
+  last.user = nullptr;
+  client.user = const_cast<char*>("alice");
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&sub));
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(nullptr));
 }
 
 // The target binding: every field is length-prefixed, so no two sets of

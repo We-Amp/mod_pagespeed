@@ -165,6 +165,31 @@ TEST_F(InPlaceUrlAgreementNoteTest, AnInternalRedirectKeepsTheVerdict) {
   EXPECT_TRUE(Save(followed, "http://www.example.com/styles/site.css"));
 }
 
+TEST_F(InPlaceUrlAgreementNoteTest, AFollowingRequestNeverAgreesWithItself) {
+  // The client's request saved no verdict (its translate_name hook did not
+  // run): the redirected request computes one for its own URL, which agrees,
+  // but the client's URL was never compared.
+  request_rec* client = NewRequest("/blog/post/");
+  request_rec* hop = NewRequest("/index.php");
+  hop->prev = client;
+  EXPECT_TRUE(Save(hop, "http://www.example.com/index.php"));
+  EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(hop));
+  EXPECT_FALSE(InstawebContext::ClientUrlAgreed(hop));
+
+  // With the client's verdict saved, the hop reads it.
+  request_rec* agreeing = NewRequest("/blog/post/");
+  EXPECT_TRUE(Save(agreeing, "http://www.example.com/blog/post/"));
+  request_rec* followed = NewRequest("/index.php");
+  followed->prev = agreeing;
+  EXPECT_TRUE(InstawebContext::ClientUrlAgreed(followed));
+  EXPECT_TRUE(InstawebContext::ClientUrlAgreed(agreeing));
+  request_rec* differing = NewRequest("/styles\\site.css");
+  EXPECT_FALSE(Save(differing, "http://www.example.com/styles\\site.css"));
+  request_rec* after = NewRequest("/index.php");
+  after->prev = differing;
+  EXPECT_FALSE(InstawebContext::ClientUrlAgreed(after));
+}
+
 TEST_F(InPlaceUrlAgreementNoteTest, TheClientMethodSurvivesARewrittenMethod) {
   // httpd sets the method of a request to GET before some internal
   // redirects (an ErrorDocument, a CGI script's local Location), and the

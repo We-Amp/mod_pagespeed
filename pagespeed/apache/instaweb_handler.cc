@@ -1952,6 +1952,11 @@ apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
         // was refused): it is not found, as on the other ports.
         ret = HTTP_NOT_FOUND;
       } else if (request->method_number != M_GET ||
+                 // The client's method too: a request httpd turned into a
+                 // GET (an ErrorDocument or a CGI local Location after a
+                 // POST) reaches none of the module's answers below,
+                 // rewritten resources, in-place and proxy included, with
+                 // the HTML cache on or off.
                  !ApacheDaemonHtmlClientMethodIsGet(request)) {
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request,
                       "Not rewriting non-GET %d of %s", request->method_number,

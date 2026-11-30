@@ -171,6 +171,13 @@ class InstawebContext {
   // request its URL came from.  False when none was recorded.
   static bool InPlaceUrlAgreed(request_rec* request);
 
+  // The verdict of the request the client sent, never one a request that
+  // follows it computed for itself: for a request that starts a chain its
+  // own, for any other the verdict found on the requests it follows.  False
+  // when none was recorded there (the first request's translate_name hook
+  // did not run, or the walk stopped at a not-found).
+  static bool ClientUrlAgreed(request_rec* request);
+
   // Saves the method of the request the client sent, at translate_name
   // time, beside the URL agreement: the request's own method for a request
   // that starts a chain, else the one the request it follows saved.  httpd

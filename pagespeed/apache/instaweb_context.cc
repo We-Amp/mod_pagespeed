@@ -580,10 +580,19 @@ bool InstawebContext::InPlaceUrlAgreed(request_rec* request) {
   return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
 }
 
+bool InstawebContext::ClientUrlAgreed(request_rec* request) {
+  const char* verdict =
+      (request->prev == nullptr && request->main == nullptr)
+          ? apr_table_get(request->notes, kPagespeedInPlaceUrlAgreement)
+          : NoteFromRequestChain(request, kPagespeedInPlaceUrlAgreement);
+  return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
+}
+
 namespace {
 
 // The method of the request line the client sent: the_request, which every
-// internal redirect and subrequest carries over unchanged.
+// internal redirect carries over unchanged (a subrequest has none, which
+// reads as the empty method: not GET, and unsafe).
 const char* RequestLineMethod(request_rec* request) {
   const char* line = request->the_request;
   if (line == nullptr) return "";
