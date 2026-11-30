@@ -64101,6 +64101,22 @@
           },
           {
             "request": {
+              "method": "POST",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 303,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "request": {
               "method": "GET",
               "path": "/blog/post/",
               "headers": [
