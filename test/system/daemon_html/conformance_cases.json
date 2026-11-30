@@ -65078,6 +65078,22 @@
           },
           {
             "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
               "method": "POST",
               "path": "/blog/post/",
               "headers": [
@@ -66295,6 +66311,22 @@
               "hit": false,
               "origin_requests_delta": 1,
               "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
             }
           },
           {

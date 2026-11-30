@@ -814,6 +814,7 @@ class NginxProvider(conf.Provider):
                                            os.path.join(self.dir, "lane_filter"))
         version = subprocess.run([self.nginx_bin, "-V"], capture_output=True, text=True)
         self.auth_request_built_in = "--with-http_auth_request_module" in version.stderr
+        self.realip_built_in = "--with-http_realip_module" in version.stderr
         self._make_cert()
         self.origin_port = base
         self.instances = {
@@ -1503,7 +1504,8 @@ class NginxProvider(conf.Provider):
         elif shape == "geo-keyed":
             # The client address, as realip reads it from X-Forwarded-For
             # (the lane's requests all come from the loopback address).
-            if "ngx_http_realip_module" not in self.filters:
+            if ("ngx_http_realip_module" not in self.filters
+                    and not self.realip_built_in):
                 raise conf.ProviderUnsupported("nginx's realip module did not build")
             http = f"""
     set_real_ip_from 127.0.0.1;
