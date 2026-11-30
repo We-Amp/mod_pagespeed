@@ -5376,6 +5376,18 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
 ngx_http_output_header_filter_pt ngx_http_next_header_filter;
 ngx_http_output_body_filter_pt ngx_http_next_body_filter;
 
+// Ends the page's recording unstored: a subrequest's output is, or may be,
+// in the page (see ps_daemon_html_tap_body).
+void ps_daemon_html_refuse_subrequest_output(ngx_http_request_t* r,
+                                             ps_request_ctx_t* ctx) {
+  ctx->daemon_html_recording->Finish(true);
+  delete ctx->daemon_html_recording;
+  ctx->daemon_html_recording = nullptr;
+  ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
+  ps_daemon_html_count(cfg_s->server_context,
+                       kDaemonHtmlRefusedSubrequestOutput);
+}
+
 // After pagespeed has had a chance to run, copy the headers it produced to
 // nginx so it can send them out to the browser.
 ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
@@ -5385,7 +5397,22 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
   }
 
   if (r != r->main) {
-    // Don't handle subrequests.
+    // Don't handle subrequests.  But a subrequest that sends a header while
+    // the page is recorded puts (or may put) its output into the page, even
+    // when that output never reaches this module's body filter as the
+    // subrequest's (an in-memory include read back by SSI echo, or an empty
+    // body): the page is not stored.  A background subrequest (mirror, a
+    // cache's background update) adds nothing to the page; one made before
+    // the page's header (auth_request) finds no recording yet.
+    bool background = false;
+#if defined(nginx_version) && nginx_version >= 1013001
+    background = r->background;
+#endif
+    ps_request_ctx_t* main_ctx = ps_get_request_context(r->main);
+    if (!background && main_ctx != nullptr &&
+        main_ctx->daemon_html_recording != nullptr) {
+      ps_daemon_html_refuse_subrequest_output(r->main, main_ctx);
+    }
     return ngx_http_next_header_filter(r);
   }
   // Poll for cache flush on every request (polls are rate-limited).  A
@@ -5521,18 +5548,15 @@ void ps_daemon_html_tap_body(ngx_http_request_t* r, ps_request_ctx_t* ctx,
   // hands a subrequest's output down as the main request's while that
   // subrequest is the connection's active request, so any call made then
   // refuses; a subrequest still pending when the page ends (r->postponed)
-  // refuses too.
+  // refuses too; and a subrequest's header refuses already
+  // (ps_html_rewrite_header_filter), for output that never passes here as
+  // the subrequest's.
   bool page_ends = false;
   for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {
     if (cl->buf->last_buf) page_ends = true;
   }
   if (r->connection->data != r || (page_ends && r->postponed != nullptr)) {
-    ctx->daemon_html_recording->Finish(true);
-    delete ctx->daemon_html_recording;
-    ctx->daemon_html_recording = nullptr;
-    ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
-    ps_daemon_html_count(cfg_s->server_context,
-                         kDaemonHtmlRefusedSubrequestOutput);
+    ps_daemon_html_refuse_subrequest_output(r, ctx);
     return;
   }
   for (ngx_chain_t* cl = in; cl != nullptr; cl = cl->next) {

@@ -58224,19 +58224,38 @@
               ]
             },
             "process": "b",
+            "ports": [
+              "nginx"
+            ],
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 1.5
+                }
+              }
+            ],
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "process": "b",
             "expect": {
               "status": 200,
               "content_type": "text/html",
               "origin_requests_delta": 0,
               "hit": true
-            },
-            "pre": [
-              {
-                "sleep_s": {
-                  "s": 2
-                }
-              }
-            ]
+            }
           }
         ]
       }
@@ -59498,6 +59517,265 @@
             ],
             "expect": {
               "status": 200
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-ssi-include-set-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: a page whose SSI include is captured into a variable and echoed is never stored",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "ssi": "on"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include-set",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_subrequest_output": 1
+              },
+              "body_contains": [
+                "counter:"
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include-set",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-ssi-include-empty-never-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: a page with a waited-for SSI include of an empty body is never stored",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "ssi": "on"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include-empty",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_subrequest_output": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/ssi-include-empty",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-mirror-still-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: a mirror subrequest adds nothing to the page, so the page is stored and hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "mirror": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_refused_subrequest_output": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nginx-auth-request-allowed-still-stored",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "subrequests: an auth_request that allows adds nothing to the page, so the page is stored and hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "auth_request_allow": true
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_refused_subrequest_output": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
             }
           }
         ]

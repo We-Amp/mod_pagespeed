@@ -283,7 +283,8 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/echo-ga", "/reflect-host", "/csrf", "/nonce", "/gzip", "/csrf-late",
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
-    "/ssi-include-wait", "/ssi-include-split", "/split"})
+    "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
+    "/ssi-include-empty"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
@@ -607,6 +608,19 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         # rest of the page until the subrequest is done.
         self._page(200, "max-age=60", "ssi-include-wait",
                    "<!--# include virtual=\"/fresh\" wait=\"yes\" -->")
+
+    def _get_ssi_include_set(self, query):
+        # The include captured into a variable, then echoed: its output
+        # reaches the page through the variable.
+        self._page(200, "max-age=60", "ssi-include-set",
+                   "<!--# include virtual=\"/fresh\" set=\"x\" -->"
+                   "<!--# echo var=\"x\" encoding=\"none\" -->")
+
+    def _get_ssi_include_empty(self, query):
+        # A waited-for include of a location the server answers with an
+        # empty body.
+        self._page(200, "max-age=60", "ssi-include-empty",
+                   "<!--# include virtual=\"/__dhc_empty\" wait=\"yes\" -->")
 
     def _two_parts(self, title, body_html):
         # The page in two writes a second apart, the first flushed before

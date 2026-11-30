@@ -176,7 +176,9 @@ const StringSet kVhostKnobsM2 = {"serve_scope",
                                  "proxy_cache",
                                  "subrequest_output",
                                  "post_action",
-                                 "proxy_unbuffered"};
+                                 "proxy_unbuffered",
+                                 "mirror",
+                                 "auth_request_allow"};
 const StringSet kLiveOpsM2 = {"protect", "fill_read_queue",
                               "plant_forbidden_line", "rearm_breaker",
                               "write_hit_path_trip"};

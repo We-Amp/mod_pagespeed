@@ -158,15 +158,22 @@ VHOST_KNOBS = frozenset(
         # answers 204 without the rewriter (its latency probe).
         "serve_read_delay_ms",
         "probe_204",
-        # nginx: the row's pages come through proxy_cache ({"use_stale":
-        # true}: stale answers while one request updates the cache, or
-        # {"revalidate": true}: an expired entry revalidated with the
-        # origin), so a response may be one nginx answered from its cache.
+        # nginx: the row's pages come through proxy_cache, its entries kept
+        # one second, so a response may be one nginx answered from its cache:
+        # {"use_stale": true} answers stale when the origin fails or while
+        # the entry is updated, {"background_update": true} updates it in a
+        # subrequest after a stale answer, {"revalidate": true} revalidates
+        # an expired entry with the origin.
         "proxy_cache",
-        # nginx: the page carries subrequest output ("ssi_include": an SSI
-        # include of another page; "add_after_body": the addition filter
-        # appends one).
+        # nginx: the addition filter adds subrequest output to the page
+        # ("add_before_body" or "add_after_body").
         "subrequest_output",
+        # nginx: the row's location mirrors each request to a location that
+        # answers 204 (a subrequest whose output is not the page's).
+        "mirror",
+        # nginx: the row's location runs auth_request against a location
+        # that allows (a subrequest whose output is not the page's).
+        "auth_request_allow",
         # nginx: the row's location runs post_action to a location that is
         # held at the origin (the request lives on after its answer).
         "post_action",
@@ -700,9 +707,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 120
+LIVE_ROWS_PENDING = 124
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 266
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 270
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 

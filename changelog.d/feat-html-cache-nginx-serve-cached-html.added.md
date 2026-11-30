@@ -15,8 +15,11 @@
     module (`sub_filter`, SSI) are not run again on their own output. A page
     whose output includes a subrequest's (SSI `include`, `add_before_body`,
     `add_after_body`) is never stored, since the included part's own caching
-    rules would not be respected (`daemon_html_refused_subrequest_output`). A stored page is never
-    answered with a stored `Set-Cookie`, `ETag` or `Last-Modified`.
+    rules would not be respected (`daemon_html_refused_subrequest_output`).
+    Output that a scripting module composes before the response header is
+    sent cannot be told apart from the page's own and is the operator's
+    responsibility. A stored page is never answered with a stored
+    `Set-Cookie`, `ETag` or `Last-Modified`.
   - A page answered from the cache is never recorded or stored again, so its
     lifetime ends on time. A page whose origin sends
     `Cache-Control: no-transform` is never stored, because that line turns

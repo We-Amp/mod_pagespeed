@@ -1065,6 +1065,19 @@ class NginxProvider(conf.Provider):
 
         proxy = f"proxy_pass {upstream};\n            proxy_set_header Host $host;"
         guard, guard_locations = self._protect_lines(vhost, applied)
+        if vhost.get("mirror"):
+            # Each request mirrored to a location of its own: a subrequest
+            # whose answer is thrown away.
+            guard += "\n            mirror /__dhc_mirror;"
+        if "mirror" in vhost:
+            applied.add("mirror")
+        if vhost.get("auth_request_allow"):
+            if ("ngx_http_auth_request_module" not in self.filters
+                    and not self.auth_request_built_in):
+                raise conf.ProviderUnsupported("nginx's auth_request module did not build")
+            guard += "\n            auth_request /__dhc_auth_allow;"
+        if "auth_request_allow" in vhost:
+            applied.add("auth_request_allow")
         if vhost.get("post_action"):
             # The request lives on after its answer: post_action asks a
             # location the origin holds (/slow) until the row releases it.
@@ -1113,6 +1126,24 @@ class NginxProvider(conf.Provider):
             {proxy}
         }}"""]
         locations += guard_locations
+        if vhost.get("ssi"):
+            # An include target that answers with an empty body.
+            locations.append("""
+        location = /__dhc_empty {
+            return 200 "";
+        }""")
+        if vhost.get("mirror"):
+            locations.append("""
+        location = /__dhc_mirror {
+            internal;
+            return 204;
+        }""")
+        if vhost.get("auth_request_allow"):
+            locations.append("""
+        location = /__dhc_auth_allow {
+            internal;
+            return 204;
+        }""")
         so = vhost.get("subrequest_output")
         if so in ("add_after_body", "add_before_body"):
             where = so[len("add_"):]
