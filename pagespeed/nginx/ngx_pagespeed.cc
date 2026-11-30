@@ -2983,6 +2983,8 @@ const char* ps_daemon_html_pass_cause(ngx_http_request_t* r,
                                       const PsDaemonHtmlClientSlot* slot,
                                       bool at_precontent) {
   if (slot == nullptr) return "no_first_pass";
+  // The request after its answer (post_action): its own output is dropped.
+  if (r->post_action) return "post_action";
   if (r->err_status != 0 || r->error_page) return "error_page";
   if (at_precontent && r->upstream != nullptr) return "upstream_redirect";
   const ngx_http_core_loc_conf_t* clcf = static_cast<ngx_http_core_loc_conf_t*>(
@@ -3860,8 +3862,11 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
   // The client's method (a later pass may run as GET for a client's POST).
   // An internal pass goes on to the engine, which evaluates a vouched hop
   // like a main request and counts every other refusal.
+  // A post_action pass runs after the request was answered: nothing to
+  // serve, and no read may hold it.
   const ngx_uint_t method = ps_daemon_html_client_method(r, nullptr);
-  if (r != r->main || (method != NGX_HTTP_GET && method != NGX_HTTP_HEAD)) {
+  if (r != r->main || r->post_action ||
+      (method != NGX_HTTP_GET && method != NGX_HTTP_HEAD)) {
     return NGX_DECLINED;
   }
   NgxServerContext* server_context = cfg_s->server_context;
