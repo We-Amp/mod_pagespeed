@@ -676,6 +676,19 @@ class ApacheProvider(conf.Provider):
 
     def _protect_lines(self, variant: str) -> List[str]:
         out: List[str] = []
+        if variant in ("fc-target-valid-user", "fc-target-ip"):
+            # The script the rewrite runs, not the client's URL.
+            out.append('<Files "index.php">')
+            if variant == "fc-target-valid-user":
+                out += ["  AuthType Basic", "  AuthName conformance",
+                        f'  AuthUserFile "{self.state_dir}/htpasswd"', "  Require valid-user"]
+            else:
+                out.append("  Require ip 192.0.2.1")
+            out.append("</Files>")
+            return out
+        if variant == "fc-client-location-ip":
+            # The client's URL only, never the script.
+            return ['<Location "/fc/blog/">', "  Require ip 192.0.2.1", "</Location>"]
         for path in PROTECTED_PATHS:
             out.append(f'<Location "{path}">')
             if variant == "require-valid-user":

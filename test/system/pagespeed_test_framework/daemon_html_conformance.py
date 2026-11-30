@@ -264,7 +264,10 @@ CODINGS = frozenset(["br", "gzip"])
 # The access-control variants protect names.
 PROTECT_VARIANTS = frozenset(
     ["require-valid-user", "require-ip", "auth-basic", "auth-request", "deny",
-     "iis-authorization"])
+     "iis-authorization",
+     # A front controller: the script the rewrite runs only (fc-target-*),
+     # or the client's location only (fc-client-location-ip).
+     "fc-target-valid-user", "fc-target-ip", "fc-client-location-ip"])
 # The counter whose move tells a hit (expect "hit").
 SERVED_HTML_COUNTER = "daemon_html_served_html"
 EXPECT_KEYS = frozenset(
@@ -709,9 +712,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 135
+LIVE_ROWS_PENDING = 138
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 281
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 284
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 

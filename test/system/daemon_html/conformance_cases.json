@@ -58636,6 +58636,281 @@
       }
     },
     {
+      "id": "live-fc-apache-auth-gated-target-after-warm-valid-user",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: an access rule on the script the rewrite runs applies before any answer from the cache",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "htaccess-wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "rewriter_visible": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 401,
+              "hit": false
+            },
+            "pre": [
+              {
+                "protect": {
+                  "variant": "fc-target-valid-user"
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 401,
+              "hit": false,
+              "headers_absent": ["X-Robots-Tag"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-auth-gated-target-after-warm-ip",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: an access rule on the script the rewrite runs applies before any answer from the cache",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "htaccess-wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "rewriter_visible": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            },
+            "pre": [
+              {
+                "protect": {
+                  "variant": "fc-target-ip"
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false,
+              "headers_absent": ["X-Robots-Tag"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-apache-auth-client-location-after-warm",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: an access rule on the client's location applies before the rewrite and any answer from the cache",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "htaccess-wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "rewriter_visible": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            },
+            "pre": [
+              {
+                "protect": {
+                  "variant": "fc-client-location-ip"
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "m2-planted-forbidden-line-refused",
       "runners": [
         "engine"
