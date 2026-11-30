@@ -265,13 +265,16 @@ if __name__ == "__main__":
 
 
 # A front controller's script (/fc/<name>.php) as a CGI program: forwards
-# to the same app path (SCRIPT_NAME) with the client's path and the path
-# info in X-FC-Request-URI and X-FC-Path-Info, as a PHP front controller
-# reads REQUEST_URI and PATH_INFO.
+# to the same app path (SCRIPT_NAME, or the FC_SCRIPT environment variable
+# when the server sets one, which an internal redirect renames
+# REDIRECT_FC_SCRIPT) with the client's path and the path info in
+# X-FC-Request-URI and X-FC-Path-Info, as a PHP front controller reads
+# REQUEST_URI and PATH_INFO.
 FC_CGI_SHIM = CGI_SHIM.replace(
     """    target = env.get("PATH_INFO") or "/"
 """,
-    """    target = env.get("SCRIPT_NAME") or "/"
+    """    target = (env.get("FC_SCRIPT") or env.get("REDIRECT_FC_SCRIPT") or
+              env.get("SCRIPT_NAME") or "/")
 """).replace(
     """    c.putheader("Host", env.get("HTTP_HOST", "localhost"))
 """,

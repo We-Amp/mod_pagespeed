@@ -60,6 +60,8 @@ and "fc-path-info:<path info>:fc-path-info" beside the usual markers; any
 other method answers 303 to the client's path. /fc/local.php answers every
 method with 200 and Location: /fc/index.php (a CGI gateway's local
 redirect). /fc/short.php is /fc/index.php with a lifetime of 8 s.
+/fc/ssi.php is /fc/index.php with a server-side include of the file
+ssi-fragment.txt beside the script, whose text is itself an SSI directive.
 
 Control endpoints (never cacheable: Cache-Control: no-store)
 ------------------------------------------------------------
@@ -300,7 +302,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 # A front controller's scripts (AdversarialHandler._front_controller).
 FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
-              "/fc/short.php")
+              "/fc/short.php", "/fc/ssi.php")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
 
@@ -478,7 +480,8 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         its own that names the script, echoes both values and is fresh for
         300 s. Any other method: 303 back to the client's path. /fc/local.php
         answers every method with 200 and a local Location to /fc/index.php,
-        which a CGI gateway turns into an internal redirect."""
+        which a CGI gateway turns into an internal redirect. /fc/ssi.php adds
+        an include of ssi-fragment.txt for the server to resolve."""
         name = path[len("/fc/"):-len(".php")]
         uri = self.headers.get("X-FC-Request-URI", "")
         info = self.headers.get("X-FC-Path-Info", "")
@@ -489,6 +492,8 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                 "<p id=\"fc-uri\">fc-uri:%s:fc-uri</p>"
                 "<p id=\"fc-path-info\">fc-path-info:%s:fc-path-info</p>" %
                 (html.escape(name), html.escape(uri), html.escape(info)))
+        if name == "ssi":
+            body += "<!--#include file=\"ssi-fragment.txt\" -->"
         if self.command not in ("GET", "HEAD"):
             return self._page(303, "no-store", "See other", body,
                               extra=[("Location", uri or "/")])
