@@ -1133,11 +1133,15 @@ class NginxProvider(conf.Provider):
             return 200 "";
         }""")
         if vhost.get("mirror"):
-            locations.append("""
-        location = /__dhc_mirror {
+            # The mirror's answer comes from the origin after a short pause,
+            # so its header passes while the page it mirrors is still being
+            # recorded.
+            locations.append(f"""
+        location = /__dhc_mirror {{
             internal;
-            return 204;
-        }""")
+            proxy_pass http://127.0.0.1:{self.adversarial_port}/mirror-target;
+            proxy_set_header Host $host;
+        }}""")
         if vhost.get("auth_request_allow"):
             locations.append("""
         location = /__dhc_auth_allow {

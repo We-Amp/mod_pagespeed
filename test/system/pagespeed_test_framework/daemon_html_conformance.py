@@ -168,8 +168,10 @@ VHOST_KNOBS = frozenset(
         # nginx: the addition filter adds subrequest output to the page
         # ("add_before_body" or "add_after_body").
         "subrequest_output",
-        # nginx: the row's location mirrors each request to a location that
-        # answers 204 (a subrequest whose output is not the page's).
+        # nginx: the row's location mirrors each request to an origin path
+        # that answers after a short pause (a background subrequest whose
+        # header comes while the page is recorded; its output is not the
+        # page's).
         "mirror",
         # nginx: the row's location runs auth_request against a location
         # that allows (a subrequest whose output is not the page's).

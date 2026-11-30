@@ -284,7 +284,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/inline-nonce", "/ua-variant", "/auth", "/subst", "/validators",
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
-    "/ssi-include-empty"})
+    "/ssi-include-empty", "/mirror-target"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
@@ -621,6 +621,12 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         # empty body.
         self._page(200, "max-age=60", "ssi-include-empty",
                    "<!--# include virtual=\"/__dhc_empty\" wait=\"yes\" -->")
+
+    def _get_mirror_target(self, query):
+        # Answers after a short pause: a server that mirrors a request here
+        # gets this answer while the page it mirrored is still being sent.
+        time.sleep(0.3)
+        self._page(200, "no-store", "mirror-target", "<p>Mirrored.</p>")
 
     def _two_parts(self, title, body_html):
         # The page in two writes a second apart, the first flushed before

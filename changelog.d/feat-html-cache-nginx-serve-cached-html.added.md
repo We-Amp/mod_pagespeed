@@ -1,5 +1,5 @@
 - **nginx: `DaemonHtmlCache serve-cached-html` answers HTML requests from the
-  stored page, through the rewriter.** On nginx 1.13.4 and later, with a C API
+  stored page, through the rewriter.** On nginx 1.13.10 and later, with a C API
   1.15 optimizer library, an HTML request the HTML cache allows (by default a
   known AI agent's, see `DaemonHtmlCacheServeScope`) is answered from the
   stored origin page instead of the origin. What an operator can rely on:
@@ -43,5 +43,5 @@
     AJAX marker, a header the cache key does not contain, a credential) is
     evaluated at the serve and again when its answer is recorded, and the
     `daemon_html_refused_*` counters count each evaluation.
-  - Before nginx 1.13.4 nothing is served from the cache, and each worker
+  - Before nginx 1.13.10 nothing is served from the cache, and each worker
     logs one warning.

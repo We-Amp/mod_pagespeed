@@ -59654,12 +59654,13 @@
       "ports": [
         "nginx"
       ],
-      "why": "subrequests: a mirror subrequest adds nothing to the page, so the page is stored and hit",
+      "why": "subrequests: a mirror answering while a two-part page is recorded adds nothing, so the page is stored",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
         "vhost": {
-          "mirror": true
+          "mirror": true,
+          "proxy_unbuffered": true
         },
         "origin": {
           "app": "adversarial",
@@ -59669,7 +59670,7 @@
           {
             "request": {
               "method": "GET",
-              "path": "/fresh",
+              "path": "/split",
               "headers": [
                 [
                   "User-Agent",
@@ -59680,17 +59681,17 @@
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 1,
               "stored": true,
               "counter_delta": {
                 "daemon_html_refused_subrequest_output": 0
-              }
+              },
+              "origin_requests_delta": 2
             }
           },
           {
             "request": {
               "method": "GET",
-              "path": "/fresh",
+              "path": "/split",
               "headers": [
                 [
                   "User-Agent",
@@ -59701,7 +59702,6 @@
             "expect": {
               "status": 200,
               "content_type": "text/html",
-              "origin_requests_delta": 0,
               "hit": true,
               "headers_exact": {
                 "Age": {

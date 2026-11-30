@@ -123,6 +123,7 @@ extern ngx_module_t ngx_pagespeed;
 // pagespeed.bazelrc (1 on Linux/macOS, 0 on Windows);
 // SystemRewriteDriverFactory reads it there.
 #define NGINX_1_13_4 1013004
+#define NGINX_1_13_10 1013010
 
 net_instaweb::NgxRewriteDriverFactory* active_driver_factory = nullptr;
 
@@ -3651,16 +3652,19 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
                                ps_request_ctx_t* ctx,
                                const RewriteOptions* options,
                                const GoogleUrl& url) {
-#if (nginx_version < NGINX_1_13_4)
+#if (nginx_version < NGINX_1_13_10)
   // Before nginx 1.13.4 this handler runs in PREACCESS, and only the module's
-  // reordering of the phase engine puts it after the access phase: nothing is
-  // served from the cache there rather than depend on it.
+  // reordering of the phase engine puts it after the access phase.  Before
+  // 1.13.10 an in-memory upstream subrequest (SSI include set=) sends no
+  // header, so a page with its output in it could not be kept from being
+  // stored (ps_html_rewrite_header_filter).  Nothing is served from the cache
+  // there rather than depend on either.
   static bool logged = false;
   if (!logged) {
     logged = true;
     ngx_log_error(NGX_LOG_WARN, r->connection->log, 0,
                   "pagespeed: DaemonHtmlCache serves nothing before nginx "
-                  "1.13.4; requests go to the origin");
+                  "1.13.10; requests go to the origin");
   }
   return NGX_DECLINED;
 #endif
@@ -5403,7 +5407,9 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
     // subrequest's (an in-memory include read back by SSI echo, or an empty
     // body): the page is not stored.  A background subrequest (mirror, a
     // cache's background update) adds nothing to the page; one made before
-    // the page's header (auth_request) finds no recording yet.
+    // the page's header (auth_request) finds no recording yet.  Only the
+    // subrequest itself is asked: one made under a background subrequest
+    // still refuses, which only keeps a page from being stored.
     bool background = false;
 #if defined(nginx_version) && nginx_version >= 1013001
     background = r->background;

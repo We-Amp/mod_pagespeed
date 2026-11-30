@@ -36,7 +36,7 @@ module and the worker have to agree:
   `PAGESPEED_API_PORT` or `PAGESPEED_API_SOCKET` in the images).
 - The module needs `AgentOptimize on` and `DaemonHtmlCache serve-variants`.
 - A `LogDir` is needed for the decision log (below).
-- nginx must be 1.13.4 or later.
+- nginx must be 1.13.10 or later.
 
 ## Turn it on
 
