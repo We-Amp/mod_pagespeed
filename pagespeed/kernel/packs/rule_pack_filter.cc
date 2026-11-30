@@ -125,6 +125,7 @@ void RulePackFilter::BeginPage() {
   headers_flushed_ = false;
   head_decided_ = false;
   head_dropped_ = false;
+  base_order_.Reset();
   head_plan_ = PagePlan();
   document_decided_ = false;
   document_dropped_ = false;
@@ -268,6 +269,15 @@ void RulePackFilter::StartElement(HtmlElement* element) {
     if (kw == HtmlName::kBody) DecideHead();
   }
 
+  // Before the inert check: a table, select or frameset start tag inside a
+  // <noscript> counts too, as in the rewriting filters. A <frameset> after a
+  // <base> may drop that <base>, and a <base> in SVG or MathML there may be
+  // HTML to browsers.
+  if ((base_order_.NoteStartTag(element) ||
+       base_order_.ForeignBaseIsUnknown(element)) &&
+      !head_decided_) {
+    facts_.malformed_head = true;
+  }
   if (IsInertTag(kw, name)) {
     inert_.push_back(element);
     return;
@@ -286,9 +296,25 @@ void RulePackFilter::StartElement(HtmlElement* element) {
     return;
   }
   if (kw == HtmlName::kBase) {
+    // After a <table>, <select> or <frameset> start tag, browsers may drop
+    // or move a <base> (see net_instaweb::BaseOrderTracker). Unless the
+    // page's <base> came before all of them, whether this one is the page's
+    // is not known, and neither is the base URL the head's values resolve
+    // against.
+    const bool has_href = element->FindAttribute(HtmlName::kHref) != nullptr;
+    switch (base_order_.Classify()) {
+      case net_instaweb::BaseOrderTracker::Verdict::kUnknown:
+        if (!head_decided_ && has_href) facts_.malformed_head = true;
+        return;
+      case net_instaweb::BaseOrderTracker::Verdict::kIgnore:
+        return;
+      case net_instaweb::BaseOrderTracker::Verdict::kCandidate:
+        break;
+    }
     if (facts_.base_href.empty() && !head_decided_) {
       facts_.base_href = AttrValue(element, HtmlName::kHref);
     }
+    if (has_href) base_order_.NoteAdopted();
     return;
   }
 

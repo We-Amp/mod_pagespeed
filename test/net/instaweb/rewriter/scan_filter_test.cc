@@ -898,6 +898,217 @@ TEST_F(ScanFilterTest, BaseInTemplateInsideNoscriptLeavesTheBaseUnknown) {
   EXPECT_TRUE(rewrite_driver()->other_base_problem());
 }
 
+// Browsers with the older select parsing drop a <base> inside a <select>; the
+// newer one may keep it. Browsers drop a <base> after a <frameset>, or keep
+// it where they ignore the <frameset>. So the base is not known.
+TEST_F(ScanFilterTest, BaseInsideSelectOrAfterFramesetLeavesTheBaseUnknown) {
+  const char* const kPages[] = {
+      "<select><base href=\"http://other.example.org/\"></select>",
+      "<head><select><base href=\"http://other.example.org/\"></head>",
+      "<select><option>x<base href=\"http://other.example.org/\"></select>",
+      "<select><optgroup><base href=\"http://other.example.org/\"></select>",
+      ("<table><tr><td><select><base href=\"http://other.example.org/\">"
+       "</select></td></tr></table>"),
+      "<frameset><base href=\"http://other.example.org/\"></frameset>",
+      "<frameset></frameset><base href=\"http://other.example.org/\">",
+      "<FRAMESET></FRAMESET><base href=\"http://other.example.org/\">",
+      "<p>x</p><frameset><base href=\"http://other.example.org/\">",
+      "<noscript><frameset></noscript><base "
+      "href=\"http://other.example.org/\">",
+      ("<svg><foreignObject><frameset></foreignObject></svg>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<template><frameset></template>"
+       "<base href=\"http://other.example.org/\">"),
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString name = StrCat("select_frameset_", IntegerToString(n++));
+    ValidateNoChanges(name, page);
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << page;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << page;
+  }
+}
+
+// Browsers move a <base> inside a table, but not inside a cell or caption, to
+// before the table. There it can come before a <base> earlier in the source,
+// as in the last page, so the base is not known.
+TEST_F(ScanFilterTest, BaseMovedOutOfATableLeavesTheBaseUnknown) {
+  const char* const kPages[] = {
+      "<table><base href=\"http://other.example.org/\"></table>",
+      "<table><tbody><base href=\"http://other.example.org/\"></table>",
+      "<table><thead><base href=\"http://other.example.org/\"></table>",
+      "<table><tfoot><base href=\"http://other.example.org/\"></table>",
+      "<table><tr><base href=\"http://other.example.org/\"></tr></table>",
+      "<table><colgroup><base href=\"http://other.example.org/\"></table>",
+      "<table><div><base href=\"http://other.example.org/\"></div></table>",
+      ("<table><tr><td>x</td></tr><base href=\"http://other.example.org/\">"
+       "</table>"),
+      ("<table><tr><td><table><base href=\"http://other.example.org/\">"
+       "</table></td></tr></table>"),
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString name = StrCat("table_base_", IntegerToString(n++));
+    ValidateNoChanges(name, page);
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << page;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << page;
+  }
+  // The <base> in the cell comes first in the source and is adopted; the
+  // later one comes first in browsers.
+  ValidateNoChanges("table_base_after_cell_base",
+                    "<table><tr><td><base href=\"http://example.com/a/\">"
+                    "</td></tr><base href=\"http://other.example.org/\">"
+                    "</table>");
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+  // The same with the cell's <base> in a table inside the outer table.
+  ValidateNoChanges("table_base_after_nested_cell_base",
+                    "<table><tr><td><table><tr><td>"
+                    "<base href=\"http://example.com/a/\"></td></tr></table>"
+                    "</td></tr><base href=\"http://other.example.org/\">"
+                    "</table>");
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+}
+
+// After the page's <base>, when it comes before every table and select, a
+// <base> browsers drop or move changes nothing: the page's <base> still comes
+// first.
+TEST_F(ScanFilterTest, BaseDroppedOrMovedAfterThePageBaseKeepsIt) {
+  const char kNewBase[] = "http://example.com/index.html";
+  const char* const kStrays[] = {
+      "<select><base href=\"http://other.example.org/\"></select>",
+      "<select><optgroup><base href=\"http://other.example.org/\"></select>",
+      "<table><base href=\"http://other.example.org/\"></table>",
+      "<table><tr><base href=\"http://other.example.org/\"></tr></table>",
+  };
+  int n = 0;
+  for (const char* stray : kStrays) {
+    GoogleString html =
+        StrCat("<head><base href=\"", kNewBase, "\"></head>", stray);
+    GoogleString name = StrCat("stray_base_", IntegerToString(n++));
+    ValidateNoChanges(name, html);
+    EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec()) << html;
+    EXPECT_FALSE(rewrite_driver()->other_base_problem()) << html;
+  }
+}
+
+// Browsers may close a cell, a row or a select where this parser keeps it
+// open, drop the <svg> or <math> start tag inside a <select>, and drop the
+// page's <base> with the body a <frameset> replaces (this parser cannot tell
+// reliably whether browsers put that <base> in the head). So a <base> after a
+// table, select or frameset start tag is not known to be the page's, nor one
+// before a <frameset>.
+TEST_F(ScanFilterTest, BaseAfterTableSelectOrFramesetLeavesTheBaseUnknown) {
+  const char* const kPages[] = {
+      "<table></table><base href=\"http://other.example.org/\">",
+      "<select/><base href=\"http://other.example.org/\">",
+      "<div><select></div><base href=\"http://other.example.org/\">",
+      "<div><base href=\"http://example.com/a/\"><frameset>",
+      ("<div><base href=\"http://example.com/a/\"><frameset>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<table><td><base href=\"http://example.com/a/\"></tr>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<table><tr><td><base href=\"http://example.com/a/\"><col>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<b><table><td><base href=\"http://example.com/a/\"></td></b>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<div><table><td></div><base href=\"http://example.com/a/\"></td>"
+       "<base href=\"http://other.example.org/\">"),
+      ("<table><tr><td><base href=\"http://example.com/a/\"></td></tr>"
+       "</table>"),
+      "<head><base href=\"http://example.com/a/\"></head><frameset>",
+      "<a><head><base href=\"http://example.com/a/\"><frameset>",
+      ("<select><svg><select><article>"
+       "<base href=\"http://other.example.org/\">"),
+      "<select><math><input type=hidden><base "
+      "href=\"http://other.example.org/\">",
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString name = StrCat("after_table_", IntegerToString(n++));
+    ValidateNoChanges(name, page);
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << page;
+  }
+}
+
+// A <base> before any table or select is the page's base, also with tables
+// or selects after it, as is one after an SVG <frameset>. A <base> in a <template> with a <select> or a table never is,
+// and changes nothing.
+TEST_F(ScanFilterTest, BaseBeforeAnyTableOrSelectIsThePageBase) {
+  const char kNewBase[] = "http://example.com/index.html";
+  const char* const kPages[] = {
+      "<head><base href=\"%s\"></head>",
+      "<head><base href=\"%s\"></head><table><tr><td>x</td></tr></table>",
+      "<base href=\"%s\"><select></select>",
+      "<svg><frameset></frameset></svg><base href=\"%s\">",
+  };
+  int n = 0;
+  for (const char* page : kPages) {
+    GoogleString html(page);
+    GlobalReplaceSubstring("%s", kNewBase, &html);
+    GoogleString name = StrCat("first_base_", IntegerToString(n++));
+    ValidateNoChanges(name, html);
+    EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec()) << html;
+    EXPECT_FALSE(rewrite_driver()->other_base_problem()) << html;
+  }
+  for (const char* page :
+       {"<select><template><base href=\"http://other.example.org/\">"
+        "</template></select>",
+        "<table><template><base href=\"http://other.example.org/\">"
+        "</template></table>",
+        "<template><table><base href=\"http://other.example.org/\">"
+        "</table></template>"}) {
+    ValidateNoChanges("template_in_select_or_table", page);
+    EXPECT_STREQ(StrCat(kTestDomain, "template_in_select_or_table.html"),
+                 rewrite_driver()->base_url().Spec())
+        << page;
+    EXPECT_FALSE(rewrite_driver()->other_base_problem()) << page;
+  }
+  // The template's table counts for nothing: a <base> after it is the
+  // page's.
+  ValidateNoChanges("after_template_table",
+                    StrCat("<template><table></table></template><base href=\"",
+                           kNewBase, "\">"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// Text the parser passes through may hold a <frameset> start tag, which may
+// drop the page's <base>: the base URL is then not known, wherever a flush
+// falls. Without one, the page's <base> is kept (the next test).
+TEST_F(ScanFilterTest, FramesetInPassedThroughTextLeavesTheBaseUnknown) {
+  const char kNewBase[] = "http://example.com/index.html";
+  const GoogleString input = StrCat("<head><base href=\"", kNewBase,
+                                    "\"></head><svg><desc><th>x<FrameSet>");
+  ValidateNoChanges("passed_frameset", input);
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+  for (int i = static_cast<int>(input.find("<th>")) + 4;
+       i < static_cast<int>(input.size()); ++i) {
+    SetupWriter();
+    output_buffer_.clear();
+    html_parse()->StartParse(
+        StrCat(kTestDomain, "passed_frameset_", IntegerToString(i), ".html"));
+    html_parse()->ParseText(StringPiece(input).substr(0, i));
+    html_parse()->Flush();
+    html_parse()->ParseText(StringPiece(input).substr(i));
+    html_parse()->FinishParse();
+    EXPECT_EQ(input, output_buffer_) << "flush at " << i;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << "flush at " << i;
+  }
+}
+
+TEST_F(ScanFilterTest, PassedThroughTextWithoutFramesetKeepsTheBase) {
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges("passed_no_frameset",
+                    StrCat("<head><base href=\"", kNewBase,
+                           "\"></head><svg><desc><th>x<frame>"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
 // In HTML content "<![CDATA[" starts a bogus comment ending at the first '>':
 // the <base> after it is the page's, as in browsers. Also with a flush at
 // every position. In SVG content it is a CDATA section, and the <base> is

@@ -173,6 +173,88 @@ TEST_F(RulePackFilterTest, BaseInsideNoscriptDoesNotResolveTheCanonical) {
   EXPECT_EQ(r.html, html);
 }
 
+// Browsers may drop a <base> inside a <select> or after a <frameset>, or move
+// one out of a table, so the base the canonical resolves against is not known
+// and the page is skipped.
+TEST_F(RulePackFilterTest, BaseBrowsersMayDropOrMoveSkipsThePage) {
+  for (const char* base :
+       {"<select><base href=\"https://x.test/\"></select>",
+        "<frameset><base href=\"https://x.test/\"></frameset>",
+        "<table><tr><base href=\"https://x.test/\"></tr></table>"}) {
+    const std::string html = absl::StrCat(
+        "<html><head>", base, "<link rel=canonical href=/x></head></html>");
+    FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+    EXPECT_EQ(r.skip, SkipReason::kMalformedHead) << base;
+    EXPECT_FALSE(r.modified) << base;
+    EXPECT_EQ(r.html, html) << base;
+  }
+}
+
+// A <base> after a table start tag, even in a cell, is not known to be the
+// page's (browsers may close the cell earlier), so the page is skipped.
+TEST_F(RulePackFilterTest, BaseAfterATableSkipsThePage) {
+  for (const char* page :
+       {"<table><tr><td><base href=\"https://x.test/\"></td></tr></table>",
+        "<table></table><base href=\"https://x.test/\">",
+        "<select/><base href=\"https://x.test/\">"}) {
+    const std::string html = absl::StrCat(
+        "<html><head><link rel=canonical href=/x>", page, "</head></html>");
+    FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+    EXPECT_EQ(r.skip, SkipReason::kMalformedHead) << page;
+    EXPECT_FALSE(r.modified) << page;
+  }
+}
+
+// A <frameset> after the page's <base> may drop that <base>.
+TEST_F(RulePackFilterTest, FramesetAfterBaseSkipsThePage) {
+  const std::string html =
+      "<html><head><link rel=canonical href=/x><div>"
+      "<base href=\"https://x.test/\"></div><frameset></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+  EXPECT_EQ(r.skip, SkipReason::kMalformedHead);
+  EXPECT_FALSE(r.modified);
+}
+
+// After the page's <base>, when it comes before every table and select, one
+// browsers drop or move changes nothing.
+TEST_F(RulePackFilterTest, BaseDroppedOrMovedAfterThePageBaseKeepsIt) {
+  for (const char* stray :
+       {"<select><base href=\"https://y.test/\"></select>",
+        "<select><optgroup><base href=\"https://y.test/\"></select>",
+        "<table><tr><base href=\"https://y.test/\"></tr></table>"}) {
+    const std::string html = absl::StrCat(
+        "<html><head><base href=\"https://x.test/\">"
+        "<link rel=canonical href=/x>",
+        stray, "</head></html>");
+    FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", html);
+    EXPECT_EQ(r.skip, SkipReason::kNone) << stray;
+    EXPECT_TRUE(r.modified) << stray;
+  }
+  const std::string same_table =
+      "<html><head><link rel=canonical href=/x><table><tr><td>"
+      "<base href=\"https://x.test/\"></td></tr>"
+      "<base href=\"https://y.test/\"></table></head></html>";
+  FilterRun r =
+      Run(MakePack(kCanonicalReplace), "https://t.test/x", same_table);
+  EXPECT_EQ(r.skip, SkipReason::kMalformedHead);
+  EXPECT_FALSE(r.modified);
+}
+
+// A <frameset> in SVG is not one; one in a <noscript> may be.
+TEST_F(RulePackFilterTest, FramesetInSvgOrNoscript) {
+  const std::string svg =
+      "<html><head><link rel=canonical href=/x><svg><frameset></frameset>"
+      "</svg><base href=\"https://x.test/\"></head></html>";
+  FilterRun r = Run(MakePack(kCanonicalReplace), "https://t.test/x", svg);
+  EXPECT_NE(r.skip, SkipReason::kMalformedHead);
+  const std::string noscript =
+      "<html><head><link rel=canonical href=/x><noscript><frameset>"
+      "</noscript><base href=\"https://x.test/\"></head></html>";
+  r = Run(MakePack(kCanonicalReplace), "https://t.test/x", noscript);
+  EXPECT_EQ(r.skip, SkipReason::kMalformedHead);
+  EXPECT_FALSE(r.modified);
+}
+
 TEST_F(RulePackFilterTest, HeadElementSeenEarlyIsRewritableAtHeadClose) {
   // The canonical is the first thing in <head>; a large body follows.
   std::string html =

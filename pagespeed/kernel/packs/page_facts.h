@@ -28,7 +28,8 @@ struct PageFacts {
   // closes the head.
   net_instaweb::HtmlElement* insert_before = nullptr;
   // The head cannot be edited safely (an inert element such as <svg> is
-  // still open where the head ends).
+  // still open where the head ends, or a <base> before the end of the head
+  // may or may not be the page's).
   bool malformed_head = false;
   std::string base_href;  // first <base href>, decoded
 

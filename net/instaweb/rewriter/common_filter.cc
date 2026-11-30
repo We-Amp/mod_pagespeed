@@ -75,6 +75,7 @@ void CommonFilter::StartDocument() {
   // back at the top of the document.
   seen_base_ = false;
   seen_plaintext_ = false;
+  base_order_.Reset();
   // Run the actual filter's StartDocumentImpl.
   StartDocumentImpl();
 }
@@ -89,13 +90,17 @@ void CommonFilter::StartElement(HtmlElement* element) {
   if (element->keyword() == HtmlName::kPlaintext) {
     seen_plaintext_ = true;
   }
+  base_order_.NoteStartTag(element);
   // If this is a base tag with an href attribute, then we've seen the base, and
   // any url references after this point are relative to that base, unless
-  // browsers ignore this <base>.
+  // browsers ignore this <base> or may drop or move it (see BaseOrderTracker;
+  // ScanFilter then leaves the page's base URL not known).
   if (element->keyword() == HtmlName::kBase &&
       element->FindAttribute(HtmlName::kHref) != nullptr && !seen_plaintext_ &&
-      !BrowsersIgnoreBase(element)) {
+      !BrowsersIgnoreBase(element) &&
+      base_order_.Classify() == BaseOrderTracker::Verdict::kCandidate) {
     seen_base_ = true;
+    base_order_.NoteAdopted();
   }
 
   // If end_body_point_ was set (if we've already seen a </body> for instance),
