@@ -2946,8 +2946,14 @@ bool ps_daemon_html_live_agreement(ngx_http_request_t* r, const GoogleUrl& url,
 // later pass is taken at its PRECONTENT handler and kept here for its
 // header filter.
 struct PsDaemonHtmlClientSlot {
-  // The first pass's URL agreement, computed as for a first pass.
+  // The first pass's URL agreement, computed as for a first pass: at
+  // POST_READ, and again at the first pass's PRECONTENT handler when the
+  // request reaches it unredirected (first_pass_seen).  Only a slot whose
+  // first pass reached PRECONTENT vouches for a later pass; the POST_READ
+  // reading serves the unsafe-method invalidation of a request redirected
+  // before PRECONTENT (a rewrite of a POST to a handler).
   bool url_agreed = false;
+  bool first_pass_seen = false;
   // The request line's method.
   GoogleString method_name;
   ngx_uint_t method = 0;
@@ -2982,7 +2988,7 @@ PsDaemonHtmlClientSlot* ps_daemon_html_client_slot(ngx_http_request_t* r) {
 const char* ps_daemon_html_pass_cause(ngx_http_request_t* r,
                                       const PsDaemonHtmlClientSlot* slot,
                                       bool at_precontent) {
-  if (slot == nullptr) return "no_first_pass";
+  if (slot == nullptr || !slot->first_pass_seen) return "no_first_pass";
   // The request after its answer (post_action): its own output is dropped.
   if (r->post_action) return "post_action";
   if (r->err_status != 0 || r->error_page) return "error_page";
@@ -3002,25 +3008,51 @@ const char* ps_daemon_html_pass_cause(ngx_http_request_t* r,
 // At the top of the module's PRECONTENT handler, for the main request: on
 // the first pass, writes the client slot (a server block whose HTML cache is
 // off writes none); on a later pass, takes that pass's verdict.
-void ps_daemon_html_note_pass(ngx_http_request_t* r) {
-  if (!r->internal) {
-    if (ps_daemon_html_client_slot(r) != nullptr) return;  // A resumed pass.
+// Writes the client slot of the main request `r` on its first pass (not
+// internal), from what the request is now; nullptr when the server block's
+// HTML cache is off or the pool is exhausted.
+PsDaemonHtmlClientSlot* ps_daemon_html_write_slot(ngx_http_request_t* r) {
+  PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+  if (slot == nullptr) {
     DaemonHtmlEngine* engine = ps_daemon_html_engine(r);
     if (engine == nullptr || engine->config().mode == DaemonHtmlMode::kOff) {
-      return;
+      return nullptr;
     }
     ngx_pool_cleanup_t* cln =
         ngx_pool_cleanup_add(r->pool, sizeof(PsDaemonHtmlClientSlot));
-    if (cln == nullptr) return;
-    auto* slot = new (cln->data) PsDaemonHtmlClientSlot();
+    if (cln == nullptr) return nullptr;
+    slot = new (cln->data) PsDaemonHtmlClientSlot();
     cln->handler = ps_daemon_html_client_slot_cleanup;
-    GoogleString host;
-    const bool host_agreed = ps_daemon_html_host(r, &host);
-    slot->url_agreed = ps_daemon_html_live_agreement(
-        r, GoogleUrl(ps_determine_url(r)), host_agreed);
-    slot->method_name = str_to_string_piece(r->method_name).as_string();
-    slot->method = r->method;
-    slot->uri_changes = r->uri_changes;
+  }
+  GoogleString host;
+  const bool host_agreed = ps_daemon_html_host(r, &host);
+  slot->url_agreed = ps_daemon_html_live_agreement(
+      r, GoogleUrl(ps_determine_url(r)), host_agreed);
+  slot->method_name = str_to_string_piece(r->method_name).as_string();
+  slot->method = r->method;
+  slot->uri_changes = r->uri_changes;
+  return slot;
+}
+
+// POST_READ, the main request before any rewrite: the client slot, so an
+// unsafe request redirected before PRECONTENT still invalidates its URL
+// with its own method.  Nothing is vouched from this reading alone.
+ngx_int_t ps_daemon_html_post_read_handler(ngx_http_request_t* r) {
+  if (r == r->main && !r->internal) {
+    ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
+    if (!ps_disabled(cfg_s) && cfg_s->server_context->initialized()) {
+      ps_daemon_html_write_slot(r);
+    }
+  }
+  return NGX_DECLINED;
+}
+
+void ps_daemon_html_note_pass(ngx_http_request_t* r) {
+  if (!r->internal) {
+    PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+    if (slot != nullptr && slot->first_pass_seen) return;  // A resumed pass.
+    slot = ps_daemon_html_write_slot(r);
+    if (slot != nullptr) slot->first_pass_seen = true;
     return;
   }
   PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
@@ -3053,6 +3085,24 @@ ngx_uint_t ps_daemon_html_client_method(ngx_http_request_t* r,
     *name = str_to_string_piece(main->method_name).as_string();
   }
   return main->method;
+}
+
+// The target a vouched pass binds: the URI it runs, its arguments, and the
+// file its location maps that URI to (root or alias, variables evaluated
+// now), each ended by a NUL (none of them holds one), so no two different
+// triples bind alike.  A root chosen per request (a map, a variable) gives
+// each choice its own target.  False when the location cannot map the URI.
+bool ps_daemon_html_hop_target(ngx_http_request_t* r, GoogleString* target) {
+  ngx_str_t path;
+  size_t root_length;
+  const u_char* last = ngx_http_map_uri_to_path(r, &path, &root_length, 0);
+  if (last == nullptr) return false;
+  *target = str_to_string_piece(r->uri).as_string();
+  target->push_back('\0');
+  StrAppend(target, str_to_string_piece(r->args));
+  target->push_back('\0');
+  target->append(reinterpret_cast<const char*>(path.data), last - path.data);
+  return true;
 }
 
 // The request as the HTML cache engine reads it.  `url` is the URL this
@@ -3105,17 +3155,18 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
     // r->uri is the target; on any other it lets an unsafe request still
     // invalidate the client URL's key.
     facts->url_agreed = slot != nullptr && slot->url_agreed;
+    // The target this pass runs, read now: at the serve, the vouched
+    // pass's PRECONTENT handler; at the store, the header filter (a remap
+    // on this pass after the serve point gives another target, which is a
+    // miss, never another page).
+    if (cause == nullptr &&
+        !ps_daemon_html_hop_target(r, &facts->internal_target)) {
+      cause = "unmapped_target";
+    }
     if (cause == nullptr) {
       facts->front_controller_hop = true;
-      // The target this pass runs, read now: at the serve, the vouched
-      // pass's PRECONTENT handler; at the store, the header filter (a
-      // remap on this pass after the serve point gives another target,
-      // which is a miss, never another page).
-      facts->internal_target = str_to_string_piece(r->uri).as_string();
-      if (r->args.len != 0) {
-        StrAppend(&facts->internal_target, "?", str_to_string_piece(r->args));
-      }
     } else {
+      facts->internal_target.clear();
       facts->internal = true;
       facts->internal_cause = cause;
     }
@@ -5601,6 +5652,40 @@ void ps_daemon_html_refuse_subrequest_output(ngx_http_request_t* r,
                        kDaemonHtmlRefusedSubrequestOutput);
 }
 
+// An internal pass that error_page sent here with a status of its own
+// (`error_page 404 =200 /index.php`): the module leaves an error response
+// alone, so this pass never reaches the recording below.  A page answer of
+// that kind is still put to the engine's store decision, as the recording
+// of any other internal pass is, where it is refused and counted
+// (daemon_html_internal_refused, cause error_page); nothing is recorded.
+void ps_daemon_html_refuse_error_page(ngx_http_request_t* r,
+                                      NgxServerContext* context) {
+  DaemonHtmlEngine* engine = context->daemon_html_engine();
+  // A serving mode only: where nothing can be stored there is no store
+  // decision to refuse at.
+  if (engine == nullptr ||
+      engine->config().mode < DaemonHtmlMode::kServeVariants ||
+      !engine->config().agent_optimize ||
+      r->headers_out.status != NGX_HTTP_OK ||
+      ps_daemon_html_client_method(r, nullptr) == NGX_HTTP_HEAD) {
+    return;
+  }
+  const ContentType* content_type =
+      MimeTypeToContentType(str_to_string_piece(r->headers_out.content_type));
+  if (content_type == nullptr || !content_type->IsHtmlLike()) return;
+  DaemonHtmlRequestFacts facts;
+  ps_daemon_html_request_facts(r, context, GoogleUrl(ps_determine_url(r)),
+                               &facts);
+  if (!facts.internal) return;  // Never: the pass carries an error status.
+  // The port the engine needs to reach its store decision; an internal
+  // request is refused there, so nothing ever runs on it.
+  NgxDaemonHtmlStorePort port;
+  bool unavailable = false;
+  // Refused unless serving is unavailable, when a recording for the report
+  // comes back: it is dropped unfinished, so it reports nothing either.
+  engine->StartRecording(facts, &port, &unavailable);
+}
+
 // After pagespeed has had a chance to run, copy the headers it produced to
 // nginx so it can send them out to the browser.
 ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
@@ -5637,6 +5722,11 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
     cfg_s->server_context->FlushCacheIfNecessary();
     cfg_s->server_context->MaybeTickDaemonHtmlEngine(
         g_daemon_html_admin_runner);
+  }
+
+  if (r->err_status != 0 && r->internal &&
+      cfg_s->server_context->initialized()) {
+    ps_daemon_html_refuse_error_page(r, cfg_s->server_context);
   }
 
   ps_request_ctx_t* ctx = ps_get_request_context(r);
@@ -7255,6 +7345,15 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
       return NGX_ERROR;
     }
     *strip_h = ps_strip_module_entity_tags_post_read_handler;
+
+    // The HTML cache's client slot, before any rewrite; see
+    // ps_daemon_html_post_read_handler.
+    ngx_http_handler_pt* dh_h = static_cast<ngx_http_handler_pt*>(
+        ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers));
+    if (dh_h == nullptr) {
+      return NGX_ERROR;
+    }
+    *dh_h = ps_daemon_html_post_read_handler;
     // And again in REWRITE, which every request reaches, error_page
     // redirects to a named location included; the handler is idempotent.
     ngx_http_handler_pt* strip_rewrite_h = static_cast<ngx_http_handler_pt*>(

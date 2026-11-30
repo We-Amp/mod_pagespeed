@@ -4,12 +4,18 @@
   `index` directive for a directory URL). With a C API 1.15 optimizer
   library such a page is now stored and served under the client's URL, for
   both the HTML page and its Markdown copy. What an operator can rely on:
-  - The page is bound to the URI the redirect sends the request to (with its
-    arguments): a rule that sends some visitors elsewhere (a `map` into the
-    `try_files` fallback, for example) never hands them another target's
-    page. A rule that changes the answer without changing that URI, such as
-    a `fastcgi_param` set from a `map`, is not covered and stays with the
-    pages that personalise without `Vary`.
+  - The page is bound to the URI the redirect sends the request to, its
+    arguments and the file that URI maps to under the location's `root` or
+    `alias`: a rule that sends some visitors elsewhere (a `map` or `geo`
+    value in the `try_files` fallback, or a document root chosen per
+    request) never hands them another target's page. A value that reaches
+    the application without changing that URI or file, such as a header or
+    a `geo` value passed in a `fastcgi_param` or to a `proxy_pass` upstream,
+    is not covered: such pages share one entry, like pages that personalise
+    without `Vary`.
+  - A redirect a script makes in the content phase without an upstream
+    (Lua `ngx.exec`, njs `r.internalRedirect`) is treated as one hop: the
+    script runs on every request before the cached answer is given.
   - The cached answer is given in the target's location, after its access
     phase: `allow`/`deny`, `auth_basic` and `auth_request` there apply to a
     stored page as they do to the origin's.
@@ -19,10 +25,11 @@
     makes indistinguishable from `try_files`), `X-Accel-Redirect`, named
     locations, a `rewrite` ahead of the redirect and a second redirect are
     never stored or served, and are counted in `daemon_html_internal_refused`
-    with the cause in the decision log.
+    with the cause in the decision log (`error_page 404 =200` included).
   - Every check reads the client's own method: a `POST` that `error_page`
     sends on as a `GET` is never answered from the cache, and invalidates the
-    stored page of its URL once.
+    stored page of its URL once. A `POST` that a `rewrite` sends elsewhere
+    before the cache's serve point invalidates its URL too.
   - With an older library nothing internally redirected is stored or served;
     pages nginx answers without a redirect are unchanged.
 - **nginx: nothing is stored in the HTML cache before nginx 1.13.10**, where
