@@ -2895,43 +2895,229 @@ int ps_daemon_html_agent_class(ngx_http_request_t* r) {
                        &engine->agent_class_counters());
 }
 
-// The request as the HTML cache engine reads it.  `url` is the URL this
-// module parsed from the request line, before any option or forwarded-proto
-// change: the URL agreement compares it with the server's own reading.
-void ps_daemon_html_request_facts(ngx_http_request_t* r,
-                                  NgxServerContext* server_context,
-                                  const GoogleUrl& url,
-                                  DaemonHtmlRequestFacts* facts) {
-  facts->method = str_to_string_piece(r->method_name).as_string();
-  facts->scheme = ps_is_https(r) ? "https" : "http";
-  // The host nginx itself answers for (the request line's for an
-  // absolute-form target), with the Host header's port when the header names
-  // that host: the port is part of the cache key.
+// The host nginx itself answers for (the request line's for an absolute-form
+// target), with the Host header's port when the header names that host: the
+// port is part of the cache key.  Whether the Host header agrees with it.
+bool ps_daemon_html_host(ngx_http_request_t* r, GoogleString* host) {
   StringPiece host_header;
   if (r->headers_in.host != nullptr) {
     host_header = str_to_string_piece(r->headers_in.host->value);
   }
-  const bool host_agreed = DaemonHtmlRequestHost(
+  return DaemonHtmlRequestHost(
       str_to_string_piece(r->headers_in.server),
-      r->headers_in.host != nullptr ? &host_header : nullptr, &facts->host);
+      r->headers_in.host != nullptr ? &host_header : nullptr, host);
+}
+
+// The URL agreement of a first pass, read now: the cache key is the request
+// target as sent, so the server's reading of it must be that target itself.
+// A path nginx normalised (a dot segment, a percent-escape, merged slashes)
+// names a resource under another spelling, and is neither stored nor served
+// under this one; so does a path try_files answered from another file
+// without a redirect (r->uri changed after the serve point).  An internal
+// pass never agrees here: its agreement is the first pass's
+// (PsDaemonHtmlClientSlot).
+bool ps_daemon_html_live_agreement(ngx_http_request_t* r, const GoogleUrl& url,
+                                   bool host_agreed) {
+  const StringPiece target = str_to_string_piece(r->unparsed_uri);
+  const StringPiece raw_path = target.substr(0, target.find('?'));
+  return r == r->main && !r->internal && host_agreed && url.IsWebValid() &&
+         raw_path == str_to_string_piece(r->uri) &&
+         ps_in_place_url_agrees(r, url);
+}
+
+// THE CLIENT'S OWN REQUEST, ACROSS INTERNAL REDIRECTS.  An internal redirect
+// (try_files to a URI, index, error_page, X-Accel-Redirect, a named
+// location) clears every module's context and runs the phases again for its
+// target, and some of them rewrite the method to GET.  What the first pass
+// saw is kept in a cleanup of the request pool, which the redirect keeps,
+// like the agent class: written at the top of the module's PRECONTENT
+// handler on the first pass (the main request, not internal), for every
+// method, before try_files.  A rewrite marks the request internal, so a
+// rewritten first pass, or any redirect before PRECONTENT, writes none.
+//
+// A later pass is VOUCHED as one front-controller hop, served and stored
+// under the client URL and bound to the target it runs (r->uri and its
+// args), when all of these hold: it is the main request, internal; the slot
+// exists, with the first pass's URL agreement, and the first pass made no
+// URI change; this pass made exactly one (r->uri_changes counts down from
+// NGX_HTTP_MAX_URI_CHANGES + 1); no error status or error page led here;
+// no upstream is attached at PRECONTENT (X-Accel-Redirect keeps it across
+// its redirect); and the location is not a named one.  The verdict of each
+// later pass is taken at its PRECONTENT handler and kept here for its
+// header filter.
+struct PsDaemonHtmlClientSlot {
+  // The first pass's URL agreement, computed as for a first pass.
+  bool url_agreed = false;
+  // The request line's method.
+  GoogleString method_name;
+  ngx_uint_t method = 0;
+  ngx_uint_t uri_changes = 0;
+  // The verdict of the later pass whose r->uri_changes is pass_uri_changes,
+  // taken at its PRECONTENT handler: vouched (pass_cause nullptr) or why
+  // not.
+  bool pass_seen = false;
+  ngx_uint_t pass_uri_changes = 0;
+  const char* pass_cause = nullptr;
+};
+
+void ps_daemon_html_client_slot_cleanup(void* data) {
+  static_cast<PsDaemonHtmlClientSlot*>(data)->~PsDaemonHtmlClientSlot();
+}
+
+// The client request's slot, or nullptr when its first pass wrote none.
+PsDaemonHtmlClientSlot* ps_daemon_html_client_slot(ngx_http_request_t* r) {
+  ngx_http_request_t* main = r->main;
+  for (ngx_pool_cleanup_t* c = main->pool->cleanup; c != nullptr; c = c->next) {
+    if (c->handler == ps_daemon_html_client_slot_cleanup) {
+      return static_cast<PsDaemonHtmlClientSlot*>(c->data);
+    }
+  }
+  return nullptr;
+}
+
+// Why the internal pass `r` is not one vouched front-controller hop, or
+// nullptr when it is.  `at_precontent`: read at the pass's PRECONTENT
+// handler, where an attached upstream means X-Accel-Redirect brought the
+// request here.
+const char* ps_daemon_html_pass_cause(ngx_http_request_t* r,
+                                      const PsDaemonHtmlClientSlot* slot,
+                                      bool at_precontent) {
+  if (slot == nullptr) return "no_first_pass";
+  if (r->err_status != 0 || r->error_page) return "error_page";
+  if (at_precontent && r->upstream != nullptr) return "upstream_redirect";
+  const ngx_http_core_loc_conf_t* clcf = static_cast<ngx_http_core_loc_conf_t*>(
+      ngx_http_get_module_loc_conf(r, ngx_http_core_module));
+  if (clcf != nullptr && clcf->named) return "named_location";
+  if (slot->uri_changes != NGX_HTTP_MAX_URI_CHANGES + 1 ||
+      r->uri_changes != NGX_HTTP_MAX_URI_CHANGES) {
+    return "multi_hop";
+  }
+  if (!slot->url_agreed) return "url_disagree";
+  if (!at_precontent) return "not_checked";
+  return nullptr;
+}
+
+// At the top of the module's PRECONTENT handler, for the main request: on
+// the first pass, writes the client slot (a server block whose HTML cache is
+// off writes none); on a later pass, takes that pass's verdict.
+void ps_daemon_html_note_pass(ngx_http_request_t* r) {
+  if (!r->internal) {
+    if (ps_daemon_html_client_slot(r) != nullptr) return;  // A resumed pass.
+    DaemonHtmlEngine* engine = ps_daemon_html_engine(r);
+    if (engine == nullptr || engine->config().mode == DaemonHtmlMode::kOff) {
+      return;
+    }
+    ngx_pool_cleanup_t* cln =
+        ngx_pool_cleanup_add(r->pool, sizeof(PsDaemonHtmlClientSlot));
+    if (cln == nullptr) return;
+    auto* slot = new (cln->data) PsDaemonHtmlClientSlot();
+    cln->handler = ps_daemon_html_client_slot_cleanup;
+    GoogleString host;
+    const bool host_agreed = ps_daemon_html_host(r, &host);
+    slot->url_agreed = ps_daemon_html_live_agreement(
+        r, GoogleUrl(ps_determine_url(r)), host_agreed);
+    slot->method_name = str_to_string_piece(r->method_name).as_string();
+    slot->method = r->method;
+    slot->uri_changes = r->uri_changes;
+    return;
+  }
+  PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+  if (slot == nullptr) return;
+  slot->pass_seen = true;
+  slot->pass_uri_changes = r->uri_changes;
+  slot->pass_cause = ps_daemon_html_pass_cause(r, slot, /*at_precontent=*/true);
+}
+
+// The client's method, as its request line named it: the first pass's,
+// whatever a later pass was rewritten to (error_page and X-Accel-Redirect
+// make it GET).  `name` may be nullptr.
+ngx_uint_t ps_daemon_html_client_method(ngx_http_request_t* r,
+                                        GoogleString* name) {
+  ngx_http_request_t* main = r->main;
+  if (main->internal) {
+    if (const PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(main)) {
+      if (name != nullptr) *name = slot->method_name;
+      return slot->method;
+    }
+    // No slot: the request line's first token, which no pass rewrites.
+    const StringPiece line = str_to_string_piece(main->request_line);
+    const StringPiece token = line.substr(0, line.find(' '));
+    if (name != nullptr) *name = token.as_string();
+    if (token == "GET") return NGX_HTTP_GET;
+    if (token == "HEAD") return NGX_HTTP_HEAD;
+    return NGX_HTTP_UNKNOWN;
+  }
+  if (name != nullptr) {
+    *name = str_to_string_piece(main->method_name).as_string();
+  }
+  return main->method;
+}
+
+// The request as the HTML cache engine reads it.  `url` is the URL this
+// module parsed from the request line, before any option or forwarded-proto
+// change: the URL agreement compares it with the server's own reading.
+// `at_precontent`: built at the module's PRECONTENT handler (the serve
+// point), else at a header filter (the store, the unsafe-method check).
+void ps_daemon_html_request_facts(ngx_http_request_t* r,
+                                  NgxServerContext* server_context,
+                                  const GoogleUrl& url,
+                                  DaemonHtmlRequestFacts* facts,
+                                  bool at_precontent = false) {
+  // Every gate reads the client's method, never the one a redirect set.
+  ps_daemon_html_client_method(r, &facts->method);
+  facts->scheme = ps_is_https(r) ? "https" : "http";
+  const bool host_agreed = ps_daemon_html_host(r, &facts->host);
+  // The key, the request guard and every client fact read the client's own
+  // request (the request line's target, kept across internal redirects).
   facts->path = str_to_string_piece(r->unparsed_uri).as_string();
   facts->site = SiteIdFromServerFragment(
       server_context->global_options()->cache_fragment());
-  // The cache key is the request target as sent, so the server's reading
-  // of it must be that target itself: a path nginx normalised (a dot
-  // segment, a percent-escape, merged slashes) names a resource under
-  // another spelling, and is neither stored nor served under this one.  And
-  // only a first pass agrees: after an internal redirect (try_files to a
-  // named location, error_page, X-Accel-Redirect, index) the response comes
-  // from another location, whose access rules the first pass, where the
-  // serve runs, has not applied.
   const StringPiece target = str_to_string_piece(r->unparsed_uri);
-  const StringPiece raw_path = target.substr(0, target.find('?'));
   // The target as sent, path and query, for the request guard.
   facts->raw_path = DaemonHtmlRawRequestPath(target);
-  facts->url_agreed =
-      r == r->main && !r->internal && host_agreed && url.IsWebValid() &&
-      raw_path == str_to_string_piece(r->uri) && ps_in_place_url_agrees(r, url);
+  if (r != r->main) {
+    facts->internal = true;
+    facts->internal_cause = "subrequest";
+  } else if (!r->internal) {
+    // A first pass: the live agreement, read now (at the store, after
+    // try_files may have answered from another file), and no target, so
+    // its stamp is the vhost's and a bound entry misses here.
+    facts->url_agreed = ps_daemon_html_live_agreement(r, url, host_agreed);
+  } else {
+    // A later pass.  Its verdict comes from its PRECONTENT handler; a pass
+    // that never ran it is not vouched.
+    const PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+    const char* cause;
+    if (at_precontent || slot == nullptr || !slot->pass_seen ||
+        slot->pass_uri_changes != r->uri_changes) {
+      cause = ps_daemon_html_pass_cause(r, slot, at_precontent);
+    } else {
+      cause = slot->pass_cause;
+      // An error status set on this pass after its PRECONTENT handler.
+      if (cause == nullptr && (r->err_status != 0 || r->error_page)) {
+        cause = "error_page";
+      }
+    }
+    // The client URL's agreement, read at its first pass: on a vouched
+    // pass it stands in for the live comparison, which cannot hold once
+    // r->uri is the target; on any other it lets an unsafe request still
+    // invalidate the client URL's key.
+    facts->url_agreed = slot != nullptr && slot->url_agreed;
+    if (cause == nullptr) {
+      facts->front_controller_hop = true;
+      // The target this pass runs, read now: at the serve, the vouched
+      // pass's PRECONTENT handler; at the store, the header filter (a
+      // remap on this pass after the serve point gives another target,
+      // which is a miss, never another page).
+      facts->internal_target = str_to_string_piece(r->uri).as_string();
+      if (r->args.len != 0) {
+        StrAppend(&facts->internal_target, "?", str_to_string_piece(r->args));
+      }
+    } else {
+      facts->internal = true;
+      facts->internal_cause = cause;
+    }
+  }
   facts->authenticated_user = r->headers_in.user.len != 0;
 #if (NGX_HTTP_SSL)
   // A TLS client certificate is a credential too (nginx's own reading, as
@@ -2984,8 +3170,12 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
 // the host) and fences the keys in this process at once; their removal from
 // the volume goes to the record arm's pool, never blocking here.
 void ps_daemon_html_note_unsafe(ngx_http_request_t* r) {
-  if (r != r->main || (r->method & (NGX_HTTP_GET | NGX_HTTP_HEAD |
-                                    NGX_HTTP_OPTIONS | NGX_HTTP_TRACE))) {
+  // The client's method: a POST that error_page or X-Accel-Redirect sent on
+  // as a GET still invalidates the client URL, once, from this response's
+  // one header pass.
+  if (r != r->main ||
+      (ps_daemon_html_client_method(r, nullptr) &
+       (NGX_HTTP_GET | NGX_HTTP_HEAD | NGX_HTTP_OPTIONS | NGX_HTTP_TRACE))) {
     return;
   }
   ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
@@ -3037,7 +3227,8 @@ bool ps_daemon_html_served(const ps_request_ctx_t* ctx) {
 void ps_daemon_html_take_origin_lines(ngx_http_request_t* r,
                                       ps_request_ctx_t* ctx) {
   if (r != r->main || ctx == nullptr || !ctx->html_rewrite ||
-      r->headers_out.status != NGX_HTTP_OK || r->method == NGX_HTTP_HEAD ||
+      r->headers_out.status != NGX_HTTP_OK ||
+      ps_daemon_html_client_method(r, nullptr) == NGX_HTTP_HEAD ||
       ps_daemon_html_served(ctx)) {
     return;
   }
@@ -3652,22 +3843,6 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
                                ps_request_ctx_t* ctx,
                                const RewriteOptions* options,
                                const GoogleUrl& url) {
-#if (nginx_version < NGINX_1_13_10)
-  // Before nginx 1.13.4 this handler runs in PREACCESS, and only the module's
-  // reordering of the phase engine puts it after the access phase.  Before
-  // 1.13.10 an in-memory upstream subrequest (SSI include set=) sends no
-  // header, so a page with its output in it could not be kept from being
-  // stored (ps_html_rewrite_header_filter).  Nothing is served from the cache
-  // there rather than depend on either.
-  static bool logged = false;
-  if (!logged) {
-    logged = true;
-    ngx_log_error(NGX_LOG_WARN, r->connection->log, 0,
-                  "pagespeed: DaemonHtmlCache serves nothing before nginx "
-                  "1.13.10; requests go to the origin");
-  }
-  return NGX_DECLINED;
-#endif
   if (ctx->daemon_html != nullptr) {
     switch (ctx->daemon_html->serve) {
       case PsDaemonHtmlRequest::Serve::kReady:
@@ -3682,8 +3857,11 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
         break;
     }
   }
-  if (r != r->main || r->internal ||
-      (r->method != NGX_HTTP_GET && r->method != NGX_HTTP_HEAD)) {
+  // The client's method (a later pass may run as GET for a client's POST).
+  // An internal pass goes on to the engine, which evaluates a vouched hop
+  // like a main request and counts every other refusal.
+  const ngx_uint_t method = ps_daemon_html_client_method(r, nullptr);
+  if (r != r->main || (method != NGX_HTTP_GET && method != NGX_HTTP_HEAD)) {
     return NGX_DECLINED;
   }
   NgxServerContext* server_context = cfg_s->server_context;
@@ -3693,9 +3871,28 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
       !engine->config().agent_optimize) {
     return NGX_DECLINED;
   }
+#if (nginx_version < NGINX_1_13_10)
+  // Before nginx 1.13.4 this handler runs in PREACCESS, and only the module's
+  // reordering of the phase engine puts it after the access phase.  Before
+  // 1.13.10 an in-memory upstream subrequest (SSI include set=) sends no
+  // header, so a page with its output in it could not be kept from being
+  // stored (ps_html_rewrite_header_filter).  Nothing is served from the cache
+  // there rather than depend on either, and nothing is stored there either
+  // (ps_start_daemon_html_recording), so a later upgrade has no entry from
+  // such a server to serve.
+  static bool logged = false;
+  if (!logged) {
+    logged = true;
+    ngx_log_error(NGX_LOG_WARN, r->connection->log, 0,
+                  "pagespeed: DaemonHtmlCache serves and stores nothing "
+                  "before nginx 1.13.10; requests go to the origin");
+  }
+  return NGX_DECLINED;
+#endif
   DaemonHtmlRequestFacts facts;
   ps_daemon_html_request_facts(r, server_context,
-                               GoogleUrl(ps_determine_url(r)), &facts);
+                               GoogleUrl(ps_determine_url(r)), &facts,
+                               /*at_precontent=*/true);
   facts.options_enabled_and_allowed =
       options->enabled() && options->IsAllowed(url.Spec());
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
@@ -5361,9 +5558,16 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   // the first header filter) the response is only reported, never stored:
   // the final view alone may lack what proxy_hide_header hid.
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
-  std::unique_ptr<DaemonHtmlRecording> recording = engine->StartRecording(
-      facts, state->has_origin_lines ? &state->store_port : nullptr,
-      unavailable);
+  DaemonHtmlPort* store_port =
+      state->has_origin_lines ? &state->store_port : nullptr;
+#if (nginx_version < NGINX_1_13_10)
+  // Below the serve floor (ps_daemon_html_serve) nothing is stored either:
+  // the response is only reported, so no entry stored here can be served
+  // after an upgrade.
+  store_port = nullptr;
+#endif
+  std::unique_ptr<DaemonHtmlRecording> recording =
+      engine->StartRecording(facts, store_port, unavailable);
   if (recording == nullptr) return nullptr;
 
   recording->set_status(r->headers_out.status);
@@ -5464,7 +5668,8 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
   const bool daemon_html_report =
       cfg_s->server_context->global_options()->daemon_html_cache() !=
           RewriteOptions::kDaemonHtmlCacheOff &&
-      r->headers_out.status == NGX_HTTP_OK && r->method != NGX_HTTP_HEAD &&
+      r->headers_out.status == NGX_HTTP_OK &&
+      ps_daemon_html_client_method(r, nullptr) != NGX_HTTP_HEAD &&
       (!daemon_html_served || DaemonHtmlRecordHitsActive());
   std::unique_ptr<DaemonHtmlRecording> daemon_html_recording;
   bool daemon_html_unavailable = false;
@@ -6598,6 +6803,9 @@ ngx_int_t ps_phase_handler(ngx_http_request_t* r,
   // module's PRECONTENT (PREACCESS before nginx 1.13.4) slot.
   if (r == r->main) {
     ps_daemon_html_agent_class(r);
+    // The client slot on a first pass, a later pass's verdict otherwise
+    // (ps_daemon_html_note_pass), before try_files.
+    ps_daemon_html_note_pass(r);
   }
 
   ngx_int_t rc = ps_content_handler(r);
