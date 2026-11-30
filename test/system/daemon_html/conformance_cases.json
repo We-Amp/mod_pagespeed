@@ -63937,6 +63937,2555 @@
           }
         ]
       }
+    },
+    {
+      "id": "live-fc-nginx-try-files-wordpress",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: WordPress try_files over fastcgi_pass stores and serves each URL, both bodies; POST invalidates",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_internal_served_html": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/other/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/other/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/other/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/other/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "origin_requests_delta": 0,
+              "counter_delta": {
+                "daemon_markdown_internal_served": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "POST",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 303,
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "POST",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 303,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/other/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/other/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-index-directory",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a directory URL the index module sends to /fc/index.php is stored and served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "index"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-drupal-q-args",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: Drupal's /index.php?q=$uri&$args binds each page to a target carrying the client path",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "drupal"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/node/1",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/node/1:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/node/1",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/node/1:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/node/2",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/node/2:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/node/2",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/node/2:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/node/1",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/node/1:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-first-pass-remap-still-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a page try_files answers from another file without a redirect is not stored",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "first-pass-remap"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/alt",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "body_contains": ["fc-target:alt:fc-target"],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_refused_url_disagree": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/alt",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-second-pass-remap",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a remap in the hop's own location stores under another target: a miss, never another page",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "second-pass-remap"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-hit-never-restores",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a hit through the hop is never recorded or stored again",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_hit_recorded": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_hit_recorded": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-hit-headers-equal-miss",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a hit through the hop carries the header lines of the miss that stored it",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "header_multiset_equals_miss": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-client-abort-second-pass",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a client gone while the hop's read is pending ends cleanly; the next request is a hit",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "client_aborted": true
+            },
+            "abort_after_ms": 1
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-recursive-error-page-pinned",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: error_page 404 = /index.php with recursive_error_pages is served as one hop (pinned)",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "recursive-error-page"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-refusal-counted",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: an internal pass that is not a vouched hop is counted once per request at the store, never stored",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "named-location"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              },
+              "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_bytes": 0,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_internal_refused": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-error-page-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: error_page 404 =200 /index.php is never stored or served, and is counted (error_page)",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "error-page"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "body_contains": ["fc-target:index:fc-target"],
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-named-location-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: try_files to a named location is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "named-location"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              },
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              },
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-two-hop-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a rewrite ahead of try_files (no first pass at the serve point) is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "two-hop-rewrite"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              },
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              },
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-two-hop-try-files-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: try_files to a location with its own fallback (two hops) is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "two-hop-try-files"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              },
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              },
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-x-accel-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a page reached through the origin's X-Accel-Redirect is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "x-accel"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["X-Accel-Redirect", "/fc-xa/page"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-post-error-page-never-served",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a POST error_page sends on as a GET is never served and invalidates the client URL",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "recursive-error-page"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "POST",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-header-keyed-target",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a header-chosen fallback never hands one target's page to the other, interleaved",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "header-keyed"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 2
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:alt:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Accept", "text/markdown"]
+              ]
+            },
+            "expect": {
+              "status": 200
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Accept", "text/markdown"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "body_contains": ["fc-target:alt:fc-target"],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 2
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-ua-keyed-target",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a User-Agent-chosen fallback never hands the agent's page to a browser or back",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "ua-keyed"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:bot:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:bot:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:bot:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/120.0"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-auth-gated-target-after-warm",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: access control added to the target's location applies to a stored page",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "front_controller": "wordpress-target-denied"
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 401,
+              "hit": false
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "front_controller": "wordpress-target-auth"
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "front_controller": "wordpress-target-auth-request"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-auth-client-location-after-warm",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: access control added to the client URL's location refuses before the hop",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 403,
+              "hit": false
+            },
+            "pre": [
+              {
+                "set_vhost": {
+                  "front_controller": "client-denied"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-hop-head-no-body",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a HEAD through the hop is answered without a body and stores nothing",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_bytes": 0,
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_bytes": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-query-never-stored",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a client URL with a query is never stored or served through the hop",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/?p=1",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/?p=1",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-residual-same-target-env",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller residual: an answer varied by a fastcgi_param a map sets shares one target's page",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "residual-env"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-root-keyed-target",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: two document roots chosen per request that fall back to one script never share a page",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "root-keyed"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 2
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-hop-conditional-origin",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a conditional request through the hop goes to the origin, never a stored answer",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["If-None-Match", "\"fc-etag\""]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["If-Modified-Since", "Mon, 02 Mar 2026 10:00:00 GMT"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-x-accel-named-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a page reached through X-Accel-Redirect to a named location is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "x-accel-named"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["X-Accel-Redirect", "@fcxa"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_internal_refused": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-cookie-keyed-target",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a cookie-chosen fallback never hands one target's page to the other",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "cookie-keyed"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Cookie", "_ga=GA1.2.3"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Cookie", "_ga=GA1.2.3"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:alt:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["Cookie", "_ga=GA1.2.3"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:alt:fc-target"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-geo-keyed-target",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a fallback chosen by the client address (geo, realip) never hands one target's page to the other",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "geo-keyed"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Forwarded-For", "192.0.2.7"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Forwarded-For", "192.0.2.7"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:alt:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Forwarded-For", "192.0.2.7"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_contains": ["fc-target:alt:fc-target"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-dir-slash-index-hop",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a directory URL try_files answers from $uri or $uri/ and index sends to the script is one hop",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress-index"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 301,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/:fc-uri"],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-post-rewrite-invalidates",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a POST rewritten before the serve point invalidates the client URL; a rewritten GET is not stored",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "post-rewrite"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"],
+                ["X-Test-Variant", "b"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "body_contains": ["fc-target:index:fc-target"]
+            }
+          },
+          {
+            "request": {
+              "method": "POST",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 303,
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:index:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-rewrite-break-first-refused",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: rewrite ... break in the client URL's location, then try_files, is never stored or served",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "rewrite-break-first"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_stored": 0
+              },
+              "origin_requests_delta": 1
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-fc-nginx-rewrite-break-hop-pinned",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: rewrite ... break in the hop's own location binds the rewritten script (pinned)",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "rewrite-break-hop"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "hit": false,
+              "origin_requests_delta": 1,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "origin_requests_delta": 0,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
     }
   ]
 }

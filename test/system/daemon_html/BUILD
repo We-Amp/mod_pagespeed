@@ -54,3 +54,23 @@ py_test(
     data = ["agent_vectors.txt"],
     python_version = "PY3",
 )
+
+# The FastCGI responder the lanes put behind fastcgi_pass and
+# proxy:fcgi://: each request goes to the adversarial origin over HTTP.
+py_library(
+    name = "fastcgi_origin",
+    srcs = ["fastcgi_origin.py"],
+    imports = ["."],
+    visibility = ["//visibility:public"],
+)
+
+# The responder against the adversarial origin's front-controller scripts.
+py_test(
+    name = "test_fastcgi_origin",
+    srcs = ["test_fastcgi_origin.py"],
+    python_version = "PY3",
+    deps = [
+        ":adversarial_origin",
+        ":fastcgi_origin",
+    ],
+)

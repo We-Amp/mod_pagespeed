@@ -50,7 +50,10 @@ py_library(
     ],
     imports = [".."],
     visibility = ["//visibility:public"],
-    deps = ["//test/system/daemon_html:adversarial_origin"],
+    deps = [
+        "//test/system/daemon_html:adversarial_origin",
+        "//test/system/daemon_html:fastcgi_origin",
+    ],
 )
 
 # The HTML cache live runner core, driven through a fake provider.

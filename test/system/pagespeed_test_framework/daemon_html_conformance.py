@@ -122,7 +122,9 @@ VHOST_KNOBS = frozenset(
         # DaemonHtmlCacheCredentialed (the token-binding op sets it).
         "credentialed",
         # Apache: static pages reached through a server-level rewrite,
-        # FallbackResource or DirectoryIndex (the provider names the shapes).
+        # FallbackResource or DirectoryIndex; nginx: the WordPress server
+        # block and its variants, over fastcgi_pass to the FastCGI responder
+        # (each provider names its shapes).
         "front_controller",
         # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge
         # and DaemonHtmlCacheIgnoreCookies.
@@ -714,9 +716,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 148
+LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 294
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 326
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 

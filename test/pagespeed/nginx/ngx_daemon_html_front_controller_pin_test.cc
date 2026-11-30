@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+
+// Source pins for the HTML cache's handling of internal redirects in the
+// nginx port and its nginx version floor.  The port cannot be linked into a
+// unit test (see test/pagespeed/nginx/BUILD), so these read the source with
+// its whitespace removed; comments are kept, so a pinned token may not
+// appear in a comment either.  The behaviour is proven by the live rows
+// live-fc-nginx-*; these pins guard the parts the lane's one nginx version
+// cannot reach.
+
+#include <cctype>
+
+#include "base/logging.h"
+#include "pagespeed/kernel/base/file_system.h"
+#include "pagespeed/kernel/base/null_message_handler.h"
+#include "pagespeed/kernel/base/stdio_file_system.h"
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
+#include "test/pagespeed/kernel/base/gtest.h"
+
+namespace net_instaweb {
+namespace {
+
+GoogleString ReadStripped() {
+  StdioFileSystem file_system;
+  NullMessageHandler handler;
+  GoogleString source;
+  const GoogleString path =
+      StrCat(GTestSrcDir(), "/pagespeed/nginx/ngx_pagespeed.cc");
+  CHECK(file_system.ReadFile(path.c_str(), &source, &handler)) << path;
+  GoogleString out;
+  for (const char c : source) {
+    if (!isspace(static_cast<unsigned char>(c))) out.push_back(c);
+  }
+  return out;
+}
+
+GoogleString Body(const GoogleString& src, const char* signature) {
+  const size_t at = src.find(signature);
+  if (at == GoogleString::npos) return "";
+  const size_t open = src.find('{', at);
+  int depth = 0;
+  for (size_t i = open; i < src.size(); ++i) {
+    if (src[i] == '{') {
+      ++depth;
+    } else if (src[i] == '}' && --depth == 0) {
+      return src.substr(open, i + 1 - open);
+    }
+  }
+  return "";
+}
+
+const char kServe[] =
+    "ngx_int_tps_daemon_html_serve(ngx_http_request_t*r,ps_srv_conf_t*cfg_s,";
+
+// Below nginx 1.13.10 nothing is served; that floor, and its warning, come
+// after the engine and mode check, so a server block whose HTML cache is off
+// never logs it.
+TEST(NgxDaemonHtmlFrontControllerPinTest, ServeFloorAfterTheModeCheck) {
+  const GoogleString serve = Body(ReadStripped(), kServe);
+  ASSERT_FALSE(serve.empty());
+  const size_t mode = serve.find(
+      "engine->config().mode<DaemonHtmlMode::kServeVariants||"
+      "!engine->config().agent_optimize){returnNGX_DECLINED;}");
+  const size_t floor = serve.find("#if(nginx_version<NGINX_1_13_10)");
+  ASSERT_NE(GoogleString::npos, mode);
+  ASSERT_NE(GoogleString::npos, floor);
+  EXPECT_LT(mode, floor);
+  EXPECT_NE(GoogleString::npos, serve.find("returnNGX_DECLINED;#endif", floor));
+}
+
+// Below the same floor a recording never gets a store port: the response is
+// only reported, so no entry stored there is served after an upgrade.
+TEST(NgxDaemonHtmlFrontControllerPinTest, NothingStoredBelowTheServeFloor) {
+  const GoogleString start =
+      Body(ReadStripped(),
+           "std::unique_ptr<DaemonHtmlRecording>ps_start_daemon_html_"
+           "recording(");
+  ASSERT_FALSE(start.empty());
+  const size_t floor = start.find("#if(nginx_version<NGINX_1_13_10)");
+  ASSERT_NE(GoogleString::npos, floor);
+  const size_t cleared = start.find("store_port=nullptr;#endif", floor);
+  const size_t record = start.find("engine->StartRecording(facts,store_port,");
+  ASSERT_NE(GoogleString::npos, cleared);
+  ASSERT_NE(GoogleString::npos, record);
+  EXPECT_LT(cleared, record);
+}
+
+// The serve point reads the client's method and never runs for a
+// post_action pass, which runs after the request was answered.
+TEST(NgxDaemonHtmlFrontControllerPinTest, ServeGateReadsTheClientMethod) {
+  const GoogleString serve = Body(ReadStripped(), kServe);
+  ASSERT_FALSE(serve.empty());
+  EXPECT_NE(GoogleString::npos,
+            serve.find("constngx_uint_tmethod=ps_daemon_html_client_method(r,"
+                       "nullptr);if(r!=r->main||r->post_action||"
+                       "(method!=NGX_HTTP_GET&&method!=NGX_HTTP_HEAD)){"
+                       "returnNGX_DECLINED;}"));
+  EXPECT_EQ(GoogleString::npos, serve.find("r->method!=NGX_HTTP_GET"));
+}
+
+// The client slot is written on a first pass only, at POST_READ and again
+// at the PRECONTENT handler, which alone marks it as one a later pass may be
+// vouched from; a later pass takes its verdict at the same handler.
+TEST(NgxDaemonHtmlFrontControllerPinTest, SlotWrittenOnTheFirstPassOnly) {
+  const GoogleString src = ReadStripped();
+  const GoogleString note =
+      Body(src, "voidps_daemon_html_note_pass(ngx_http_request_t*r)");
+  ASSERT_FALSE(note.empty());
+  const size_t first = note.find("if(!r->internal){");
+  const size_t write = note.find(
+      "slot=ps_daemon_html_write_slot(r);if(slot!=nullptr)slot->first_pass_"
+      "seen=true;");
+  const size_t verdict = note.find("/*at_precontent=*/true");
+  ASSERT_NE(GoogleString::npos, first);
+  ASSERT_NE(GoogleString::npos, write);
+  ASSERT_NE(GoogleString::npos, verdict);
+  EXPECT_LT(first, write);
+  EXPECT_LT(write, verdict);
+  const GoogleString post_read = Body(
+      src, "ngx_int_tps_daemon_html_post_read_handler(ngx_http_request_t*r)");
+  ASSERT_FALSE(post_read.empty());
+  EXPECT_NE(GoogleString::npos,
+            post_read.find("if(r==r->main&&!r->internal){"));
+  // Only a slot the PRECONTENT handler saw vouches for a later pass.
+  const GoogleString cause =
+      Body(src, "constchar*ps_daemon_html_pass_cause(ngx_http_request_t*r,");
+  EXPECT_NE(GoogleString::npos,
+            cause.find("if(slot==nullptr||!slot->first_pass_seen)return\"no_"
+                       "first_pass\";"));
+}
+
+}  // namespace
+}  // namespace net_instaweb
