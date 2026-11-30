@@ -769,8 +769,9 @@ void CollectDependenciesFilter::StartDocumentImpl() { urls_seen_.clear(); }
 
 void CollectDependenciesFilter::StartElementImpl(HtmlElement* element) {
   // We generally don't want noscript path stuff, since it's not usually
-  // used.
-  if (noscript_element() != nullptr) {
+  // used; and browsers read the content of <noembed> and <noframes> as text,
+  // so nothing in those is a dependency of the page.
+  if (IsInsideSometimesLiteralElement(element)) {
     // Do nothing
     return;
   }

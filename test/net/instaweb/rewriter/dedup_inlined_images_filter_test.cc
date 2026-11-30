@@ -462,6 +462,48 @@ TEST_F(DedupInlinePreviewImagesTest, DedupInlinePreviewImages) {
                                                          << output_buffer_;
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): an image there is no source for a duplicate
+// elsewhere, which keeps its own data; the same image outside such an element
+// is still the source for the next one.
+class DedupInlinedImagesTextElementTest : public DedupInlinedImagesTest {
+ protected:
+  void CheckNotASource(StringPiece tag) {
+    const GoogleString image = StrCat("<img src='", kCuppaPngFilename, "'>");
+    Parse(StrCat("text_", tag),
+          StrCat("<body><", tag, ">", image, "</", tag, ">", image, "</body>"));
+    const GoogleString end_tag = StrCat("</", tag, ">");
+    const size_t end = output_buffer_.rfind(end_tag);
+    ASSERT_NE(GoogleString::npos, end) << output_buffer_;
+    EXPECT_EQ(GoogleString::npos, output_buffer_.find("inlineImg("))
+        << output_buffer_;
+    EXPECT_EQ(GoogleString::npos,
+              output_buffer_.substr(0, end).find("pagespeed_img_"))
+        << output_buffer_;
+    output_buffer_.clear();
+  }
+};
+
+TEST_F(DedupInlinedImagesTextElementTest, Noscript) {
+  CheckNotASource("noscript");
+}
+
+TEST_F(DedupInlinedImagesTextElementTest, Noembed) {
+  CheckNotASource("noembed");
+}
+
+TEST_F(DedupInlinedImagesTextElementTest, Noframes) {
+  CheckNotASource("noframes");
+}
+
+TEST_F(DedupInlinedImagesTextElementTest, ImageBesideTextElementIsASource) {
+  const GoogleString image = StrCat("<img src='", kCuppaPngFilename, "'>");
+  Parse("text_control",
+        StrCat("<body><noembed>x</noembed>", image, image, "</body>"));
+  EXPECT_NE(GoogleString::npos, output_buffer_.find("inlineImg("))
+      << output_buffer_;
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

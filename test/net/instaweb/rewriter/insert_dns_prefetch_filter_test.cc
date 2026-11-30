@@ -688,4 +688,26 @@ TEST_F(InsertDnsPrefetchFilterTest,
   CheckPrefetchInfo(2, 0, 2, "http://a.com,http://c.com");
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run), so nothing there is fetched and its domains
+// get no hint; a resource beside such an element still does.
+class InsertDnsPrefetchTextElementTest : public InsertDnsPrefetchFilterTest {
+ protected:
+  void CheckIgnored(StringPiece tag) {
+    GoogleString html = StrCat("<head></head><body><", tag,
+                               "><img src=\"http://a.com/\"/>"
+                               "<script src=\"http://b.com/\"></script></",
+                               tag, "><img src=\"http://c.com/\"/></body>");
+    Parse(StrCat("text_", tag), html);
+    EXPECT_EQ(AddHtmlBody(html), output_);
+    CheckPrefetchInfo(1, 0, 1, "http://c.com");
+  }
+};
+
+TEST_F(InsertDnsPrefetchTextElementTest, Noscript) { CheckIgnored("noscript"); }
+
+TEST_F(InsertDnsPrefetchTextElementTest, Noembed) { CheckIgnored("noembed"); }
+
+TEST_F(InsertDnsPrefetchTextElementTest, Noframes) { CheckIgnored("noframes"); }
+
 }  // namespace net_instaweb

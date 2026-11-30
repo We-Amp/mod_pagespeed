@@ -614,6 +614,34 @@ TEST_F(JsCombineFilterTest, NotReallyStrict) {
              kVar1, ");</script>", "<script>eval(", kVar2, ");</script>"));
 }
 
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): a script there is neither combined with the
+// page's scripts nor combined over, whichever side of it they are.
+TEST_F(JsCombineFilterTest, TextElementsAreBarriers) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    ValidateNoChanges(StrCat("text_first_", tag),
+                      StrCat("<", tag, "><script src=", kJsUrl1, "></script></",
+                             tag, "><script src=", kJsUrl2, "></script>"));
+    ValidateNoChanges(
+        StrCat("text_second_", tag),
+        StrCat("<script src=", kJsUrl1, "></script><", tag,
+               "><script src=", kJsUrl2, "></script></", tag, ">"));
+  }
+}
+
+// The same scripts beside those elements are still combined.
+TEST_F(JsCombineFilterTest, ScriptsBesideTextElementsAreCombined) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    Parse(StrCat("text_control_", tag),
+          StrCat("<", tag, "><p>x</p></", tag, "><script src=", kJsUrl1,
+                 "></script><script src=", kJsUrl2, "></script>"));
+    EXPECT_NE(GoogleString::npos, output_buffer_.find("eval(")) << tag;
+    output_buffer_.clear();
+  }
+}
+
 // Various things that prevent combining
 TEST_F(JsCombineFilterTest, TestBarriers) {
   ValidateNoChanges("noscript",

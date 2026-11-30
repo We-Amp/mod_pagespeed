@@ -3315,6 +3315,59 @@ TEST_F(EventListManipulationTest,
   CheckExpected("<style>2</style><template><script>1</script></template>");
 }
 
+class TextElementMoveTest : public EventListManipulationTest {
+ protected:
+  void CheckBoundary(HtmlName::Keyword keyword) {
+    HtmlTestingPeer::set_coalesce_characters(&html_parse_, false);
+    HtmlElement* head = html_parse_.NewElement(nullptr, HtmlName::kHead);
+    EXPECT_TRUE(html_parse_.AddParentToSequence(node1_, node1_, head));
+    HtmlTestingPeer::AddEvent(&html_parse_,
+                              new HtmlCharactersEvent(node2_, -1));
+    HtmlElement* style = html_parse_.NewElement(nullptr, HtmlName::kStyle);
+    EXPECT_TRUE(html_parse_.AddParentToSequence(node2_, node2_, style));
+    HtmlElement* text = html_parse_.NewElement(nullptr, keyword);
+    EXPECT_TRUE(html_parse_.AddParentToSequence(style, style, text));
+    HtmlTestingPeer::AddEvent(&html_parse_,
+                              new HtmlCharactersEvent(node3_, -1));
+    HtmlElement* div = html_parse_.NewElement(nullptr, HtmlName::kDiv);
+    EXPECT_TRUE(html_parse_.AddParentToSequence(node3_, node3_, div));
+    const GoogleString name(text->name_str());
+    const GoogleString before = StrCat(
+        "<head>1</head><", name, "><style>2</style></", name, "><div>3</div>");
+    CheckExpected(before);
+    EXPECT_TRUE(IsSometimesLiteralElement(text));
+    EXPECT_FALSE(IsSometimesLiteralElement(style));
+    EXPECT_EQ(text, NearestSometimesLiteralAncestor(style));
+    EXPECT_EQ(text, NearestSometimesLiteralAncestor(node2_));
+    EXPECT_EQ(nullptr, NearestSometimesLiteralAncestor(text));
+    EXPECT_EQ(nullptr, NearestSometimesLiteralAncestor(div));
+
+    // Out of the element, into it, and before a node inside it.
+    HtmlTestingPeer::SetCurrent(&html_parse_, style);
+    EXPECT_FALSE(html_parse_.MoveCurrentInto(head));
+    EXPECT_FALSE(html_parse_.MoveCurrentBefore(node1_));
+    HtmlTestingPeer::SetCurrent(&html_parse_, div);
+    EXPECT_FALSE(html_parse_.MoveCurrentInto(text));
+    EXPECT_FALSE(html_parse_.MoveCurrentBefore(style));
+    CheckExpected(before);
+
+    // Outside any such element the move still happens.
+    HtmlTestingPeer::SetCurrent(&html_parse_, div);
+    EXPECT_TRUE(html_parse_.MoveCurrentInto(head));
+    CheckExpected(StrCat("<head>1<div>3</div></head><", name,
+                         "><style>2</style></", name, ">"));
+  }
+};
+
+// Browsers read the content of <noscript>, <noembed> and <noframes> as text
+// (<noscript> when scripts run): no node is moved into, out of or across one,
+// and the refused move leaves the events as they were.
+TEST_F(TextElementMoveTest, Noscript) { CheckBoundary(HtmlName::kNoscript); }
+
+TEST_F(TextElementMoveTest, Noembed) { CheckBoundary(HtmlName::kNoembed); }
+
+TEST_F(TextElementMoveTest, Noframes) { CheckBoundary(HtmlName::kNoframes); }
+
 TEST_F(EventListManipulationTest, TestCoalesceOnAdd) {
   CheckExpected("1");
   HtmlTestingPeer::AddEvent(&html_parse_, new HtmlCharactersEvent(node2_, -1));

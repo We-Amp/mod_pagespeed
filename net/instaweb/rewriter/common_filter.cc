@@ -235,18 +235,7 @@ bool CommonFilter::BrowsersIgnoreBase(const HtmlElement* base) {
 }
 
 bool CommonFilter::IsInsideSometimesLiteralElement(const HtmlElement* element) {
-  for (const HtmlElement* ancestor = element->parent(); ancestor != nullptr;
-       ancestor = ancestor->parent()) {
-    switch (ancestor->keyword()) {
-      case HtmlName::kNoembed:
-      case HtmlName::kNoframes:
-      case HtmlName::kNoscript:
-        return true;
-      default:
-        break;
-    }
-  }
-  return false;
+  return NearestSometimesLiteralAncestor(element) != nullptr;
 }
 
 const GoogleUrl& CommonFilter::base_url() const { return driver_->base_url(); }

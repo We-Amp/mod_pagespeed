@@ -186,7 +186,9 @@ void InsertDnsPrefetchFilter::StartElementImpl(HtmlElement* element) {
   }
   // We don't need to add domains in NOSCRIPT elements since most browsers
   // support javascript and won't download resources inside NOSCRIPT elements.
-  if (noscript_element() != nullptr) {
+  // Browsers read the content of NOEMBED and NOFRAMES as text, so nothing in
+  // those is fetched either.
+  if (IsInsideSometimesLiteralElement(element)) {
     return;
   }
   resource_tag_scanner::UrlCategoryVector attributes;

@@ -242,7 +242,8 @@ class HtmlParse {
   // Note: Will not work if called from StartElement() event.
   // Also returns false, without moving, when the node and new_parent are not
   // inside the same <template> (or both outside any): see
-  // NearestTemplateAncestor().
+  // NearestTemplateAncestor(); and likewise for <noscript>, <noembed> and
+  // <noframes>: see NearestSometimesLiteralAncestor().
   //
   // This differs from AppendChild() because it moves the current node,
   // which is already in the DOM, rather than adding a new node.
@@ -251,7 +252,7 @@ class HtmlParse {
   // Moves current node (and all children) directly before existing_node.
   // Note: Will not work if called from StartElement() event.
   // Returns false, without moving, when the node is not moved (as for
-  // MoveCurrentInto, including the <template> rule).
+  // MoveCurrentInto, including the <template> and <noscript> rules).
   //
   // This differs from InsertNodeBeforeNode() because it moves the
   // current node, which is already in the DOM, rather than adding a new node.

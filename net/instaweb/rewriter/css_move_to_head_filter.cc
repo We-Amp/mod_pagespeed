@@ -87,9 +87,16 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
     default:
       return;
   }
+  // Content of a <noscript>, <noembed> or <noframes> may be read as text by
+  // browsers: nothing is moved out of it, and a </head> or <script> in it is
+  // no anchor to move page styles to.
+  const bool in_literal = IsInsideSometimesLiteralElement(element);
   if (move_to_element_ == nullptr) {
     // We record the first we see, either </head> or <script>. That will be
     // the anchor for where to move all styles.
+    if (in_literal) {
+      return;
+    }
     if (move_css_to_head_ && element->keyword() == HtmlName::kHead) {
       move_to_element_ = element;
       element_is_head_ = true;
@@ -100,16 +107,16 @@ void CssMoveToHeadFilter::EndElementImpl(HtmlElement* element) {
     }
   } else if (element->keyword() == HtmlName::kStyle ||
              CssTagScanner::ParseCssElement(element, &href, &media)) {
-    if (noscript_element() != nullptr ||
-        (element->keyword() == HtmlName::kStyle &&
-         (element->FindAttribute(HtmlName::kScoped) != nullptr ||
-          element == parent_scoped_style_))) {
-      // Do not move anything out of a <noscript> element, and do not move
-      // <style scoped> elements or a <style> holding an @scope rule without
-      // a scope-start selector (that rule styles only the subtree of the
-      // style's parent; moved, it would style the whole page). These act as
-      // a barrier preventing subsequent styles from moving to head: moved
-      // above such a style, they would change order with its other rules.
+    if (in_literal || (element->keyword() == HtmlName::kStyle &&
+                       (element->FindAttribute(HtmlName::kScoped) != nullptr ||
+                        element == parent_scoped_style_))) {
+      // Do not move anything out of a <noscript>, <noembed> or <noframes>
+      // element, and do not move <style scoped> elements or a <style>
+      // holding an @scope rule without a scope-start selector (that rule
+      // styles only the subtree of the style's parent; moved, it would
+      // style the whole page). These act as a barrier preventing subsequent
+      // styles from moving to head: moved above such a style, they would
+      // change order with its other rules.
       // A <link> to a parent-scoped stylesheet cannot be told apart here,
       // since its content is not known yet; it is moved like any other.
       move_to_element_ = nullptr;
