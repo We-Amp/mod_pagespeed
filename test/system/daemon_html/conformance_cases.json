@@ -64691,7 +64691,7 @@
       "id": "live-fc-nginx-refusal-counted",
       "runners": ["live"],
       "pending": "serve-cached-html",
-      "why": "front controller: an internal pass that is not a vouched hop (a named location) is counted, never stored",
+      "why": "front controller: an internal pass that is not a vouched hop is counted once per request at the store, never stored",
       "ports": ["nginx"],
       "live": {
         "mode": "serve-cached-html",
@@ -64718,7 +64718,7 @@
               "hit": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               }
             }
           },
@@ -64736,9 +64736,26 @@
               "hit": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               },
               "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "HEAD",
+              "path": "/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "body_bytes": 0,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_internal_refused": 0
+              }
             }
           }
         ]
@@ -64829,7 +64846,7 @@
               "hit": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               },
               "body_contains": ["fc-target:index:fc-target"]
             }
@@ -64886,7 +64903,7 @@
               "hit": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 3
+                "daemon_html_internal_refused": 1
               },
               "body_contains": ["fc-target:index:fc-target"]
             }
@@ -64943,7 +64960,7 @@
               "hit": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               },
               "body_contains": ["fc-target:index:fc-target"]
             }
@@ -65004,7 +65021,7 @@
               "stored": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               }
             }
           },
@@ -65944,7 +65961,7 @@
               "stored": false,
               "counter_delta": {
                 "daemon_html_stored": 0,
-                "daemon_html_internal_refused": 2
+                "daemon_html_internal_refused": 1
               }
             }
           },
