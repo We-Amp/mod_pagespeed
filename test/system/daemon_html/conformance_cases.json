@@ -57633,7 +57633,8 @@
               "rewriter_visible": true,
               "body_contains": ["fc-target:index:fc-target", "fc-uri:/fc/blog/post/:fc-uri"],
               "counter_delta": {
-                "daemon_html_internal_served_html": 1
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_fallthrough_policy_mismatch": 0
               }
             }
           },
