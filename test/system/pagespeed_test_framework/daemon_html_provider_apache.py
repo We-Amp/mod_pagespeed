@@ -97,10 +97,91 @@ KNOBS = frozenset([
 #                      differs)
 #   fallbackresource   FallbackResource /fc/index.html for /fc/
 #   directoryindex     DirectoryIndex index.html for /fc/
+#
+# The shapes below put the front controller's scripts in /fc/ instead
+# (index.php, alt.php, bot.php and local.php, CGI programs that forward to
+# the adversarial origin's /fc/<name>.php, which the row's origin must be),
+# reached from a client URL such as /fc/blog/post/ through one internal
+# redirect:
+#   htaccess-wordpress  the stock WordPress .htaccess (RewriteBase /fc/),
+#                       with its Authorization line
+#   htaccess-short      /fc/short/ rewritten to /fc/short.php (fresh 8 s)
+#   directory-rewrite   the same rules in <Directory> (no .htaccess)
+#   htaccess-keyed-cookie, htaccess-keyed-ua, htaccess-keyed-header
+#                       requests with a _ga cookie, a GPTBot User-Agent or
+#                       X-Test-Variant: b go to alt.php, the rest to
+#                       index.php ([NV] on the condition)
+#   htaccess-keyed-header-vary
+#                       the header rule without [NV]: mod_rewrite adds
+#                       Vary: X-Test-Variant to the branch that matched
+#   two-hop             /fc/hop1 rewrites to /fc/sub/hop2, which rewrites to
+#                       /fc/index.php (two internal redirects)
+#   error-document      ErrorDocument 404 /fc/index.php for /fc/ (a missing
+#                       file is answered by the script with 200)
+#   cgi-local-redirect  /fc/local.php answers with a local Location:
+#                       /fc/index.php, which mod_cgi turns into an internal
+#                       redirect
+#   htaccess-keyed-address
+#                       requests from 192.0.2.7 go to alt.php, the rest to
+#                       index.php (mod_remoteip takes the address from
+#                       X-Forwarded-For sent by 127.0.0.1)
+#   htaccess-pathinfo-keyed
+#                       X-Test-Variant: b sends /fc/pi/ to index.php/b, any
+#                       other request to index.php/a ([NV]; only the path
+#                       info differs)
+#   htaccess-residual-env
+#                       /fc/page/ always runs index.php; X-Test-Variant: b
+#                       sets FC_SCRIPT (SetEnvIf), and the script then asks
+#                       the origin for /fc/alt.php instead
+#   htaccess-ssi        /fc/ssi/ runs ssi.php, whose output includes
+#                       ssi-fragment.txt (mod_include, Options +Includes)
+#   htaccess-plain      /fc/plain/ rewritten to /fc/plain.php, which sends
+#                       no Cache-Control line (mod_expires, when the row
+#                       loads it, gives the lifetime)
+#   htaccess-action     /fc/act/ rewritten to /fc/page.act, which an Action
+#                       handler sends on to /fc/index.php (two internal
+#                       redirects)
+FRONT_CONTROLLER_HOP_SHAPES = frozenset([
+    "htaccess-wordpress", "htaccess-short", "directory-rewrite", "htaccess-keyed-cookie",
+    "htaccess-keyed-ua", "htaccess-keyed-header", "htaccess-keyed-header-vary",
+    "two-hop", "error-document", "cgi-local-redirect", "htaccess-keyed-address",
+    "htaccess-pathinfo-keyed", "htaccess-residual-env", "htaccess-ssi",
+    "htaccess-action", "htaccess-plain",
+])
 FRONT_CONTROLLER_SHAPES = frozenset([
     "vhost-rewrite", "vhost-rewrite-pt", "header-keyed", "pathinfo-keyed",
     "fallbackresource", "directoryindex",
-])
+]) | FRONT_CONTROLLER_HOP_SHAPES
+# The stock WordPress rules, for a blog installed in /fc/.
+WORDPRESS_HTACCESS = """# BEGIN WordPress
+RewriteEngine On
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+RewriteBase /fc/
+RewriteRule ^index\\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /fc/index.php [L]
+# END WordPress
+"""
+# The text the htaccess-ssi shape's include brings in: an SSI directive
+# itself, which mod_include does not parse in an included file, so a page
+# parsed a second time would show the date instead.
+SSI_FRAGMENT = '<p id="ssi-literal">literal:<!--#echo var="DATE_LOCAL" -->:literal</p>\n'
+# The fc-client-location-user protection: a fixup that sets a user.
+FC_USER_LUA = """function set_user(r)
+    r.user = "fc-user"
+    return apache2.DECLINED
+end
+"""
+# The rule of each keyed shape: the condition that sends a request to
+# alt.php.
+KEYED_CONDITIONS = {
+    "htaccess-keyed-cookie": 'RewriteCond %{HTTP_COOKIE} (^|;\\s*)_ga= [NV]',
+    "htaccess-keyed-ua": 'RewriteCond %{HTTP_USER_AGENT} GPTBot [NV]',
+    "htaccess-keyed-header": 'RewriteCond %{HTTP:X-Test-Variant} =b [NV]',
+    "htaccess-keyed-header-vary": 'RewriteCond %{HTTP:X-Test-Variant} =b',
+    "htaccess-keyed-address": 'RewriteCond %{REMOTE_ADDR} =192.0.2.7',
+}
 # The one line the lane's pagespeed.conf adds the rewriter with.
 REWRITER_BY_TYPE = "AddOutputFilterByType MOD_PAGESPEED_OUTPUT_FILTER text/html"
 # The paths of the adversarial origin the access-control variants protect.
@@ -438,6 +519,8 @@ class ApacheProvider(conf.Provider):
         if shape not in FRONT_CONTROLLER_SHAPES:
             raise ProviderUnsupported(f"front_controller {shape!r}")
         root = f"{self.state_dir}/docroot"
+        if shape in FRONT_CONTROLLER_HOP_SHAPES:
+            return self._front_controller_hop(shape, root)
         out = [
             '  ProxyPassMatch "^/fc(/|$)" !',
             f'  <Directory "{root}/fc">',
@@ -471,9 +554,100 @@ class ApacheProvider(conf.Provider):
                     f'  RewriteRule "^/fc/pi$" "{root}/fc/index.html/a" [L]']
         return out
 
+    def _front_controller_hop(self, shape: str, root: str) -> List[str]:
+        out = [
+            '  ProxyPassMatch "^/fc(/|$)" !',
+            f'  <Directory "{root}/fc">',
+            "    Require all granted",
+            "    Options +ExecCGI",
+            "    CGIPassAuth On",
+            "    AddHandler cgi-script .php",
+            "    AllowOverride FileInfo",
+        ]
+        if shape == "htaccess-residual-env":
+            out.append('    SetEnvIf X-Test-Variant "^b$" FC_SCRIPT=/fc/alt.php')
+        if shape == "htaccess-ssi":
+            out.append("    Options +Includes")
+        if shape == "htaccess-action":
+            out += ["    AddHandler fc-action .act",
+                    "    Action fc-action /fc/index.php virtual"]
+        if shape == "directory-rewrite":
+            out += ["    RewriteEngine On",
+                    "    RewriteBase /fc/",
+                    r"    RewriteRule ^index\.php$ - [L]",
+                    "    RewriteCond %{REQUEST_FILENAME} !-f",
+                    "    RewriteCond %{REQUEST_FILENAME} !-d",
+                    "    RewriteRule . /fc/index.php [L]"]
+        out.append("  </Directory>")
+        if shape == "error-document":
+            out.append("  ErrorDocument 404 /fc/index.php")
+        if shape == "htaccess-keyed-address":
+            out += ["  RemoteIPHeader X-Forwarded-For",
+                    "  RemoteIPInternalProxy 127.0.0.1"]
+        return out
+
+    def _write_front_controller_hop(self, shape: str, root: str) -> None:
+        if self.app is None:
+            raise ProviderUnsupported(
+                f"front_controller {shape!r} needs the adversarial origin")
+        work = os.path.join(self._work_dir(), "fc")
+        os.makedirs(work, exist_ok=True)
+        for name in ("index", "alt", "bot", "local", "short", "ssi", "plain"):
+            path = adversarial.write_fc_cgi_shim(
+                os.path.join(work, f"{name}.php"), "127.0.0.1", self.app.port)
+            subprocess.run(["sudo", "install", "-m", "0755", path,
+                            f"{root}/{name}.php"], check=True)
+        htaccess = ""
+        if shape == "htaccess-wordpress":
+            htaccess = WORDPRESS_HTACCESS
+        elif shape == "htaccess-short":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^short/$ /fc/short.php [L]\n")
+        elif shape in KEYED_CONDITIONS:
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^(index|alt|bot|local)\\.php$ - [L]\n"
+                        f"{KEYED_CONDITIONS[shape]}\n"
+                        "RewriteRule ^page/$ /fc/alt.php [L]\n"
+                        "RewriteRule ^page/$ /fc/index.php [L]\n")
+        elif shape == "htaccess-pathinfo-keyed":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^(index|alt|bot|local)\\.php(/|$) - [L]\n"
+                        "RewriteCond %{HTTP:X-Test-Variant} =b [NV]\n"
+                        "RewriteRule ^pi/$ /fc/index.php/b [L]\n"
+                        "RewriteRule ^pi/$ /fc/index.php/a [L]\n")
+        elif shape == "htaccess-residual-env":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^page/$ /fc/index.php [L]\n")
+        elif shape == "htaccess-ssi":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^ssi/$ /fc/ssi.php [L]\n")
+            self._sudo_write(f"{root}/ssi-fragment.txt", SSI_FRAGMENT)
+        elif shape == "htaccess-plain":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^plain/$ /fc/plain.php [L]\n")
+        elif shape == "htaccess-action":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^act/$ /fc/page.act [L]\n")
+        elif shape == "two-hop":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^hop1$ /fc/sub/hop2 [L]\n")
+            subprocess.run(["sudo", "mkdir", "-p", f"{root}/sub"], check=True)
+            self._sudo_write(f"{root}/sub/.htaccess",
+                             "RewriteEngine On\nRewriteBase /fc/sub/\n"
+                             "RewriteRule ^hop2$ /fc/index.php [L]\n")
+        if htaccess:
+            self._sudo_write(f"{root}/.htaccess", htaccess)
+
     def _write_front_controller_pages(self, bodies: Dict[str, str]) -> None:
         root = f"{self.state_dir}/docroot/fc"
+        # Each row starts from an empty directory: no page, script or
+        # .htaccess of an earlier row stays behind.
+        subprocess.run(["sudo", "rm", "-rf", root], check=True)
         subprocess.run(["sudo", "mkdir", "-p", root], check=True)
+        shape = self.live["vhost"]["front_controller"]
+        if shape in FRONT_CONTROLLER_HOP_SHAPES:
+            self._write_front_controller_hop(shape, root)
+            return
         origin = self.live["origin"]
         self._sudo_write(f"{root}/index.html", bodies[origin["body_ref"]])
         self._sudo_write(f"{root}/alt.html", bodies["page_v2"])
@@ -568,6 +742,27 @@ class ApacheProvider(conf.Provider):
 
     def _protect_lines(self, variant: str) -> List[str]:
         out: List[str] = []
+        if variant in ("fc-target-valid-user", "fc-target-ip"):
+            # The script the rewrite runs, not the client's URL.
+            out.append('<Files "index.php">')
+            if variant == "fc-target-valid-user":
+                out += ["  AuthType Basic", "  AuthName conformance",
+                        f'  AuthUserFile "{self.state_dir}/htpasswd"', "  Require valid-user"]
+            else:
+                out.append("  Require ip 192.0.2.1")
+            out.append("</Files>")
+            return out
+        if variant == "fc-client-location-ip":
+            # The client's URL only, never the script.
+            return ['<Location "/fc/blog/">', "  Require ip 192.0.2.1", "</Location>"]
+        if variant == "fc-client-location-user":
+            # A user set on the client's URL only (no credential header, as
+            # a module that authenticates from a session would), with the
+            # script open: httpd does not carry it to the redirected request.
+            script = f"{self.state_dir}/lua/fc_user.lua"
+            self._sudo_write(script, FC_USER_LUA)
+            return ['<Location "/fc/blog/">',
+                    f'  LuaHookFixups "{script}" set_user', "</Location>"]
         for path in PROTECTED_PATHS:
             out.append(f'<Location "{path}">')
             if variant == "require-valid-user":
@@ -736,8 +931,16 @@ class ApacheProvider(conf.Provider):
         with self.answered_lock:
             want = dict(self.answered)
         deadline = time.monotonic() + self.settle_timeout_s
+        # mod_remoteip (the htaccess-keyed-address shape) gives each request
+        # the address X-Forwarded-For names, without a port: httpd logs its
+        # remote port as 0, so only the number of finished requests is known.
+        live = getattr(self, "live", None) or {}
+        portless = (live.get("vhost", {}).get("front_controller")
+                    == "htaccess-keyed-address")
         while True:
             got = self._logged()
+            if portless and sum(got.values()) >= sum(want.values()):
+                return
             if all(got.get(p, 0) >= n for p, n in want.items()):
                 return
             if time.monotonic() > deadline:

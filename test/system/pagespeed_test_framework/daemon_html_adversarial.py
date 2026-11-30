@@ -264,6 +264,38 @@ if __name__ == "__main__":
 '''
 
 
+# A front controller's script (/fc/<name>.php) as a CGI program: forwards
+# to the same app path (SCRIPT_NAME, or the FC_SCRIPT environment variable
+# when the server sets one, which an internal redirect renames
+# REDIRECT_FC_SCRIPT) with the client's path and the path info in
+# X-FC-Request-URI and X-FC-Path-Info, as a PHP front controller reads
+# REQUEST_URI and PATH_INFO.
+FC_CGI_SHIM = CGI_SHIM.replace(
+    """    target = env.get("PATH_INFO") or "/"
+""",
+    """    target = (env.get("FC_SCRIPT") or env.get("REDIRECT_FC_SCRIPT") or
+              env.get("SCRIPT_NAME") or "/")
+""").replace(
+    """    c.putheader("Host", env.get("HTTP_HOST", "localhost"))
+""",
+    """    c.putheader("Host", env.get("HTTP_HOST", "localhost"))
+    if "REQUEST_URI" in env:
+        c.putheader("X-FC-Request-URI", env["REQUEST_URI"])
+    if "PATH_INFO" in env:
+        c.putheader("X-FC-Path-Info", env["PATH_INFO"])
+""")
+assert FC_CGI_SHIM != CGI_SHIM
+
+
+def write_fc_cgi_shim(path: str, host: str, port: int,
+                      python: str = sys.executable) -> str:
+    """Writes a front-controller script (FC_CGI_SHIM) at `path`."""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(FC_CGI_SHIM.format(python=python, host=host, port=int(port)))
+    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
 def write_cgi_shim(path: str, host: str, port: int, python: str = sys.executable) -> str:
     """Writes the CGI shim that forwards to the app at host:port."""
     with open(path, "w", encoding="utf-8") as f:

@@ -139,6 +139,24 @@ class AdversarialOriginTest(unittest.TestCase):
 
     # -- caching shapes ---------------------------------------------------
 
+    def test_front_controller_scripts(self):
+        for name in ("index", "alt", "bot"):
+            h, body = self.assertPage(
+                "/fc/%s.php" % name, cc="max-age=300",
+                headers={"X-FC-Request-URI": "/blog/post/",
+                         "X-FC-Path-Info": "/a"})
+            text = body.decode("utf-8")
+            self.assertIn("fc-target:%s:fc-target" % name, text)
+            self.assertIn("fc-uri:/blog/post/:fc-uri", text)
+            self.assertIn("fc-path-info:/a:fc-path-info", text)
+        st, h, _ = self.o.request("POST", "/fc/index.php",
+                                  headers={"X-FC-Request-URI": "/blog/post/"})
+        self.assertEqual((st, h.get("Location")), (303, "/blog/post/"))
+        st, h, body = self.o.request("POST", "/fc/local.php")
+        self.assertEqual((st, h.get("Location"), body), (200, "/fc/index.php", b""))
+        self.assertEqual(self.o.requests().get("/fc/index.php"), 1)
+        self.assertEqual(self.o.requests().get("POST /fc/index.php"), 1)
+
     def test_fresh_counter(self):
         h, body = self.assertPage("/fresh", cc="max-age=30")
         self.assertEqual(ao.parse_counter(body), 1)
@@ -487,6 +505,10 @@ class AdversarialOriginTest(unittest.TestCase):
         for row in doc["rows"]:
             live = row.get("live")
             if not live or live.get("origin", {}).get("app") != "adversarial":
+                continue
+            # The server rewrites a front controller's client URLs to the
+            # origin's /fc/ scripts (test_front_controller_scripts).
+            if live.get("vhost", {}).get("front_controller"):
                 continue
             for step in live["steps"]:
                 r = step["request"]

@@ -165,6 +165,31 @@ TEST_F(InPlaceUrlAgreementNoteTest, AnInternalRedirectKeepsTheVerdict) {
   EXPECT_TRUE(Save(followed, "http://www.example.com/styles/site.css"));
 }
 
+TEST_F(InPlaceUrlAgreementNoteTest, AFollowingRequestNeverAgreesWithItself) {
+  // The client's request saved no verdict (its translate_name hook did not
+  // run): the redirected request computes one for its own URL, which agrees,
+  // but the client's URL was never compared.
+  request_rec* client = NewRequest("/blog/post/");
+  request_rec* hop = NewRequest("/index.php");
+  hop->prev = client;
+  EXPECT_TRUE(Save(hop, "http://www.example.com/index.php"));
+  EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(hop));
+  EXPECT_FALSE(InstawebContext::ClientUrlAgreed(hop));
+
+  // With the client's verdict saved, the hop reads it.
+  request_rec* agreeing = NewRequest("/blog/post/");
+  EXPECT_TRUE(Save(agreeing, "http://www.example.com/blog/post/"));
+  request_rec* followed = NewRequest("/index.php");
+  followed->prev = agreeing;
+  EXPECT_TRUE(InstawebContext::ClientUrlAgreed(followed));
+  EXPECT_TRUE(InstawebContext::ClientUrlAgreed(agreeing));
+  request_rec* differing = NewRequest("/styles\\site.css");
+  EXPECT_FALSE(Save(differing, "http://www.example.com/styles\\site.css"));
+  request_rec* after = NewRequest("/index.php");
+  after->prev = differing;
+  EXPECT_FALSE(InstawebContext::ClientUrlAgreed(after));
+}
+
 TEST_F(InPlaceUrlAgreementNoteTest, TheClientMethodSurvivesARewrittenMethod) {
   // httpd sets the method of a request to GET before some internal
   // redirects (an ErrorDocument, a CGI script's local Location), and the
@@ -191,6 +216,23 @@ TEST_F(InPlaceUrlAgreementNoteTest, WithoutASavedMethodTheRequestLineIsRead) {
   EXPECT_STREQ("PUT", InstawebContext::ClientMethod(request));
   request->the_request = nullptr;
   EXPECT_STREQ("", InstawebContext::ClientMethod(request));
+}
+
+TEST_F(InPlaceUrlAgreementNoteTest, AFollowingRequestWithoutANoteReadsTheLine) {
+  // mod_cgi turns a POST answered with a local Location into a GET before
+  // it redirects; when the first request's note cannot be found, the
+  // redirected request saves the request line's method, never its own.
+  request_rec original = {};
+  original.pool = pool_;
+  original.notes = apr_table_make(pool_, 4);
+  original.method = "GET";
+  original.the_request = apr_pstrdup(pool_, "POST /blog/post/ HTTP/1.1");
+  request_rec* redirected = NewRequest("/blog/index.php");
+  redirected->method = "GET";
+  redirected->the_request = original.the_request;
+  redirected->prev = &original;
+  InstawebContext::SaveClientMethod(redirected);
+  EXPECT_STREQ("POST", InstawebContext::ClientMethod(redirected));
 }
 
 TEST_F(InPlaceUrlAgreementNoteTest, AnErrorDocumentAfterANotFoundIsItsOwn) {

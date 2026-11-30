@@ -48,19 +48,31 @@
 // sent to the origin runs the origin's body through them (both are allowed
 // for HEAD, RFC 9110 9.3.2).
 //
-// UNSAFE METHODS.  A main request whose method is not GET, HEAD, OPTIONS or
-// TRACE gets a small output filter, on the normal chain and on the error
-// chain (an ap_die redirect: mod_alias, mod_rewrite [R], a CGI Location),
-// that hands the final status and the Location and Content-Location lines
-// to the engine at its first brigade, before the body leaves
-// (ApacheDaemonHtmlNoteUnsafeRequest).  The log_transaction hook calls the
-// same function as a backstop; it runs once per request.
+// UNSAFE METHODS.  A request whose client method (InstawebContext::
+// ClientMethod) is not GET, HEAD, OPTIONS or TRACE, and every request of its
+// internal redirect chain, gets a small output filter, on the normal chain
+// and on the error chain (an ap_die redirect: mod_alias, mod_rewrite [R], a
+// CGI Location), that hands the final status and the Location and
+// Content-Location lines to the engine at its first brigade, before the body
+// leaves (ApacheDaemonHtmlNoteUnsafeRequest).  The log_transaction hook calls
+// the same function as a backstop; it reports once per client request, from
+// the request that answers it (a request that sent output and was redirected
+// after it reported for itself, and the answering request reports again).
 //
-// Main requests only: never a subrequest (r->main) and never an internal
-// redirect (r->prev; an ErrorDocument or a rewrite's internal redirect
-// answers for another URL than the one it is keyed on).  A DirectoryIndex
-// fast redirect stays the main request, and the client's conditionals stay
-// readable through it (apache_conditional_stash.h).
+// Main requests, and one front-controller hop: the final request of a
+// per-directory RewriteRule to a local URL (ApacheDaemonHtmlClassifyPass),
+// answered at that request's handler, after its own access, authentication
+// and authorization hooks ran, keyed and checked on the client's request and
+// bound to the final request's target.  Never a subrequest, an ErrorDocument,
+// a second redirect or a redirect another handler made; those are counted
+// as internal refusals with their cause.  A DirectoryIndex or
+// FallbackResource fast redirect stays the main request, and the client's
+// conditionals stay readable through it (apache_conditional_stash.h).  On
+// the hop, a DirectoryIndex or MultiViews fast redirect of its target is
+// part of that one hop: it runs before the handler, so the target bound is
+// the file that ran.  An
+// unsafe request is reported once per client request, from the request that
+// answers it, with the client's method.
 
 #ifndef PAGESPEED_APACHE_APACHE_DAEMON_HTML_H_
 #define PAGESPEED_APACHE_APACHE_DAEMON_HTML_H_
@@ -116,9 +128,48 @@ bool ApacheDaemonHtmlKeyablePath(StringPiece decoded_path);
 GoogleString ApacheDaemonHtmlSiteId(const server_rec* server,
                                     ApacheServerContext* context);
 
-// Whether `r` may be stored or served at all: a main request, not an
-// internal redirect.
+// Whether `r` is a main request that was not redirected.
 bool ApacheDaemonHtmlMainRequest(const request_rec* r);
+
+// How the HTML cache reads one request (FillApacheDaemonHtmlRequestFacts):
+//   kMain      a main request that was not redirected;
+//   kHop       the final request of one front-controller hop: a
+//              per-directory RewriteRule (.htaccess or <Directory>) to a
+//              local URL, which mod_rewrite runs as redirect-handler and an
+//              internal redirect.  Vouched only when the request it follows
+//              is the client's own (no earlier redirect, not a subrequest),
+//              ran redirect-handler on a "redirect:" filename, and was not
+//              answering an error (its status is 200, so not an
+//              ErrorDocument), on the same server;
+//   kInternal  every other subrequest or internal redirect, with the cause
+//              in `*cause`: subrequest, multi_hop, error_document or
+//              not_rewrite (an Action handler, a CGI script's local
+//              Location, ...).
+// Keyed and checked on the client's request either way; the target is the
+// final request's (ApacheDaemonHtmlTarget).
+enum class ApacheDaemonHtmlPass { kMain, kHop, kInternal };
+ApacheDaemonHtmlPass ApacheDaemonHtmlClassifyPass(const request_rec* r,
+                                                  const char** cause);
+
+// Whether the client's method (InstawebContext::ClientMethod) is GET or
+// HEAD: httpd sets the method of some internal redirects to GET, so a
+// redirected request's own method is not the client's.  True for a request
+// that was not redirected (its own method is the client's).
+bool ApacheDaemonHtmlClientMethodIsGet(request_rec* r);
+
+// Whether httpd authenticated a user on any request of r's chain: r, the
+// requests it redirects from, and the main request of a subrequest (httpd
+// runs authentication again for a redirected request, or copies its result).
+bool ApacheDaemonHtmlChainUser(const request_rec* r);
+
+// Whether the HTML cache may answer `r`: kMain or kHop.
+bool ApacheDaemonHtmlServable(const request_rec* r);
+
+// Whether `r` is the first pass of a per-directory rewrite, which mod_rewrite
+// answers with an internal redirect (r->handler is redirect-handler): the
+// HTML cache steps aside and reads nothing, the final request is the one
+// evaluated.
+bool ApacheDaemonHtmlRewriteFirstPass(const request_rec* r);
 
 // The target binding (DaemonHtmlRequestFacts::internal_target).  Every
 // request is bound to what httpd runs for it: r->handler, r->filename,

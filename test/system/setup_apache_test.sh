@@ -2863,6 +2863,8 @@ LUA
     # The serving-cached-HTML rows: the CGI origin kind and redirect, and
     # mod_proxy_html where the image has it.
     sudo a2enmod cgid > /dev/null 2>&1 || true
+    # The front-controller rows' Action handler behind a rewrite.
+    sudo a2enmod actions > /dev/null 2>&1 || true
     sudo a2enmod xml2enc proxy_html > /dev/null 2>&1 || true
     sudo a2enmod brotli > /dev/null 2>&1 || true
     # The circuit breaker's test equipment (PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE):

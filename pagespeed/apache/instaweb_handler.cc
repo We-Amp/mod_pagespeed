@@ -686,8 +686,13 @@ int FindMarkdownAccept(void* rec, const char* /*key*/, const char* value) {
 
 bool InstawebHandler::ServeDaemonHtml() {
   const ApacheConfig* config = server_context_->global_config();
+  // Never a subrequest, and never the first pass of a per-directory rewrite:
+  // that one only redirects, and the final request is the one answered.  An
+  // internal redirect reaches the engine, which answers only a vouched
+  // front-controller hop and counts the others with their cause.
   if (!DaemonHtmlCacheServes(config->daemon_html_cache()) ||
-      !config->agent_optimize() || !ApacheDaemonHtmlMainRequest(request_)) {
+      !config->agent_optimize() || request_->main != nullptr ||
+      ApacheDaemonHtmlRewriteFirstPass(request_)) {
     return false;
   }
   DaemonHtmlEngine* engine = server_context_->daemon_html_engine();
@@ -1946,7 +1951,13 @@ apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
         // answered it above (none is configured for this path, or access
         // was refused): it is not found, as on the other ports.
         ret = HTTP_NOT_FOUND;
-      } else if (request->method_number != M_GET) {
+      } else if (request->method_number != M_GET ||
+                 // The client's method too: a request httpd turned into a
+                 // GET (an ErrorDocument or a CGI local Location after a
+                 // POST) reaches none of the module's answers below,
+                 // rewritten resources, in-place and proxy included, with
+                 // the HTML cache on or off.
+                 !ApacheDaemonHtmlClientMethodIsGet(request)) {
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request,
                       "Not rewriting non-GET %d of %s", request->method_number,
                       gurl.spec_c_str());

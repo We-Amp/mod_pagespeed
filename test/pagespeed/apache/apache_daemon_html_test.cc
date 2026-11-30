@@ -388,6 +388,96 @@ TEST_F(ApacheDaemonHtmlTest, AMarkerInAMergedLineIsFound) {
   EXPECT_EQ("X-Requested-With", ApacheDaemonHtmlAjaxMarker(in));
 }
 
+// The pass a request is read as: the main request, one vouched
+// per-directory rewrite hop, or an internal request with its cause.
+TEST(ApacheDaemonHtmlPassTest, OnlyOneRewriteHopIsVouched) {
+  server_rec server = {};
+  request_rec first = {};
+  first.server = &server;
+  first.status = HTTP_OK;
+  first.handler = "redirect-handler";
+  first.filename = const_cast<char*>("redirect:/blog/index.php");
+  request_rec last = {};
+  last.server = &server;
+  last.status = HTTP_OK;
+  last.prev = &first;
+  const char* cause = nullptr;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kMain,
+            ApacheDaemonHtmlClassifyPass(&first, &cause));
+  EXPECT_EQ(ApacheDaemonHtmlPass::kHop,
+            ApacheDaemonHtmlClassifyPass(&last, &cause));
+  EXPECT_TRUE(ApacheDaemonHtmlServable(&last));
+  EXPECT_TRUE(ApacheDaemonHtmlRewriteFirstPass(&first));
+  EXPECT_FALSE(ApacheDaemonHtmlRewriteFirstPass(&last));
+
+  // An ErrorDocument: the request it follows answered an error.
+  first.status = HTTP_NOT_FOUND;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&last, &cause));
+  EXPECT_STREQ("error_document", cause);
+  first.status = HTTP_OK;
+  // The redirected request starts with an error status.
+  last.status = HTTP_NOT_FOUND;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&last, &cause));
+  EXPECT_STREQ("error_document", cause);
+  last.status = HTTP_OK;
+
+  // Another handler redirected (an Action handler, a CGI local Location).
+  first.handler = "cgi-script";
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&last, &cause));
+  EXPECT_STREQ("not_rewrite", cause);
+  first.handler = "redirect-handler";
+  first.filename = const_cast<char*>("/srv/blog/index.php");
+  ApacheDaemonHtmlClassifyPass(&last, &cause);
+  EXPECT_STREQ("not_rewrite", cause);
+  first.filename = const_cast<char*>("redirect:/blog/index.php");
+  server_rec other = {};
+  last.server = &other;
+  ApacheDaemonHtmlClassifyPass(&last, &cause);
+  EXPECT_STREQ("other_server", cause);
+  last.server = &server;
+
+  // A second hop.
+  request_rec third = {};
+  third.server = &server;
+  third.prev = &last;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&third, &cause));
+  EXPECT_STREQ("multi_hop", cause);
+
+  // A subrequest, whatever it follows.
+  request_rec sub = {};
+  sub.server = &server;
+  sub.main = &first;
+  EXPECT_EQ(ApacheDaemonHtmlPass::kInternal,
+            ApacheDaemonHtmlClassifyPass(&sub, &cause));
+  EXPECT_STREQ("subrequest", cause);
+  EXPECT_FALSE(ApacheDaemonHtmlServable(&sub));
+}
+
+// A user httpd authenticated on any request of the chain counts: on the
+// final request only, on the client request only, or on a subrequest's
+// main request.
+TEST(ApacheDaemonHtmlPassTest, AUserAnywhereOnTheChainCounts) {
+  request_rec client = {};
+  request_rec last = {};
+  last.prev = &client;
+  request_rec sub = {};
+  sub.main = &last;
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(&sub));
+  last.user = const_cast<char*>("alice");
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&sub));
+  last.user = nullptr;
+  client.user = const_cast<char*>("alice");
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&last));
+  EXPECT_TRUE(ApacheDaemonHtmlChainUser(&sub));
+  EXPECT_FALSE(ApacheDaemonHtmlChainUser(nullptr));
+}
+
 // The target binding: every field is length-prefixed, so no two sets of
 // handler, file, path info and query give the same target.
 TEST(ApacheDaemonHtmlTargetTest, FieldsNeverRunTogether) {

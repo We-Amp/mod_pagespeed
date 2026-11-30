@@ -49,6 +49,22 @@ absent) hashes SHA-256(b"----"), which is ANONYMOUS_CRED_HASH.
 /fresh and /counter-json also carry "counter:<n>:counter", the number of
 GET/HEAD requests the origin has answered for that path so far.
 
+Front-controller scripts
+------------------------
+/fc/index.php, /fc/alt.php and /fc/bot.php stand in for the scripts a
+front controller's rewrite rule runs. A gateway (the CGI or FastCGI stand-in
+of the lanes) forwards to them with the client's path in X-FC-Request-URI
+and the path info in X-FC-Path-Info. GET and HEAD answer a page, fresh for
+300 s, that carries "fc-target:<name>:fc-target", "fc-uri:<client path>:fc-uri"
+and "fc-path-info:<path info>:fc-path-info" beside the usual markers; any
+other method answers 303 to the client's path. /fc/local.php answers every
+method with 200 and Location: /fc/index.php (a CGI gateway's local
+redirect). /fc/short.php is /fc/index.php with a lifetime of 8 s.
+/fc/ssi.php is /fc/index.php with a server-side include of the file
+ssi-fragment.txt beside the script, whose text is itself an SSI directive.
+/fc/plain.php is /fc/index.php without a Cache-Control line, as a stock
+WordPress page is sent: the server gives it its lifetime, if anything does.
+
 Control endpoints (never cacheable: Cache-Control: no-store)
 ------------------------------------------------------------
     GET  /_control/requests           JSON {key: count}; key is the path for
@@ -286,6 +302,9 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
     "/ssi-include-empty", "/mirror-target"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
+# A front controller's scripts (AdversarialHandler._front_controller).
+FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
+              "/fc/short.php", "/fc/ssi.php", "/fc/plain.php")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
 
@@ -364,6 +383,8 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         if path.startswith("/_control/"):
             return self._control_get(path, query)
         self._n = self.state.count(path)
+        if path in FC_TARGETS:
+            return self._front_controller(path)
         with self.state.lock:
             fail = self.state.failures.get(path)
         if fail:
@@ -384,6 +405,9 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         self._drain()
         if path.startswith("/_control/") and self.command == "POST":
             return self._control_post(path, query)
+        if path in FC_TARGETS:
+            self.state.count("%s %s" % (self.command, path))
+            return self._front_controller(path)
         if path not in UNSAFE_PATHS:
             self.state.count("%s %s" % (self.command, path))
             return self._send(405, [("Allow", "GET, HEAD"),
@@ -450,6 +474,33 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         self._json(404, {"error": "unknown control endpoint"})
 
     # -- endpoints --------------------------------------------------------
+
+    def _front_controller(self, path):
+        """A front controller's script (/fc/<name>.php), reached through a
+        gateway (CGI or FastCGI) that passes the client's path and the path
+        info as X-FC-Request-URI and X-FC-Path-Info. GET and HEAD: a page of
+        its own that names the script, echoes both values and is fresh for
+        300 s. Any other method: 303 back to the client's path. /fc/local.php
+        answers every method with 200 and a local Location to /fc/index.php,
+        which a CGI gateway turns into an internal redirect. /fc/ssi.php adds
+        an include of ssi-fragment.txt for the server to resolve."""
+        name = path[len("/fc/"):-len(".php")]
+        uri = self.headers.get("X-FC-Request-URI", "")
+        info = self.headers.get("X-FC-Path-Info", "")
+        if name == "local":
+            return self._send(200, [("Cache-Control", "no-store"),
+                                    ("Location", "/fc/index.php")], b"")
+        body = ("<p id=\"fc-target\">fc-target:%s:fc-target</p>"
+                "<p id=\"fc-uri\">fc-uri:%s:fc-uri</p>"
+                "<p id=\"fc-path-info\">fc-path-info:%s:fc-path-info</p>" %
+                (html.escape(name), html.escape(uri), html.escape(info)))
+        if name == "ssi":
+            body += "<!--#include file=\"ssi-fragment.txt\" -->"
+        if self.command not in ("GET", "HEAD"):
+            return self._page(303, "no-store", "See other", body,
+                              extra=[("Location", uri or "/")])
+        lifetime = {"short": "max-age=8", "plain": None}.get(name, "max-age=300")
+        self._page(200, lifetime, "front controller " + name, body)
 
     def _simple(self, path):
         cc, extra, text = SIMPLE[path]
