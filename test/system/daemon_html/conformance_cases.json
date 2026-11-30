@@ -54788,7 +54788,7 @@
               },
               "port_calls_exclude": ["EmitAsOrigin"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_internal_refused": 0
               }
             }
           },
@@ -54895,7 +54895,7 @@
               },
               "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_internal_refused": 0
               }
             }
           },
@@ -54919,7 +54919,7 @@
               },
               "port_calls_exclude": ["EmitAsOrigin", "ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_internal_refused": 0
               }
             }
           },
@@ -58505,7 +58505,7 @@
               "status": 200,
               "stored": false,
               "counter_delta": {
-                "daemon_html_internal_refused": 2,
+                "daemon_html_internal_refused": 1,
                 "daemon_html_internal_stored": 0
               }
             }
