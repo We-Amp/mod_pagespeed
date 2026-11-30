@@ -414,6 +414,9 @@ class DaemonHtmlEngineTest : public testing::Test {
     config_.agent_optimize = true;
     config_.host_names.primary = "www.example.test";
     config_.site = kSite;
+    // A 1.15 library, the one every server needs to serve from the cache;
+    // a test of an earlier library turns the set off.
+    abi_.mutable_injection()->has_set_15 = true;
     abi_.mutable_injection()->wants_markdown = 1;
     abi_.mutable_injection()->facts.flags = kPsHtmlFactsPresent;
     abi_.mutable_injection()->facts.stored_at = 1789999990;
@@ -646,7 +649,8 @@ TEST_F(DaemonHtmlEngineTest, AnAjaxRequestIsNeitherStoredNorServed) {
   EXPECT_EQ(0, CallsOf("ps_headers_sidecar_read"));
   EXPECT_EQ(0, CallsOf("ps_html_stored_facts_from_reads"));
   EXPECT_EQ(0, CallsOf("ps_html_serve_classify"));
-  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_request_header")->Get());
+  // Refused at the store and, by the request policy, at the lookup.
+  EXPECT_EQ(2, stats_.GetVariable("daemon_html_refused_request_header")->Get());
   EXPECT_EQ(
       1,
       stats_.GetVariable("daemon_markdown_fallthrough_request_header")->Get());
@@ -728,7 +732,9 @@ TEST_F(DaemonHtmlEngineTest, AHandleSourceIsAskedAtEachUse) {
   deps.handler = &handler_;
   deps.limiter = &limiter_;
   deps.budget = &budget_;
-  DaemonHtmlEngine engine(config_, deps);
+  DaemonHtmlEngine::Config config = config_;
+  config.policy_stamp = abi_.mutable_injection()->policy_stamp;
+  DaemonHtmlEngine engine(config, deps);
   InlinePort port;
 
   // No handle: the store and the serve make no volume call.
@@ -867,13 +873,18 @@ TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {
   entry.inserted_at = static_cast<uint32_t>(kNowMs / 1000 - 10);
   entry.max_age = 300;
   entry.origin_ct = "text/html";
+  // Recorded under the credentialed policy, for a request the library did
+  // not call anonymous (the store verdicts below carry no flag).
+  entry.flags |= kPsFlagHtmlStoreV2;
   entry.has_hash = true;
   SHA256(reinterpret_cast<const uint8_t*>(kBody), sizeof(kBody) - 1,
          entry.hash);
   volume_
       .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
                   kPsSentinelOriginal}] = entry;
-  abi_.mutable_injection()->sidecar_read_rc = kPsOk;  // An empty block.
+  // An empty block, under this vhost's stamp.
+  abi_.mutable_injection()->sidecar_read_rc = kPsOk;
+  abi_.mutable_injection()->block_stamp = abi_.mutable_injection()->policy_stamp;
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   InlinePort port;
   DaemonHtmlRequestFacts facts = MarkdownRequest();
@@ -1029,6 +1040,7 @@ GoogleString SidecarWriteSize(const InjectedVerdictDaemonAbi& abi) {
 // response counts daemon_html_serve_cached_html_unavailable, and one warning
 // says why.
 TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsAsServeVariantsBelowFifteen) {
+  abi_.mutable_injection()->has_set_15 = false;
   config_.mode = DaemonHtmlMode::kServeCachedHtml;
   abi_.mutable_injection()->unavailable_reason_15 =
       "the optimizer library reports C API 1.14";
@@ -1228,6 +1240,7 @@ TEST_F(DaemonHtmlEngineTest, ServeVariantsOnAFifteenLibrarySendsModeTwo) {
 // that then has no effect.
 TEST_F(DaemonHtmlEngineTest,
        ServeVariantsBelowFifteenWarnsOnlyForUnappliedPolicy) {
+  abi_.mutable_injection()->has_set_15 = false;
   {
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
     InlinePort port;
@@ -1256,6 +1269,7 @@ TEST_F(DaemonHtmlEngineTest,
 // Below 1.15 the port's has_cookie reaches the library on both sides, as
 // the earlier rule has it, and no cookie is classified.
 TEST_F(DaemonHtmlEngineTest, AnAnalyticsCookieAloneStillCountsBelowFifteen) {
+  abi_.mutable_injection()->has_set_15 = false;
   config_.ignore_cookies = true;  // the default: the built-in list
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   ASSERT_FALSE(abi_.HasHtmlServe15Set());
@@ -1313,6 +1327,7 @@ TEST_F(DaemonHtmlEngineTest, ACookieWithoutLinesIsBlockingOnFifteen) {
 // the setting has no effect, and the engine says so once.  With 1.15 it is
 // applied and nothing is logged.
 TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingWarnsOnlyBelow15) {
+  abi_.mutable_injection()->has_set_15 = false;
   for (int which = 0; which < 2; ++which) {
     const int before = handler_.MessagesOfType(kWarning);
     const size_t mark = Logged().size();
@@ -1369,6 +1384,7 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsGuardsAndStamps) {
   config.ignore_cookie = {"utm_src", "abtest_*", "utm_src"};
   GoogleString error;
   // Below 1.15: no effect, no call, no stamp.
+  abi_.mutable_injection()->has_set_15 = false;
   EXPECT_TRUE(DaemonHtmlEngine::ApplyPolicySettings(abi_, &config, &error));
   EXPECT_EQ(0u, config.policy_stamp);
   EXPECT_EQ(0, CallsOf("ps_html_ignore_cookie_guard"));

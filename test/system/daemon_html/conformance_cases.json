@@ -127,7 +127,8 @@
     "5a17c0de00000001), and the mode serve-cached-html; library adds missing",
     "(1.15 symbols left unbound). A row whose config names any of these settings",
     "or that mode states its library minor (14 or 15); a row without a minor",
-    "runs on minor 14. Volume original adds",
+    "runs on minor 15, which every server needs to serve from the cache (a row",
+    "about an earlier library states its minor). Volume original adds",
     "content_type, store_v2 and anonymous_recorded; sidecar adds format (3) and",
     "policy_stamp, the ONE source",
     "of an entry's stamp (absent = none). DEFAULTS: an original without store_v2",
@@ -2332,14 +2333,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -3154,14 +3157,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -5251,6 +5256,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [
               [
                 "X-Frame-Options",
@@ -5265,14 +5272,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -6554,6 +6563,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["X-Frame-Options", "DENY"]]
           }
         ],
@@ -6563,14 +6574,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -6624,6 +6637,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["X-Frame-Options", "DENY"]]
           }
         ],
@@ -6633,14 +6648,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -6695,6 +6712,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["X-Frame-Options", "DENY"]]
           }
         ],
@@ -6704,14 +6723,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -6766,6 +6787,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["X-Frame-Options", "DENY"]]
           }
         ],
@@ -6775,14 +6798,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -7403,6 +7428,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["X-Frame-Options", "DENY"]]
           }
         ],
@@ -7412,14 +7439,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 300
+            "lifetime_s": 300,
+            "flags": ["request_anonymous"]
           }
         ],
         "steps": [
@@ -7468,14 +7497,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -7488,14 +7519,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -7508,14 +7541,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -7528,14 +7563,16 @@
             "view": "store",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_store_classify",
             "view": "final",
             "action": "store",
             "reason": "none",
-            "lifetime_s": 4
+            "lifetime_s": 4,
+            "flags": ["request_anonymous"]
           },
           {
             "fn": "ps_html_serve_classify",
@@ -11248,6 +11285,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11309,6 +11353,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -11378,6 +11429,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11441,6 +11499,8 @@
           {
             "kind": "sidecar",
             "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
             "headers": [["Vary", "Accept-Encoding"]]
           },
           {"kind": "markdown", "url": "https://www.example.test/page"}
@@ -11498,6 +11558,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11526,7 +11593,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "HEAD",
                     "request.accept": "text/markdown",
@@ -11541,19 +11608,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -11561,7 +11639,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -11598,6 +11677,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -11740,6 +11826,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11774,7 +11867,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/html;q=0.5, text/markdown",
@@ -11789,19 +11882,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -11809,7 +11913,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ]
@@ -11833,6 +11938,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11846,6 +11958,11 @@
         "steps": [
           {
             "kind": "serve",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -11862,7 +11979,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -11877,19 +11994,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -11897,7 +12025,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -11922,6 +12051,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -11935,6 +12071,11 @@
         "steps": [
           {
             "kind": "serve",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -11951,7 +12092,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -11966,19 +12107,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -11986,7 +12138,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12011,6 +12164,13 @@
             "paired": true,
             "cc_flags": []
           },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
         "verdicts": [
@@ -12024,6 +12184,11 @@
         "steps": [
           {
             "kind": "serve",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -12040,7 +12205,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12055,19 +12220,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12075,7 +12251,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12099,6 +12276,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -12129,7 +12313,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12144,19 +12328,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12164,7 +12359,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12188,6 +12384,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -12218,7 +12421,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12233,19 +12436,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12253,7 +12467,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12287,6 +12502,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -12322,6 +12542,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": true,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 },
@@ -12336,6 +12557,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": true,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 }
@@ -12369,6 +12591,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -12404,6 +12631,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": false,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 },
@@ -12418,6 +12646,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": false,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 }
@@ -12451,6 +12680,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -12482,10 +12716,11 @@
                     "view": "store",
                     "method": "GET",
                     "url_path": "/page",
-                    "request.authorization": false,
+                    "request.authorization": true,
                     "request.authenticated_user": true,
                     "request.cookie": false,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 },
@@ -12496,10 +12731,11 @@
                     "view": "final",
                     "method": "GET",
                     "url_path": "/page",
-                    "request.authorization": false,
+                    "request.authorization": true,
                     "request.authenticated_user": true,
                     "request.cookie": false,
                     "request.no_store": false,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 }
@@ -12568,6 +12804,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": false,
                     "request.no_store": true,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 },
@@ -12582,6 +12819,7 @@
                     "request.authenticated_user": false,
                     "request.cookie": false,
                     "request.no_store": true,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 }
@@ -12615,6 +12853,11 @@
         "steps": [
           {
             "kind": "capture",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "GET",
               "scheme": "https",
@@ -12653,6 +12896,7 @@
                     "request.authenticated_user": true,
                     "request.cookie": true,
                     "request.no_store": true,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 },
@@ -12667,6 +12911,7 @@
                     "request.authenticated_user": true,
                     "request.cookie": true,
                     "request.no_store": true,
+                    "request.explicit_public": false,
                     "request.flags_unknown": 0
                   }
                 }
@@ -12691,6 +12936,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -12721,7 +12973,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12736,19 +12988,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12756,7 +13019,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12780,6 +13044,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -12810,7 +13081,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12825,19 +13096,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12845,7 +13127,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12869,6 +13152,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -12899,7 +13189,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -12914,19 +13204,30 @@
                     "request.origin": true,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -12934,7 +13235,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -12960,6 +13262,13 @@
             "cc_flags": []
           },
           {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
+          },
+          {
             "kind": "markdown",
             "url": "https://www.example.test/page",
             "body_ref": "page_md"
@@ -12976,6 +13285,11 @@
         "steps": [
           {
             "kind": "serve",
+            "pre": [
+              {
+                "disable_credential_skip": {}
+              }
+            ],
             "request": {
               "method": "HEAD",
               "scheme": "https",
@@ -13007,7 +13321,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "HEAD",
                     "request.accept": "text/html;q=0.9, text/markdown;q=1, */*;q=0.1",
@@ -13022,19 +13336,30 @@
                     "request.origin": true,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -13042,7 +13367,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 }
               ],
@@ -13070,6 +13396,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -13101,7 +13434,7 @@
                   "fn": "ps_html_serve_classify",
                   "exact": ["request", "stored"],
                   "args": {
-                    "request.struct_size": 64,
+                    "request.struct_size": 88,
                     "request.mode": 2,
                     "request.method": "GET",
                     "request.accept": "text/markdown",
@@ -13116,19 +13449,30 @@
                     "request.origin": false,
                     "request.flags_unknown": 0,
                     "request.now_seconds": 1790000000,
-                    "stored.struct_size": 96,
+                    "request.serve_scope": 0,
+                    "request.agent_class": 0,
+                    "request.html_max_lifetime_s": 3600,
+                    "request.reserved": 0,
+                    "request.policy_stamp": "5a17c0de00000001",
+                    "request.fresh_only": false,
+                    "request.html_fallback": false,
+                    "request.conditional": false,
+                    "request.explicit_public": false,
+                    "stored.struct_size": 104,
                     "stored.present": true,
                     "stored.needs_validation": false,
                     "stored.explicit_shared": false,
                     "stored.headers_not_reproducible": false,
                     "stored.sidecar_required": false,
-                    "stored.sidecar_present": false,
+                    "stored.sidecar_present": true,
                     "stored.purged": false,
                     "stored.validated_this_request": false,
                     "stored.variant_present": true,
                     "stored.binding_live": true,
                     "stored.no_transform": false,
                     "stored.withheld": false,
+                    "stored.store_v2": true,
+                    "stored.anonymous_recorded": true,
                     "stored.flags_unknown": 0,
                     "stored.stored_at": 1789999990,
                     "stored.age_at_store": 0,
@@ -13136,7 +13480,8 @@
                     "stored.render_ttl_s": 0,
                     "stored.withheld_reason": 0,
                     "stored.binding_hash": "sha256:page",
-                    "stored.markdown_hash": "zero"
+                    "stored.markdown_hash": "zero",
+                    "stored.entry_policy_stamp": "5a17c0de00000001"
                   }
                 },
                 {
@@ -13166,6 +13511,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
@@ -13808,6 +14160,13 @@
             "body_ref": "page",
             "paired": true,
             "cc_flags": []
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": []
           },
           {"kind": "markdown", "url": "https://www.example.test/page", "body_ref": "page_md"}
         ],
