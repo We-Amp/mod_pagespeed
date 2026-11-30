@@ -105,6 +105,7 @@ KNOBS = frozenset([
 # redirect:
 #   htaccess-wordpress  the stock WordPress .htaccess (RewriteBase /fc/),
 #                       with its Authorization line
+#   htaccess-short      /fc/short/ rewritten to /fc/short.php (fresh 8 s)
 #   directory-rewrite   the same rules in <Directory> (no .htaccess)
 #   htaccess-keyed-cookie, htaccess-keyed-ua, htaccess-keyed-header
 #                       requests with a _ga cookie, a GPTBot User-Agent or
@@ -121,7 +122,7 @@ KNOBS = frozenset([
 #                       /fc/index.php, which mod_cgi turns into an internal
 #                       redirect
 FRONT_CONTROLLER_HOP_SHAPES = frozenset([
-    "htaccess-wordpress", "directory-rewrite", "htaccess-keyed-cookie",
+    "htaccess-wordpress", "htaccess-short", "directory-rewrite", "htaccess-keyed-cookie",
     "htaccess-keyed-ua", "htaccess-keyed-header", "htaccess-keyed-header-vary",
     "two-hop", "error-document", "cgi-local-redirect",
 ])
@@ -548,7 +549,7 @@ class ApacheProvider(conf.Provider):
                 f"front_controller {shape!r} needs the adversarial origin")
         work = os.path.join(self._work_dir(), "fc")
         os.makedirs(work, exist_ok=True)
-        for name in ("index", "alt", "bot", "local"):
+        for name in ("index", "alt", "bot", "local", "short"):
             path = adversarial.write_fc_cgi_shim(
                 os.path.join(work, f"{name}.php"), "127.0.0.1", self.app.port)
             subprocess.run(["sudo", "install", "-m", "0755", path,
@@ -556,6 +557,9 @@ class ApacheProvider(conf.Provider):
         htaccess = ""
         if shape == "htaccess-wordpress":
             htaccess = WORDPRESS_HTACCESS
+        elif shape == "htaccess-short":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^short/$ /fc/short.php [L]\n")
         elif shape in KEYED_CONDITIONS:
             htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
                         "RewriteRule ^(index|alt|bot|local)\\.php$ - [L]\n"

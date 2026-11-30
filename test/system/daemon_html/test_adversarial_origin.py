@@ -506,6 +506,10 @@ class AdversarialOriginTest(unittest.TestCase):
             live = row.get("live")
             if not live or live.get("origin", {}).get("app") != "adversarial":
                 continue
+            # The server rewrites a front controller's client URLs to the
+            # origin's /fc/ scripts (test_front_controller_scripts).
+            if live.get("vhost", {}).get("front_controller"):
+                continue
             for step in live["steps"]:
                 r = step["request"]
                 path, method = r["path"], r["method"]

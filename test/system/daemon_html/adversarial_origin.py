@@ -59,7 +59,7 @@ and the path info in X-FC-Path-Info. GET and HEAD answer a page, fresh for
 and "fc-path-info:<path info>:fc-path-info" beside the usual markers; any
 other method answers 303 to the client's path. /fc/local.php answers every
 method with 200 and Location: /fc/index.php (a CGI gateway's local
-redirect).
+redirect). /fc/short.php is /fc/index.php with a lifetime of 8 s.
 
 Control endpoints (never cacheable: Cache-Control: no-store)
 ------------------------------------------------------------
@@ -299,7 +299,8 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/ssi-include-empty", "/mirror-target"})
 UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
 # A front controller's scripts (AdversarialHandler._front_controller).
-FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php")
+FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
+              "/fc/short.php")
 UNSAFE_METHODS = ("POST", "PUT", "DELETE", "PATCH")
 
 
@@ -491,7 +492,8 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD"):
             return self._page(303, "no-store", "See other", body,
                               extra=[("Location", uri or "/")])
-        self._page(200, "max-age=300", "front controller " + name, body)
+        self._page(200, "max-age=8" if name == "short" else "max-age=300",
+                   "front controller " + name, body)
 
     def _simple(self, path):
         cc, extra, text = SIMPLE[path]

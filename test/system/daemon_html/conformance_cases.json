@@ -58912,6 +58912,214 @@
       }
     },
     {
+      "id": "live-fc-apache-hit-never-restores",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: hits through the rewrite never re-store, the lifetime ends on time",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_sidecar_written": 0
+              }
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 1
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "counter_delta": {
+                "daemon_html_stored": 0
+              }
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 4
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "age_at_least": 6,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_sidecar_written": 0
+              }
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 1.5
+                }
+              }
+            ]
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3
+                }
+              }
+            ]
+          }
+        ],
+        "vhost": {
+          "front_controller": "htaccess-short"
+        }
+      },
+      "ports": ["apache"]
+    },
+    {
+      "id": "live-fc-apache-hit-headers-equal-miss",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "front controller: a hit through the rewrite carries the header multiset of the miss",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "header_add": [
+            ["X-T", "1"]
+          ],
+          "expires_by_type": "text/html \"access plus 5 minutes\"",
+          "deflate": true,
+          "front_controller": "htaccess-wordpress"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/blog/post/",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "header_multiset_equals_miss": true
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "m2-planted-forbidden-line-refused",
       "runners": [
         "engine"
