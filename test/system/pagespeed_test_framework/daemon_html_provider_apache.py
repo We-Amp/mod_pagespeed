@@ -934,7 +934,8 @@ class ApacheProvider(conf.Provider):
         # mod_remoteip (the htaccess-keyed-address shape) gives each request
         # the address X-Forwarded-For names, without a port: httpd logs its
         # remote port as 0, so only the number of finished requests is known.
-        portless = (self.live.get("vhost", {}).get("front_controller")
+        live = getattr(self, "live", None) or {}
+        portless = (live.get("vhost", {}).get("front_controller")
                     == "htaccess-keyed-address")
         while True:
             got = self._logged()
