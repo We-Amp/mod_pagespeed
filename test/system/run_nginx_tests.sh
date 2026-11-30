@@ -2045,7 +2045,8 @@ run_tests() {
     # Lane fixture daemon_html_conformance: what the HTML cache conformance
     # provider (pagespeed_test_framework/daemon_html_provider_nginx.py) runs
     # its own servers and worker from, and the ports it takes (8080 + 10022 to
-    # + 10030 at the default: the origin, then four per server instance).
+    # + 10031 at the default: the origin, four per server instance, then the
+    # adversarial origin).
     if [ -n "$DAEMON_READY" ]; then
         export PAGESPEED_DHC_NGINX_BINARY="$NGINX_BINARY"
         export PAGESPEED_DHC_MODULE="$MODULE_PATH"

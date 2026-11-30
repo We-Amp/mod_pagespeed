@@ -13,7 +13,10 @@ reads:
     same file cache and the same volume: a step without a `process` goes to
     "a", and the cross-process rows send "a" and "b" where they say;
   * one origin, in this process, answering every path with the row's
-    status, headers and body, and logging the header lines it received.
+    status, headers and body, and logging the header lines it received;
+  * the adversarial origin app (daemon_html_adversarial), in this process,
+    behind proxy_pass for the rows whose origin is {"app": "adversarial",
+    "kind": "proxy"}.
 
 Each instance has a TLS listener (the row's server, https://www.example.test),
 a plain listener for the same server (a purge naming http://), a plain
@@ -27,7 +30,9 @@ reload counts as done when the new generation answers the probe.
 
 settle() waits for a positive signal: every commit the module posted has
 finished (the daemon_html_commits_posted and daemon_html_commits_finished
-counters of each instance agree). The volume is read directly through the
+counters of each instance agree), and so has every stored-page read
+(daemon_html_serve_reads_posted and daemon_html_serve_reads_finished), except
+while the provider holds those reads on purpose (hold_serve_reads). The volume is read directly through the
 optimizer's client library (ctypes), never with a request, so reading it moves
 no counter.
 
@@ -42,17 +47,24 @@ lane fixture):
                               against it)
   PAGESPEED_DHC_DIR           a scratch directory this provider owns
   PAGESPEED_DHC_PORT_BASE     the origin's port; the instances take the next
-                              eight
+                              eight, the adversarial origin the one after
+  PAGESPEED_DHC_NGINX_PRELOAD optional: a library the nginx masters start
+                              with in LD_PRELOAD (an address-sanitizer
+                              runtime for a sanitized module), with
+                              ASAN_OPTIONS=detect_leaks=0:abort_on_error=1
 """
 
 import atexit
 import ctypes
+import fcntl
 import hashlib
 import http.client
 import itertools
+import json
 import os
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import threading
@@ -61,6 +73,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote, urlsplit
 
+from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
 from pagespeed_test_framework.stats import parse_statistics
 
@@ -75,6 +88,22 @@ GLOBAL_STATISTICS_PATH = "/pagespeed_global_statistics"
 HOLD_ENV = "PAGESPEED_TEST_HTML_COMMIT_HOLD_FILE"
 POSTED = "daemon_html_commits_posted"
 FINISHED = "daemon_html_commits_finished"
+# The module's test seams, each active while the file the variable names
+# exists: every stored-page read waits on its read thread before it reads;
+# every hit also asks for a recording of the request it answered; a hit's
+# header block reads as also carrying a line a hit never carries.
+READ_HOLD_ENV = "PAGESPEED_TEST_HTML_SERVE_READ_HOLD_FILE"
+RECORD_HITS_ENV = "PAGESPEED_TEST_HTML_RECORD_HITS_FILE"
+FORBIDDEN_LINE_ENV = "PAGESPEED_TEST_HTML_FORBIDDEN_LINE_FILE"
+# Every stored-page read waits this many ms on its thread (a load row's
+# slow disk); set in the configuration, so a reload applies it.
+READ_DELAY_ENV = "PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS"
+READS_POSTED = "daemon_html_serve_reads_posted"
+READS_FINISHED = "daemon_html_serve_reads_finished"
+# The reads one worker holds pending before it turns the next away.
+READ_QUEUE_CAPACITY = 64
+ADMIN_BREAKER = "/pagespeed_admin/html_cache_breaker"
+HTPASSWD_USER = ("lane", "lane-password")
 
 SETTLE_TIMEOUT_S = 90.0
 RELOAD_TIMEOUT_S = 30.0
@@ -84,9 +113,12 @@ ORIGINAL_ID = 0x0C
 MARKDOWN_ID = 0x7C
 WITHHELD_ID = 0xCC
 # nginx's own filters the provider builds as dynamic modules beside the lane
-# filter, in load order.
+# filter, in load order, and the auth_request module (the protect op's
+# auth-request variant) and the addition filter (add_after_body) where the
+# lane nginx does not have them built in.
 LANE_FILTERS = ("ngx_http_lane_filter_module", "ngx_http_sub_filter_module",
-                "ngx_http_gunzip_filter_module")
+                "ngx_http_gunzip_filter_module", "ngx_http_auth_request_module",
+                "ngx_http_addition_filter_module")
 # The brotli and the gzip copy of the Markdown copy.
 CODED_IDS = {"br": 0xDC, "gzip": 0xEC}
 # The worker's default compression levels, which restart_worker restores
@@ -541,8 +573,13 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
         if os.path.exists(path):
             built[name] = path
     gunzip_c = os.path.join(nginx_src, "src/http/modules/ngx_http_gunzip_filter_module.c")
-    if "ngx_http_lane_filter_module" in built and (
-            "ngx_http_gunzip_filter_module" in built or not os.path.exists(gunzip_c)):
+    auth_c = os.path.join(nginx_src, "src/http/modules/ngx_http_auth_request_module.c")
+    addition_c = os.path.join(nginx_src, "src/http/modules/ngx_http_addition_filter_module.c")
+    if "ngx_http_lane_filter_module" in built and all(
+            name in built or not os.path.exists(c) for name, c in (
+                ("ngx_http_gunzip_filter_module", gunzip_c),
+                ("ngx_http_auth_request_module", auth_c),
+                ("ngx_http_addition_filter_module", addition_c))):
         return built
     version = subprocess.run([nginx_bin, "-V"], capture_output=True, text=True)
     args = []
@@ -576,6 +613,28 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
                     "ngx_module_libs=-lz\n"
                     ". auto/module\n")
 
+    auth_dir = os.path.join(out_dir, "auth_request_addon")
+    os.makedirs(auth_dir, exist_ok=True)
+    if os.path.exists(auth_c):
+        shutil.copy(auth_c, auth_dir)
+        with open(os.path.join(auth_dir, "config"), "w") as f:
+            f.write("ngx_addon_name=ngx_http_auth_request_module\n"
+                    "ngx_module_type=HTTP\n"
+                    "ngx_module_name=ngx_http_auth_request_module\n"
+                    "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_auth_request_module.c\"\n"
+                    ". auto/module\n")
+
+    addition_dir = os.path.join(out_dir, "addition_addon")
+    os.makedirs(addition_dir, exist_ok=True)
+    if os.path.exists(addition_c):
+        shutil.copy(addition_c, addition_dir)
+        with open(os.path.join(addition_dir, "config"), "w") as f:
+            f.write("ngx_addon_name=ngx_http_addition_filter_module\n"
+                    "ngx_module_type=HTTP_FILTER\n"
+                    "ngx_module_name=ngx_http_addition_filter_module\n"
+                    "ngx_module_srcs=\"$ngx_addon_dir/ngx_http_addition_filter_module.c\"\n"
+                    ". auto/module\n")
+
     def attempt(addons: List[str]) -> bool:
         tree = os.path.join(out_dir, "nginx-src")
         shutil.rmtree(tree, ignore_errors=True)
@@ -599,7 +658,14 @@ def _build_lane_filters(nginx_bin: str, nginx_src: str, out_dir: str) -> Dict[st
                 shutil.copy(os.path.join(tree, "objs", so), done)
         return True
 
-    if not (os.path.exists(sub_c) and os.path.exists(gunzip_c)
+    extra = []
+    if os.path.exists(auth_c) and "--with-http_auth_request_module" not in args:
+        extra.append(auth_dir)
+    if os.path.exists(addition_c) and "--with-http_addition_module" not in args:
+        extra.append(addition_dir)
+    if not (os.path.exists(sub_c) and os.path.exists(gunzip_c) and extra
+            and attempt([lane_src, sub_dir, gunzip_dir] + extra)) and not (
+            os.path.exists(sub_c) and os.path.exists(gunzip_c)
             and attempt([lane_src, sub_dir, gunzip_dir])):
         if not (os.path.exists(sub_c) and attempt([lane_src, sub_dir])):
             if not attempt([lane_src]):
@@ -644,6 +710,7 @@ class _Instance:
 
 class NginxProvider(conf.Provider):
     port = "nginx"
+    read_queue_capacity = READ_QUEUE_CAPACITY
 
     def __init__(self) -> None:
         self.nginx_bin = _env("PAGESPEED_DHC_NGINX_BINARY")
@@ -659,8 +726,15 @@ class NginxProvider(conf.Provider):
                 raise ProviderSetupError(f"{path} does not exist")
         os.makedirs(self.dir, exist_ok=True)
         self.hold_file = os.path.join(self.dir, "commit.hold")
-        if os.path.exists(self.hold_file):
-            os.unlink(self.hold_file)
+        self.read_hold_file = os.path.join(self.dir, "serve-read.hold")
+        self.record_hits_file = os.path.join(self.dir, "record-hits.on")
+        self.forbidden_line_file = os.path.join(self.dir, "forbidden-line.on")
+        for path in (self.hold_file, self.read_hold_file, self.record_hits_file,
+                     self.forbidden_line_file):
+            if os.path.exists(path):
+                os.unlink(path)
+        self.reads_held = False
+        self.preload = os.environ.get("PAGESPEED_DHC_NGINX_PRELOAD", "")
         self.cache_dir = os.path.join(self.dir, "file_cache")
         self.flush_cache_dir = os.path.join(self.dir, "file_cache_flush")
         for d in (self.cache_dir, self.flush_cache_dir):
@@ -668,6 +742,8 @@ class NginxProvider(conf.Provider):
             os.makedirs(d)
         self.filters = _build_lane_filters(self.nginx_bin, nginx_src,
                                            os.path.join(self.dir, "lane_filter"))
+        version = subprocess.run([self.nginx_bin, "-V"], capture_output=True, text=True)
+        self.auth_request_built_in = "--with-http_auth_request_module" in version.stderr
         self._make_cert()
         self.origin_port = base
         self.instances = {
@@ -682,6 +758,10 @@ class NginxProvider(conf.Provider):
         self._started: List[Tuple[int, str]] = []
         atexit.register(self.shutdown)
         self._start_origin()
+        self.adversarial_port = base + 9
+        self.adversarial = adversarial.AdversarialOrigin(port=self.adversarial_port)
+        self.uses_adversarial = False
+        self.protect_variant: Optional[str] = None
         self._start_worker()
         self.volume = _Volume(os.path.join(self.daemon_dir, "libpagespeed.so"),
                               self.volume_path)
@@ -755,6 +835,13 @@ class NginxProvider(conf.Provider):
         env["LD_LIBRARY_PATH"] = self.daemon_dir + (
             ":" + env["LD_LIBRARY_PATH"] if env.get("LD_LIBRARY_PATH") else "")
         env[HOLD_ENV] = self.hold_file
+        env[READ_HOLD_ENV] = self.read_hold_file
+        env[RECORD_HITS_ENV] = self.record_hits_file
+        env[FORBIDDEN_LINE_ENV] = self.forbidden_line_file
+        if self.preload:
+            # The masters only (their workers inherit it), never this process.
+            env["LD_PRELOAD"] = self.preload
+            env["ASAN_OPTIONS"] = "detect_leaks=0:abort_on_error=1"
         return env
 
     def _nginx(self, inst: _Instance, *args: str) -> subprocess.CompletedProcess:
@@ -848,6 +935,10 @@ class NginxProvider(conf.Provider):
             server.shutdown()
             server.server_close()
             self._origin_server = None
+        adv = getattr(self, "adversarial", None)
+        if adv is not None:
+            adv.stop()
+            self.adversarial = None
         self._started = []
 
     # ---- configuration
@@ -867,10 +958,13 @@ class NginxProvider(conf.Provider):
         default = " default_server" if vhost.get("default_vhost") else ""
         if "default_vhost" in vhost:
             applied.add("default_vhost")
-        names = [ROW_HOST] + list(vhost.get("alias", []))
+        alias = vhost.get("alias", [])
+        names = [ROW_HOST] + ([alias] if isinstance(alias, str) else list(alias))
         if "alias" in vhost:
             applied.add("alias")
         upstream = f"http://127.0.0.1:{self.origin_port}"
+        if self.uses_adversarial:
+            upstream = f"http://127.0.0.1:{self.adversarial_port}"
         inner = ""
         if vhost.get("chained_module_origin"):
             applied.add("chained_module_origin")
@@ -947,6 +1041,7 @@ class NginxProvider(conf.Provider):
         if "poll_interval_s" in vhost:
             lines.append(f"pagespeed CacheFlushPollIntervalSec {int(vhost['poll_interval_s'])};")
             applied.add("poll_interval_s")
+        lines += self._serve_lines(vhost, applied)
         tpf = vhost.get("third_party_filter")
         if tpf:
             for name, value in tpf.get("adds", []):
@@ -969,6 +1064,33 @@ class NginxProvider(conf.Provider):
             applied.add("trailer")
 
         proxy = f"proxy_pass {upstream};\n            proxy_set_header Host $host;"
+        guard, guard_locations = self._protect_lines(vhost, applied)
+        if vhost.get("mirror"):
+            # Each request mirrored to a location of its own: a subrequest
+            # whose answer is thrown away.
+            guard += "\n            mirror /__dhc_mirror;"
+        if "mirror" in vhost:
+            applied.add("mirror")
+        if vhost.get("auth_request_allow"):
+            if ("ngx_http_auth_request_module" not in self.filters
+                    and not self.auth_request_built_in):
+                raise conf.ProviderUnsupported("nginx's auth_request module did not build")
+            guard += "\n            auth_request /__dhc_auth_allow;"
+        if "auth_request_allow" in vhost:
+            applied.add("auth_request_allow")
+        if vhost.get("post_action"):
+            # The request lives on after its answer: post_action asks a
+            # location the origin holds (/slow) until the row releases it.
+            guard += "\n            post_action /__dhc_post_action;"
+            guard_locations.append(f"""
+        location = /__dhc_post_action {{
+            internal;
+            proxy_pass http://127.0.0.1:{self.adversarial_port}/slow;
+            proxy_set_header Host $host;
+        }}""")
+            applied.add("post_action")
+        elif "post_action" in vhost:
+            applied.add("post_action")
         if vhost.get("named_location"):
             # The page comes from a named location, after an internal
             # redirect: try_files finds no file and falls back to @app.
@@ -1000,10 +1122,54 @@ class NginxProvider(conf.Provider):
         else:
             locations = [f"""
         location / {{
+            {guard}
             {proxy}
         }}"""]
+        locations += guard_locations
+        if vhost.get("ssi"):
+            # An include target that answers with an empty body.
+            locations.append("""
+        location = /__dhc_empty {
+            return 200 "";
+        }""")
+        if vhost.get("mirror"):
+            # The mirror's answer comes from the origin after a short pause,
+            # so its header passes while the page it mirrors is still being
+            # recorded.
+            locations.append(f"""
+        location = /__dhc_mirror {{
+            internal;
+            proxy_pass http://127.0.0.1:{self.adversarial_port}/mirror-target;
+            proxy_set_header Host $host;
+        }}""")
+        if vhost.get("auth_request_allow"):
+            locations.append("""
+        location = /__dhc_auth_allow {
+            internal;
+            return 204;
+        }""")
+        so = vhost.get("subrequest_output")
+        if so in ("add_after_body", "add_before_body"):
+            where = so[len("add_"):]
+            text = where.replace("_", "-")
+            locations.append(f"""
+        location = /__dhc_{where} {{
+            return 200 "<p>{text}-output</p>";
+        }}""")
+        if vhost.get("probe_204"):
+            # A location the rewriter never touches, for the load rows'
+            # latency probe.
+            locations.append("""
+        location = /__probe {
+            return 204;
+        }""")
+            applied.add("probe_204")
+        if "serve_read_delay_ms" in vhost:
+            applied.add("serve_read_delay_ms")  # written by _write_configs
         auth = vhost.get("auth")
-        if auth:
+        if isinstance(auth, str):
+            pass  # the whole server (_protect_lines)
+        elif auth:
             htpasswd = os.path.join(self.dir, f"htpasswd-{self.fragment}")
             with open(htpasswd, "w") as f:
                 f.write(f"{auth['user']}:{{PLAIN}}{auth['password']}\n")
@@ -1023,9 +1189,34 @@ class NginxProvider(conf.Provider):
         }}""")
             applied.add("pagespeed_off_location")
         body = "\n        ".join(lines)
-        server = f"""
+        front = ""
+        tls_listen = f"listen 127.0.0.1:{p['tls']} ssl{default};"
+        if vhost.get("tls_front"):
+            # The TLS listener belongs to a front that terminates TLS and
+            # reaches the row's server over plain HTTP, saying which scheme
+            # the client used.
+            tls_listen = ""
+            front = f"""
     server {{
         listen 127.0.0.1:{p['tls']} ssl{default};
+        server_name {' '.join(names)};
+        ssl_certificate {self.cert};
+        ssl_certificate_key {self.key};
+        pagespeed off;
+        location / {{
+            proxy_pass http://127.0.0.1:{p['plain']};
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_buffering off;
+        }}
+    }}
+"""
+            applied.add("tls_front")
+        elif "tls_front" in vhost:
+            applied.add("tls_front")
+        server = f"""
+    server {{
+        {tls_listen}
         listen 127.0.0.1:{p['plain']}{default};
         server_name {' '.join(names)};
         ssl_certificate {self.cert};
@@ -1043,8 +1234,119 @@ class NginxProvider(conf.Provider):
         location /pagespeed_statistics {{ }}
         {''.join(locations)}
     }}
-{inner}"""
+{front}{inner}"""
         return server, applied
+
+    def _serve_lines(self, vhost: dict, applied: Set[str]) -> List[str]:
+        """The serve-cached-html knobs, the server's own body filters and
+        compression, and the rewriter the adversarial origin's rows run."""
+        lines: List[str] = []
+        directives = (("serve_scope", "DaemonHtmlCacheServeScope", str),
+                      ("max_age_s", "DaemonHtmlCacheMaxAge", int),
+                      ("credentialed", "DaemonHtmlCacheCredentialed", str))
+        for knob, directive, kind in directives:
+            if knob in vhost:
+                lines.append(f"pagespeed {directive} {kind(vhost[knob])};")
+                applied.add(knob)
+        for knob, directive in (("ignore_cookies", "DaemonHtmlCacheIgnoreCookies"),
+                                ("disable_rewrite_on_no_transform",
+                                 "DisableRewriteOnNoTransform")):
+            if knob in vhost:
+                lines.append(f"pagespeed {directive} {'on' if vhost[knob] else 'off'};")
+                applied.add(knob)
+        if "ssi" in vhost:
+            lines.append(f"ssi {'on' if vhost['ssi'] in (True, 'on') else 'off'};")
+            applied.add("ssi")
+        if "sub_filter" in vhost:
+            if "ngx_http_sub_filter_module" not in self.filters:
+                raise conf.ProviderUnsupported("nginx's sub filter did not build")
+            frm, to = vhost["sub_filter"]
+            lines += [f"sub_filter '{frm}' '{to}';", "sub_filter_once off;"]
+            applied.add("sub_filter")
+        if vhost.get("deflate"):
+            # gzip for text/html (gzip covers it by default).
+            lines += ["gzip on;", "gzip_min_length 1;"]
+        if "deflate" in vhost:
+            applied.add("deflate")
+        if vhost.get("brotli"):
+            raise conf.ProviderUnsupported("the lane nginx has no brotli module")
+        if vhost.get("rewriter_declines"):
+            # Pass-through HTML: no filter changes the page (PassThrough),
+            # and with ModifyCachingHeaders off the module leaves the
+            # origin's caching headers, its validators among them, on a miss.
+            lines += ["pagespeed ModifyCachingHeaders off;"]
+        if "rewriter_declines" in vhost:
+            applied.add("rewriter_declines")
+        pc = vhost.get("proxy_cache")
+        if pc:
+            # nginx's own cache in front of the origin. Its entries live one
+            # second whatever the origin says, so a later request finds an
+            # expired one: answered stale when the origin fails
+            # (use_stale), or revalidated with the origin (revalidate). The
+            # response says how nginx's cache answered it.
+            lines += ["proxy_cache dhc_cache;",
+                      f'proxy_cache_key "{self.fragment}$request_uri";',
+                      "proxy_cache_valid 200 1s;",
+                      "proxy_ignore_headers Cache-Control Expires;",
+                      "add_header X-Cache-Status $upstream_cache_status always;"]
+            if pc.get("use_stale"):
+                lines.append("proxy_cache_use_stale error timeout http_500 updating;")
+            if pc.get("background_update"):
+                # The request that finds the entry expired is answered stale
+                # while a subrequest updates it; one that comes while that
+                # update is under way is answered UPDATING.
+                lines.append("proxy_cache_background_update on;")
+            if pc.get("revalidate"):
+                lines.append("proxy_cache_revalidate on;")
+            applied.add("proxy_cache")
+        if vhost.get("proxy_unbuffered"):
+            lines.append("proxy_buffering off;")
+        if "proxy_unbuffered" in vhost:
+            applied.add("proxy_unbuffered")
+        so = vhost.get("subrequest_output")
+        if so:
+            if so not in ("add_after_body", "add_before_body"):
+                raise conf.ProviderUnsupported(f"subrequest_output {so!r}")
+            if "ngx_http_addition_filter_module" not in self.filters:
+                raise conf.ProviderUnsupported("nginx's addition filter did not build")
+            where = so[len("add_"):]
+            lines.append(f"{so} /__dhc_{where};")
+        if "subrequest_output" in vhost:
+            applied.add("subrequest_output")
+        return lines
+
+    def _htpasswd(self) -> str:
+        path = os.path.join(self.dir, f"htpasswd-{self.fragment}")
+        with open(path, "w") as f:
+            f.write(f"{HTPASSWD_USER[0]}:{{PLAIN}}{HTPASSWD_USER[1]}\n")
+        return path
+
+    def _protect_lines(self, vhost: dict, applied: Set[str]) -> Tuple[str, List[str]]:
+        """Access control in front of the row's pages (location /): the
+        protect op's variant, or the auth knob naming the whole server."""
+        variant = self.protect_variant
+        if isinstance(vhost.get("auth"), str):
+            if vhost["auth"] != "valid-user":
+                raise conf.ProviderUnsupported(f"auth {vhost['auth']!r}")
+            variant = variant or "auth-basic"
+            applied.add("auth")
+        if variant is None:
+            return "", []
+        if variant == "auth-basic":
+            return (f'auth_basic "lane";\n            auth_basic_user_file {self._htpasswd()};',
+                    [])
+        if variant == "auth-request":
+            if "ngx_http_auth_request_module" not in self.filters and not self.auth_request_built_in:
+                raise conf.ProviderUnsupported("nginx's auth_request module did not build")
+            # An internal subrequest that denies every request.
+            return ("auth_request /__dhc_auth;", ["""
+        location = /__dhc_auth {
+            internal;
+            return 403;
+        }"""])
+        if variant == "deny":
+            return ("allow 192.0.2.1;\n            deny all;", [])
+        raise conf.ProviderUnsupported(f"no access-control variant {variant} on nginx")
 
     def _write_configs(self, live: Optional[dict]) -> Set[str]:
         applied: Set[str] = set()
@@ -1066,6 +1368,10 @@ class NginxProvider(conf.Provider):
         return 404;
     }}
 """
+            read_delay = ""
+            if live is not None and live.get("vhost", {}).get("serve_read_delay_ms"):
+                read_delay = (f"env {READ_DELAY_ENV}="
+                              f"{int(live['vhost']['serve_read_delay_ms'])};\n")
             if live is not None:
                 row, applied = self._row_server(inst, live)
                 if live.get("vhost", {}).get("default_vhost"):
@@ -1076,7 +1382,10 @@ pid {inst.pid_path};
 error_log {inst.root}/logs/error.log info;
 env LD_LIBRARY_PATH;
 env {HOLD_ENV};
-{chr(10).join(modules)}
+env {READ_HOLD_ENV};
+env {RECORD_HITS_ENV};
+env {FORBIDDEN_LINE_ENV};
+{read_delay}{chr(10).join(modules)}
 
 events {{
     worker_connections 256;
@@ -1091,6 +1400,10 @@ http {{
     log_format dhc '$pid $request_method $uri';
     access_log {inst.root}/logs/access.log dhc;
     sendfile off;
+
+    # nginx's own cache, for the rows that put it in front of the origin
+    # (each keys its entries by its own fragment).
+    proxy_cache_path {inst.root}/proxy_cache keys_zone=dhc_cache:1m;
 
     pagespeed AdminPath {ADMIN_PATH};
     pagespeed GlobalAdminPath {GLOBAL_ADMIN_PATH};
@@ -1122,15 +1435,35 @@ http {{
     # ---- Provider
 
     def setup(self, row_id: str, live: dict, bodies: Dict[str, str]) -> Iterable[str]:
+        # The purge set lives in the file cache path every row shares, and an
+        # entry stored in the second of a purge counts as purged: a row that
+        # starts within the second of the previous row's purge would see its
+        # first store fenced by it. Start in the next second.
+        last = getattr(self, "_last_purge_s", 0.0)
+        if last:
+            wait = int(last) + 1.05 - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            self._last_purge_s = 0.0
         self.row = live
         self.row_id = row_id
+        self.setup_ms = int(time.time() * 1000)
         self.bodies = bodies
         self.mode = live.get("mode", "off")
         self.fragment = f"dhc-{next(self._row_seq)}-{row_id}"[:60]
         origin = live.get("origin", {})
-        self.origin.reset(origin.get("status", 200),
-                          [tuple(h) for h in origin.get("headers", [])],
-                          bodies[origin["body_ref"]].encode("utf-8"))
+        self.protect_variant = None
+        self.uses_adversarial = "app" in origin
+        if self.uses_adversarial:
+            if origin.get("app") != "adversarial" or origin.get("kind") != "proxy":
+                raise conf.ProviderUnsupported(
+                    f"origin {origin!r}: nginx runs the adversarial origin behind proxy_pass")
+            self.origin.reset(200, [], b"")
+            self.adversarial.reset()
+        else:
+            self.origin.reset(origin.get("status", 200),
+                              [tuple(h) for h in origin.get("headers", [])],
+                              bodies[origin["body_ref"]].encode("utf-8"))
         applied = self._write_configs(live)
         for inst in self.instances.values():
             r = self._nginx(inst, "-s", "reload")
@@ -1142,6 +1475,7 @@ http {{
             inst.sent = 0
             inst.purges = 0
             inst.log_offset = self._access_log_size(inst)
+            inst.error_offset = self._error_log_size(inst)
         applied = set(applied)
         applied |= {f"origin.{k}" for k in origin}  # status, headers, body_ref, echo
         if "worker" in live:
@@ -1149,9 +1483,30 @@ http {{
         return applied
 
     def teardown(self) -> None:
+        if os.environ.get("PAGESPEED_DHC_DEBUG"):
+            # The row's HTML cache decision lines, for a reader of a failure.
+            for inst in self.instances.values():
+                d = os.path.join(inst.root, "logs", "daemon-html")
+                for dirpath, _, files in os.walk(d):
+                    for name in sorted(files):
+                        since = getattr(self, "setup_ms", 0)
+                        with open(os.path.join(dirpath, name), errors="replace") as f:
+                            lines = []
+                            for x in f:
+                                try:
+                                    if json.loads(x).get("ts_ms", 0) >= since:
+                                        lines.append(x)
+                                except ValueError:
+                                    lines.append(x)
+                        for line in lines[-40:]:
+                            print(f"dhc decision {inst.name} {name}: {line.rstrip()}", flush=True)
         self.origin.reset(200, [], b"")
-        if os.path.exists(self.hold_file):
-            os.unlink(self.hold_file)
+        self.adversarial.reset()
+        self.reads_held = False
+        for path in (self.hold_file, self.read_hold_file, self.record_hits_file,
+                     self.forbidden_line_file):
+            if os.path.exists(path):
+                os.unlink(path)
         if self.worker_levels != (WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL):
             self.restart_worker(WORKER_GZIP_LEVEL, WORKER_BROTLI_LEVEL)
 
@@ -1185,6 +1540,23 @@ http {{
         finally:
             c.close()
 
+    def _error_log_size(self, inst: _Instance) -> int:
+        try:
+            return os.path.getsize(os.path.join(inst.root, "logs", "error.log"))
+        except OSError:
+            return 0
+
+    def log_lines(self) -> List[str]:
+        out: List[str] = []
+        for inst in self.instances.values():
+            try:
+                with open(os.path.join(inst.root, "logs", "error.log"), "rb") as f:
+                    f.seek(getattr(inst, "error_offset", 0))
+                    out += f.read().decode("latin-1").splitlines()
+            except OSError:
+                pass
+        return out
+
     def _access_log_size(self, inst: _Instance) -> int:
         try:
             return os.path.getsize(os.path.join(inst.root, "logs", "access.log"))
@@ -1209,6 +1581,8 @@ http {{
         return out
 
     def held_requests(self) -> List[Tuple[str, str]]:
+        if self.uses_adversarial:
+            return [("GET", "/slow")] * self.adversarial.waiting("/slow")
         with self.origin.lock:
             return list(self.origin.holding)
 
@@ -1288,15 +1662,183 @@ http {{
             out[name] = (s.get(POSTED, 0), s.get(FINISHED, 0))
         return out
 
+    def _pending(self) -> Dict[str, Tuple[int, int, int, int]]:
+        """(commits posted, finished, reads posted, finished) per instance."""
+        out = {}
+        for name, inst in self.instances.items():
+            st = self._stats(inst)
+            out[name] = (st.get(POSTED, 0), st.get(FINISHED, 0), st.get(READS_POSTED, 0),
+                         st.get(READS_FINISHED, 0))
+        return out
+
     def settle(self) -> None:
         deadline = time.monotonic() + SETTLE_TIMEOUT_S
         while True:
-            state = self.commits()
-            if all(posted == finished for posted, finished in state.values()):
+            state = self._pending()
+            if all(c_posted == c_finished and (self.reads_held or r_posted == r_finished)
+                   for c_posted, c_finished, r_posted, r_finished in state.values()):
                 return
             if time.monotonic() >= deadline:
-                raise conf.ProviderUnsupported(f"commits never finished: {state}")
+                raise conf.ProviderUnsupported(
+                    f"commits or stored-page reads never finished (commits posted, finished, "
+                    f"reads posted, finished): {state}")
             time.sleep(0.05)
+
+    # ---- serving stored pages
+
+    def serve_reads_pending(self) -> int:
+        return sum(r_posted - r_finished for _, _, r_posted, r_finished in self._pending().values())
+
+    def _seam(self, path: str, on: bool) -> None:
+        if on:
+            with open(path, "w"):
+                pass
+        elif os.path.exists(path):
+            os.unlink(path)
+
+    def hold_serve_reads(self, on: bool) -> None:
+        self.reads_held = on
+        self._seam(self.read_hold_file, on)
+
+    def plant_forbidden_line(self, present: bool) -> None:
+        self._seam(self.forbidden_line_file, present)
+
+    def write_hit_path_trip(self) -> None:
+        """The record of daemon_html_breaker.cc for the row's site beside the
+        volume: generation 0, state 1 (hit path), counter 3
+        (daemon_html_hit_recorded), the trip time, FNV-1a 64 over the bytes
+        before it; written under the exclusive lock on the byte at 1 << 30,
+        as the server's processes write it."""
+        path = f"{self.volume_path}.html-trip.{hashlib.sha256(self.fragment.encode()).hexdigest()}"
+        body = "pshb1 %020d %01d %02d %020d " % (0, 1, 3, int(time.time()))
+        h = 14695981039346656037
+        for c in body.encode():
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        rec = (body + "%016x\n" % h).encode()
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o660)
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX, 1, 1 << 30, os.SEEK_SET)
+            try:
+                os.pwrite(fd, rec, 0)
+                os.ftruncate(fd, len(rec))
+                os.fsync(fd)
+            finally:
+                fcntl.lockf(fd, fcntl.LOCK_UN, 1, 1 << 30, os.SEEK_SET)
+        finally:
+            os.close(fd)
+
+    def protect(self, variant: str) -> None:
+        self.protect_variant = variant
+        self._reload()
+
+    def set_vhost(self, knobs: Dict[str, object]) -> None:
+        row = dict(self.row)
+        row["vhost"] = dict(row.get("vhost", {}), **knobs)
+        self.row = row
+        applied = self._write_configs(row)
+        missing = set(knobs) - applied
+        if missing:
+            raise conf.ProviderUnsupported(f"vhost knobs not applied: {sorted(missing)}")
+        for inst in self.instances.values():
+            r = self._nginx(inst, "-s", "reload")
+            if r.returncode != 0:
+                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
+        for inst in self.instances.values():
+            self._wait_generation(inst)
+
+    def origin_fail(self, path: str, status: int) -> None:
+        if not self.uses_adversarial:
+            raise conf.ProviderUnsupported("origin_fail needs the adversarial origin")
+        self.adversarial.fail(path, status)
+
+    def release_slow(self, sticky: bool) -> None:
+        if not self.uses_adversarial:
+            raise conf.ProviderUnsupported("release_slow needs the adversarial origin")
+        self.adversarial.release_slow(sticky)
+
+    def request_aborted(self, method: str, path: str, host: Optional[str],
+                        headers: HeaderLines, after_ms: int,
+                        process: Optional[str] = None) -> bool:
+        """Holds stored-page reads, sends the request over TLS, waits until
+        its read is pending (the server's own counters) and after_ms, closes
+        the connection, lets the read go and settles."""
+        inst = self._instance(process)
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        self.hold_serve_reads(True)
+        sock = None
+        try:
+            raw = socket.create_connection(("127.0.0.1", inst.ports["tls"]), timeout=30)
+            sock = ctx.wrap_socket(raw, server_hostname=host or ROW_HOST)
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {host or ROW_HOST}"]
+            lines += [f"{n}: {v}" for n, v in headers]
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+            inst.sent += 1
+            sent = time.monotonic()
+            deadline = sent + conf.READ_PENDING_TIMEOUT_S
+            while self.serve_reads_pending() < 1:
+                if time.monotonic() >= deadline:
+                    raise conf.ProviderUnsupported(
+                        "no stored-page read became pending for the request")
+                time.sleep(0.02)
+            left = after_ms / 1000.0 - (time.monotonic() - sent)
+            if left > 0:
+                time.sleep(left)
+            sock.setblocking(False)
+            try:
+                answered = bool(sock.recv(1))
+            except (ssl.SSLWantReadError, BlockingIOError):
+                answered = False
+            held_before = self.adversarial.waiting("/slow") if self.uses_adversarial else 0
+            # Close without a TLS close_notify exchange: the client is gone.
+            sock.shutdown(socket.SHUT_RDWR)
+            if self.row.get("vhost", {}).get("post_action"):
+                # The interleaving the row is for: nginx sees the close and
+                # finalizes the request, which starts its post_action (held at
+                # the origin), all while the stored-page read is still held.
+                deadline = time.monotonic() + conf.READ_PENDING_TIMEOUT_S
+                while self.adversarial.waiting("/slow") <= held_before:
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(
+                            "the post_action request never reached the origin while the "
+                            "stored-page read was held")
+                    time.sleep(0.02)
+                if self.serve_reads_pending() < 1:
+                    raise AssertionError("the stored-page read was no longer pending when "
+                                         "the post_action request reached the origin")
+        finally:
+            if sock is not None:
+                sock.close()
+            self.hold_serve_reads(False)
+        self.settle()
+        for i in self.instances.values():
+            self._fail_on_crashed_worker(i)
+        return not answered
+
+    def rearm_breaker(self) -> None:
+        # The server shows the trip once process a has read the record (a
+        # trip record written beside the volume: at its next request); then
+        # it is re-armed by name.
+        deadline = time.monotonic() + 10
+        while True:
+            r = self._send(self.instances["a"], "GET", ADMIN_BREAKER, ROW_HOST, [])
+            if r.status != 200:
+                raise conf.ProviderUnsupported(
+                    f"GET {ADMIN_BREAKER}: {r.status} {r.body[:200]!r}")
+            status = json.loads(r.body)
+            if status.get("state") != "armed" or time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        record = status.get("record") or {}
+        if not status.get("available") or "generation" not in record:
+            raise conf.ProviderUnsupported(f"the breaker status names no record: {status!r}")
+        target = f"{ADMIN_BREAKER}?rearm={record['generation']}:{int(record['trip_time_s'])}"
+        r = self._send(self.instances["a"], "POST", target, ROW_HOST,
+                       [("X-Requested-With", "XMLHttpRequest"), ("Content-Length", "0")])
+        answer = json.loads(r.body) if r.body.startswith(b"{") else {}
+        if r.status != 200 or not answer.get("success"):
+            raise conf.ProviderUnsupported(f"POST {target}: {r.status} {r.body[:300]!r}")
 
     def counters(self) -> Dict[str, int]:
         total: Dict[str, int] = {}
@@ -1307,6 +1849,8 @@ http {{
         return total
 
     def origin_requests(self) -> List[HeaderLines]:
+        if self.uses_adversarial:
+            return self.adversarial.requests()
         with self.origin.lock:
             return [list(r) for r in self.origin.requests]
 
@@ -1353,6 +1897,7 @@ http {{
             raise conf.ProviderUnsupported(f"POST {target}: {r.status} {r.body[:200]!r}")
 
     def purge_url(self, url: str, form: str) -> None:
+        self._last_purge_s = time.time()
         parts = urlsplit(url)
         if parts.scheme:
             absolute = url
@@ -1370,8 +1915,10 @@ http {{
             self._admin_post(f"{ADMIN_PATH}/cache?purge={quote(absolute, safe='')}")
         else:
             raise conf.ProviderUnsupported(f"purge form {form!r}")
+        self._last_purge_s = time.time()
 
     def purge_global(self, via: str) -> None:
+        self._last_purge_s = time.time()
         if via == "admin":
             self._admin_post(f"{GLOBAL_ADMIN_PATH}/cache?purge=*")
         elif via == "flush_file":
@@ -1382,12 +1929,17 @@ http {{
             os.utime(path, (now, now))
         else:
             raise conf.ProviderUnsupported(f"global purge via {via!r}")
+        self._last_purge_s = time.time()
 
     def set_origin_body(self, body: str) -> None:
+        if self.uses_adversarial:
+            raise conf.ProviderUnsupported("the adversarial origin has no row body")
         with self.origin.lock:
             self.origin.body = body.encode("utf-8")
 
     def hold_origin(self) -> None:
+        if self.uses_adversarial:
+            raise conf.ProviderUnsupported("the adversarial origin holds /slow instead")
         with self.origin.lock:
             self.origin.hold_next = True
 

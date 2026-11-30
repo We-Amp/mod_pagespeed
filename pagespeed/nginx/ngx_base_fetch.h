@@ -102,6 +102,17 @@ class NgxBaseFetch : public AsyncFetch {
 
   static void ReadCallback(const ps_event_data& data);
 
+  // The HTML cache's serve reads (ngx_daemon_html.h) hand their parked
+  // requests back to the event thread through this same pipe: `handler` runs
+  // there, once per PostServeRead, with the pointer it was given.  Set once
+  // at worker start, before any request.
+  static void set_serve_read_handler(void (*handler)(void* sender)) {
+    serve_read_handler_ = handler;
+  }
+  // Any thread.  False when the event channel is gone (the worker exits)
+  // and `sender` will never be handed back.
+  static bool PostServeRead(void* sender);
+
   // Puts a chain in link_ptr if we have any output data buffered.  Returns
   // NGX_OK on success, NGX_ERROR on errors.  If there's no data to send, sends
   // data only if Done() has been called.  Indicates the end of output by
@@ -189,6 +200,7 @@ class NgxBaseFetch : public AsyncFetch {
   // local throughout: reading the global twice could observe nullptr in
   // between the check and the use.
   static std::atomic<NgxEventConnection*> event_connection;
+  static void (*serve_read_handler_)(void* sender);
 
   // Live count of NgxBaseFetch instances that are currently in use.
   static int active_base_fetches;

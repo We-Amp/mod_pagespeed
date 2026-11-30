@@ -3,8 +3,10 @@
 
 #include "pagespeed/nginx/ngx_daemon_html.h"
 
+#include <pthread.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <thread>
@@ -22,12 +24,31 @@ const char kDaemonHtmlCommitsPosted[] = "daemon_html_commits_posted";
 const char kDaemonHtmlCommitsFinished[] = "daemon_html_commits_finished";
 const char kDaemonHtmlCommitsDropped[] = "daemon_html_commits_dropped";
 const char kDaemonHtmlCommitHoldEnv[] = "PAGESPEED_TEST_HTML_COMMIT_HOLD_FILE";
+const char kDaemonHtmlServeReadsPosted[] = "daemon_html_serve_reads_posted";
+const char kDaemonHtmlServeReadsFinished[] = "daemon_html_serve_reads_finished";
+const char kDaemonHtmlReadQueueFull[] = "daemon_html_read_queue_full";
+const char kDaemonHtmlServeReadsInline[] = "daemon_html_serve_reads_inline";
+const char kDaemonHtmlRefusedUpstreamCache[] =
+    "daemon_html_refused_upstream_cache";
+const char kDaemonHtmlRefusedSubrequestOutput[] =
+    "daemon_html_refused_subrequest_output";
+const char kDaemonHtmlServeReadHoldEnv[] =
+    "PAGESPEED_TEST_HTML_SERVE_READ_HOLD_FILE";
+const char kDaemonHtmlServeReadDelayEnv[] =
+    "PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS";
+const char kDaemonHtmlRecordHitsEnv[] = "PAGESPEED_TEST_HTML_RECORD_HITS_FILE";
 
 void NgxDaemonHtmlInitStats(Statistics* statistics) {
   if (statistics == nullptr) return;
   statistics->AddVariable(kDaemonHtmlCommitsPosted);
   statistics->AddVariable(kDaemonHtmlCommitsFinished);
   statistics->AddVariable(kDaemonHtmlCommitsDropped);
+  statistics->AddVariable(kDaemonHtmlServeReadsPosted);
+  statistics->AddVariable(kDaemonHtmlServeReadsFinished);
+  statistics->AddVariable(kDaemonHtmlReadQueueFull);
+  statistics->AddVariable(kDaemonHtmlServeReadsInline);
+  statistics->AddVariable(kDaemonHtmlRefusedUpstreamCache);
+  statistics->AddVariable(kDaemonHtmlRefusedSubrequestOutput);
 }
 
 const GoogleString& DaemonHtmlCommitHoldFile() {
@@ -40,8 +61,50 @@ const GoogleString& DaemonHtmlCommitHoldFile() {
 
 namespace {
 
-void WaitWhileHeld() {
-  const GoogleString& file = DaemonHtmlCommitHoldFile();
+const GoogleString& EnvFile(const char* name) {
+  const char* value = getenv(name);
+  return *new GoogleString(value == nullptr ? "" : value);
+}
+
+}  // namespace
+
+const GoogleString& DaemonHtmlServeReadHoldFile() {
+  static const GoogleString& file = EnvFile(kDaemonHtmlServeReadHoldEnv);
+  return file;
+}
+
+int DaemonHtmlServeReadDelayMs() {
+  static const int delay = [] {
+    const char* value = getenv(kDaemonHtmlServeReadDelayEnv);
+    int ms = 0;
+    if (value == nullptr || !StringToInt(value, &ms) || ms < 0) return 0;
+    return std::min(ms, 10 * 1000);
+  }();
+  return delay;
+}
+
+const GoogleString& DaemonHtmlRecordHitsFile() {
+  static const GoogleString& file = EnvFile(kDaemonHtmlRecordHitsEnv);
+  return file;
+}
+
+namespace {
+
+bool FileExists(const GoogleString& file) {
+  struct stat info;
+  return !file.empty() && stat(file.c_str(), &info) == 0;
+}
+
+}  // namespace
+
+bool DaemonHtmlRecordHitsActive() {
+  return FileExists(DaemonHtmlRecordHitsFile());
+}
+
+namespace {
+
+// Waits while `file` exists, up to 60 s; nothing when it is empty.
+void WaitWhileFileExists(const GoogleString& file) {
   if (file.empty()) return;
   constexpr int kStepMs = 20;
   constexpr int kMaxMs = 60 * 1000;
@@ -55,6 +118,8 @@ void WaitWhileHeld() {
 void Add(Variable* v) {
   if (v != nullptr) v->Add(1);
 }
+
+void WaitWhileHeld() { WaitWhileFileExists(DaemonHtmlCommitHoldFile()); }
 
 // One posted item.  Owns the engine's work (and with it whatever the work
 // owns, the byte budget reservation of a store included) until it runs or
@@ -112,6 +177,80 @@ void NgxDaemonHtmlRunner::RunBlocking(DaemonHtmlCommit commit) {
   }
   Add(posted_);
   sequence_->Add(new DaemonHtmlTask(std::move(commit), bounded_, finished_));
+}
+
+// One serve read: the reads, then the hand-back to the event thread.  The
+// pending count is released by the destructor, on the run and the cancel
+// path alike.
+class NgxDaemonHtmlServeReader::Task : public Function {
+ public:
+  Task(std::function<void()> read, std::function<void()> done,
+       NgxDaemonHtmlServeReader* reader)
+      : read_(std::move(read)), done_(std::move(done)), reader_(reader) {}
+  ~Task() override { Release(); }
+
+  void Run() override {
+    WaitWhileFileExists(DaemonHtmlServeReadHoldFile());
+    read_();
+    // The room is released before the hand-back, so the counts agree once
+    // the request can resume, and a request that posts again on resuming
+    // finds this read's room free.
+    Release();
+    std::function<void()> done = std::move(done_);
+    done();
+  }
+  // A shutdown, after the event loop stopped: nothing is waiting any more.
+  void Cancel() override {}
+
+ private:
+  void Release() {
+    if (released_) return;
+    released_ = true;
+    reader_->pending_.fetch_sub(1);
+    Add(reader_->finished_);
+  }
+
+  std::function<void()> read_;
+  std::function<void()> done_;
+  NgxDaemonHtmlServeReader* reader_;
+  bool released_ = false;
+};
+
+NgxDaemonHtmlServeReader::NgxDaemonHtmlServeReader(Variable* posted,
+                                                   Variable* finished,
+                                                   Variable* queue_full)
+    : posted_(posted), finished_(finished), queue_full_(queue_full) {}
+
+bool NgxDaemonHtmlServeReader::Post(std::function<void()> read,
+                                    std::function<void()> done) {
+  if (sequence_ == nullptr) return false;
+  int pending = pending_.load();
+  do {
+    if (pending >= kDaemonHtmlServeReadsMax) {
+      Add(queue_full_);
+      return false;
+    }
+  } while (!pending_.compare_exchange_weak(pending, pending + 1));
+  Add(posted_);
+  sequence_->Add(new Task(std::move(read), std::move(done), this));
+  return true;
+}
+
+std::function<void()> NgxDaemonHtmlServeReadObserver(pthread_t event_thread,
+                                                     Variable* inline_reads,
+                                                     int delay_ms) {
+  return [event_thread, inline_reads, delay_ms] {
+    if (pthread_equal(pthread_self(), event_thread)) {
+      if (inline_reads != nullptr) inline_reads->Add(1);
+    }
+    if (delay_ms > 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+    }
+  };
+}
+
+bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify) {
+  return !client_verify.empty() && client_verify != "NONE";
 }
 
 DaemonHtmlAgentSignature NgxDaemonHtmlAgentSignature(

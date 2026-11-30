@@ -16,7 +16,7 @@ Run with: python -m pytest -v test_daemon_html_conformance_core.py
 import copy
 import ctypes
 import gzip
-import json
+import hashlib
 import threading
 from typing import Dict, List, Optional
 
@@ -449,8 +449,10 @@ class TestLengthToClose:
 class TestPending:
     def test_a_serve_row_runs_where_cached_html_is_served(self):
         row = {"id": "x", "runners": ["live"], "pending": conf.PENDING_SERVE, "live": {}}
+        assert conf.CACHED_HTML_PORTS == frozenset(["apache", "nginx"])
         assert not conf.is_pending(row, "apache")
-        assert conf.is_pending(row, "nginx")
+        assert not conf.is_pending(row, "nginx")
+        assert conf.is_pending(row, "iis")
         assert conf.is_pending(row, None)
 
     def test_a_harness_row_is_pending_everywhere(self):
@@ -462,16 +464,18 @@ class TestPending:
             if "pending" in r:
                 assert r["pending"] in conf.PENDING_MARKERS, r["id"]
 
-    def test_the_counts_on_a_lane_that_serves_cached_html(self):
-        rows = conf.live_rows(CASES, "apache")
-        pending = conf.pending_rows(CASES, "apache")
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_the_counts_on_a_lane_that_serves_cached_html(self, port):
+        rows = conf.live_rows(CASES, port)
+        pending = conf.pending_rows(CASES, port)
         assert len(rows) == conf.LIVE_ROWS_THAT_RUN_CACHED_HTML
         assert len(pending) == conf.LIVE_ROWS_PENDING_CACHED_HTML
         assert all(r["pending"] == conf.PENDING_HARNESS for r in pending)
 
-    def test_every_row_a_cached_html_lane_runs_uses_only_keys_the_runner_acts_on(self):
-        for row in conf.live_rows(CASES, "apache"):
-            if "apache" not in row.get("ports", ["apache"]):
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_every_row_a_cached_html_lane_runs_uses_only_keys_the_runner_acts_on(self, port):
+        for row in conf.live_rows(CASES, port):
+            if port not in row.get("ports", [port]):
                 continue
             assert conf.validate_row(row, BODIES) == [], row["id"]
 
@@ -493,32 +497,31 @@ class TestTheFile:
         print(f"live rows: {len(ROWS)} run, {len(pending)} pending")
 
     def test_the_mode_audit_reruns_every_markdown_row_in_serve_cached_html(self):
+        # Against the pins, never against a restated selection rule: a row
+        # cannot leave the audit, or change how it is audited, unnoticed.
         audit = conf.mode_audit_rows(list(ROWS.values()))
-        assert audit, "no serve-variants Markdown row to rerun"
-        by_source = {r["mode_audit"]: r for r in audit}
-        for rid, row in ROWS.items():
-            live = row["live"]
-            text = json.dumps(live)
-            wanted = (live["mode"] == "serve-variants" and "text/markdown" in text
-                      and "set_mode" not in text and "differential" not in text)
-            assert (rid in by_source) == wanted, rid
-            if wanted:
-                copy_row = by_source[rid]
-                assert copy_row["live"]["mode"] == "serve-cached-html"
-                assert copy_row["id"] == rid + "-in-serve-cached-html"
-                assert copy_row["live"]["steps"] == live["steps"]
-                assert live["mode"] == "serve-variants"  # the table is untouched
-                assert conf.validate_row(copy_row, BODIES) == []
         assert len(audit) == conf.MODE_AUDIT_ROWS
+        ids = "\n".join(sorted(r["id"] for r in audit))
+        assert hashlib.sha256(ids.encode()).hexdigest() == conf.MODE_AUDIT_IDS_SHA256
         assert not any("mode_audit_adjusted" in r for r in audit)
+        by_source = {r["mode_audit"]: r for r in audit}
+        for rid, copy_row in by_source.items():
+            live = ROWS[rid]["live"]
+            assert copy_row["live"]["mode"] == "serve-cached-html"
+            assert copy_row["id"] == rid + "-in-serve-cached-html"
+            assert copy_row["live"]["steps"] == live["steps"]
+            assert live["mode"] == "serve-variants"  # the table is untouched
+            assert conf.validate_row(copy_row, BODIES) == []
 
         # On a lane that serves cached HTML the same rows are audited, and
         # only the pinned copies have counts adjusted.
-        cached = conf.mode_audit_rows(list(conf.live_rows(CASES, "apache")), "apache")
-        assert {r["mode_audit"] for r in cached} >= set(by_source)
-        assert {r["id"] for r in cached if r.get("mode_audit_adjusted")} == \
-            conf.MODE_AUDIT_ADJUSTED_CACHED_HTML
-        assert all(conf.validate_row(r, BODIES) == [] for r in cached)
+        for port in sorted(conf.CACHED_HTML_PORTS):
+            cached = conf.mode_audit_rows(list(conf.live_rows(CASES, port)), port)
+            assert len(cached) == conf.MODE_AUDIT_ROWS, port
+            assert sorted(r["id"] for r in cached) == sorted(r["id"] for r in audit), port
+            assert {r["id"] for r in cached if r.get("mode_audit_adjusted")} == \
+                conf.MODE_AUDIT_ADJUSTED_CACHED_HTML, port
+            assert all(conf.validate_row(r, BODIES) == [] for r in cached), port
 
         # The mode is one a row runs in now that a port serves cached HTML.
         plain = dict(next(iter(by_source.values())))

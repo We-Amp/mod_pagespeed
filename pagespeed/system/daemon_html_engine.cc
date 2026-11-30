@@ -3347,6 +3347,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
 }
 
 void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
+  if (serve_read_observer_) serve_read_observer_();
   const DaemonAbi* abi = deps_.substrate.abi;
   const char* site = config_.site.c_str();
   const char* scheme = s->facts.scheme.c_str();
@@ -3378,6 +3379,11 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
       s->sidecar_present = true;
     }
   }
+}
+
+void DaemonHtmlEngine::NoteServeQueueFull(PendingServe pending) {
+  if (pending.state_ == nullptr) return;
+  CountHtmlFallThrough("serve_queue_full");
 }
 
 DaemonHtmlServeResult DaemonHtmlEngine::FinishServe(PendingServe pending) {

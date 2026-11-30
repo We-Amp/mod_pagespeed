@@ -20,6 +20,10 @@
 #ifndef PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 #define PAGESPEED_NGINX_NGX_DAEMON_HTML_H_
 
+#include <pthread.h>
+
+#include <atomic>
+#include <functional>
 #include <utility>
 #include <vector>
 
@@ -88,8 +92,108 @@ class NgxDaemonHtmlRunner : public DaemonHtmlBlockingRunner {
   QueuedWorkerPool::Sequence* sequence_ = nullptr;
 };
 
+// THE SERVE READS (serve-cached-html, and the Markdown copies).  A serve's
+// volume reads (DaemonHtmlPendingServe::Read) never run on nginx's event
+// thread: the request is parked, its reads are posted to a queue of their
+// own, apart from the store's commits so a read never waits behind a store,
+// and the request resumes on the event thread once they are done.
+//
+// nginx-side counters: every read posted, every read that left the queue (run
+// or cancelled), and every read turned away because kDaemonHtmlServeReadsMax
+// were already pending in this process (that request goes to the origin).
+// posted == finished means no read is pending.  Registered by
+// NgxDaemonHtmlInitStats.
+extern const char kDaemonHtmlServeReadsPosted[];
+extern const char kDaemonHtmlServeReadsFinished[];
+extern const char kDaemonHtmlReadQueueFull[];
+// Serve reads that ran on the event thread, counted where every serve's
+// volume reads start (NgxDaemonHtmlServeReadObserver).  Must stay 0: every
+// read goes through the queue.
+extern const char kDaemonHtmlServeReadsInline[];
+// Pages not stored because nginx answered them from its own cache in a state
+// that is not the origin's current answer (proxy_cache and the like: STALE,
+// UPDATING, REVALIDATED), and pages not stored because a subrequest added
+// output the recording cannot see (ssi include, add_before_body).
+extern const char kDaemonHtmlRefusedUpstreamCache[];
+extern const char kDaemonHtmlRefusedSubrequestOutput[];
+// The most serve reads pending in one process (queued or running).
+constexpr int kDaemonHtmlServeReadsMax = 64;
+
+// A test seam, read once per process, like the commit hold: while the file
+// PAGESPEED_TEST_HTML_SERVE_READ_HOLD_FILE names exists, every serve read
+// waits on its thread (up to 60 s) before it reads, so a system test can
+// hold a request with its read pending.  Unset, it costs nothing.
+extern const char kDaemonHtmlServeReadHoldEnv[];
+const GoogleString& DaemonHtmlServeReadHoldFile();
+// A test seam, read once per process: PAGESPEED_TEST_HTML_SERVE_READ_DELAY_MS
+// delays every serve's volume reads by that many milliseconds (at most
+// 10 s), on whatever thread they run, standing in for a slow disk.
+extern const char kDaemonHtmlServeReadDelayEnv[];
+int DaemonHtmlServeReadDelayMs();
+
+// A test seam, read once per process: while the file
+// PAGESPEED_TEST_HTML_RECORD_HITS_FILE names exists, a request answered from
+// the cache also asks the engine to record it.  The engine refuses every such
+// recording and counts it (daemon_html_hit_recorded), which trips the site's
+// circuit breaker; the seam lets a system test prove that path.  Unset, it
+// costs one string compare per answered request.
+extern const char kDaemonHtmlRecordHitsEnv[];
+const GoogleString& DaemonHtmlRecordHitsFile();
+// Whether that file exists now (false when the seam is unset).
+bool DaemonHtmlRecordHitsActive();
+
+// The queue the serve reads run on: one sequence of its own.
+class NgxDaemonHtmlServeReader {
+ public:
+  // The variables may be null.
+  NgxDaemonHtmlServeReader(Variable* posted, Variable* finished,
+                           Variable* queue_full);
+
+  // This process's serve-read sequence, or null where there is none; set
+  // once at worker start, before any request.
+  void set_sequence(QueuedWorkerPool::Sequence* sequence) {
+    sequence_ = sequence;
+  }
+
+  // Runs `read` and then `done` on the sequence's thread, in that order,
+  // never on the calling thread.  False when there is no sequence, or when
+  // kDaemonHtmlServeReadsMax reads are pending already (counted on
+  // kDaemonHtmlReadQueueFull): then neither runs.  A read's room is free
+  // again before `done` runs.  When the pool is shut down before the
+  // item ran, neither runs either: that happens only once the event loop has
+  // stopped, with nothing left to resume.
+  bool Post(std::function<void()> read, std::function<void()> done);
+
+  // Reads posted and not yet finished.
+  int pending() const { return pending_.load(); }
+
+ private:
+  class Task;
+  Variable* posted_;
+  Variable* finished_;
+  Variable* queue_full_;
+  QueuedWorkerPool::Sequence* sequence_ = nullptr;
+  std::atomic<int> pending_{0};
+};
+
+// The engine's serve-read observer for nginx (DaemonHtmlEngine::
+// set_serve_read_observer): counts a read that starts on `event_thread` on
+// `inline_reads` (may be null), and then waits `delay_ms` (the delay seam;
+// 0: none), so a read on the event thread both counts and stalls the loop.
+std::function<void()> NgxDaemonHtmlServeReadObserver(pthread_t event_thread,
+                                                     Variable* inline_reads,
+                                                     int delay_ms);
+
 // One request header line as the port reads it.
 using NgxHeaderLine = std::pair<StringPiece, StringPiece>;
+
+// Whether a TLS client certificate counts as a credential for the HTML
+// cache, from nginx's own reading of it (ngx_ssl_get_client_verify, as the
+// $ssl_client_verify variable shows it): "SUCCESS" or "FAILED:<reason>" when
+// the client presented one, "NONE" when it did not, empty without TLS.  Any
+// certificate the client presented counts, verified or not: the origin may
+// answer by it, so the request is neither stored nor served from the cache.
+bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify);
 
 // What the Web Bot Auth verifier says about a request when its agent class
 // is computed (pagespeed/system/daemon_html_agent_class.h).  `enabled`:

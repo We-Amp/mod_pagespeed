@@ -3,8 +3,11 @@
 
 #include "pagespeed/nginx/ngx_daemon_html.h"
 
+#include <pthread.h>
+
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -165,6 +168,124 @@ TEST_F(NgxDaemonHtmlTest, AdminWorkIgnoresTheQueueCaps) {
   pool.ShutDown();
   EXPECT_EQ(1, runs.load());
   EXPECT_EQ(0, dropped_->Get());
+}
+
+// A serve read runs on the pool, never on the posting thread, then hands
+// back, in that order; the counts agree before the hand-back runs.
+TEST_F(NgxDaemonHtmlTest, AServeReadRunsOnThePoolThenHandsBack) {
+  Variable* posted = stats_.FindVariable(kDaemonHtmlServeReadsPosted);
+  Variable* finished = stats_.FindVariable(kDaemonHtmlServeReadsFinished);
+  Variable* full = stats_.FindVariable(kDaemonHtmlReadQueueFull);
+  ASSERT_NE(nullptr, posted);
+  ASSERT_NE(nullptr, finished);
+  ASSERT_NE(nullptr, full);
+  NgxDaemonHtmlServeReader reader(posted, finished, full);
+  QueuedWorkerPool pool(1, "daemon_html_serve_test", thread_system_.get());
+  reader.set_sequence(pool.NewSequence());
+  std::atomic<int> step{0};
+  std::thread::id read_on;
+  std::atomic<int64> finished_at_done{-1};
+  std::atomic<bool> done{false};
+  ASSERT_TRUE(reader.Post(
+      [&] {
+        read_on = std::this_thread::get_id();
+        EXPECT_EQ(0, step.fetch_add(1));
+      },
+      [&] {
+        EXPECT_EQ(1, step.fetch_add(1));
+        finished_at_done = finished->Get();
+        done = true;
+      }));
+  for (int i = 0; i < 5000 && !done.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  pool.ShutDown();
+  ASSERT_TRUE(done.load());
+  EXPECT_NE(std::this_thread::get_id(), read_on);
+  EXPECT_EQ(1, posted->Get());
+  EXPECT_EQ(1, finished->Get());
+  EXPECT_EQ(1, finished_at_done.load());
+  EXPECT_EQ(0, full->Get());
+  EXPECT_EQ(0, reader.pending());
+}
+
+// The queue holds kDaemonHtmlServeReadsMax pending reads; one more is turned
+// away (counted), and a shutdown cancels the queued ones unrun, releasing
+// their room.
+TEST_F(NgxDaemonHtmlTest, AFullServeReadQueueTurnsAReadAway) {
+  Variable* posted = stats_.FindVariable(kDaemonHtmlServeReadsPosted);
+  Variable* finished = stats_.FindVariable(kDaemonHtmlServeReadsFinished);
+  Variable* full = stats_.FindVariable(kDaemonHtmlReadQueueFull);
+  NgxDaemonHtmlServeReader reader(posted, finished, full);
+  QueuedWorkerPool pool(1, "daemon_html_serve_test", thread_system_.get());
+  reader.set_sequence(pool.NewSequence());
+  std::atomic<bool> release{false};
+  std::atomic<int> reads{0};
+  std::atomic<int> dones{0};
+  auto read = [&] {
+    while (!release.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    reads.fetch_add(1);
+  };
+  auto done = [&] { dones.fetch_add(1); };
+  for (int i = 0; i < kDaemonHtmlServeReadsMax; ++i) {
+    ASSERT_TRUE(reader.Post(read, done)) << i;
+  }
+  EXPECT_EQ(kDaemonHtmlServeReadsMax, reader.pending());
+  EXPECT_FALSE(reader.Post(read, done));
+  EXPECT_EQ(1, full->Get());
+  EXPECT_EQ(kDaemonHtmlServeReadsMax, posted->Get());
+  pool.InitiateShutDown();
+  release = true;
+  pool.WaitForShutDownComplete();
+  // The one running read finished and handed back; the rest never ran.
+  EXPECT_EQ(dones.load(), reads.load());
+  EXPECT_LE(reads.load(), 1);
+  EXPECT_EQ(0, reader.pending());
+  EXPECT_EQ(kDaemonHtmlServeReadsMax, finished->Get());
+}
+
+// No sequence (no volume in this process): nothing is posted or counted.
+TEST_F(NgxDaemonHtmlTest, WithoutASequenceNoServeReadIsPosted) {
+  Variable* full = stats_.FindVariable(kDaemonHtmlReadQueueFull);
+  NgxDaemonHtmlServeReader reader(nullptr, nullptr, full);
+  bool ran = false;
+  EXPECT_FALSE(reader.Post([&] { ran = true; }, [&] { ran = true; }));
+  EXPECT_FALSE(ran);
+  EXPECT_EQ(0, full->Get());
+}
+
+// The test seams are inert in a process whose environment does not name
+// them (the unit test's).
+TEST_F(NgxDaemonHtmlTest, TheTestSeamsAreInertWhenUnset) {
+  EXPECT_TRUE(DaemonHtmlServeReadHoldFile().empty());
+  EXPECT_TRUE(DaemonHtmlRecordHitsFile().empty());
+  EXPECT_FALSE(DaemonHtmlRecordHitsActive());
+}
+
+// A client certificate the client presented is a credential, verified or
+// not; none, or no TLS at all, is not.
+// The serve-read observer counts a read that starts on the event thread
+// (the thread it was made for) and no read on any other thread.
+TEST_F(NgxDaemonHtmlTest, TheReadObserverCountsReadsOnTheEventThreadOnly) {
+  Variable* inline_reads = stats_.FindVariable(kDaemonHtmlServeReadsInline);
+  ASSERT_NE(nullptr, inline_reads);
+  std::function<void()> observer =
+      NgxDaemonHtmlServeReadObserver(pthread_self(), inline_reads, 0);
+  observer();
+  EXPECT_EQ(1, inline_reads->Get());
+  std::thread other([&observer] { observer(); });
+  other.join();
+  EXPECT_EQ(1, inline_reads->Get());
+}
+
+TEST_F(NgxDaemonHtmlTest, AClientCertificateIsACredential) {
+  EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential("SUCCESS"));
+  EXPECT_TRUE(DaemonHtmlClientCertificateIsCredential(
+      "FAILED:certificate has expired"));
+  EXPECT_FALSE(DaemonHtmlClientCertificateIsCredential("NONE"));
+  EXPECT_FALSE(DaemonHtmlClientCertificateIsCredential(""));
 }
 
 TEST_F(NgxDaemonHtmlTest, RequestFactsCountEveryLine) {

@@ -153,6 +153,36 @@ VHOST_KNOBS = frozenset(
         # A redirect the server itself answers POST /item with (Apache: a CGI
         # Location, mod_alias, mod_rewrite [R]).
         "redirect",
+        # nginx: every stored-page read waits this many ms (the load test's
+        # slow disk; the module's test seam), and a /__probe location that
+        # answers 204 without the rewriter (its latency probe).
+        "serve_read_delay_ms",
+        "probe_204",
+        # nginx: the row's pages come through proxy_cache, its entries kept
+        # one second, so a response may be one nginx answered from its cache:
+        # {"use_stale": true} answers stale when the origin fails or while
+        # the entry is updated, {"background_update": true} updates it in a
+        # subrequest after a stale answer, {"revalidate": true} revalidates
+        # an expired entry with the origin.
+        "proxy_cache",
+        # nginx: the addition filter adds subrequest output to the page
+        # ("add_before_body" or "add_after_body").
+        "subrequest_output",
+        # nginx: the row's location mirrors each request to an origin path
+        # that answers after a short pause (a background subrequest whose
+        # header comes while the page is recorded; its output is not the
+        # page's).
+        "mirror",
+        # nginx: the row's location runs auth_request against a location
+        # that allows (a subrequest whose output is not the page's).
+        "auth_request_allow",
+        # nginx: the row's location runs post_action to a location that is
+        # held at the origin (the request lives on after its answer).
+        "post_action",
+        # nginx: proxy_buffering off, so each read from the origin goes on
+        # down the filter chain as it arrives (a page sent in parts reaches
+        # the module in parts).
+        "proxy_unbuffered",
     ]
 )
 ORIGIN_KEYS = frozenset(
@@ -163,7 +193,17 @@ ORIGIN_KEYS = frozenset(
 # ORIGIN_KINDS}; the request paths name its endpoints.
 ADVERSARIAL_ORIGIN_KEYS = frozenset(["app", "kind"])
 ORIGIN_KINDS = frozenset(["static", "cgi", "proxy"])
-STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "window"])
+STEP_KEYS = frozenset(["request", "pre", "process", "background", "expect", "window",
+                       # The client closes the connection once the server
+                       # has started on the request (a positive signal of
+                       # the provider's), and no sooner than this many ms
+                       # after sending it; the step expects client_aborted
+                       # and nothing else.
+                       "abort_after_ms",
+                       # The ports the step runs on (absent: every port the
+                       # row runs on); a step for another port is left out
+                       # of the row there, as if it were not written.
+                       "ports"])
 # A window step (see RowRunner._run_window): after its purge, the same
 # request is sent to one named process every `every_s` seconds for
 # `observe_s` seconds. A response matching `stale` is the pre-purge entry; it
@@ -210,13 +250,21 @@ OPS = frozenset(
         # A trip record of the hit-path class written beside the volume for
         # the row's site ({}), as a server process that tripped writes it.
         "write_hit_path_trip",
+        # The server's queue of pending stored-page reads filled to its
+        # capacity with the step's request, so the step's own request finds
+        # it full ({}); the held requests are let go after it and must
+        # answer 200 (RowRunner._fill_read_queue).
+        "fill_read_queue",
     ]
 )
+# How long the runner waits for the server to show a held read pending.
+READ_PENDING_TIMEOUT_S = 20.0
 # The codings wait_coded names.
 CODINGS = frozenset(["br", "gzip"])
 # The access-control variants protect names.
 PROTECT_VARIANTS = frozenset(
-    ["require-valid-user", "require-ip", "auth-basic", "auth-request", "iis-authorization"])
+    ["require-valid-user", "require-ip", "auth-basic", "auth-request", "deny",
+     "iis-authorization"])
 # The counter whose move tells a hit (expect "hit").
 SERVED_HTML_COUNTER = "daemon_html_served_html"
 EXPECT_KEYS = frozenset(
@@ -280,6 +328,9 @@ EXPECT_KEYS = frozenset(
         # The body's credential-hash field is the one the origin mints for
         # this identity (daemon_html_m2_ops.IDENTITIES).
         "body_cred_identity",
+        # With abort_after_ms: the client closed the connection before any
+        # byte of an answer arrived.
+        "client_aborted",
     ]
 )
 # The expect keys compared with the miss that stored the entry.
@@ -503,6 +554,33 @@ class Provider(abc.ABC):
         """The lines the server's error log gained since setup."""
         raise ProviderUnsupported("no error log")
 
+    # ---- the stored-page read queue (a port that reads off its event loop)
+
+    #: How many stored-page reads one server process holds pending before it
+    #: turns the next away (fill_read_queue); 0 when the port has no queue.
+    read_queue_capacity: int = 0
+
+    def hold_serve_reads(self, on: bool) -> None:
+        """While on, every stored-page read the server starts waits before it
+        reads (a test seam of the port); off lets every held read go. While
+        on, settle() does not wait for reads to finish."""
+        raise ProviderUnsupported("cannot hold stored-page reads")
+
+    def serve_reads_pending(self) -> int:
+        """Stored-page reads started and not finished, summed over the
+        server's processes (a positive signal: the server's own counters)."""
+        raise ProviderUnsupported("cannot count pending stored-page reads")
+
+    def request_aborted(self, method: str, path: str, host: Optional[str],
+                        headers: HeaderLines, after_ms: int,
+                        process: Optional[str] = None) -> bool:
+        """Send the request, wait until the server has started on it (a
+        positive signal of the provider's) and at least `after_ms`, then
+        close the connection; return whether no byte of an answer had
+        arrived by then. Returns once whatever the server started for it
+        has finished."""
+        raise ProviderUnsupported("cannot abort a request")
+
     @abc.abstractmethod
     def purge_url(self, url: str, form: str) -> None:
         """Purge one URL: form PURGE (the method) or query (?purge=)."""
@@ -606,7 +684,7 @@ PENDING_HARNESS = "cross-lane-harness"
 PENDING_MARKERS = frozenset([PENDING_SERVE, PENDING_HARNESS])
 # The ports whose lane serves cached HTML (DaemonHtmlCache
 # serve-cached-html). The change that adds a port's serve path adds it here.
-CACHED_HTML_PORTS = frozenset(["apache"])
+CACHED_HTML_PORTS = frozenset(["apache", "nginx"])
 
 
 def is_pending(row: dict, port: Optional[str] = None) -> bool:
@@ -631,10 +709,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 152
-LIVE_ROWS_PENDING = 110
+LIVE_ROWS_PENDING = 124
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 255
-LIVE_ROWS_PENDING_CACHED_HTML = 7
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 270
+LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
 # The counters a request without a Markdown preference moves once more in
@@ -701,6 +779,9 @@ MODE_AUDIT_ROWS = 136
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
+# The audit's ids, sorted and joined with newlines, as SHA-256: a row that
+# leaves the audit while another joins it changes this, not the size.
+MODE_AUDIT_IDS_SHA256 = "c27e3e0d4c850c83eb25049fe8317514147d3679e67254d45c6fbc58e9ed3300"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -835,7 +916,11 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                 not isinstance(op[name], dict) or set(op[name]) != {"present"}
                 or not isinstance(op[name]["present"], bool)):
                 errors.append(f"{rid}: {where} plant_forbidden_line names present")
-            if name in ("rearm_breaker", "write_hit_path_trip") and op[name] != {}:
+            if name == "purge_url" and (not isinstance(op[name], dict) or not set(op[name]) <= {
+                    "url", "form", "during_read"} or "url" not in op[name]):
+                errors.append(f"{rid}: {where} purge_url names url (form, during_read)")
+            if name in ("rearm_breaker", "write_hit_path_trip", "fill_read_queue") and op[
+                    name] != {}:
                 errors.append(f"{rid}: {where} {name} takes nothing")
             if name == "wait_origin_held" and (
                 not isinstance(op[name], dict)
@@ -898,6 +983,7 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
                     not isinstance(arg, dict) or set(arg) != {"gzip_level", "brotli_level"}):
                 errors.append(f"{rid}: {where} restart_worker names gzip_level and brotli_level")
         errors += _validate_m2_expect(rid, where, step)
+        errors += _validate_held_reads(rid, where, step)
         diff = expect.get("differential")
         if diff is not None:
             unknown(f"{where} differential", diff, {"against", "allow_vary_accept"})
@@ -990,6 +1076,46 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
                         or not a["label"]):
                     errors.append(f"{rid}: {where} token_binding allowed names a path and a "
                                   "credentialed value of the matrix, with a label")
+    return errors
+
+
+def _holds_reads(step: dict) -> int:
+    """How many of the step's pre ops hold stored-page reads around its own
+    request (fill_read_queue, a purge_url during_read)."""
+    n = 0
+    for op in step.get("pre", []):
+        if not isinstance(op, dict) or len(op) != 1:
+            continue
+        name, arg = next(iter(op.items()))
+        if name == "fill_read_queue" or (
+                name == "purge_url" and isinstance(arg, dict) and arg.get("during_read")):
+            n += 1
+    return n
+
+
+def _validate_held_reads(rid: str, where: str, step: dict) -> List[str]:
+    errors: List[str] = []
+    if "ports" in step and (not isinstance(step["ports"], list) or not step["ports"]
+                            or not set(step["ports"]) <= set(PORTS)):
+        errors.append(f"{rid}: {where} ports is a list of ports")
+    expect = step.get("expect", {})
+    held = _holds_reads(step)
+    if held > 1:
+        errors.append(f"{rid}: {where} holds stored-page reads twice in one step")
+    if held and (step.get("background") or "window" in step or step.get("process")):
+        errors.append(f"{rid}: {where} a held read needs a plain step")
+    if "abort_after_ms" in step:
+        v = step["abort_after_ms"]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            errors.append(f"{rid}: {where} abort_after_ms is a count of ms")
+        if (not isinstance(expect, dict) or "client_aborted" not in expect
+                or not set(expect) <= {"client_aborted", "origin_requests_delta"}
+                or expect["client_aborted"] is not True or held
+                or step.get("background") or "window" in step):
+            errors.append(f"{rid}: {where} an aborted request expects client_aborted "
+                          "(true) and at most origin_requests_delta")
+    elif isinstance(expect, dict) and "client_aborted" in expect:
+        errors.append(f"{rid}: {where} client_aborted needs abort_after_ms")
     return errors
 
 
@@ -1166,6 +1292,8 @@ class RowRunner:
         # What the hit_vs_miss and token_binding ops saw, per step index.
         self.hit_vs_miss: Dict[int, List[m2.HitVsMissRecord]] = {}
         self.token_binding: Dict[int, List[m2.BindingCell]] = {}
+        # The served-page counter read after the step's pre ops (hit).
+        self._served_before: Optional[int] = None
 
     # ---- entry
 
@@ -1186,6 +1314,8 @@ class RowRunner:
                 )
                 return self.failures
             for index, step in enumerate(self.live["steps"]):
+                if "ports" in step and self.provider.port not in step["ports"]:
+                    continue
                 try:
                     if step.get("background"):
                         pending.append(self._start_background(index, step))
@@ -1245,11 +1375,17 @@ class RowRunner:
             step.get("process"),
         )
 
-    def _run_pre(self, index: int, step: dict) -> None:
+    def _run_pre(self, index: int, step: dict) -> List[Tuple[str, dict]]:
+        """Runs the step's pre ops; returns the ones that hold stored-page
+        reads around the step's own request (fill_read_queue, a purge_url
+        during_read), which _run_step runs there."""
         request = step["request"]
+        held: List[Tuple[str, dict]] = []
         for op in step.get("pre", []):
             name, arg = next(iter(op.items()))
-            if name == "sleep_s":
+            if name == "fill_read_queue" or (name == "purge_url" and arg.get("during_read")):
+                held.append((name, arg))
+            elif name == "sleep_s":
                 self.sleep(float(arg["s"]))
             elif name == "wait_markdown":
                 self._wait_markdown(index, request, arg)
@@ -1288,6 +1424,7 @@ class RowRunner:
                 self.provider.rearm_breaker()
             elif name == "write_hit_path_trip":
                 self.provider.write_hit_path_trip()
+        return held
 
     def _wait_coded(self, index: int, request: dict, arg: dict) -> None:
         timeout = float(arg.get("timeout_s", 30))
@@ -1386,21 +1523,130 @@ class RowRunner:
         self.provider.settle()
         counters_before = (self.provider.counters()
                            if "counter_delta" in expect or "hit" in expect else None)
-        self._run_pre(index, step)
+        held = self._run_pre(index, step)
         self.provider.settle()
+        if "abort_after_ms" in step:
+            request = step["request"]
+            aborted_origin_before = len(self.provider.origin_requests())
+            if not self.provider.request_aborted(
+                    request["method"], request["path"], request.get("host"),
+                    self._request_headers(request), int(step["abort_after_ms"]),
+                    step.get("process")):
+                self._fail(index, "an answer arrived before the client closed the connection")
+            if "origin_requests_delta" in expect:
+                # What the origin received for the aborted request, the
+                # request a post_action runs for it included, once settled.
+                self.provider.settle()
+                got = len(self.provider.origin_requests()) - aborted_origin_before
+                if got != expect["origin_requests_delta"]:
+                    self._fail(index, f"the origin received {got} requests, expected "
+                                      f"{expect['origin_requests_delta']}")
+            return
         origin_before = len(self.provider.origin_requests())
         # The class counters around the one request, after the pre ops.
         class_before = (m2.agent_class_counters(self.provider)
                         if "agent_class_once" in expect else None)
-        response = self._send(step)
-        self.responses[index] = response
-        self._check(index, step, response, counters_before, origin_before)
+        # The hit is read around the request alone, after the pre ops: a pre
+        # op that reloads the server may restart its counters.
+        self._served_before = (self.provider.counters().get(SERVED_HTML_COUNTER, 0)
+                               if "hit" in expect else None)
+        queue: List[threading.Thread] = []
+        queue_answers: List[object] = []
+        try:
+            if held and held[0][0] == "fill_read_queue":
+                queue = self._fill_read_queue(index, step, queue_answers)
+                response = self._send(step)
+            elif held:
+                response = self._send_with_purge_during_read(index, step, held[0][1])
+            else:
+                response = self._send(step)
+            self.responses[index] = response
+            # Before a filled queue is let go: its requests are hits of their
+            # own.
+            self._check(index, step, response, counters_before, origin_before)
+        finally:
+            self._served_before = None
+            if queue:
+                self.provider.hold_serve_reads(False)
+                for t in queue:
+                    t.join(120)
+                if any(t.is_alive() for t in queue):
+                    self._fail(index, "a request of the filled read queue never completed")
+                bad = [a for a in queue_answers
+                       if not (isinstance(a, Response) and a.status == 200)]
+                if bad:
+                    self._fail(index, (f"{len(bad)} requests of the filled read queue were "
+                                       f"not answered 200: {bad[0]!r}")[:400])
         if class_before is not None:
             self.provider.settle()
             after = m2.agent_class_counters(self.provider)
             for f in m2.agent_class_once_failures(class_before, after,
                                                   expect["agent_class_once"]):
                 self._fail(index, f)
+
+    def _wait_reads_pending(self, index: int, want: int) -> bool:
+        deadline = self.clock() + READ_PENDING_TIMEOUT_S
+        while True:
+            got = self.provider.serve_reads_pending()
+            if got >= want:
+                return True
+            if self.clock() >= deadline:
+                self._fail(index, f"{got} stored-page reads pending after "
+                                  f"{READ_PENDING_TIMEOUT_S:g} s, expected {want}")
+                return False
+            self.sleep(min(self.poll_s, 0.05))
+
+    def _send_with_purge_during_read(self, index: int, step: dict, arg: dict) -> Response:
+        """The step's request with its stored-page read held, the purge made
+        while the read is pending, then the read let go."""
+        holder: dict = {}
+
+        def go() -> None:
+            try:
+                holder["response"] = self._send(step)
+            except Exception as e:  # reported below
+                holder["error"] = e
+
+        self.provider.hold_serve_reads(True)
+        thread = threading.Thread(target=go, daemon=True)
+        try:
+            thread.start()
+            if self._wait_reads_pending(index, 1):
+                self.provider.purge_url(arg["url"], arg.get("form", "PURGE"))
+                self.purged_at = self.clock()
+        finally:
+            self.provider.hold_serve_reads(False)
+        thread.join(120)
+        if thread.is_alive():
+            raise ProviderUnsupported("the request with a held read never completed")
+        if "error" in holder:
+            raise holder["error"]
+        return holder["response"]
+
+    def _fill_read_queue(self, index: int, step: dict,
+                         answers: List[object]) -> List[threading.Thread]:
+        """Holds stored-page reads and sends the step's request
+        read_queue_capacity times in the background, until that many reads
+        are pending; the caller lets them go after the step's own request."""
+        n = int(self.provider.read_queue_capacity)
+        if n <= 0:
+            raise ProviderUnsupported("the port has no stored-page read queue")
+        lock = threading.Lock()
+
+        def go() -> None:
+            try:
+                r: object = self._send(step)
+            except Exception as e:  # reported by the caller
+                r = e
+            with lock:
+                answers.append(r)
+
+        self.provider.hold_serve_reads(True)
+        threads = [threading.Thread(target=go, daemon=True) for _ in range(n)]
+        for t in threads:
+            t.start()
+        self._wait_reads_pending(index, n)
+        return threads
 
     def _run_op(self, index: int, step: dict) -> None:
         """A step whose expect is one op that sends requests of its own,
@@ -1670,8 +1916,9 @@ class RowRunner:
         if counters_before is not None:
             after = self.provider.counters()
             if "hit" in expect:
-                moved = after.get(SERVED_HTML_COUNTER, 0) - counters_before.get(
-                    SERVED_HTML_COUNTER, 0)
+                base = (self._served_before if self._served_before is not None
+                        else counters_before.get(SERVED_HTML_COUNTER, 0))
+                moved = after.get(SERVED_HTML_COUNTER, 0) - base
                 if moved != (1 if expect["hit"] else 0):
                     fail(f"{'no hit' if expect['hit'] else 'a hit'}: "
                          f"{SERVED_HTML_COUNTER} moved by {moved}")

@@ -46,8 +46,12 @@ namespace net_instaweb {
 const char kHeadersComplete = 'H';
 const char kFlush = 'F';
 const char kDone = 'D';
+// A serve read of the HTML cache finished (PostServeRead); the sender is
+// not an NgxBaseFetch.
+const char kServeRead = 'R';
 
 std::atomic<NgxEventConnection*> NgxBaseFetch::event_connection{nullptr};
+void (*NgxBaseFetch::serve_read_handler_)(void* sender) = nullptr;
 int NgxBaseFetch::active_base_fetches = 0;
 
 namespace {
@@ -249,9 +253,19 @@ const char* BaseFetchTypeToCStr(NgxBaseFetchType type) {
   return "can't get here";
 }
 
+bool NgxBaseFetch::PostServeRead(void* sender) {
+  NgxEventConnection* connection =
+      event_connection.load(std::memory_order_acquire);
+  return connection != nullptr && connection->WriteEvent(kServeRead, sender);
+}
+
 // TODO(oschaaf): replace the ngx_log_error with VLOGS or pass in a
 // MessageHandler and use that.
 void NgxBaseFetch::ReadCallback(const ps_event_data& data) {
+  if (data.type == kServeRead) {
+    if (serve_read_handler_ != nullptr) serve_read_handler_(data.sender);
+    return;
+  }
   NgxBaseFetch* base_fetch = reinterpret_cast<NgxBaseFetch*>(data.sender);
   ngx_http_request_t* r = base_fetch->request();
   bool detached = base_fetch->detached();
