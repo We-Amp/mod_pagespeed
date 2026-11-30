@@ -580,13 +580,33 @@ bool InstawebContext::InPlaceUrlAgreed(request_rec* request) {
   return (verdict != nullptr) && (strcmp(verdict, kInPlaceUrlAgrees) == 0);
 }
 
+namespace {
+
+// The method of the request line the client sent: the_request, which every
+// internal redirect and subrequest carries over unchanged.
+const char* RequestLineMethod(request_rec* request) {
+  const char* line = request->the_request;
+  if (line == nullptr) return "";
+  const char* end = line;
+  while (*end != '\0' && *end != ' ' && *end != '\t') ++end;
+  return apr_pstrmemdup(request->pool, line, end - line);
+}
+
+}  // namespace
+
 void InstawebContext::SaveClientMethod(request_rec* request) {
   if (apr_table_get(request->notes, kPagespeedClientMethod) != nullptr) return;
   const char* method = NoteFromRequestChain(request, kPagespeedClientMethod);
   if (method == nullptr) {
     // A request that starts a chain: its method is the client's, read
-    // before any later stage could rewrite it.
-    method = request->method == nullptr ? "" : request->method;
+    // before any later stage could rewrite it.  A request that follows
+    // another one whose note cannot be found (the chain walk stops at an
+    // ErrorDocument after a not-found, or the first request's translate_name
+    // hook did not run) may carry a method httpd rewrote: the request line's
+    // is the client's.
+    method = (request->prev != nullptr || request->main != nullptr)
+                 ? RequestLineMethod(request)
+                 : (request->method == nullptr ? "" : request->method);
   }
   apr_table_set(request->notes, kPagespeedClientMethod, method);
 }
@@ -597,13 +617,7 @@ const char* InstawebContext::ClientMethod(request_rec* request) {
     method = NoteFromRequestChain(request, kPagespeedClientMethod);
   }
   if (method != nullptr) return method;
-  // The request line's method: the_request is the client's request line,
-  // carried over by every internal redirect.
-  const char* line = request->the_request;
-  if (line == nullptr) return "";
-  const char* end = line;
-  while (*end != '\0' && *end != ' ' && *end != '\t') ++end;
-  return apr_pstrmemdup(request->pool, line, end - line);
+  return RequestLineMethod(request);
 }
 
 void InstawebContext::SetExperimentStateAndCookie(request_rec* request,

@@ -97,10 +97,57 @@ KNOBS = frozenset([
 #                      differs)
 #   fallbackresource   FallbackResource /fc/index.html for /fc/
 #   directoryindex     DirectoryIndex index.html for /fc/
+#
+# The shapes below put the front controller's scripts in /fc/ instead
+# (index.php, alt.php, bot.php and local.php, CGI programs that forward to
+# the adversarial origin's /fc/<name>.php, which the row's origin must be),
+# reached from a client URL such as /fc/blog/post/ through one internal
+# redirect:
+#   htaccess-wordpress  the stock WordPress .htaccess (RewriteBase /fc/),
+#                       with its Authorization line
+#   directory-rewrite   the same rules in <Directory> (no .htaccess)
+#   htaccess-keyed-cookie, htaccess-keyed-ua, htaccess-keyed-header
+#                       requests with a _ga cookie, a GPTBot User-Agent or
+#                       X-Test-Variant: b go to alt.php, the rest to
+#                       index.php ([NV] on the condition)
+#   htaccess-keyed-header-vary
+#                       the header rule without [NV]: mod_rewrite adds
+#                       Vary: X-Test-Variant to the branch that matched
+#   two-hop             /fc/hop1 rewrites to /fc/sub/hop2, which rewrites to
+#                       /fc/index.php (two internal redirects)
+#   error-document      ErrorDocument 404 /fc/index.php for /fc/ (a missing
+#                       file is answered by the script with 200)
+#   cgi-local-redirect  /fc/local.php answers with a local Location:
+#                       /fc/index.php, which mod_cgi turns into an internal
+#                       redirect
+FRONT_CONTROLLER_HOP_SHAPES = frozenset([
+    "htaccess-wordpress", "directory-rewrite", "htaccess-keyed-cookie",
+    "htaccess-keyed-ua", "htaccess-keyed-header", "htaccess-keyed-header-vary",
+    "two-hop", "error-document", "cgi-local-redirect",
+])
 FRONT_CONTROLLER_SHAPES = frozenset([
     "vhost-rewrite", "vhost-rewrite-pt", "header-keyed", "pathinfo-keyed",
     "fallbackresource", "directoryindex",
-])
+]) | FRONT_CONTROLLER_HOP_SHAPES
+# The stock WordPress rules, for a blog installed in /fc/.
+WORDPRESS_HTACCESS = """# BEGIN WordPress
+RewriteEngine On
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+RewriteBase /fc/
+RewriteRule ^index\\.php$ - [L]
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule . /fc/index.php [L]
+# END WordPress
+"""
+# The rule of each keyed shape: the condition that sends a request to
+# alt.php.
+KEYED_CONDITIONS = {
+    "htaccess-keyed-cookie": 'RewriteCond %{HTTP_COOKIE} (^|;\\s*)_ga= [NV]',
+    "htaccess-keyed-ua": 'RewriteCond %{HTTP_USER_AGENT} GPTBot [NV]',
+    "htaccess-keyed-header": 'RewriteCond %{HTTP:X-Test-Variant} =b [NV]',
+    "htaccess-keyed-header-vary": 'RewriteCond %{HTTP:X-Test-Variant} =b',
+}
 # The one line the lane's pagespeed.conf adds the rewriter with.
 REWRITER_BY_TYPE = "AddOutputFilterByType MOD_PAGESPEED_OUTPUT_FILTER text/html"
 # The paths of the adversarial origin the access-control variants protect.
@@ -438,6 +485,8 @@ class ApacheProvider(conf.Provider):
         if shape not in FRONT_CONTROLLER_SHAPES:
             raise ProviderUnsupported(f"front_controller {shape!r}")
         root = f"{self.state_dir}/docroot"
+        if shape in FRONT_CONTROLLER_HOP_SHAPES:
+            return self._front_controller_hop(shape, root)
         out = [
             '  ProxyPassMatch "^/fc(/|$)" !',
             f'  <Directory "{root}/fc">',
@@ -471,9 +520,68 @@ class ApacheProvider(conf.Provider):
                     f'  RewriteRule "^/fc/pi$" "{root}/fc/index.html/a" [L]']
         return out
 
+    def _front_controller_hop(self, shape: str, root: str) -> List[str]:
+        out = [
+            '  ProxyPassMatch "^/fc(/|$)" !',
+            f'  <Directory "{root}/fc">',
+            "    Require all granted",
+            "    Options +ExecCGI",
+            "    CGIPassAuth On",
+            "    AddHandler cgi-script .php",
+            "    AllowOverride FileInfo",
+        ]
+        if shape == "directory-rewrite":
+            out += ["    RewriteEngine On",
+                    "    RewriteBase /fc/",
+                    r"    RewriteRule ^index\.php$ - [L]",
+                    "    RewriteCond %{REQUEST_FILENAME} !-f",
+                    "    RewriteCond %{REQUEST_FILENAME} !-d",
+                    "    RewriteRule . /fc/index.php [L]"]
+        out.append("  </Directory>")
+        if shape == "error-document":
+            out.append("  ErrorDocument 404 /fc/index.php")
+        return out
+
+    def _write_front_controller_hop(self, shape: str, root: str) -> None:
+        if self.app is None:
+            raise ProviderUnsupported(
+                f"front_controller {shape!r} needs the adversarial origin")
+        work = os.path.join(self._work_dir(), "fc")
+        os.makedirs(work, exist_ok=True)
+        for name in ("index", "alt", "bot", "local"):
+            path = adversarial.write_fc_cgi_shim(
+                os.path.join(work, f"{name}.php"), "127.0.0.1", self.app.port)
+            subprocess.run(["sudo", "install", "-m", "0755", path,
+                            f"{root}/{name}.php"], check=True)
+        htaccess = ""
+        if shape == "htaccess-wordpress":
+            htaccess = WORDPRESS_HTACCESS
+        elif shape in KEYED_CONDITIONS:
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^(index|alt|bot|local)\\.php$ - [L]\n"
+                        f"{KEYED_CONDITIONS[shape]}\n"
+                        "RewriteRule ^page/$ /fc/alt.php [L]\n"
+                        "RewriteRule ^page/$ /fc/index.php [L]\n")
+        elif shape == "two-hop":
+            htaccess = ("RewriteEngine On\nRewriteBase /fc/\n"
+                        "RewriteRule ^hop1$ /fc/sub/hop2 [L]\n")
+            subprocess.run(["sudo", "mkdir", "-p", f"{root}/sub"], check=True)
+            self._sudo_write(f"{root}/sub/.htaccess",
+                             "RewriteEngine On\nRewriteBase /fc/sub/\n"
+                             "RewriteRule ^hop2$ /fc/index.php [L]\n")
+        if htaccess:
+            self._sudo_write(f"{root}/.htaccess", htaccess)
+
     def _write_front_controller_pages(self, bodies: Dict[str, str]) -> None:
         root = f"{self.state_dir}/docroot/fc"
+        # Each row starts from an empty directory: no page, script or
+        # .htaccess of an earlier row stays behind.
+        subprocess.run(["sudo", "rm", "-rf", root], check=True)
         subprocess.run(["sudo", "mkdir", "-p", root], check=True)
+        shape = self.live["vhost"]["front_controller"]
+        if shape in FRONT_CONTROLLER_HOP_SHAPES:
+            self._write_front_controller_hop(shape, root)
+            return
         origin = self.live["origin"]
         self._sudo_write(f"{root}/index.html", bodies[origin["body_ref"]])
         self._sudo_write(f"{root}/alt.html", bodies["page_v2"])

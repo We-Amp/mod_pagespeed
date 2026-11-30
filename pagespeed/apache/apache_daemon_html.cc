@@ -223,6 +223,63 @@ bool ApacheDaemonHtmlMainRequest(const request_rec* r) {
 
 namespace {
 
+// mod_rewrite's handler for a per-directory rewrite, and the prefix it gives
+// the filename of the request it redirects (mod_rewrite.c).
+const char kRewriteRedirectHandler[] = "redirect-handler";
+const char kRewriteRedirectPrefix[] = "redirect:";
+
+}  // namespace
+
+ApacheDaemonHtmlPass ApacheDaemonHtmlClassifyPass(const request_rec* r,
+                                                  const char** cause) {
+  *cause = nullptr;
+  if (r->main != nullptr) {
+    *cause = "subrequest";
+    return ApacheDaemonHtmlPass::kInternal;
+  }
+  const request_rec* prev = r->prev;
+  if (prev == nullptr) return ApacheDaemonHtmlPass::kMain;
+  if (prev->prev != nullptr || prev->main != nullptr) {
+    *cause = "multi_hop";
+    return ApacheDaemonHtmlPass::kInternal;
+  }
+  // ap_die sets the error status on the request before it redirects to an
+  // ErrorDocument, and the redirected request starts with that status.
+  if (prev->status != HTTP_OK) {
+    *cause = "error_document";
+    return ApacheDaemonHtmlPass::kInternal;
+  }
+  if (prev->handler == nullptr ||
+      strcmp(prev->handler, kRewriteRedirectHandler) != 0 ||
+      prev->filename == nullptr ||
+      strncmp(prev->filename, kRewriteRedirectPrefix,
+              sizeof(kRewriteRedirectPrefix) - 1) != 0 ||
+      r->server != prev->server) {
+    *cause = "not_rewrite";
+    return ApacheDaemonHtmlPass::kInternal;
+  }
+  return ApacheDaemonHtmlPass::kHop;
+}
+
+bool ApacheDaemonHtmlClientMethodIsGet(request_rec* r) {
+  if (r->prev == nullptr && r->main == nullptr) return true;
+  const char* method = InstawebContext::ClientMethod(r);
+  return strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0;
+}
+
+bool ApacheDaemonHtmlServable(const request_rec* r) {
+  const char* cause = nullptr;
+  return ApacheDaemonHtmlClassifyPass(r, &cause) !=
+         ApacheDaemonHtmlPass::kInternal;
+}
+
+bool ApacheDaemonHtmlRewriteFirstPass(const request_rec* r) {
+  return r->handler != nullptr &&
+         strcmp(r->handler, kRewriteRedirectHandler) == 0;
+}
+
+namespace {
+
 // The request notes of the target binding: the target, and a mark that the
 // request's URI was not the client's path at the handler's entry.
 const char kTargetNote[] = "mod_pagespeed_daemon_html_target";
@@ -380,7 +437,11 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
                                       const RewriteOptions* options,
                                       const GoogleUrl& url,
                                       DaemonHtmlRequestFacts* facts) {
-  const apr_table_t* in = r->headers_in;
+  // The client's request: an internal redirect re-parses the URI to its
+  // target, so the key, the guards and every header read come from the
+  // request the client sent (an internal redirect shares its header table).
+  const request_rec* client = ClientRequest(r);
+  const apr_table_t* in = client->headers_in;
   // The client's method: httpd rewrites the method of some internal
   // redirects to GET.
   facts->method = InstawebContext::ClientMethod(r);
@@ -391,34 +452,57 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   // reading when there is none).  A name that is not one of the record's
   // own is neither stored nor served, whatever else the request says.
   const char* host = apr_table_get(in, HttpAttributes::kHost);
-  if (host == nullptr) host = r->hostname;
+  if (host == nullptr) host = client->hostname;
   facts->host = host == nullptr ? "" : host;
   // httpd's normalized, percent-decoded path (r->parsed_uri.path is the
   // buffer httpd decodes in place before any handler runs) and the raw
   // query.  Decoding is lossy at the path/query boundary ("/a%3Fb" decodes
   // to "/a?b"), so a decoded path that could be read as another key is
   // refused below.
-  const char* decoded = r->parsed_uri.path == nullptr ? "" : r->parsed_uri.path;
+  const char* decoded =
+      client->parsed_uri.path == nullptr ? "" : client->parsed_uri.path;
   const bool keyable = ApacheDaemonHtmlKeyablePath(decoded);
   facts->path = decoded;
-  if (r->parsed_uri.query != nullptr) {
-    StrAppend(&facts->path, "?", r->parsed_uri.query);
+  if (client->parsed_uri.query != nullptr) {
+    StrAppend(&facts->path, "?", client->parsed_uri.query);
   }
   facts->site = ApacheDaemonHtmlSiteId(r->server, context);
-  facts->url_agreed = keyable && ApacheDaemonHtmlMainRequest(r) &&
-                      InstawebContext::InPlaceUrlAgreed(r);
+  // The client URL's agreement, saved at the first request's translate_name
+  // and read through the chain.
+  facts->url_agreed = keyable && InstawebContext::InPlaceUrlAgreed(r);
+  // A subrequest or an internal redirect is evaluated only as one vouched
+  // front-controller hop; any other is refused by the engine with its cause.
+  const char* cause = nullptr;
+  switch (ApacheDaemonHtmlClassifyPass(r, &cause)) {
+    case ApacheDaemonHtmlPass::kMain:
+      break;
+    case ApacheDaemonHtmlPass::kHop:
+      facts->front_controller_hop = true;
+      break;
+    case ApacheDaemonHtmlPass::kInternal:
+      facts->internal = true;
+      facts->internal_cause = cause;
+      break;
+  }
   // Every request is bound to the target its handler-entry note names; a
   // request without the note is never stored or served (empty_target).
   facts->internal_target = ApacheDaemonHtmlTarget(r);
   facts->target_required = true;
   facts->target_rewritten =
+      facts->front_controller_hop ||
       apr_table_get(r->notes, kTargetRewrittenNote) != nullptr;
   facts->has_authorization = Has(in, HttpAttributes::kAuthorization) ||
                              Has(in, HttpAttributes::kProxyAuthorization);
   // A client certificate is a credential too: an application can answer
   // from its subject (SSL_CLIENT_*) without httpd setting r->user.
-  facts->authenticated_user =
-      r->user != nullptr || ApacheDaemonHtmlClientCertificate(r);
+  // httpd runs authentication again for a redirected request, or copies
+  // its result: a user on any request of the chain counts.
+  bool user = false;
+  for (const request_rec* q = r; q != nullptr && !user;
+       q = q->main != nullptr ? q->main : q->prev) {
+    user = q->user != nullptr;
+  }
+  facts->authenticated_user = user || ApacheDaemonHtmlClientCertificate(r);
   facts->has_cookie =
       Has(in, HttpAttributes::kCookie) || Has(in, HttpAttributes::kCookie2);
   facts->accept_lines = Lines(in, HttpAttributes::kAccept);
@@ -450,10 +534,10 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
     apr_table_do(CollectHeaderLine, &facts->request_headers, in, nullptr);
   }
   facts->raw_path = DaemonHtmlRawRequestPath(
-      r->unparsed_uri == nullptr ? "" : r->unparsed_uri);
+      client->unparsed_uri == nullptr ? "" : client->unparsed_uri);
   facts->cookie_lines = Lines(in, HttpAttributes::kCookie);
   // When the request entered httpd, so never later than the origin's fetch.
-  facts->capture_start_ms = apr_time_as_msec(r->request_time);
+  facts->capture_start_ms = apr_time_as_msec(client->request_time);
   // The same mark that keeps the capture from starting: a recording start
   // that ignored it is refused by the engine and counted.
   facts->served_from_cache = ApacheDaemonHtmlServedFromCache(r);
@@ -507,7 +591,7 @@ bool ApacheDaemonHtmlPort::ClearAndEmitAllowlisted(
   // Nothing may have gone out yet, and the answer must be one the engine
   // builds; anything else falls through with the request untouched.
   if (r_->sent_bodyct != 0 || r_->bytes_sent != 0 ||
-      !ApacheDaemonHtmlMainRequest(r_) ||
+      !ApacheDaemonHtmlServable(r_) ||
       (result.status != HTTP_OK && result.status != HTTP_NOT_MODIFIED)) {
     UndoNoCompress();
     return false;
@@ -547,7 +631,7 @@ bool ApacheDaemonHtmlPort::EmitAsOrigin(const DaemonHtmlServeResult& result) {
   // Nothing may have gone out yet; anything else falls through with the
   // request untouched.
   if (r_->sent_bodyct != 0 || r_->bytes_sent != 0 ||
-      !ApacheDaemonHtmlMainRequest(r_) || result.status != HTTP_OK ||
+      !ApacheDaemonHtmlServable(r_) || result.status != HTTP_OK ||
       result.kind != DaemonHtmlServeResult::kAsOrigin) {
     return false;
   }
@@ -629,9 +713,11 @@ ApacheServerContext* UnsafeRequestContext(request_rec* r) {
 }  // namespace
 
 void ApacheDaemonHtmlInsertUnsafeFilter(request_rec* r) {
-  if (r->main != nullptr || r->prev != nullptr ||
-      !ApacheDaemonHtmlUnsafeMethod(r->method) ||
-      apr_table_get(r->notes, kUnsafeReportedNote) != nullptr ||
+  // Every request of a redirect chain gets the filter: only the one that
+  // answers runs it, and the note on the client's request makes it once.
+  if (r->main != nullptr ||
+      !ApacheDaemonHtmlUnsafeMethod(InstawebContext::ClientMethod(r)) ||
+      apr_table_get(ClientRequest(r)->notes, kUnsafeReportedNote) != nullptr ||
       UnsafeRequestContext(r) == nullptr) {
     return;
   }
@@ -647,13 +733,18 @@ apr_status_t ApacheDaemonHtmlUnsafeFilter(ap_filter_t* filter,
 }
 
 void ApacheDaemonHtmlNoteUnsafeRequest(request_rec* r) {
-  // Main requests that were not redirected, once each.
-  if (r == nullptr || r->main != nullptr || r->prev != nullptr ||
-      r->next != nullptr || !ApacheDaemonHtmlUnsafeMethod(r->method) ||
-      apr_table_get(r->notes, kUnsafeReportedNote) != nullptr) {
+  // Once per client request, from the request that answers it (the last of
+  // an internal redirect chain; the log hook passes the first), on the
+  // client's URL with the client's method: httpd sets the method of some
+  // internal redirects to GET.
+  if (r == nullptr || r->main != nullptr) return;
+  while (r->next != nullptr) r = r->next;
+  apr_table_t* client_notes = ClientRequest(r)->notes;
+  if (!ApacheDaemonHtmlUnsafeMethod(InstawebContext::ClientMethod(r)) ||
+      apr_table_get(client_notes, kUnsafeReportedNote) != nullptr) {
     return;
   }
-  apr_table_setn(r->notes, kUnsafeReportedNote, "1");
+  apr_table_setn(client_notes, kUnsafeReportedNote, "1");
   ApacheServerContext* context = UnsafeRequestContext(r);
   if (context == nullptr) return;
   const ApacheConfig* config = context->global_config();

@@ -193,6 +193,23 @@ TEST_F(InPlaceUrlAgreementNoteTest, WithoutASavedMethodTheRequestLineIsRead) {
   EXPECT_STREQ("", InstawebContext::ClientMethod(request));
 }
 
+TEST_F(InPlaceUrlAgreementNoteTest, AFollowingRequestWithoutANoteReadsTheLine) {
+  // mod_cgi turns a POST answered with a local Location into a GET before
+  // it redirects; when the first request's note cannot be found, the
+  // redirected request saves the request line's method, never its own.
+  request_rec original = {};
+  original.pool = pool_;
+  original.notes = apr_table_make(pool_, 4);
+  original.method = "GET";
+  original.the_request = apr_pstrdup(pool_, "POST /blog/post/ HTTP/1.1");
+  request_rec* redirected = NewRequest("/blog/index.php");
+  redirected->method = "GET";
+  redirected->the_request = original.the_request;
+  redirected->prev = &original;
+  InstawebContext::SaveClientMethod(redirected);
+  EXPECT_STREQ("POST", InstawebContext::ClientMethod(redirected));
+}
+
 TEST_F(InPlaceUrlAgreementNoteTest, AnErrorDocumentAfterANotFoundIsItsOwn) {
   // As for the URL: what follows a request the module answered with a
   // not-found is httpd serving the site's ErrorDocument, read on its own.
