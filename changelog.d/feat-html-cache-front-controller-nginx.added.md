@@ -24,8 +24,11 @@
     `error_page 404 = /index.php` with `recursive_error_pages on`, which nginx
     makes indistinguishable from `try_files`), `X-Accel-Redirect`, named
     locations, a `rewrite` ahead of the redirect and a second redirect are
-    never stored or served, and are counted in `daemon_html_internal_refused`
-    with the cause in the decision log (`error_page 404 =200` included).
+    never stored or served (`error_page 404 =200` included). Each is counted
+    once in `daemon_html_internal_refused`, with the cause in the decision
+    log, when its response would otherwise be stored; a HEAD, a 304, a
+    response other than a 200 HTML page and a subrequest are refused without
+    being counted.
   - Every check reads the client's own method: a `POST` that `error_page`
     sends on as a `GET` is never answered from the cache, and invalidates the
     stored page of its URL once. A `POST` that a `rewrite` sends elsewhere

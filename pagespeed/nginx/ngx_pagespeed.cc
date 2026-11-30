@@ -2930,16 +2930,20 @@ bool ps_daemon_html_live_agreement(ngx_http_request_t* r, const GoogleUrl& url,
 // location) clears every module's context and runs the phases again for its
 // target, and some of them rewrite the method to GET.  What the first pass
 // saw is kept in a cleanup of the request pool, which the redirect keeps,
-// like the agent class: written at the top of the module's PRECONTENT
+// like the agent class: written at POST_READ for the main request, before
+// any rewrite, and written again at the top of the module's PRECONTENT
 // handler on the first pass (the main request, not internal), for every
-// method, before try_files.  A rewrite marks the request internal, so a
-// rewritten first pass, or any redirect before PRECONTENT, writes none.
+// method, before try_files, which marks it first_pass_seen.  A rewrite marks
+// the request internal, so a rewritten first pass, or any redirect before
+// PRECONTENT, leaves only the POST_READ reading, which serves the
+// unsafe-method invalidation and never vouches.
 //
 // A later pass is VOUCHED as one front-controller hop, served and stored
-// under the client URL and bound to the target it runs (r->uri and its
-// args), when all of these hold: it is the main request, internal; the slot
-// exists, with the first pass's URL agreement, and the first pass made no
-// URI change; this pass made exactly one (r->uri_changes counts down from
+// under the client URL and bound to the target it runs (its URI, its
+// arguments and the file the location maps the URI to;
+// ps_daemon_html_hop_target), when all of these hold: it is the main
+// request, internal; the slot exists, its first pass reached PRECONTENT
+// with the URL agreement, and made no URI change; this pass made exactly one (r->uri_changes counts down from
 // NGX_HTTP_MAX_URI_CHANGES + 1); no error status or error page led here;
 // no upstream is attached at PRECONTENT (X-Accel-Redirect keeps it across
 // its redirect); and the location is not a named one.  The verdict of each
@@ -3005,9 +3009,6 @@ const char* ps_daemon_html_pass_cause(ngx_http_request_t* r,
   return nullptr;
 }
 
-// At the top of the module's PRECONTENT handler, for the main request: on
-// the first pass, writes the client slot (a server block whose HTML cache is
-// off writes none); on a later pass, takes that pass's verdict.
 // Writes the client slot of the main request `r` on its first pass (not
 // internal), from what the request is now; nullptr when the server block's
 // HTML cache is off or the pool is exhausted.
@@ -3047,6 +3048,10 @@ ngx_int_t ps_daemon_html_post_read_handler(ngx_http_request_t* r) {
   return NGX_DECLINED;
 }
 
+// At the top of the module's PRECONTENT handler, for the main request: on
+// the first pass, writes the client slot (a server block whose HTML cache is
+// off writes none) and marks it first_pass_seen; on a later pass, takes that
+// pass's verdict.
 void ps_daemon_html_note_pass(ngx_http_request_t* r) {
   if (!r->internal) {
     PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
@@ -3093,6 +3098,11 @@ ngx_uint_t ps_daemon_html_client_method(ngx_http_request_t* r,
 // triples bind alike.  A root chosen per request (a map, a variable) gives
 // each choice its own target.  False when the location cannot map the URI.
 bool ps_daemon_html_hop_target(ngx_http_request_t* r, GoogleString* target) {
+  // An alias location whose URI a rewrite changed cannot be mapped (nginx
+  // would log an alert for it): refused quietly.
+  const ngx_http_core_loc_conf_t* clcf = static_cast<ngx_http_core_loc_conf_t*>(
+      ngx_http_get_module_loc_conf(r, ngx_http_core_module));
+  if (clcf->alias && !r->valid_location) return false;
   ngx_str_t path;
   size_t root_length;
   const u_char* last = ngx_http_map_uri_to_path(r, &path, &root_length, 0);
@@ -7346,14 +7356,6 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
     }
     *strip_h = ps_strip_module_entity_tags_post_read_handler;
 
-    // The HTML cache's client slot, before any rewrite; see
-    // ps_daemon_html_post_read_handler.
-    ngx_http_handler_pt* dh_h = static_cast<ngx_http_handler_pt*>(
-        ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers));
-    if (dh_h == nullptr) {
-      return NGX_ERROR;
-    }
-    *dh_h = ps_daemon_html_post_read_handler;
     // And again in REWRITE, which every request reaches, error_page
     // redirects to a named location included; the handler is idempotent.
     ngx_http_handler_pt* strip_rewrite_h = static_cast<ngx_http_handler_pt*>(
@@ -7362,6 +7364,15 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
       return NGX_ERROR;
     }
     *strip_rewrite_h = ps_strip_module_entity_tags_post_read_handler;
+
+    // The HTML cache's client slot, before any rewrite; see
+    // ps_daemon_html_post_read_handler.
+    ngx_http_handler_pt* dh_h = static_cast<ngx_http_handler_pt*>(
+        ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers));
+    if (dh_h == nullptr) {
+      return NGX_ERROR;
+    }
+    *dh_h = ps_daemon_html_post_read_handler;
 
     // Observe-only Web-Bot-Auth classifier, default-off. Runs in
     // the same phase; early-returns NGX_DECLINED unless WebBotAuth is enabled.
