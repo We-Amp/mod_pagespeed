@@ -127,8 +127,8 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheModesParse) {
             options.daemon_html_cache());
   // No degrade warning at parse time, in the retired wording or the
   // current one (a library below C API 1.15 is reported when it is loaded).
-  EXPECT_EQ(0, rec.Count("runs as serve-variants") +
-                   rec.Count("runs report-only"));
+  EXPECT_EQ(
+      0, rec.Count("runs as serve-variants") + rec.Count("runs report-only"));
   EXPECT_EQ(0, rec.Count("Failed"));
 }
 
