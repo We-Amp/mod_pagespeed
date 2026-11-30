@@ -16,13 +16,12 @@ as `daemon_html_unavailable` in either mode.
 The module alone does not produce the Markdown copy. A worker does, and the
 module and the worker have to agree:
 
-- The optimizer library installed with the module must publish C API 1.14 or
-  later. With an older one the module logs why when the state changes and
-  stays in `report-only`. On Apache and IIS it must publish C API 1.15: these
-  servers bind every stored page to the target the request ran (on Apache
-  the handler, file, path info and query; on IIS the URL after URL Rewrite),
-  which needs it, and with an older library they log one warning and stay in
-  `report-only`.
+- The optimizer library installed with the module must publish C API 1.15 or
+  later, on every server. Each stored page is bound to the target the request
+  ran (on Apache the handler, file, path info and query; on IIS the URL after
+  URL Rewrite) and carries the record of the policy it was stored under, which
+  needs it. With an older library the module logs one warning and stays in
+  `report-only`: nothing is stored or served, Markdown copies included.
 - The optimizer worker must run with `--html-mode markdown-static` (or
   `markdown-rendered`) and `--agent-optimize`. `html_mode` is a setting of the
   whole worker, not of one site. The worker derives the copy from the stored

@@ -1631,23 +1631,9 @@ void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {
 }
 
 void DaemonHtmlEngine::NoteServe15Unavailable() {
-  const DaemonAbi* abi = deps_.substrate.abi;
-  // Only a configuration that stores and serves is affected; a library
-  // without the 1.14 set is reported by the serving conditions instead.
-  if (config_.mode < DaemonHtmlMode::kServeVariants || abi == nullptr ||
-      !abi->HasHtmlServeSet()) {
-    return;
-  }
-  // serve-variants with the credentialed policy and the ignore list at their
-  // defaults runs exactly as it did before 1.15: nothing the operator set
-  // goes unapplied.
-  const bool ignore_settings_set =
-      !config_.ignore_cookies || !config_.ignore_cookie.empty();
-  if (config_.mode != DaemonHtmlMode::kServeCachedHtml &&
-      config_.credentialed == kPsHtmlCredentialedAnonymousOnly &&
-      !ignore_settings_set) {
-    return;
-  }
+  // Only a configuration that serves is affected; a library without the
+  // 1.14 set is reported by the serving conditions instead.
+  if (!Serve15SetMissing()) return;
   GoogleString reason;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -1656,33 +1642,13 @@ void DaemonHtmlEngine::NoteServe15Unavailable() {
     reason = set15_reason_;
   }
   if (deps_.handler == nullptr) return;
-  // A library that reports 1.15 but lacks part of the set applies its own
-  // 1.15 store and serve rules; only an older one keeps the earlier rule.
-  const bool reports_15 = abi->VersionMinor() >= kHtmlServe15SetMinor;
-  if (config_.mode == DaemonHtmlMode::kServeCachedHtml) {
-    deps_.handler->Message(
-        kWarning,
-        "DaemonHtmlCache serve-cached-html is unavailable (%s); running "
-        "serve-variants, which serves the Markdown copies of stored pages "
-        "only, %s",
-        reason.c_str(),
-        reports_15 ? "with the library's own cookie rule"
-                   : "with the earlier cookie rule and no check of the "
-                     "stored entry's record; every cookie, an analytics "
-                     "cookie included, counts as a cookie");
-  } else {
-    deps_.handler->Message(
-        kWarning,
-        "DaemonHtmlCache: %s; %s, and DaemonHtmlCacheCredentialed, "
-        "DaemonHtmlCacheIgnoreCookies and DaemonHtmlCacheIgnoreCookie have "
-        "no effect",
-        reason.c_str(),
-        reports_15 ? "serve-variants runs with the library's own cookie rule"
-                   : "serve-variants keeps the earlier cookie rule (every "
-                     "cookie, an analytics cookie included, counts as a "
-                     "cookie, and a page the origin marks public is stored "
-                     "and served for a request with a cookie)");
-  }
+  deps_.handler->Message(
+      kWarning,
+      "DaemonHtmlCache: %s; serving from the HTML cache needs C API 1.15 on "
+      "every server, so this one runs report-only: nothing is stored or "
+      "served from the HTML cache, Markdown copies included, and responses "
+      "are only reported",
+      reason.c_str());
 }
 
 void DaemonHtmlEngine::NoteForwardedProtoMismatch() {
@@ -1967,9 +1933,8 @@ const char* DaemonHtmlEngine::BindingRefusal(
     return "empty_target";
   }
   // Below C API 1.15 nothing writes or compares a stamp, so a target cannot
-  // be bound: a hop, and a request bound to a target on a port that binds
-  // only some of its requests, are refused.  (A port that binds every
-  // request runs report-only then: TargetsUnbindable.)
+  // be bound: a hop, and a request bound to a target, are refused.  (A
+  // serving configuration runs report-only then: Serve15SetMissing.)
   const DaemonAbi* abi = deps_.substrate.abi;
   const bool set15 = abi != nullptr && abi->HasHtmlServe15Set();
   if (!set15 &&
@@ -1987,34 +1952,20 @@ void DaemonHtmlEngine::NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
                -1, mode, cause);
 }
 
-bool DaemonHtmlEngine::TargetsUnbindable(
-    const DaemonHtmlRequestFacts& facts) const {
+bool DaemonHtmlEngine::Serve15SetMissing() const {
   const DaemonAbi* abi = deps_.substrate.abi;
-  return facts.target_required &&
-         config_.mode >= DaemonHtmlMode::kServeVariants && abi != nullptr &&
+  return config_.mode >= DaemonHtmlMode::kServeVariants && abi != nullptr &&
          abi->HasHtmlServeSet() && !abi->HasHtmlServe15Set();
 }
 
-void DaemonHtmlEngine::NoteTargetsUnbindable() {
+void DaemonHtmlEngine::NoteServe15SetMissing() {
   // The counter of the mode that dropped: serve-cached-html counts its own,
   // serve-variants the one every other blocked serve state counts.
   (config_.mode == DaemonHtmlMode::kServeCachedHtml
        ? counters_->serve_cached_html_unavailable
        : counters_->serve_unavailable)
       ->Add(1);
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (unbindable_logged_) return;
-    unbindable_logged_ = true;
-  }
-  if (deps_.handler == nullptr) return;
-  deps_.handler->Message(
-      kWarning,
-      "DaemonHtmlCache: this server binds every stored page to the target "
-      "the request ran (handler, file or rewritten URL), which needs the "
-      "optimizer library's C API 1.15; with the library loaded here nothing "
-      "is stored or served from the HTML cache, Markdown copies included, "
-      "and responses are only reported (logged once)");
+  NoteServe15Unavailable();
 }
 
 void DaemonHtmlEngine::NoteRewrittenUrlRefused() {
@@ -2392,19 +2343,20 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     return nullptr;
   }
   // A tripped breaker caps the mode: a content trip runs this as
-  // report-only (nothing stored), a hit-path trip as serve-variants.  A
-  // port that binds every request, below C API 1.15: report-only.
-  const bool unbindable = TargetsUnbindable(facts);
+  // report-only (nothing stored), a hit-path trip as serve-variants.  Below
+  // C API 1.15 every serving configuration runs report-only.
+  const bool below15 = Serve15SetMissing();
   const bool serve_mode = effective_mode() >= DaemonHtmlMode::kServeVariants &&
-                          config_.agent_optimize && !unbindable;
+                          config_.agent_optimize && !below15;
   bool may_store = false;
-  if (unbindable && config_.agent_optimize) {
-    NoteTargetsUnbindable();
+  if (below15 && config_.agent_optimize) {
+    NoteServe15SetMissing();
   } else if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
              UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
+    // No serve set at all (the serving conditions report it): this also
+    // counts as the mode that dropped.
     counters_->serve_cached_html_unavailable->Add(1);
   }
-  if (serve_mode) NoteServe15Unavailable();
   if (serve_mode) {
     const bool conditions_hold = serving();
     if (conditions_hold && Cache() != nullptr) {
@@ -3233,9 +3185,9 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
       !IsSiteId(config_.site) || facts.site != config_.site) {
     return pending;
   }
-  if (TargetsUnbindable(facts)) {
-    // A port that binds every request, below C API 1.15: report-only.
-    NoteTargetsUnbindable();
+  if (Serve15SetMissing()) {
+    // Below C API 1.15 every serving configuration runs report-only.
+    NoteServe15SetMissing();
     return pending;
   }
   if (!serving()) {
@@ -3259,12 +3211,6 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // or counted for another one.
     result.reason = "";  // Not a Markdown request at all.
     return pending;
-  }
-  if (config_.mode == DaemonHtmlMode::kServeCachedHtml &&
-      UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
-    // The library lacks the 1.15 set: this runs as serve-variants.
-    counters_->serve_cached_html_unavailable->Add(1);
-    NoteServe15Unavailable();
   }
   // An internal request the port does not vouch for, and a request whose
   // target cannot be bound, go on as they are, for either body: never read.
@@ -3309,8 +3255,9 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     }
   } else if (!facts.ajax_marker.empty()) {
     // A script's request is never answered from the cache: it may want a
-    // fragment where the cache holds the page.  (Below 1.15 only a Markdown
-    // request reaches here.)
+    // fragment where the cache holds the page.  (The port's own reading,
+    // for a library without the request policy; below 1.15 serving stops
+    // before this point, Serve15SetMissing.)
     result.reason = "request_header";
     CountFallThrough(result.reason);
     if (abi->VersionMinor() >= kRequestHeaderReasonMinor) {

@@ -176,11 +176,10 @@ describe("serve-variants", () => {
 
   it("names the causes, including the optimizer's cache and the module's AgentOptimize", () => {
     expect(HTML_CACHE_TEXT.degradedCauses).toEqual([
-      "optimizer library below 1.14",
+      "optimizer library below 1.15",
       "worker not in a markdown mode",
       "worker agent-optimize off",
       "the optimizer's shared cache is not open",
-      "on Apache or IIS, optimizer library below 1.15 (binding each stored page to its target needs it)",
     ]);
     expect(HTML_CACHE_TEXT.agentOptimizeOff).toContain("AgentOptimize off");
     // The intro does not claim storing or serving in every state.
@@ -557,11 +556,14 @@ describe("serve-cached-html", () => {
   it("names the degraded state of a library below 1.15 while the counter rises, then as history", () => {
     const stats = { daemon_html_serve_cached_html_unavailable: 4 };
     expect(htmlCacheVariantsOnly(stats)).toBe(4);
-    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: no stored HTML page is served");
-    // Apache and IIS serve nothing below 1.15; the text never claims variants there.
-    expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("on Apache and IIS");
+    expect(HTML_CACHE_TEXT.variantsOnly).toBe("Optimizer library below 1.15: nothing is stored or served");
+    // No server serves anything below 1.15; the text never claims variants, or names a server.
+    expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("report-only");
     expect(HTML_CACHE_TEXT.variantsOnlyIntro).toContain("nothing is stored or served");
-    expect(HTML_CACHE_TEXT.variantsOnlyHistory).toContain("nothing on Apache and IIS");
+    expect(HTML_CACHE_TEXT.variantsOnlyHistory).toContain("nothing was stored or served");
+    for (const t of [HTML_CACHE_TEXT.variantsOnly, HTML_CACHE_TEXT.variantsOnlyIntro, HTML_CACHE_TEXT.variantsOnlyHistory]) {
+      expect(t).not.toMatch(/nginx|Apache|IIS|variants/);
+    }
     const rising = htmlCacheView(stats, "serve-cached-html", null, 1);
     expect(rising.variantsOnlyNow).toBe(true);
     const first = htmlCacheView(stats, "serve-cached-html", null, null);

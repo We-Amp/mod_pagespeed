@@ -884,7 +884,8 @@ TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {
                   kPsSentinelOriginal}] = entry;
   // An empty block, under this vhost's stamp.
   abi_.mutable_injection()->sidecar_read_rc = kPsOk;
-  abi_.mutable_injection()->block_stamp = abi_.mutable_injection()->policy_stamp;
+  abi_.mutable_injection()->block_stamp =
+      abi_.mutable_injection()->policy_stamp;
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   InlinePort port;
   DaemonHtmlRequestFacts facts = MarkdownRequest();
@@ -1035,29 +1036,25 @@ GoogleString SidecarWriteSize(const InjectedVerdictDaemonAbi& abi) {
   return "";
 }
 
-// Without the 1.15 set, serve-cached-html runs as serve-variants: the library
-// is sent mode 2 and every struct at its 1.14 size, each lookup and each HTML
-// response counts daemon_html_serve_cached_html_unavailable, and one warning
-// says why.
-TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsAsServeVariantsBelowFifteen) {
-  abi_.mutable_injection()->has_set_15 = false;
+// Without the 1.15 set, serve-cached-html runs report-only on every server:
+// the library is never asked to serve, nothing is stored, each lookup and
+// each HTML response counts daemon_html_serve_cached_html_unavailable, and
+// one warning says why.
+TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsReportOnlyBelowFifteen) {
   config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->has_set_15 = false;
   abi_.mutable_injection()->unavailable_reason_15 =
       "the optimizer library reports C API 1.14";
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
-  EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
-  EXPECT_TRUE(engine->serving());
+  EXPECT_NE(DaemonHtmlMode::kServeCachedHtml, engine->effective_mode());
   InlinePort port;
   DaemonHtmlRequestFacts facts = MarkdownRequest();
   facts.agent_class = 3;
-  engine->Serve(facts, &port);
-  ASSERT_EQ(1u, abi_.serve_requests().size());
-  EXPECT_EQ(kPsHtmlCacheServeVariants, abi_.serve_requests()[0].mode);
-  EXPECT_EQ(kPsHtmlServeRequestSize14, abi_.serve_requests()[0].struct_size);
-  EXPECT_EQ(0u, abi_.serve_requests()[0].request_flags &
-                    kPsHtmlServeRequestFreshOnly);
-  ASSERT_EQ(1u, abi_.serve_facts().size());
-  EXPECT_EQ(kPsHtmlStoredFactsSize14, abi_.serve_facts()[0].struct_size);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+            engine->Serve(facts, &port).kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_TRUE(abi_.serve_facts().empty());
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
 
   abi_.Queue(kPsHtmlStoreActionStore, "none");
   abi_.Queue(kPsHtmlStoreActionStore, "none");
@@ -1066,13 +1063,11 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsAsServeVariantsBelowFifteen) {
   EXPECT_EQ(
       2,
       stats_.GetVariable("daemon_html_serve_cached_html_unavailable")->Get());
-  ASSERT_FALSE(abi_.store_modes.empty());
-  EXPECT_EQ(kPsHtmlCacheServeVariants, abi_.store_modes[0]);
-  EXPECT_EQ(IntegerToString(static_cast<int>(kPsSidecarWriteParamsSize13)),
-            SidecarWriteSize(abi_));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
-  EXPECT_NE(GoogleString::npos,
-            Logged().find("serve-cached-html is unavailable"));
+  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
   EXPECT_NE(GoogleString::npos, Logged().find("C API 1.14"));
   // Once per state: the next response counts, and logs nothing more.
   Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
@@ -1235,26 +1230,33 @@ TEST_F(DaemonHtmlEngineTest, ServeVariantsOnAFifteenLibrarySendsModeTwo) {
             abi_.store_request_flags[0] & kPsHtmlStoreRequestExplicitPublic);
 }
 
-// serve-variants on a 1.14 library keeps the earlier cookie rule.  That is
-// worth a warning only when the operator set a credentialed-policy setting
-// that then has no effect.
-TEST_F(DaemonHtmlEngineTest,
-       ServeVariantsBelowFifteenWarnsOnlyForUnappliedPolicy) {
+// serve-variants on a 1.14 library runs report-only too, whatever the
+// credentialed-policy settings: one warning, nothing stored or served, each
+// HTML response counted as daemon_html_serve_unavailable, and the library
+// never told explicit-public.
+TEST_F(DaemonHtmlEngineTest, ServeVariantsRunsReportOnlyBelowFifteen) {
   abi_.mutable_injection()->has_set_15 = false;
-  {
+  for (const int credentialed :
+       {kPsHtmlCredentialedAnonymousOnly, kPsHtmlCredentialedExplicitPublic}) {
+    const int warnings = handler_.MessagesOfType(kWarning);
+    const int64 unavailable =
+        stats_.GetVariable("daemon_html_serve_unavailable")->Get();
+    config_.credentialed = credentialed;
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
     InlinePort port;
+    engine->Serve(MarkdownRequest(), &port);
+    EXPECT_TRUE(abi_.serve_requests().empty());
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
     Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
     engine->OnPurgePollTick();
-    EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+    EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+    // The lookup and the response.
+    EXPECT_EQ(unavailable + 2,
+              stats_.GetVariable("daemon_html_serve_unavailable")->Get());
+    EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
   }
-  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
-  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
-  InlinePort port;
-  Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
-  engine->OnPurgePollTick();
-  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
-  EXPECT_NE(GoogleString::npos, Logged().find("DaemonHtmlCacheCredentialed"));
+  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
   // The 1.14 library is never told explicit-public.
   ASSERT_FALSE(abi_.store_request_flags.empty());
   for (uint32_t flags : abi_.store_request_flags) {
@@ -1266,16 +1268,26 @@ TEST_F(DaemonHtmlEngineTest,
 }
 
 // A request whose only cookie is an analytics one (Cookie: _ga=GA1.2.3).
-// Below 1.15 the port's has_cookie reaches the library on both sides, as
-// the earlier rule has it, and no cookie is classified.
+// Below 1.15 nothing is served, and the report-only judgement of the
+// response gets the port's has_cookie, as the earlier rule has it; no
+// cookie is classified.
 TEST_F(DaemonHtmlEngineTest, AnAnalyticsCookieAloneStillCountsBelowFifteen) {
   abi_.mutable_injection()->has_set_15 = false;
   config_.ignore_cookies = true;  // the default: the built-in list
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   ASSERT_FALSE(abi_.HasHtmlServe15Set());
-  EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
-  ExpectAnalyticsCookieFlag(engine.get(), /*cookie_flag=*/true);
-  EXPECT_EQ(kPsHtmlServeRequestSize14, abi_.serve_requests()[0].struct_size);
+  InlinePort port;
+  const DaemonHtmlRequestFacts facts = AnalyticsCookieRequest();
+  engine->Serve(facts, &port);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  abi_.Queue(kPsHtmlStoreActionRefuse, "private");
+  abi_.Queue(kPsHtmlStoreActionRefuse, "private");
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  ASSERT_FALSE(abi_.store_request_flags.empty());
+  for (uint32_t flags : abi_.store_request_flags) {
+    EXPECT_NE(0u, flags & kStoreRequestHasCookieBit);
+  }
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
   EXPECT_EQ(0, CallsOf("ps_html_classify_cookies"));
   EXPECT_EQ(0, CallsOf("ps_html_request_guard"));
 }
@@ -1324,8 +1336,8 @@ TEST_F(DaemonHtmlEngineTest, ACookieWithoutLinesIsBlockingOnFifteen) {
 }
 
 // Either ignore-cookie setting away from its default needs 1.15: below it
-// the setting has no effect, and the engine says so once.  With 1.15 it is
-// applied and nothing is logged.
+// nothing is stored or served at all, and the engine says so once.  With
+// 1.15 it is applied and nothing is logged.
 TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingWarnsOnlyBelow15) {
   abi_.mutable_injection()->has_set_15 = false;
   for (int which = 0; which < 2; ++which) {
@@ -1341,13 +1353,7 @@ TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingWarnsOnlyBelow15) {
     engine->OnPurgePollTick();
     EXPECT_EQ(before + 1, handler_.MessagesOfType(kWarning)) << which;
     const GoogleString logged = Logged().substr(mark);
-    EXPECT_NE(GoogleString::npos,
-              logged.find("DaemonHtmlCacheIgnoreCookies and "
-                          "DaemonHtmlCacheIgnoreCookie have no effect"))
-        << which;
-    EXPECT_NE(GoogleString::npos,
-              logged.find("an analytics cookie included, counts as a cookie"))
-        << which;
+    EXPECT_NE(GoogleString::npos, logged.find("runs report-only")) << which;
   }
   abi_.mutable_injection()->has_set_15 = true;
   const int before = handler_.MessagesOfType(kWarning);

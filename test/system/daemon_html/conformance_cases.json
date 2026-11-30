@@ -26512,7 +26512,7 @@
     {
       "id": "m2-degrade-minor-14",
       "runners": ["engine"],
-      "why": "degrade: a library below 1.15 serves variants only (a port that binds only some requests)",
+      "why": "degrade: below 1.15 serve-cached-html runs report-only, Markdown copies included (a port that binds only some requests)",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -26550,14 +26550,7 @@
             ]
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "fall_through",
-            "reason": "absent",
-            "wants_markdown": true
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -26572,16 +26565,14 @@
               "agent_class": 3
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_html_serve_classify",
-                  "args": {
-                    "request.mode": 2
-                  }
-                }
-              ],
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_serve_cached_html_unavailable": 1
+                "daemon_html_serve_cached_html_unavailable": 1,
+                "daemon_markdown_served": 0
               },
               "log_lines": 1
             }
@@ -26601,6 +26592,9 @@
             "expect": {
               "calls_exclude": ["ps_html_serve_classify"],
               "port_calls_exclude": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1
+              },
               "serve": {
                 "kind": "fall_through"
               },
@@ -26613,7 +26607,7 @@
     {
       "id": "m2-degrade-1-15-symbol-missing",
       "runners": ["engine"],
-      "why": "degrade: a missing 1.15 symbol serves variants only",
+      "why": "degrade: a missing 1.15 symbol runs report-only, Markdown copies included",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -26652,14 +26646,7 @@
             ]
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "fall_through",
-            "reason": "absent",
-            "wants_markdown": true
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -26674,16 +26661,14 @@
               "agent_class": 3
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_html_serve_classify",
-                  "args": {
-                    "request.mode": 2
-                  }
-                }
-              ],
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
+              "serve": {
+                "kind": "fall_through"
+              },
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_serve_cached_html_unavailable": 1
+                "daemon_html_serve_cached_html_unavailable": 1,
+                "daemon_markdown_served": 0
               },
               "log_lines": 1
             }
@@ -26703,6 +26688,9 @@
             "expect": {
               "calls_exclude": ["ps_html_serve_classify"],
               "port_calls_exclude": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1
+              },
               "serve": {
                 "kind": "fall_through"
               },
@@ -50176,7 +50164,7 @@
     {
       "id": "m2-degrade-minor-14-cookie-flag",
       "runners": ["engine"],
-      "why": "degrade: an earlier library gets the cookie flag for every cookie",
+      "why": "degrade: below 1.15 a cookie request is never looked up and no cookie is classified",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -50214,14 +50202,7 @@
             ]
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "fall_through",
-            "reason": "cookie_request",
-            "wants_markdown": true
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -50238,16 +50219,10 @@
               "cookie_lines": ["_ga=GA1.2.3"]
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_html_serve_classify",
-                  "args": {
-                    "request.mode": 2,
-                    "request.cookie": true
-                  }
-                }
-              ],
-              "calls_exclude": ["ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"]
+              "calls_exclude": ["ps_html_serve_classify", "ps_cache_read_alternate_site", "ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1
+              }
             }
           }
         ]
@@ -50256,7 +50231,7 @@
     {
       "id": "m2-minor-14-cookie-flag-serve-mode2",
       "runners": ["engine"],
-      "why": "credentials: below 1.15 every cookie sends the cookie flag and is not classified",
+      "why": "credentials: below 1.15 serve-variants looks up no cookie request and classifies no cookie",
       "engine": {
         "config": {
           "mode": "serve-variants",
@@ -50294,14 +50269,7 @@
             ]
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "fall_through",
-            "reason": "cookie_request",
-            "wants_markdown": true
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -50317,20 +50285,12 @@
               "cookie": true
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_html_serve_classify",
-                  "args": {
-                    "request.mode": 2,
-                    "request.cookie": true,
-                    "request.struct_size": 64
-                  }
-                }
-              ],
-              "calls_exclude": ["ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"],
+              "calls_exclude": ["ps_html_serve_classify", "ps_cache_read_alternate_site", "ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"],
+              "counters": {
+                "daemon_html_serve_unavailable": 1
+              },
               "serve": {
-                "kind": "fall_through",
-                "reason": "cookie_request"
+                "kind": "fall_through"
               }
             }
           }
@@ -50413,7 +50373,7 @@
     {
       "id": "m2-degrade-symbol-missing-cookie-flag",
       "runners": ["engine"],
-      "why": "degrade: an earlier library gets the cookie flag for every cookie",
+      "why": "degrade: a missing 1.15 symbol: a cookie request is never looked up and no cookie is classified",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -50452,14 +50412,7 @@
             ]
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "fall_through",
-            "reason": "cookie_request",
-            "wants_markdown": true
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -50476,16 +50429,10 @@
               "cookie_lines": ["_ga=GA1.2.3"]
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_html_serve_classify",
-                  "args": {
-                    "request.mode": 2,
-                    "request.cookie": true
-                  }
-                }
-              ],
-              "calls_exclude": ["ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"]
+              "calls_exclude": ["ps_html_serve_classify", "ps_cache_read_alternate_site", "ps_html_classify_cookies", "ps_html_request_guard", "ps_html_policy_stamp"],
+              "counters": {
+                "daemon_html_serve_cached_html_unavailable": 1
+              }
             }
           }
         ]
@@ -53927,9 +53874,9 @@
       }
     },
     {
-      "id": "m2-fc-old-library-hop-refused",
+      "id": "m2-fc-old-library-hop-report-only",
       "runners": ["engine"],
-      "why": "front controller: below 1.15 a hop, and a target on a port that binds some requests, are refused",
+      "why": "front controller: below 1.15 a hop, and a request with a target, only report: never read or stored",
       "engine": {
         "config": {
           "mode": "serve-variants"
@@ -53979,7 +53926,8 @@
               },
               "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_internal_refused": 0
               }
             }
           },
@@ -54003,7 +53951,8 @@
               },
               "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_internal_refused": 0
               }
             }
           },
@@ -54036,7 +53985,8 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_stored": 0
               }
             }
           },
@@ -54068,7 +54018,8 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_headers_sidecar_site", "ps_cache_write_original_site"],
               "counters": {
-                "daemon_html_internal_refused": 1
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_stored": 0
               }
             }
           }
@@ -54076,9 +54027,9 @@
       }
     },
     {
-      "id": "m2-fc-old-library-nginx-redirected-refused",
+      "id": "m2-fc-old-library-nginx-report-only",
       "runners": ["engine"],
-      "why": "front controller: below 1.15 a redirected request is refused, an unredirected one still served",
+      "why": "front controller: below 1.15 nginx only reports: a redirected and an unredirected request are never read or served",
       "engine": {
         "config": {
           "mode": "serve-variants"
@@ -54105,19 +54056,7 @@
             "body_ref": "page_md"
           }
         ],
-        "verdicts": [
-          {
-            "fn": "ps_html_serve_classify",
-            "action": "serve_markdown",
-            "reason": "fresh",
-            "wants_markdown": true,
-            "age_s": 300
-          },
-          {
-            "fn": "ps_html_markdown_etag",
-            "etag": "W/\"psm-0123456789abcdef\""
-          }
-        ],
+        "verdicts": [],
         "steps": [
           {
             "kind": "serve",
@@ -54139,9 +54078,11 @@
               },
               "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 1,
+                "daemon_html_serve_unavailable": 1,
+                "daemon_html_internal_refused": 0,
                 "daemon_markdown_served": 0
-              }
+              },
+              "log_lines": 1
             }
           },
           {
@@ -54157,14 +54098,16 @@
               "agent_class": 0
             },
             "expect": {
+              "calls_exclude": ["ps_cache_read_best_site", "ps_cache_read_alternate_site", "ps_headers_sidecar_read", "ps_html_stored_facts_from_reads", "ps_html_serve_classify"],
               "serve": {
-                "kind": "final"
+                "kind": "fall_through"
               },
-              "port_calls": ["ClearAndEmitAllowlisted"],
+              "port_calls_exclude": ["ClearAndEmitAllowlisted"],
               "counters": {
-                "daemon_html_internal_refused": 0,
-                "daemon_markdown_served": 1
-              }
+                "daemon_html_serve_unavailable": 1,
+                "daemon_markdown_served": 0
+              },
+              "log_lines": 0
             }
           }
         ]
@@ -54173,7 +54116,7 @@
     {
       "id": "m2-fc-old-library-apache-iis-report-only",
       "runners": ["engine"],
-      "why": "front controller: below 1.15 a port that binds every request only reports (serve-variants)",
+      "why": "front controller: below 1.15 a port that binds every request only reports (serve-variants), as every port does",
       "engine": {
         "config": {
           "mode": "serve-variants"
@@ -54291,7 +54234,7 @@
     {
       "id": "m2-degrade-minor-14-bound-every-request",
       "runners": ["engine"],
-      "why": "degrade: below 1.15 a port that binds every request runs report-only in serve-cached-html",
+      "why": "degrade: below 1.15 a port that binds every request runs report-only in serve-cached-html, as every port does",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
