@@ -11,7 +11,9 @@
   another handler made (an `Action` handler, a CGI script's local
   `Location`) are never stored or served, and are counted in
   `daemon_html_internal_refused`, once per request, with the cause in the
-  decision log. An
-  unsafe request (`POST`, `PUT`, `DELETE`, ...) that ends in an internal
-  redirect invalidates the client's URL once, with the client's method,
-  also where the server rewrote the method of the redirected request.
+  decision log. An unsafe request (`POST`, `PUT`, `DELETE`, ...) that ends
+  in an internal redirect invalidates the client's URL once, with the
+  client's method, also where the server rewrote the method of the
+  redirected request. With `mod_expires` loaded, a page whose script sends
+  its own `Cache-Control` gets a second one from `mod_expires` and is not
+  stored; a script that sends none gets its lifetime from `mod_expires`.
