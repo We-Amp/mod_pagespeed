@@ -98,6 +98,25 @@ void ScanFilter::AddCspPolicies(StringPiece value) {
   }
 }
 
+void ScanFilter::NoteHiddenEndTag() {
+  // Once the parser passes the rest of the page through as text, that text
+  // may hold a <base> that browsers use and the parser does not see, so the
+  // page's base URL is not known.  This covers a noscript, noembed or
+  // noframes element that browsers end at an end tag the parser reads as
+  // something else (in a comment, say; see HtmlParse::hidden_end_tag_seen()),
+  // where also what a browser that runs no scripts reads in a noscript may
+  // hold one, and every other point where the parser passes the rest through.
+  // The parser switches as soon as it reads that point, and this runs at the
+  // end of each flush window, after ScanFilter has seen all of its events and
+  // before any other filter rewrites it.  A <base> adopted in that window
+  // comes before the point (no element follows it).  Once a <base> has been
+  // adopted, the base URL is kept, as on any other page.
+  if (!seen_base_ &&
+      (driver_->passing_through() || driver_->hidden_end_tag_seen())) {
+    driver_->set_other_base_problem();
+  }
+}
+
 void ScanFilter::Cdata(HtmlCdataNode* cdata) { seen_any_nodes_ = true; }
 
 void ScanFilter::Comment(HtmlCommentNode* comment) {
@@ -308,6 +327,7 @@ void ScanFilter::EndElement(HtmlElement* element) {
 }
 
 void ScanFilter::Flush() {
+  NoteHiddenEndTag();
   driver_->server_context()->rewrite_stats()->num_flushes()->Add(1);
 }
 

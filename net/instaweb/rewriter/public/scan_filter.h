@@ -62,6 +62,10 @@ class ScanFilter : public EmptyHtmlFilter {
   // driver's CSP context.
   void AddCspPolicies(StringPiece value);
   void LatchHydratedDocument();
+  // Marks the page's base URL as not known once the parser passes the rest
+  // of the page through (see HtmlParse::passing_through() and
+  // hidden_end_tag_seen()).  Called at the end of each flush window.
+  void NoteHiddenEndTag();
 
   RewriteDriver* driver_;
   bool seen_any_nodes_;

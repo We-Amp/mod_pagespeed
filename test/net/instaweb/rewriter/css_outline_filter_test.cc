@@ -195,6 +195,17 @@ TEST_F(CssOutlineFilterTest, StyleIsOutlinedUnderUnrelatedPolicy) {
                           Encode(kTestDomain, "co", "0", "_", "css"), "\">"));
 }
 
+// Browsers may read a <style> inside a <noscript>, <noembed> or <noframes>
+// as the text of that element, so it is not outlined.
+TEST_F(CssOutlineFilterTest, StyleInsideNoscriptIsNotOutlined) {
+  SetupOutliner();
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    ValidateNoChanges(StrCat("style_in_", tag),
+                      StrCat("<", tag, "><style>.a { color: red; }</style></",
+                             tag, ">"));
+  }
+}
+
 // An SVG or MathML style element is not an HTML style element, so it is not
 // outlined; an HTML style inside an integration point is.
 TEST_F(CssOutlineFilterTest, ForeignStyleIsNotOutlined) {

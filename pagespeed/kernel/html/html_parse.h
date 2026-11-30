@@ -489,6 +489,11 @@ class HtmlParse {
   // Whether the parse has got that far. Filters that edit text leave it alone
   // from then on, as the text no longer follows the document structure.
   bool passing_through() const;
+  // Whether browsers end a noscript, noembed or noframes element at an end
+  // tag that this parser reads as something else, such as one inside a
+  // comment or a textarea; set as soon as it is read, and the rest of the
+  // document is then passed through.  See HtmlLexer.
+  bool hidden_end_tag_seen() const;
 
   // For debugging purposes. If this vector is supplied, DetermineEnabledFilters
   // will populate it with the list of Filters that were disabled, plus the

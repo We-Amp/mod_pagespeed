@@ -25,6 +25,8 @@
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "pagespeed/kernel/base/charset_util.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/html/html_lexer.h"
+#include "pagespeed/kernel/html/html_page_limit.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
@@ -960,6 +962,167 @@ TEST_F(ScanFilterTest, CdataSectionEndAfterMoreBrackets) {
           << *input << " flush at " << i;
     }
   }
+}
+
+// Browsers end a <noscript> (when they run scripts), <noembed> or <noframes>
+// at the first end tag of its name, also inside what looks like a comment, so
+// they read the <base> after the comment as the textarea's text, while to
+// this parser it is an element outside the noscript.  The rest of the page is
+// passed through from the end of the comment, and the base is not known.
+// Also with a flush at every position.
+TEST_F(ScanFilterTest, BaseAfterHiddenEndTagLeavesTheBaseUnknown) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    const GoogleString input =
+        StrCat("<", tag, "><!--</", tag, "><textarea>--></", tag,
+               "><base href=\"http://other.example.org/\"></textarea>"
+               "<img src=\"a.png\">");
+    const GoogleString name = StrCat("hidden_end_", tag);
+    ValidateNoChanges(name, input);
+    EXPECT_STREQ(StrCat(kTestDomain, name, ".html"),
+                 rewrite_driver()->base_url().Spec())
+        << input;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << input;
+    SetupWriter();
+    for (int i = 1; i < static_cast<int>(input.size()); ++i) {
+      const GoogleString url =
+          StrCat(kTestDomain, "hidden_end_flush_", IntegerToString(i), ".html");
+      output_buffer_.clear();
+      html_parse()->StartParse(url);
+      html_parse()->ParseText(StringPiece(input).substr(0, i));
+      html_parse()->Flush();
+      html_parse()->ParseText(StringPiece(input).substr(i));
+      html_parse()->FinishParse();
+      EXPECT_EQ(input, output_buffer_) << input << " flush at " << i;
+      EXPECT_STREQ(url, rewrite_driver()->base_url().Spec())
+          << input << " flush at " << i;
+      EXPECT_TRUE(rewrite_driver()->other_base_problem())
+          << input << " flush at " << i;
+    }
+  }
+}
+
+// The same for an end tag of another element that would close the noembed:
+// browsers read it as text there.
+TEST_F(ScanFilterTest, BaseAfterEndTagClosingNoembedLeavesTheBaseUnknown) {
+  for (const char* input :
+       {"<p><noembed><b><hr></p><base href=\"http://other.example.org/\">",
+        "<li><pre><noscript/>x</pre><base href=\"http://other.example.org/\">"}) {
+    ValidateNoChanges("end_tag_closing_noembed", input);
+    EXPECT_STREQ(StrCat(kTestDomain, "end_tag_closing_noembed.html"),
+                 rewrite_driver()->base_url().Spec())
+        << input;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << input;
+  }
+}
+
+// The base is not known as soon as the parser reads the hidden end tag: also
+// when the input ends inside the token that holds it, and in a flush window
+// that holds no text, only the elements an end tag of another element closes.
+TEST_F(ScanFilterTest, HiddenEndTagLeavesTheBaseUnknownAtTheEndOfTheInput) {
+  for (const char* input : {
+           "<img src=\"a.png\"><noscript><textarea></noscript>"
+           "<base href=\"//other.example.org/\">",
+           "<img src=\"a.png\"><noscript><!--</noscript>"
+           "<base href=\"//other.example.org/\">",
+           "<img src=\"a.png\"><noscript><style></noscript>",
+       }) {
+    ValidateNoChanges("hidden_end_at_eof", input);
+    EXPECT_STREQ(StrCat(kTestDomain, "hidden_end_at_eof.html"),
+                 rewrite_driver()->base_url().Spec())
+        << input;
+    EXPECT_TRUE(rewrite_driver()->other_base_problem()) << input;
+  }
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse()->StartParse(StrCat(kTestDomain, "element_window.html"));
+  html_parse()->ParseText("<p><noscript></p>");
+  html_parse()->Flush();
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+  html_parse()->ParseText("<base href=\"//other.example.org/\">");
+  html_parse()->FinishParse();
+  EXPECT_EQ("<p><noscript></p><base href=\"//other.example.org/\">",
+            output_buffer_);
+}
+
+// Past the nesting cap and past the pass-through limit the rest of the page
+// is passed through as text, which may hold a <base>: the base is not known,
+// unless the page's <base> came before.
+TEST_F(ScanFilterTest, BaseIsUnknownPastTheNestingCap) {
+  GoogleString deep;
+  for (int i = 0; i < HtmlLexer::kMaxNestingDepth + 10; ++i) {
+    deep += "<div>";
+  }
+  StrAppend(&deep, "<base href=\"http://other.example.org/\">");
+  ValidateNoChanges("nesting_cap", deep);
+  EXPECT_TRUE(rewrite_driver()->passing_through());
+  EXPECT_STREQ(StrCat(kTestDomain, "nesting_cap.html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+}
+
+TEST_F(ScanFilterTest, BaseAdoptedBeforeTheNestingCapStays) {
+  GoogleString deep;
+  for (int i = 0; i < HtmlLexer::kMaxNestingDepth + 10; ++i) {
+    deep += "<div>";
+  }
+  StrAppend(&deep, "<base href=\"http://other.example.org/\">");
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges("nesting_cap_after_base",
+                    StrCat("<base href=\"", kNewBase, "\">", deep));
+  EXPECT_TRUE(rewrite_driver()->passing_through());
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+TEST_F(ScanFilterTest, BaseIsUnknownPastTheSizeLimit) {
+  // The limit falls in the text, whatever the test adds around the page.
+  const GoogleString tail =
+      StrCat("<p>", GoogleString(60, 'x'),
+             "</p><base href=\"http://other.example.org/\"><p>y</p>");
+  rewrite_driver()->set_pass_through_after(40);
+  ValidateNoChanges("size_limit", tail);
+  EXPECT_TRUE(rewrite_driver()->passing_through());
+  EXPECT_STREQ(StrCat(kTestDomain, "size_limit.html"),
+               rewrite_driver()->base_url().Spec());
+  EXPECT_TRUE(rewrite_driver()->other_base_problem());
+  rewrite_driver()->set_pass_through_after(kHtmlPageLimitBytes);
+}
+
+TEST_F(ScanFilterTest, BaseAdoptedBeforeTheSizeLimitStays) {
+  const GoogleString tail =
+      StrCat("<p>", GoogleString(60, 'x'),
+             "</p><base href=\"http://other.example.org/\"><p>y</p>");
+  const char kNewBase[] = "http://example.com/index.html";
+  const GoogleString head = StrCat("<base href=\"", kNewBase, "\">");
+  rewrite_driver()->set_pass_through_after(head.size() + 40);
+  ValidateNoChanges("size_limit_after_base", StrCat(head, tail));
+  EXPECT_TRUE(rewrite_driver()->passing_through());
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+  rewrite_driver()->set_pass_through_after(kHtmlPageLimitBytes);
+}
+
+// A <base> adopted before a hidden end tag stays the page's base URL.
+TEST_F(ScanFilterTest, BaseAdoptedBeforeAHiddenEndTagStays) {
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges(
+      "base_before_hidden_end",
+      StrCat("<base href=\"", kNewBase,
+             "\"><noscript><!--</noscript><textarea>--></noscript>"
+             "<base href=\"http://other.example.org/\"></textarea>"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
+}
+
+// A noscript fallback leaves the base as it was.
+TEST_F(ScanFilterTest, BaseAfterNoscriptFallbackIsThePageBase) {
+  const char kNewBase[] = "http://example.com/index.html";
+  ValidateNoChanges("noscript_fallback",
+                    StrCat("<noscript><img src=\"a.png\"></noscript>"
+                           "<base href=\"",
+                           kNewBase, "\">"));
+  EXPECT_STREQ(kNewBase, rewrite_driver()->base_url().Spec());
+  EXPECT_FALSE(rewrite_driver()->other_base_problem());
 }
 
 }  // namespace net_instaweb

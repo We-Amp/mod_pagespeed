@@ -1693,31 +1693,15 @@ TEST_F(HtmlAnnotationTest, CloseTdPastClosedTableInForeignObject) {
 }
 
 // </noscript> keeps its usual matching: it does not close a noscript past a
-// template or an SVG or MathML integration point.  A </noscript> that this
-// parser does not see as an end tag (here inside a comment, where browsers
-// see it) can leave a noscript open here that browsers have closed; what
-// follows then stays inside the template or the SVG content, as before.
+// template.  Browsers end the noscript there, so the rest of the document is
+// passed through as text from that end tag on (see HtmlHiddenEndTagTest).
 TEST_F(HtmlAnnotationTest, CloseNoscriptStopsAtTemplate) {
-  ValidateNoChanges(
-      "close_noscript_stops_at_template",
-      "<noscript><!--</noscript>--><template></noscript><style>a</style>"
-      "</template>");
+  ValidateNoChanges("close_noscript_stops_at_template",
+                    "<noscript><template></noscript><style>a</style>"
+                    "</template>");
   EXPECT_EQ(
-      "+noscript +template '</noscript>' +style 'a' -style(e) -template(e) "
-      "-noscript(u)",
-      annotation());
-}
-
-TEST_F(HtmlAnnotationTest, CloseNoscriptStopsAtForeignObject) {
-  ValidateNoChanges(
-      "close_noscript_stops_at_foreign_object",
-      "<noscript><!--</noscript>--><svg><foreignObject><div></noscript>"
-      "</foreignObject><style><img src=x></style>");
-  // The rest of the input is passed through as text.
-  EXPECT_EQ(
-      "+noscript +svg "
-      "'<foreignObject><div></noscript></foreignObject><style><img "
-      "src=x></style>' -svg(u) -noscript(u)",
+      "+noscript +template '</noscript><style>a</style></template>' "
+      "-template(u) -noscript(u)",
       annotation());
 }
 
@@ -1790,12 +1774,15 @@ TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoembed) {
 }
 
 // A noscript end tag hidden in a comment: browsers close the noscript there
-// and then the template; this parser keeps both open.
+// and then the template.  This parser keeps both open, and passes the
+// comment and what follows it through as text.
 TEST_F(HtmlAnnotationTest, CloseTemplateAfterHiddenNoscriptEndTag) {
   ValidateNoChanges("close_template_after_hidden_noscript_end_tag",
                     "<template><noscript><!--</noscript>--></template>");
-  EXPECT_EQ("+template +noscript '</template>' -noscript(u) -template(u)",
-            annotation());
+  EXPECT_EQ(
+      "+template +noscript '<!--</noscript>--></template>' -noscript(u) "
+      "-template(u)",
+      annotation());
 }
 
 TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoscript) {
@@ -1803,6 +1790,396 @@ TEST_F(HtmlAnnotationTest, CloseTemplateStopsAtNoscript) {
                     "<template><noscript></template>x</noscript></template>");
   EXPECT_EQ("+template +noscript '</template>x' -noscript(e) -template(e)",
             annotation());
+}
+
+// Browsers read the content of the outermost noscript (when they run
+// scripts), noembed or noframes element as text, which ends at the first
+// "</noscript", "</noembed" or "</noframes" followed by white space, '/' or
+// '>', even inside what looks like a comment, an attribute value or the text
+// of a textarea.  Where this parser reads such an end tag as something else,
+// it passes the rest of the document through as text from there, the token
+// that holds the end tag included, so that nothing after it is parsed
+// differently from browsers, and no filter sees that token as a comment, an
+// element or an element's text.
+class HtmlHiddenEndTagTest : public HtmlAnnotationTest {
+ protected:
+  // Parses input whole and then with a flush at every position, and checks
+  // that the output is the input, whether the rest was passed through, and
+  // that no <img> element was seen.
+  // by_hidden_end_tag is false where the parser passes the rest through for
+  // another reason first (SVG or MathML content in a noscript).
+  void CheckEveryFlush(StringPiece input, bool passed_through,
+                       bool by_hidden_end_tag = true) {
+    // The writer spells an end tag as the start tag does, so the output is
+    // compared with that of the parse in one piece.
+    SetupWriter();
+    output_buffer_.clear();
+    html_parse_.StartParse("http://test.com/whole.html");
+    html_parse_.ParseText(input);
+    html_parse_.FinishParse();
+    const GoogleString expected = output_buffer_;
+    if (passed_through) {
+      EXPECT_EQ(input, expected);
+    }
+    for (int i = 0; i < static_cast<int>(input.size()); ++i) {
+      ResetAnnotation();
+      SetupWriter();
+      output_buffer_.clear();
+      html_parse_.StartParse(absl::StrFormat("http://test.com/h%d.html", i));
+      if (i > 0) {
+        html_parse_.ParseText(input.substr(0, i));
+        html_parse_.Flush();
+      }
+      html_parse_.ParseText(input.substr(i));
+      html_parse_.FinishParse();
+      EXPECT_EQ(expected, output_buffer_) << input << " flush at " << i;
+      EXPECT_EQ(passed_through && by_hidden_end_tag,
+                html_parse_.hidden_end_tag_seen())
+          << input << " flush at " << i;
+      EXPECT_EQ(passed_through, html_parse_.passing_through())
+          << input << " flush at " << i;
+      if (passed_through) {
+        EXPECT_EQ(GoogleString::npos, annotation().find("+img"))
+            << input << " flush at " << i << ": " << annotation();
+      } else if (input.find("<img") != StringPiece::npos) {
+        EXPECT_NE(GoogleString::npos, annotation().find("+img"))
+            << input << " flush at " << i << ": " << annotation();
+      }
+    }
+    // And with a flush after every byte.
+    ResetAnnotation();
+    SetupWriter();
+    output_buffer_.clear();
+    html_parse_.StartParse("http://test.com/bytes.html");
+    for (char c : input) {
+      html_parse_.ParseText(StringPiece(&c, 1));
+      html_parse_.Flush();
+    }
+    html_parse_.FinishParse();
+    EXPECT_EQ(expected, output_buffer_) << input << " flush after every byte";
+    EXPECT_EQ(passed_through, html_parse_.passing_through())
+        << input << " flush after every byte";
+  }
+};
+
+// Each construct that hides the end tag from this parser, followed by one
+// that browsers read as text.  The <img> is text in browsers (that
+// run scripts, for noscript), and is passed through here.
+TEST_F(HtmlHiddenEndTagTest, HiddenEndTagPassesTheRestThrough) {
+  static const char* const kHiding[][2] = {
+      {"<!--", "-->"},
+      {"<textarea>", "</textarea>"},
+      {"<title>", "</title>"},
+      {"<style>", "</style>"},
+      {"<script>", "</script>"},
+      {"<xmp>", "</xmp>"},
+      {"<iframe>", "</iframe>"},
+      {"<a title='", "'>"},
+      {"<a title=\"", "\">"},
+      {"<svg><![CDATA[", "]]></svg>"},
+      // In the attributes of a style's end tag.
+      {"<style></style x=\"", "\">"},
+      {"<script></script x='", "'>"},
+  };
+  static const char* const kNeutralizing[][2] = {
+      {"<textarea>", "</textarea>"}, {"<plaintext>", ""},
+      {"<script>", "</script>"},     {"<iframe>", "</iframe>"},
+      {"<template>", "</template>"}, {"<a title='", "'>"},
+  };
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    for (const auto& hiding : kHiding) {
+      for (const auto& neutralizing : kNeutralizing) {
+        if (StringPiece(hiding[0]) == neutralizing[0]) {
+          continue;  // The first close ends both.
+        }
+        const GoogleString input =
+            StrCat("<", tag, ">", hiding[0], "</", tag, ">", neutralizing[0],
+                   hiding[1], StrCat("</", tag, "><img id=M>", neutralizing[1]));
+        // The parser passes the rest through at SVG content inside these
+        // elements, before this end tag.
+        CheckEveryFlush(input, true,
+                        !StringPiece(hiding[0]).starts_with("<svg"));
+      }
+    }
+  }
+}
+
+// What comes before the token that holds the end tag is parsed as before;
+// that token and the rest are one piece of text.  A literal element whose
+// text holds the end tag is closed without an end tag first, so the text is
+// not its content.
+TEST_F(HtmlHiddenEndTagTest, TheSwitchIsAtTheTokenThatHoldsTheEndTag) {
+  ValidateNoChanges(
+      "hidden_end_tag_in_comment",
+      "<noscript><!--</noscript><textarea>--></noscript><img id=M></textarea>");
+  EXPECT_EQ(
+      "+noscript '<!--</noscript><textarea>--></noscript><img id=M>"
+      "</textarea>' -noscript(u)",
+      annotation());
+  EXPECT_TRUE(html_parse_.hidden_end_tag_seen());
+  ResetAnnotation();
+  ValidateNoChanges(
+      "hidden_end_tag_in_attribute",
+      "<noembed><a title='</noembed><textarea>'></noembed><img id=M>"
+      "</textarea>");
+  EXPECT_EQ(
+      "+noembed '<a title='</noembed><textarea>'></noembed><img id=M>"
+      "</textarea>' -noembed(u)",
+      annotation());
+  ResetAnnotation();
+  ValidateNoChanges(
+      "hidden_end_tag_in_style",
+      "<noframes><style>/*</noframes><textarea>*/</style></noframes>"
+      "<img id=M></textarea>");
+  EXPECT_EQ(
+      "+noframes +style -style(u) '/*</noframes><textarea>*/</style>"
+      "</noframes><img id=M></textarea>' -noframes(u)",
+      annotation());
+  ResetAnnotation();
+  // The end tag is found in any letter case, and with a '/' or white space after
+  // the name.
+  for (const char* end :
+       {"</NoScRiPt>", "</noscript/>", "</noscript >", "</noscript\f>"}) {
+    CheckEveryFlush(StrCat("<noscript><!--", end, "--><img id=M>"), true);
+  }
+  // A new parse starts over.
+  ValidateNoChanges("after_hidden", "<noscript></noscript><img id=M>");
+  EXPECT_FALSE(html_parse_.hidden_end_tag_seen());
+  EXPECT_FALSE(html_parse_.passing_through());
+}
+
+// The common shapes are not affected: noscript fallbacks, end tags of
+// elements inside them, and end tags in other spellings.
+TEST_F(HtmlHiddenEndTagTest, EndTagsReadAsEndTagsChangeNothing) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    const GoogleString input =
+        StrCat("<", tag, "><img src=a.png></", tag, "><img src=b.png>");
+    ResetAnnotation();
+    ValidateNoChanges("fallback", input);
+    EXPECT_EQ(StrCat("+", tag, " +img:src=a.png -img(i) -", tag,
+                     "(e) +img:src=b.png -img(i)"),
+              annotation());
+    CheckEveryFlush(input, false);
+  }
+  for (const char* input : {
+           "<noscript></NoScRiPt><img id=M>",
+           "<noscript></noscript ><img id=M>",
+           "<noscript></noscript/><img id=M>",
+           "<noscript></noscript\f><img id=M>",
+           "<noscript></noscript\n x='>'><img id=M>",
+           // Not an end tag of that name, to browsers either.
+           "<noscript><!--</noscriptx>--><img id=M></noscript>",
+           // An SVG noscript is an ordinary element.
+           "<svg><noscript><!--</noscript>--></noscript></svg><img id=M>",
+           // A noscript fallback as tag managers write it.
+           "<noscript><iframe src=\"https://example.com/ns.html?id=X\" "
+           "height=\"0\" width=\"0\" style=\"display:none\"></iframe>"
+           "</noscript><img id=M>",
+       }) {
+    CheckEveryFlush(input, false);
+  }
+}
+
+// An end tag that is not the element's own and that would close an open
+// noscript, noembed or noframes element is text in browsers (in a noscript,
+// when they run scripts): the element stays open there.  The rest of the
+// document is passed through from that end tag on.  <noscript/> stays open
+// as <noscript> does.
+TEST_F(HtmlHiddenEndTagTest, OtherEndTagClosingTheElementPassesTheRestThrough) {
+  for (const char* input : {
+           "<p><noembed><b><hr></p><img id=M>",
+           "<p><noframes></p><img id=M>",
+           "<p><noscript></p><img id=M>",
+           "<div><noscript></div><img id=M>",
+           "<li><pre><noscript/>x</pre><img id=M>",
+       }) {
+    CheckEveryFlush(input, true);
+  }
+  ResetAnnotation();
+  ValidateNoChanges("p_closes_noscript", "<p><noscript></p><img id=M>");
+  EXPECT_EQ("+p +noscript -noscript(u) -p(e) '<img id=M>'", annotation());
+  ResetAnnotation();
+  // Its own end tag, and end tags of elements inside it, change nothing.
+  for (const char* input : {
+           "<p><noscript><img src=a></noscript></p><img id=M>",
+           "<p><noscript/><img src=a></noscript></p><img id=M>",
+           "<noscript><p></noscript><img id=M>",
+           "<noscript><p><b>x</b></p></noscript><img id=M>",
+       }) {
+    CheckEveryFlush(input, false);
+  }
+}
+
+// The end tag is reported as soon as it is read: also when the input ends
+// inside the token that holds it, and when the pass-through limit falls
+// anywhere after the token began (the limit is taken only between tokens).
+TEST_F(HtmlHiddenEndTagTest, TheEndTagIsReportedWhenItIsRead) {
+  for (const char* input : {
+           "<noscript><textarea></noscript><base href=//x/>",
+           "<noscript><!--</noscript><base href=//x/>",
+           "<noscript><style></noscript>",
+           "<p><noscript></p>",
+       }) {
+    ValidateNoChanges("hidden_end_tag_at_eof", input);
+    EXPECT_TRUE(html_parse_.hidden_end_tag_seen()) << input;
+    EXPECT_TRUE(html_parse_.passing_through()) << input;
+    EXPECT_EQ(GoogleString::npos, annotation().find("+base")) << input;
+    ResetAnnotation();
+  }
+  static const char kInput[] =
+      "<noscript><!--</noscript><textarea>--></noscript><base href=x>"
+      "</textarea><p><noscript></p><base href=y>";
+  const StringPiece input(kInput);
+  const int64 token = input.find("<!--");
+  for (int64 limit = token + 1; limit <= static_cast<int64>(input.size());
+       ++limit) {
+    SetupWriter();
+    output_buffer_.clear();
+    html_parse_.set_pass_through_after(limit);
+    html_parse_.StartParse("http://test.com/limit.html");
+    html_parse_.ParseText(input);
+    html_parse_.FinishParse();
+    EXPECT_EQ(input, output_buffer_) << "limit " << limit;
+    EXPECT_TRUE(html_parse_.hidden_end_tag_seen()) << "limit " << limit;
+  }
+  // An end tag of another element, when the limit falls right after it.
+  static const char kOther[] = "<p><noscript></p><base href=y>";
+  html_parse_.set_pass_through_after(StringPiece(kOther).find("<base"));
+  ValidateNoChanges("limit_after_other_end_tag", kOther);
+  EXPECT_TRUE(html_parse_.hidden_end_tag_seen());
+  html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
+}
+
+// Browsers leave the outermost element at the first end tag of its name, so
+// where this parser stays in it (a nested element of that name, a template),
+// or closes an element of these names at an end tag of another name, the
+// rest is passed through.  Each of the three names is watched while an
+// element of that name is open.
+TEST_F(HtmlHiddenEndTagTest, NestedElementsPassTheRestThrough) {
+  for (const char* input : {
+           "<noscript><noscript></noscript><img id=M></noscript>",
+           "<noscript><template></noscript><img id=M></template></noscript>",
+           "<noembed><noembed></noembed><noframes></noembed><img id=M>",
+           "<noembed><noscript></noembed><img id=M></noscript>",
+           "<noscript><noembed><!--</noembed>--><img id=M></noembed>",
+       }) {
+    CheckEveryFlush(input, true);
+  }
+  // A nested element of another name closed by its own end tag: browsers
+  // read all of it as the outer element's text, and so does this parser.
+  CheckEveryFlush("<noframes><noscript></noscript><img id=M></noframes>",
+                  false);
+  ResetAnnotation();
+  ValidateNoChanges(
+      "nested_noscript",
+      "<noscript><noscript></noscript><img id=M></noscript><img id=N>");
+  EXPECT_EQ(
+      "+noscript +noscript -noscript(e) '<img id=M></noscript><img id=N>' "
+      "-noscript(u)",
+      annotation());
+  ResetAnnotation();
+  // A start tag holding the end tag in a URL is not an element, so its URL
+  // is not rewritten.
+  ValidateNoChanges("end_tag_in_url",
+                    "<noscript><img src=\"a.png?</noscript><textarea>\">"
+                    "</noscript><img id=M></textarea>");
+  EXPECT_EQ(
+      "+noscript '<img src=\"a.png?</noscript><textarea>\"></noscript>"
+      "<img id=M></textarea>' -noscript(u)",
+      annotation());
+}
+
+// In the attributes of a literal element's end tag, the end tag goes out as
+// text with the rest, and the element is closed without an end tag.
+TEST_F(HtmlHiddenEndTagTest, EndTagInTheAttributesOfALiteralEndTag) {
+  for (const char* input : {
+           "<noscript><style></style x=\"</noscript>\"><img id=M>",
+           "<noscript><script></script\t/x='</noscript>'><img id=M>",
+           "<noembed><textarea></textarea x=</noembed><img id=M>",
+       }) {
+    CheckEveryFlush(input, true);
+  }
+  ResetAnnotation();
+  ValidateNoChanges("style_end_tag_attribute",
+                    "<noscript><style>a</style x=\"</noscript>\"><img id=M>");
+  EXPECT_EQ(
+      "+noscript +style -style(u) 'a</style x=\"</noscript>\"><img id=M>' "
+      "-noscript(u)",
+      annotation());
+  ResetAnnotation();
+  // Elsewhere such an end tag closes the element at its '>', as before.
+  ValidateExpected("style_end_tag_attribute_plain",
+                   "<style>a</style x=\"y\"><img id=M>",
+                   "<style>a</style><img id=M>");
+  EXPECT_EQ("+style 'a' -style(e) +img:id=M -img(i)", annotation());
+  ResetAnnotation();
+}
+
+// A literal element's end tag with attributes: the element's text and its
+// close are written in order whatever the flushes, also with a flush inside
+// the text and another inside the end tag.
+TEST_F(HtmlHiddenEndTagTest, LiteralEndTagWithAttributesAcrossFlushes) {
+  static const char* const kInputs[][2] = {
+      {"<script>var a=1;</script >x", "<script>var a=1;</script>x"},
+      {"<style>a{}</style x>y", "<style>a{}</style>y"},
+      {"<textarea>t</textarea foo>z", "<textarea>t</textarea>z"},
+      {"<title>t</title >u", "<title>t</title>u"},
+  };
+  for (const auto& input : kInputs) {
+    ValidateExpected("literal_end_tag_attributes", input[0], input[1]);
+    CheckEveryFlush(input[0], false, false);
+    const StringPiece in(input[0]);
+    const size_t end = in.find("</");
+    for (size_t first = 1; first < end; ++first) {
+      for (size_t second = end + 1; second < in.size(); ++second) {
+        SetupWriter();
+        output_buffer_.clear();
+        html_parse_.StartParse("http://test.com/two.html");
+        html_parse_.ParseText(in.substr(0, first));
+        html_parse_.Flush();
+        html_parse_.ParseText(in.substr(first, second - first));
+        html_parse_.Flush();
+        html_parse_.ParseText(in.substr(second));
+        html_parse_.FinishParse();
+        EXPECT_EQ(input[1], output_buffer_)
+            << input[0] << " flushes at " << first << " and " << second;
+      }
+    }
+  }
+  // The same where the rest is passed through inside the end tag.
+  static const char kHidden[] =
+      "<noscript><style>a{}</style x=\"</noscript>\"><img id=M>";
+  const StringPiece hidden(kHidden);
+  for (size_t first = 1; first < hidden.size(); ++first) {
+    for (size_t second = first + 1; second < hidden.size(); ++second) {
+      SetupWriter();
+      output_buffer_.clear();
+      html_parse_.StartParse("http://test.com/two_hidden.html");
+      html_parse_.ParseText(hidden.substr(0, first));
+      html_parse_.Flush();
+      html_parse_.ParseText(hidden.substr(first, second - first));
+      html_parse_.Flush();
+      html_parse_.ParseText(hidden.substr(second));
+      html_parse_.FinishParse();
+      EXPECT_EQ(kHidden, output_buffer_)
+          << "flushes at " << first << " and " << second;
+    }
+  }
+  ResetAnnotation();
+}
+
+// An XML parser reads the content of a noscript as markup.
+TEST_F(HtmlHiddenEndTagTest, XmlDocumentsAreNotAffected) {
+  static const char kInput[] = "<noscript><!--</noscript>--></noscript><img/>";
+  ResetAnnotation();
+  SetupWriter();
+  output_buffer_.clear();
+  html_parse_.StartParseWithType("http://test.com/x.xhtml", kContentTypeXhtml);
+  html_parse_.ParseText(kInput);
+  html_parse_.FinishParse();
+  EXPECT_EQ(kInput, output_buffer_);
+  EXPECT_FALSE(html_parse_.passing_through());
+  EXPECT_NE(GoogleString::npos, annotation().find("+img"));
 }
 
 // A block-level start tag closes an open paragraph through inline elements,
@@ -2096,7 +2473,9 @@ TEST_F(HtmlAnnotationTest, EndTagOfPossiblyClosedParagraph) {
 // An end tag with attributes clears the form element pointer too.  After a
 // <form> or </form> inside a noscript, which browsers read as text when they
 // run scripts and as HTML when they do not, the pointer is not known, and a
-// <form> closes no paragraph past other elements, as before.
+// <form> closes no paragraph past other elements, as before.  Where browsers
+// end the noscript at a </noscript> in a comment, or this parser would end
+// it at a </form>, the rest is passed through as text.
 TEST_F(HtmlAnnotationTest, FormElementPointer) {
   const char* const kInputs[][2] = {
       {"<noscript><form></noscript><p><span><form></form><svg></span>"
@@ -2105,8 +2484,8 @@ TEST_F(HtmlAnnotationTest, FormElementPointer) {
        "-svg(u) -span(e) '<style><img src=x></style>' -p(u)"},
       {"<noscript><!--</noscript>--><form></noscript><p><span><form></form>"
        "<svg></span><style><img src=x></style>",
-       "+noscript +form -form(u) -noscript(e) +p +span +form -form(e) +svg "
-       "-svg(u) -span(e) '<style><img src=x></style>' -p(u)"},
+       "+noscript '<!--</noscript>--><form></noscript><p><span><form></form>"
+       "<svg></span><style><img src=x></style>' -noscript(u)"},
       {"<form></form x><p><form></form><span><section></section><svg></span>"
        "<style><img src=x></style>",
        "+form -form(u) '</form x>' +p -p(a) +form -form(e) +span +section "
@@ -2118,9 +2497,8 @@ TEST_F(HtmlAnnotationTest, FormElementPointer) {
        "src=x></style>'"},
       {"<form><noscript></form></noscript><p><span><form></form><svg></span>"
        "<noscript/></svg><div class=hero>HERO</div>",
-       "+form +noscript -noscript(u) -form(e) '</noscript>' +p +span +form "
-       "-form(e) +svg -svg(u) -span(e) '<noscript/></svg><div "
-       "class=hero>HERO</div>' -p(u)"},
+       "+form +noscript -noscript(u) -form(e) '</noscript><p><span><form>"
+       "</form><svg></span><noscript/></svg><div class=hero>HERO</div>'"},
   };
   for (const auto& input : kInputs) {
     SCOPED_TRACE(input[0]);

@@ -225,15 +225,18 @@ TEST_F(CommonFilterTest, DetectsNoScriptCorrectly) {
   driver->Flush();
   EXPECT_TRUE(filter_->noscript_element() != nullptr);
 
-  // Close inner <noscript>s
+  // Close inner <noscript>s.  Browsers leave the outer <noscript> at the
+  // first of these end tags, so the parser passes the rest of the page
+  // through as text, and the outer <noscript> stays open to the end.
   driver->ParseText("</noscript></noscript>");
   driver->Flush();
   EXPECT_TRUE(filter_->noscript_element() != nullptr);
+  EXPECT_TRUE(driver->passing_through());
 
-  // Close outter <noscript>
+  // The outer </noscript> is text.
   driver->ParseText("</noscript>");
   driver->Flush();
-  EXPECT_TRUE(filter_->noscript_element() == nullptr);
+  EXPECT_TRUE(filter_->noscript_element() != nullptr);
 
   driver->ParseText("</head></html>");
   driver->FinishParse();

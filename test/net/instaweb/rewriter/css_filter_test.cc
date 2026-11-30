@@ -1349,6 +1349,27 @@ TEST_F(CssFilterTest, InlineStyleWithoutMarkupIsMinified) {
                    "<style>p,em{margin:0}</style>");
 }
 
+// Browsers end a <noscript> (when they run scripts), <noembed> or
+// <noframes> at an end tag of its name inside a <style> or a style
+// attribute, so that CSS is not CSS to them.  The parser passes it and the
+// rest of the page through as text, unchanged; a <style> before it is still
+// minified.
+TEST_F(CssFilterTest, CssHoldingANoscriptEndTagStays) {
+  static const char kCss[] = "\tp ,\n\nem\t{\tmargin :\t0 ;\n\n}\t";
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    const GoogleString rest = StrCat(
+        "<", tag, "><style>", kCss, "/*</", tag, "><textarea>*/</style></",
+        tag, StrCat("><base href=x></textarea><style>", kCss, "</style>"));
+    ValidateExpected(StrCat("hidden_end_style_", tag),
+                     StrCat("<style>", kCss, "</style>", rest),
+                     StrCat("<style>p,em{margin:0}</style>", rest));
+    ValidateNoChanges(StrCat("hidden_end_style_attribute_", tag),
+                      StrCat("<", tag, "><div style='margin : 0 ;/*</", tag,
+                             "><textarea>*/'></div></", tag,
+                             "><base href=x></textarea>"));
+  }
+}
+
 // An SVG or MathML style element is not an HTML style element, so its text is
 // not rewritten as CSS; an HTML style inside an integration point is.
 TEST_F(CssFilterTest, ForeignStyleIsNotRewrittenAsCss) {
@@ -3871,6 +3892,16 @@ TEST_F(CssFilterLessThanTest, MarkupPlacementsAreRewrittenSafelyOrLeftAlone) {
               StrCat(p.before, "<style>", css, "</style>", p.after));
           continue;
         }
+        const StringPiece id(p.id);
+        if (id == "noembed" || id == "noframes" || id == "noscript") {
+          // Browsers may read the style as the element's text, so it is left
+          // as it is (and with the raw end tag, the parser passes the style
+          // and the rest through as they are).
+          ValidateNoChanges(
+              StrCat("k", IntegerToString(n++)),
+              StrCat(p.before, "<style>", css, "</style>", p.after));
+          continue;
+        }
         Parse(StrCat("k", IntegerToString(n++)),
               StrCat(p.before, "<style>", css, "</style>", p.after));
         const size_t start = output_buffer_.find("<style>");
@@ -3885,8 +3916,12 @@ TEST_F(CssFilterLessThanTest, MarkupPlacementsAreRewrittenSafelyOrLeftAlone) {
         EXPECT_NE(GoogleString::npos, text.find("color:red")) << p.id << ": "
                                                               << text;
       }
-      if (payload == "<!--" && StringPiece(p.id) == "textarea") {
-        // After <textarea/> the style is the textarea's text.
+      const StringPiece pid(p.id);
+      if (payload == "<!--" &&
+          (pid == "textarea" || pid == "noembed" || pid == "noframes" ||
+           pid == "noscript")) {
+        // After <textarea/> the style is the textarea's text; in the other
+        // three, browsers may read it as the element's text.
         ValidateNoChanges(StrCat("b", IntegerToString(n++)),
                           StrCat(p.before, "<style>* { color : red }", payload,
                                  "</style>", p.after));

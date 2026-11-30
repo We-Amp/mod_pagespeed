@@ -2,7 +2,8 @@
 # Copyright 2013 Google LLC All rights reserved.
 #
 # From AFL's dictionaries/html_tags.dict (https://github.com/google/AFL), by Michal
-# Zalewski and contributors; unchanged below this header. Served to the fuzzer
+# Zalewski and contributors; unchanged below this header except for the end
+# tags added at the end. Served to the fuzzer
 # as $OUT/html_parse_fuzzer.dict by .oss-fuzz/build.sh.
 
 #
@@ -165,3 +166,9 @@ tag_var="<var>"
 tag_video="<video>"
 tag_wbr="<wbr>"
 tag_xmp="<xmp>"
+
+# Added: the start of the end tags that end the text of a noscript, noembed or
+# noframes element in browsers.
+end_noscript="</noscript"
+end_noembed="</noembed"
+end_noframes="</noframes"
