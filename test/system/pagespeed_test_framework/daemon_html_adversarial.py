@@ -38,6 +38,7 @@ DAEMON_HTML_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "daemon_html")
 APP_PATH = os.path.join(DAEMON_HTML_DIR, "adversarial_origin.py")
 STATIC_DIR = os.path.join(DAEMON_HTML_DIR, "static")
+FASTCGI_PATH = os.path.join(DAEMON_HTML_DIR, "fastcgi_origin.py")
 
 # The origin kinds of the live rows (`origin.kind`).
 ORIGIN_KINDS = ("static", "cgi", "proxy")
@@ -64,6 +65,25 @@ def app():
             spec.loader.exec_module(module)
         _APP = module
     return _APP
+
+
+_FASTCGI = None
+
+
+def fastcgi():
+    """The FastCGI responder module (fastcgi_origin.py), loaded as app() is:
+    a lane puts it behind its server's FastCGI gateway, forwarding to the
+    app."""
+    global _FASTCGI
+    if _FASTCGI is None:
+        try:
+            import fastcgi_origin as module  # bazel: the py_library
+        except ImportError:
+            spec = importlib.util.spec_from_file_location("fastcgi_origin", FASTCGI_PATH)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        _FASTCGI = module
+    return _FASTCGI
 
 
 class AdversarialOrigin:

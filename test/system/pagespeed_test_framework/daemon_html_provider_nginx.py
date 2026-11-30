@@ -16,7 +16,10 @@ reads:
     status, headers and body, and logging the header lines it received;
   * the adversarial origin app (daemon_html_adversarial), in this process,
     behind proxy_pass for the rows whose origin is {"app": "adversarial",
-    "kind": "proxy"}.
+    "kind": "proxy"};
+  * two FastCGI responders (test/system/daemon_html/fastcgi_origin.py), in
+    this process, one forwarding to the adversarial origin and one to the
+    row's origin, behind fastcgi_pass for the front_controller rows.
 
 Each instance has a TLS listener (the row's server, https://www.example.test),
 a plain listener for the same server (a purge naming http://), a plain
@@ -47,7 +50,8 @@ lane fixture):
                               against it)
   PAGESPEED_DHC_DIR           a scratch directory this provider owns
   PAGESPEED_DHC_PORT_BASE     the origin's port; the instances take the next
-                              eight, the adversarial origin the one after
+                              eight, the adversarial origin the one after,
+                              the two FastCGI responders the two after that
   PAGESPEED_DHC_NGINX_PRELOAD optional: a library the nginx masters start
                               with in LD_PRELOAD (an address-sanitizer
                               runtime for a sanitized module), with
@@ -130,6 +134,41 @@ FACTS_BINDING_LIVE = 0x200
 FACTS_WITHHELD = 0x800
 SIDECAR_PAIRED = 0
 HASH_BYTES = 32
+
+
+# The front_controller knob: the WordPress server block, its pages from the
+# FastCGI responder (fastcgi_pass), in the named shape:
+#   wordpress                 location / { try_files $uri $uri/
+#                             /fc/index.php?$args; } and location ~ \.php$
+#   wordpress-target-denied   the same, with deny all in the .php location
+#   wordpress-target-auth     the same, with auth_basic in the .php location
+#   client-denied             the same, with location /blog/ denying all
+#   drupal                    try_files $uri /fc/index.php?q=$uri&$args
+#   index                     index index.php (the /fc/ directory)
+#   header-keyed              X-Test-Variant: b falls back to /fc/alt.php,
+#                             any other request to /fc/index.php (a map)
+#   ua-keyed                  a GPTBot User-Agent falls back to /fc/bot.php
+#   residual-env              one target; X-Test-Variant: b changes the
+#                             script the gateway asks for (a map into a
+#                             fastcgi_param)
+#   first-pass-remap          /fc/alt answered from /fc/alt.php by try_files
+#                             on the first pass (no redirect)
+#   second-pass-remap         the hop's /fc/index.php location answers from
+#                             /fc/alt.php (try_files after the serve point)
+#   recursive-error-page      error_page 404 = /fc/index.php?$args with
+#                             recursive_error_pages on
+#   error-page                error_page 404 =200 /fc/index.php?$args
+#   named-location            try_files $uri @fc
+#   two-hop-rewrite           rewrite ... last, then try_files
+#   two-hop-try-files         try_files to a location with its own fallback
+#   x-accel                   the origin's X-Accel-Redirect: /fc-xa/...
+FRONT_CONTROLLER_SHAPES = frozenset([
+    "wordpress", "wordpress-target-denied", "wordpress-target-auth",
+    "client-denied", "drupal", "index", "header-keyed", "ua-keyed",
+    "residual-env", "first-pass-remap", "second-pass-remap",
+    "recursive-error-page", "error-page", "named-location",
+    "two-hop-rewrite", "two-hop-try-files", "x-accel",
+])
 
 
 class ProviderSetupError(RuntimeError):
@@ -760,6 +799,18 @@ class NginxProvider(conf.Provider):
         self._start_origin()
         self.adversarial_port = base + 9
         self.adversarial = adversarial.AdversarialOrigin(port=self.adversarial_port)
+        # The front controller's FastCGI pool: the scripts are the
+        # adversarial origin's (/fc/index.php and its siblings), or the row's
+        # origin for a row with a fixed response.
+        fcgi = adversarial.fastcgi()
+        self.fcgi_adversarial_port = base + 10
+        self.fcgi_origin_port = base + 11
+        self._fcgi_servers = [
+            fcgi.serve_in_thread("127.0.0.1", self.fcgi_adversarial_port,
+                                 "127.0.0.1", self.adversarial_port)[0],
+            fcgi.serve_in_thread("127.0.0.1", self.fcgi_origin_port,
+                                 "127.0.0.1", self.origin_port)[0],
+        ]
         self.uses_adversarial = False
         self.protect_variant: Optional[str] = None
         self._start_worker()
@@ -913,6 +964,10 @@ class NginxProvider(conf.Provider):
             self._wait_generation(inst)
 
     def shutdown(self) -> None:
+        for server in getattr(self, "_fcgi_servers", []):
+            server.shutdown()
+            server.server_close()
+        self._fcgi_servers = []
         for inst in self.instances.values():
             pid = inst.master_pid()
             if pid is not None and (pid, inst.conf_path) in self._started:
@@ -1091,7 +1146,12 @@ class NginxProvider(conf.Provider):
             applied.add("post_action")
         elif "post_action" in vhost:
             applied.add("post_action")
-        if vhost.get("named_location"):
+        fc_http = ""
+        if vhost.get("front_controller"):
+            fc_http, locations = self._front_controller(
+                vhost["front_controller"], guard, proxy)
+            applied.add("front_controller")
+        elif vhost.get("named_location"):
             # The page comes from a named location, after an internal
             # redirect: try_files finds no file and falls back to @app.
             locations = [f"""
@@ -1235,7 +1295,159 @@ class NginxProvider(conf.Provider):
         {''.join(locations)}
     }}
 {front}{inner}"""
-        return server, applied
+        return fc_http + server, applied
+
+    def _fastcgi(self, script: str = "$uri") -> str:
+        """The FastCGI gateway to the row's responder, the script named by
+        `script` (SCRIPT_NAME; the responder asks its origin for it)."""
+        port = self.fcgi_adversarial_port if self.uses_adversarial else self.fcgi_origin_port
+        return f"""fastcgi_pass 127.0.0.1:{port};
+            fastcgi_param SCRIPT_NAME {script};
+            fastcgi_param REQUEST_METHOD $request_method;
+            fastcgi_param QUERY_STRING $query_string;
+            fastcgi_param REQUEST_URI $request_uri;
+            fastcgi_param CONTENT_TYPE $content_type;
+            fastcgi_param CONTENT_LENGTH $content_length;
+            fastcgi_param PATH_INFO $fastcgi_path_info;"""
+
+    def _front_controller(self, shape: str, guard: str, proxy: str) -> Tuple[str, List[str]]:
+        """The front_controller knob (FRONT_CONTROLLER_SHAPES): the http-level
+        lines it needs (a map) and the row server's locations."""
+        if shape not in FRONT_CONTROLLER_SHAPES:
+            raise conf.ProviderUnsupported(f"front_controller {shape!r}")
+        root = os.path.join(self.dir, f"fc-root-{self.fragment}")
+        os.makedirs(os.path.join(root, "fc"), exist_ok=True)
+        # The script files try_files and index look for; their content is
+        # never read (the gateway asks the responder).
+        for name in ("index.php", "alt.php"):
+            with open(os.path.join(root, "fc", name), "w") as f:
+                f.write("")
+        http = ""
+        php_extra = ""
+        fallback = "/fc/index.php?$args"
+        client = f"try_files $uri $uri/ {fallback};"
+        extra: List[str] = []
+        # The row's own map variable (each row's configuration is new).
+        var = "$fc_target_" + self.fragment.split("-")[1]
+        own_php = False
+        if shape == "wordpress-target-denied":
+            php_extra = "deny all;"
+        elif shape == "wordpress-target-auth":
+            php_extra = ('auth_basic "lane";\n            '
+                         f"auth_basic_user_file {self._htpasswd()};")
+        elif shape == "drupal":
+            client = "try_files $uri /fc/index.php?q=$uri&$args;"
+        elif shape == "index":
+            client = "index index.php;"
+        elif shape == "header-keyed":
+            http = f"""
+    map $http_x_test_variant {var} {{
+        b /fc/alt.php;
+        default /fc/index.php;
+    }}
+"""
+            client = f"try_files $uri {var}?$args;"
+        elif shape == "ua-keyed":
+            http = f"""
+    map $http_user_agent {var} {{
+        ~GPTBot /fc/bot.php;
+        default /fc/index.php;
+    }}
+"""
+            client = f"try_files $uri {var}?$args;"
+        elif shape == "residual-env":
+            # The same target for every request; the answer varies on a
+            # FastCGI parameter a map sets (here, the script the responder
+            # asks for).
+            http = f"""
+    map $http_x_test_variant {var} {{
+        b /fc/alt.php;
+        default /fc/index.php;
+    }}
+"""
+            own_php = True
+            extra.append(f"""
+        location ~ \\.php$ {{
+            root {root};
+            {self._fastcgi(var)}
+        }}""")
+        elif shape == "first-pass-remap":
+            # /fc/alt is answered from /fc/alt.php on the first pass:
+            # try_files changes r->uri without a redirect.
+            extra.append(f"""
+        location = /fc/alt {{
+            root {root};
+            try_files /fc/alt.php =404;
+            {self._fastcgi()}
+        }}""")
+        elif shape == "second-pass-remap":
+            # The hop's own location answers from another script than the
+            # one the hop named: try_files there changes r->uri after the
+            # serve point.
+            extra.append(f"""
+        location = /fc/index.php {{
+            root {root};
+            try_files /fc/alt.php =404;
+            {self._fastcgi()}
+        }}""")
+        elif shape == "recursive-error-page":
+            client = f"recursive_error_pages on;\n            error_page 404 = {fallback};"
+        elif shape == "error-page":
+            client = f"error_page 404 =200 {fallback};"
+        elif shape == "named-location":
+            client = "try_files $uri @fc;"
+            extra.append(f"""
+        location @fc {{
+            {self._fastcgi("/fc/index.php")}
+        }}""")
+        elif shape == "two-hop-rewrite":
+            client = "rewrite ^/blog/(.*)$ /b2/$1 last;"
+            extra.append(f"""
+        location /b2/ {{
+            root {root};
+            {f"try_files $uri $uri/ {fallback};"}
+        }}""")
+        elif shape == "two-hop-try-files":
+            client = "try_files $uri /b2/;"
+            extra.append(f"""
+        location /b2/ {{
+            root {root};
+            try_files $uri {fallback};
+        }}""")
+        elif shape == "x-accel":
+            # The origin's answer to the client URL names an internal URI
+            # (X-Accel-Redirect); that URI's location asks the responder,
+            # which is never asked to redirect again.
+            client = proxy
+            extra.append(f"""
+        location /fc-xa/ {{
+            internal;
+            fastcgi_ignore_headers X-Accel-Redirect;
+            {self._fastcgi("/fc/index.php")}
+        }}""")
+        elif shape == "client-denied":
+            extra.append(f"""
+        location /blog/ {{
+            root {root};
+            deny all;
+            {client}
+        }}""")
+        locations = [f"""
+        location / {{
+            root {root};
+            {guard}
+            {client}
+        }}"""]
+        if not own_php:
+            locations.append(f"""
+        location ~ \\.php$ {{
+            root {root};
+            {php_extra}
+            fastcgi_split_path_info ^(.+\\.php)(/.*)$;
+            {self._fastcgi()}
+        }}""")
+        locations += extra
+        return http, locations
 
     def _serve_lines(self, vhost: dict, applied: Set[str]) -> List[str]:
         """The serve-cached-html knobs, the server's own body filters and
