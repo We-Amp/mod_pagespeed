@@ -17,7 +17,9 @@
 #      (WORK_DIR/seeds);
 #   2. replays the seeds in both modes (the regression floor);
 #   3. runs libFuzzer for SECONDS in the invariant mode, then for SECONDS in
-#      the differential mode, units into WORK_DIR/crashes;
+#      the differential mode, units into WORK_DIR/crashes; inputs up to
+#      64 KiB with a 30 s limit per input, so an input that takes quadratic
+#      time is a finding;
 #   4. scrubs the corpus (tools/ci/scrub-fuzz-corpus.sh, with the
 #      differential replay): an input that fails on this commit moves to
 #      WORK_DIR/crashes, so the corpus the caller caches holds no reproducer.
@@ -66,19 +68,22 @@ fuzz() {
   local bin="$1"
   "${BIN}/${bin}" "${WORK}/corpus" \
     -max_total_time="${SECONDS_PER_MODE}" \
-    -max_len=4096 \
+    -max_len=65536 \
     -timeout=30 \
     -rss_limit_mb=4096 \
     -dict="${DICT}" \
     -artifact_prefix="${WORK}/crashes/" \
     -print_final_stats=1 >> "${WORK}/fuzz.log" 2>&1
 }
+# libFuzzer's last status line, without the mutation (MS:) and dictionary
+# (DE:) parts, which can quote input bytes.
+status() { grep -aE '^#[0-9]+' "${WORK}/fuzz.log" | tail -1 | sed -E 's/ (MS|DE):.*//'; }
 fuzz url_fuzz_lf
 inv_rc=$?
-echo "invariant mode: rc=${inv_rc}; $(grep -E '^#[0-9]+' "${WORK}/fuzz.log" | tail -1)"
+echo "invariant mode: rc=${inv_rc}; $(status)"
 fuzz url_diff_fuzz_lf
 diff_rc=$?
-echo "differential mode: rc=${diff_rc}; $(grep -E '^#[0-9]+' "${WORK}/fuzz.log" | tail -1)"
+echo "differential mode: rc=${diff_rc}; $(status)"
 units="$(find "${WORK}/crashes" -type f | wc -l | tr -d ' ')"
 
 # 4. Scrub the corpus before anything caches it.
