@@ -5,7 +5,9 @@ load(
 
 licenses(["notice"])  # Apache 2
 
-# GoogleUrl's cost per operation on the parser the build selects:
+# GoogleUrl's cost per operation on the parser the build selects
+# (GoogleUrlSpeedTest.Operations), and on googleurl and ada side by side
+# (GoogleUrlSpeedTest.BothParsers):
 #   bazel run -c opt //benchmark/pagespeed/kernel/http:google_url_speed_test
 #   bazel run -c opt --//pagespeed/kernel/http:url_backend=ada \
 #     //benchmark/pagespeed/kernel/http:google_url_speed_test
@@ -18,5 +20,8 @@ pagespeed_cc_benchmark(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http:google_url",
+        "//pagespeed/kernel/http:google_url_ada",
+        "//pagespeed/kernel/http:google_url_backend",
+        "//pagespeed/kernel/http:google_url_gurl",
     ],
 )

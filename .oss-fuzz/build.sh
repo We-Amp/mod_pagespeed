@@ -17,10 +17,12 @@
 # Each harness is one source file with two build modes (see its header): a
 # replay main() by default, LLVMFuzzerTestOneInput behind -D<NAME>_LIBFUZZER.
 # The define goes in through --per_file_copt, so one Bazel invocation builds
-# every harness, each linked against $LIB_FUZZING_ENGINE. The CSS, JS and
-# inline style text harnesses carry their seed corpus in the source
+# every harness, each linked against $LIB_FUZZING_ENGINE. The CSS, JS, URL
+# and inline style text harnesses carry their seed corpus in the source
 # (--dump_corpus on the replay binary); the other three read theirs from
-# tools/*-corpus/seeds.
+# tools/*-corpus/seeds. The URL harness is built in its invariant mode only:
+# its differential mode reports the known differences between two URL
+# parsers and runs in the nightly fuzz lane instead.
 
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 
@@ -34,6 +36,7 @@ export USE_BAZEL_VERSION
 readonly HARNESSES=(
   "//pagespeed/kernel/html:html_fuzz|html_parse_fuzzer|pagespeed/kernel/html/html_fuzz[.]cc|HTML_PARSE_LIBFUZZER|dir:tools/html-parse-corpus/seeds"
   "//pagespeed/kernel/html:inline_style_text_fuzz|inline_style_text_fuzzer|pagespeed/kernel/html/inline_style_text_fuzz[.]cc|INLINE_STYLE_TEXT_LIBFUZZER|dump"
+  "//pagespeed/kernel/http:google_url_fuzz|google_url_fuzzer|pagespeed/kernel/http/google_url_fuzz[.]cc|GOOGLE_URL_LIBFUZZER|dump"
   "//pagespeed/kernel/js:js_minify_fuzz|js_minify_fuzzer|pagespeed/kernel/js/js_minify_fuzz[.]cc|JS_MINIFY_LIBFUZZER JS_MINIFY_FUZZ_SANITIZER_ONLY|dump"
   "//pagespeed/kernel/packs:pack_loader_fuzz|pack_loader_fuzzer|pagespeed/kernel/packs/pack_loader_fuzz[.]cc|PACK_LOADER_LIBFUZZER|dir:tools/pack-loader-corpus/seeds"
   "//pagespeed/kernel/packs:rule_pack_filter_fuzz|rule_pack_filter_fuzzer|pagespeed/kernel/packs/rule_pack_filter_fuzz[.]cc|RULE_PACK_FILTER_LIBFUZZER|dir:tools/rule-pack-filter-corpus/seeds"
