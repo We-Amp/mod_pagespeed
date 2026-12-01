@@ -397,9 +397,10 @@ TEST_P(PagespeedUrlStabilityTest, EveryCorpusUrlStillDecodes) {
       }
     }
   }
-  printf("%s: %d .pagespeed. URLs written on googleurl (signed: %d), "
-         "%d failures\n",
-         GetParam()->name, checked, signed_rows, failures);
+  printf(
+      "%s: %d .pagespeed. URLs written on googleurl (signed: %d), "
+      "%d failures\n",
+      GetParam()->name, checked, signed_rows, failures);
   for (const auto& entry : classed_count) {
     printf("  decoded as class %s expects: %d\n", entry.first.c_str(),
            entry.second);
