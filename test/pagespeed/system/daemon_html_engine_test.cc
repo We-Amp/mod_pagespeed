@@ -928,6 +928,36 @@ TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
   EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
 }
 
+// The echo check of a body fed in pieces finds what one whole body shows,
+// wherever the pieces meet, also percent-encoded, and finds nothing else.
+TEST(DaemonHtmlCookieEchoScanTest, FindsAValueWhereverThePiecesMeet) {
+  const std::vector<std::pair<GoogleString, GoogleString>> cookies = {
+      {"_ga", "GA1.2.1234567890"}};
+  for (const GoogleString& shown :
+       {GoogleString("GA1.2.1234567890"),
+        GoogleString("GA1%2E2%2E1234567890"),
+        GoogleString("%47%41%31%2E%32%2E%31%32%33%34%35%36%37%38%39%30")}) {
+    const GoogleString body = StrCat("<p>", shown, "</p>");
+    for (size_t piece = 1; piece <= body.size(); ++piece) {
+      DaemonHtmlCookieEchoScan scan;
+      scan.Init(cookies);
+      for (size_t i = 0; i < body.size(); i += piece) {
+        scan.Add(StringPiece(body).substr(i, piece));
+      }
+      GoogleString name;
+      EXPECT_TRUE(scan.Echoed({}, &name)) << shown << " in pieces of " << piece;
+      EXPECT_EQ("_ga", name);
+    }
+  }
+  DaemonHtmlCookieEchoScan scan;
+  scan.Init(cookies);
+  scan.Add("<p>GA1.2.123456789</p>");
+  scan.Add("0");
+  GoogleString name;
+  EXPECT_FALSE(scan.Echoed({}, &name));
+  EXPECT_TRUE(scan.Echoed({{"X-Visitor", "GA1.2.1234567890"}}, &name));
+}
+
 TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {
   // An entry this process removed, stored again by a peer process (the
   // injected removal leaves the volume as it is), then refused again.

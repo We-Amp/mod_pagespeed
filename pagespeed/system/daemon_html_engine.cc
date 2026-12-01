@@ -85,6 +85,8 @@ constexpr size_t kUnpairedMax = 1024;
 constexpr size_t kIgnorableCookieValuesMax = 32;
 // The echo check's floor for a value worth looking for.
 constexpr size_t kCookieEchoMinBytes = 8;
+// The engine's refusal of a page that repeats an ignore-listed cookie value.
+constexpr char kCookieEchoReason[] = "cookie_echo";
 // The longest name a decision line's detail carries (the library's grammar).
 constexpr size_t kDetailMaxBytes = 128;
 
@@ -548,33 +550,10 @@ bool EchoedCookie(
     const std::vector<std::pair<GoogleString, GoogleString>>& cookies,
     const GoogleString& body, const DaemonHtmlHeaderLines& headers,
     GoogleString* name) {
-  std::vector<GoogleString> needles;
-  std::vector<size_t> owner;
-  for (size_t c = 0; c < cookies.size(); ++c) {
-    const GoogleString& value = cookies[c].second;
-    const GoogleString decoded = PercentDecoded(value);
-    for (const GoogleString* form : {&value, &decoded}) {
-      if (form->size() < kCookieEchoMinBytes) continue;
-      if (form == &decoded && decoded == value) continue;
-      needles.push_back(*form);
-      owner.push_back(c);
-    }
-  }
-  if (needles.empty()) return false;
-  auto scan = [&](StringPiece text) {
-    int n = FirstNeedleIn(text, needles);
-    if (n < 0 && text.find('%') != StringPiece::npos) {
-      n = FirstNeedleIn(PercentDecoded(text), needles);
-    }
-    return n;
-  };
-  int n = scan(body);
-  for (size_t h = 0; n < 0 && h < headers.size(); ++h) {
-    n = scan(headers[h].second);
-  }
-  if (n < 0) return false;
-  *name = cookies[owner[n]].first;
-  return true;
+  DaemonHtmlCookieEchoScan scan;
+  scan.Init(cookies);
+  scan.Add(body);
+  return scan.Echoed(headers, name);
 }
 
 const char* CStrOrNull(bool present, const GoogleString& value) {
@@ -630,6 +609,69 @@ class ServeReads {
 };
 
 }  // namespace
+
+void DaemonHtmlCookieEchoScan::Init(
+    const std::vector<std::pair<GoogleString, GoogleString>>& cookies) {
+  needles_.clear();
+  owner_.clear();
+  names_.clear();
+  tail_.clear();
+  overlap_ = 0;
+  found_ = -1;
+  for (size_t c = 0; c < cookies.size(); ++c) {
+    names_.push_back(cookies[c].first);
+    const GoogleString& value = cookies[c].second;
+    const GoogleString decoded = PercentDecoded(value);
+    for (const GoogleString* form : {&value, &decoded}) {
+      if (form->size() < kCookieEchoMinBytes) continue;
+      if (form == &decoded && decoded == value) continue;
+      needles_.push_back(*form);
+      owner_.push_back(c);
+      // Percent-encoded in the body, a value takes up to three bytes for
+      // each of its own.
+      overlap_ = std::max(overlap_, 3 * form->size() - 1);
+    }
+  }
+}
+
+int DaemonHtmlCookieEchoScan::Scan(StringPiece text) const {
+  int n = FirstNeedleIn(text, needles_);
+  if (n < 0 && text.find('%') != StringPiece::npos) {
+    n = FirstNeedleIn(PercentDecoded(text), needles_);
+  }
+  return n;
+}
+
+void DaemonHtmlCookieEchoScan::Add(StringPiece piece) {
+  if (needles_.empty() || found_ >= 0 || piece.empty()) return;
+  if (!tail_.empty()) {
+    // An occurrence that starts in the tail ends within the first overlap_
+    // bytes of this piece.
+    GoogleString join = tail_;
+    join.append(piece.data(), std::min(piece.size(), overlap_));
+    found_ = Scan(join);
+    if (found_ >= 0) return;
+  }
+  found_ = Scan(piece);
+  if (found_ >= 0) return;
+  if (piece.size() >= overlap_) {
+    tail_.assign(piece.data() + piece.size() - overlap_, overlap_);
+  } else {
+    tail_.append(piece.data(), piece.size());
+    if (tail_.size() > overlap_) tail_.erase(0, tail_.size() - overlap_);
+  }
+}
+
+bool DaemonHtmlCookieEchoScan::Echoed(const DaemonHtmlHeaderLines& headers,
+                                      GoogleString* name) const {
+  int n = found_;
+  for (size_t h = 0; n < 0 && h < headers.size(); ++h) {
+    n = Scan(headers[h].second);
+  }
+  if (n < 0) return false;
+  *name = names_[owner_[n]];
+  return true;
+}
 
 const char* DaemonHtmlAjaxMarker(StringPiece name, StringPiece value) {
   TrimWhitespace(&value);
@@ -1388,6 +1430,7 @@ void DaemonHtmlRecording::AddBody(const char* data, size_t size) {
     if (body_.size() < kBodyPrefixBytes) {
       body_.append(data, std::min(size, kBodyPrefixBytes - body_.size()));
     }
+    echo_scan_.Add(StringPiece(data, size));
     return;
   }
   if (budget_refused_ || over_size_) return;
@@ -1956,6 +1999,15 @@ const char* DaemonHtmlEngine::BindingRefusal(
   return nullptr;
 }
 
+void DaemonHtmlEngine::NoteEvaluatedRefused() {
+  // A response the request policy refused before it was recorded is judged
+  // like one the library refused: its reason counter, already counted, adds
+  // up with the others to daemon_html_refused.  Counted at the store only,
+  // never at a lookup, so once per response.
+  counters_->evaluated->Add(1);
+  counters_->refused->Add(1);
+}
+
 void DaemonHtmlEngine::NoteInternalRefused(const DaemonHtmlRequestFacts& facts,
                                            const char* cause) {
   counters_->internal_refused->Add(1);
@@ -2422,6 +2474,7 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     if (!reason.empty()) {
       NoteRequestRefused(facts, policy, reason, detail,
                          may_store ? ServeModeName() : "report-only");
+      NoteEvaluatedRefused();
       return nullptr;
     }
   } else if (!facts.ajax_marker.empty()) {
@@ -2429,6 +2482,7 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     // which must never be kept under the page's key.  In report-only too,
     // so the report says what serving would do.
     counters_->refused_request_header->Add(1);
+    NoteEvaluatedRefused();
     if (deps_.substrate.abi->VersionMinor() >= kRequestHeaderReasonMinor) {
       LogServeSide("refuse", "request_header", facts.host, facts.path, 0, 0, 0,
                    nullptr, -1, may_store ? ServeModeName() : "report-only");
@@ -2445,6 +2499,9 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     recording->blocking_cookie_ = policy.blocking_cookie;
     recording->ignorable_cookies_ = std::move(policy.ignorable_cookies);
     recording->request_stamp_ = policy.stamp;
+    // Only a recording that reports needs the scan as the body arrives; a
+    // store keeps the whole body and checks it as it writes.
+    if (!may_store) recording->echo_scan_.Init(recording->ignorable_cookies_);
   }
   return recording;
 }
@@ -2542,8 +2599,12 @@ void DaemonHtmlEngine::Report(const DaemonHtmlRecording& r,
                                                  : found->second)
         ->Add(1);
   }
-  // A store is logged when it is written (Commit).
-  if (log_ == nullptr || (serve_line && would_store)) return;
+  // A store is logged when it is written (Commit).  The decision line has
+  // no report-only form of the engine's echo refusal: counted, not logged.
+  if (log_ == nullptr || (serve_line && would_store) ||
+      (!serve_line && v.reason == kCookieEchoReason)) {
+    return;
+  }
 
   const DaemonAbi* abi = deps_.substrate.abi;
   const DaemonHtmlRequestFacts& f = r.facts_;
@@ -2707,7 +2768,21 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
       mode, body_complete, &fin);
   if (!r->may_store_) {
     // Report-only: the final view's verdict, the one the report has always
-    // read.
+    // read.  A page a store would refuse for an echoed ignore-listed cookie
+    // is reported refused for it too.
+    GoogleString echoed;
+    if (final_ok && fin.would_store() && !r->ignorable_cookies_.empty() &&
+        (r->echo_scan_.active()
+             ? r->echo_scan_.Echoed(store_view, &echoed)
+             : EchoedCookie(r->ignorable_cookies_, r->body_, store_view,
+                            &echoed))) {
+      StoreVerdict refused = fin;
+      refused.action = kPsHtmlStoreActionRefuse;
+      refused.reason = kCookieEchoReason;
+      refused.detail.clear();
+      Report(*r, refused, true, store_view, final_view, /*serve_line=*/false);
+      return;
+    }
     Report(*r, fin, final_ok, store_view, final_view, /*serve_line=*/false);
     return;
   }
@@ -2937,8 +3012,8 @@ void DaemonHtmlEngine::Commit(
   if (!ignorable_cookies.empty()) {
     GoogleString echoed;
     if (EchoedCookie(ignorable_cookies, body, store_view, &echoed)) {
-      counters_->refused_by_reason["cookie_echo"]->Add(1);
-      LogServeSide("refuse", "cookie_echo", facts.host, facts.path, 200,
+      counters_->refused_by_reason[kCookieEchoReason]->Add(1);
+      LogServeSide("refuse", kCookieEchoReason, facts.host, facts.path, 200,
                    body.size(), verdict.lifetime_s, nullptr, -1, nullptr,
                    echoed);
       return;

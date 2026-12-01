@@ -120,7 +120,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_refused_url_disagree:
     "Store refusals: the server and the module disagree about the request's URL. Shown as a warning.",
   daemon_html_refused_request_header:
-    "Refused for a request header: a script's request, or (C API 1.15) a header the cache key does not contain. Counted at the store and again at each lookup the cache makes. Not part of the evaluated responses.",
+    "Refused for a request header: a script's request, or (C API 1.15) a header the cache key does not contain. Counted at the store and again at each lookup the cache makes; the store's count is part of the evaluated and refused responses.",
   daemon_html_sidecar_write_failed:
     "Stores abandoned because the saved response headers could not be written; nothing is stored in that case.",
   daemon_html_sidecar_unpaired_stale:

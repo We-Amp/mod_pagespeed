@@ -585,6 +585,34 @@ DaemonMarkdownCompressDemands* ProcessDaemonMarkdownCompressDemands();
 
 class DaemonHtmlEngine;
 
+// Looks for the values of ignore-listed cookies in a page, as they are or
+// percent-decoded, in a body fed piece by piece without keeping it: where
+// two pieces meet is read through a short tail of the earlier one.
+class DaemonHtmlCookieEchoScan {
+ public:
+  // The (name, value) pairs looked for; a value shorter than the minimum is
+  // never looked for.  Starts the scan again.
+  void Init(const std::vector<std::pair<GoogleString, GoogleString>>& cookies);
+  // Whether there is anything to look for.
+  bool active() const { return !needles_.empty(); }
+  // The next piece of the body.
+  void Add(StringPiece piece);
+  // Whether a value occurs in the body fed so far or in a value of
+  // `headers`, with that cookie's name in *name.
+  bool Echoed(const DaemonHtmlHeaderLines& headers, GoogleString* name) const;
+
+ private:
+  int Scan(StringPiece text) const;
+
+  std::vector<GoogleString> needles_;
+  std::vector<size_t> owner_;
+  std::vector<GoogleString> names_;
+  // The longest stretch of body one occurrence can take, less one byte.
+  size_t overlap_ = 0;
+  GoogleString tail_;
+  int found_ = -1;
+};
+
 // The capture of one response: created by StartRecording, fed by the port,
 // finished once.  Not thread-safe; one request.
 class DaemonHtmlRecording {
@@ -662,6 +690,10 @@ class DaemonHtmlRecording {
   bool cookie_classified_ = false;
   bool blocking_cookie_ = false;
   std::vector<std::pair<GoogleString, GoogleString>> ignorable_cookies_;
+  // A recording that only reports keeps the body's prefix alone, so the echo
+  // check reads the body as it arrives: the report refuses what a store
+  // would.
+  DaemonHtmlCookieEchoScan echo_scan_;
   // With C API 1.15: the stamp the stored page records, bound to the
   // request's target (DaemonHtmlBoundPolicyStamp).
   uint64 request_stamp_ = 0;
@@ -979,6 +1011,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                           const RequestPolicy& policy,
                           const GoogleString& reason,
                           const GoogleString& detail, const char* mode);
+  // A response the request policy refused at the store, before it was
+  // recorded: evaluated and refused, as a library refusal is.
+  void NoteEvaluatedRefused();
   // Why the engine does not evaluate this request as an internal request
   // or by its target binding (DaemonHtmlRequestFacts::internal,
   // front_controller_hop, target_required), or nullptr: the cause, which
