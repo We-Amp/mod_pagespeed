@@ -171,7 +171,10 @@ class BreakerHarness {
   std::unique_ptr<ThreadSystem> thread_system_;
   MockTimer timer_;
   SimpleStats stats_;
-  MockMessageHandler handler_{new NullMutex};
+  // Breakers made here may log from several threads at once (each stands in
+  // for a separate process that shares this one handler), so the handler's
+  // buffer needs a real mutex.
+  MockMessageHandler handler_{thread_system_->NewMutex()};
 };
 
 bool AlwaysPurged() { return true; }
