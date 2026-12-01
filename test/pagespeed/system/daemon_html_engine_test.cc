@@ -936,8 +936,7 @@ TEST(DaemonHtmlCookieEchoScanTest, FindsAValueWhereverThePiecesMeet) {
   const std::vector<std::pair<GoogleString, GoogleString>> cookies = {
       {"_ga", "GA1.2.1234567890"}};
   for (const GoogleString& shown :
-       {GoogleString("GA1.2.1234567890"),
-        GoogleString("GA1%2E2%2E1234567890"),
+       {GoogleString("GA1.2.1234567890"), GoogleString("GA1%2E2%2E1234567890"),
         GoogleString("%47%41%31%2E%32%2E%31%32%33%34%35%36%37%38%39%30")}) {
     const GoogleString body = StrCat("<p>", shown, "</p>");
     for (size_t piece = 1; piece <= body.size(); ++piece) {

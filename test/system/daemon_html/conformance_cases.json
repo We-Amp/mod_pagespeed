@@ -33905,10 +33905,9 @@
               "body_ref": "page_echo_short"
             },
             "expect": {
-              "calls": [
-                {
-                  "fn": "ps_cache_write_original_site"
-                }
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site"
               ],
               "counters": {
                 "daemon_html_evaluated": 1,

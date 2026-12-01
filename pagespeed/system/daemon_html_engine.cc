@@ -2772,10 +2772,9 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     // is reported refused for it too.
     GoogleString echoed;
     if (final_ok && fin.would_store() && !r->ignorable_cookies_.empty() &&
-        (r->echo_scan_.active()
-             ? r->echo_scan_.Echoed(store_view, &echoed)
-             : EchoedCookie(r->ignorable_cookies_, r->body_, store_view,
-                            &echoed))) {
+        (r->echo_scan_.active() ? r->echo_scan_.Echoed(store_view, &echoed)
+                                : EchoedCookie(r->ignorable_cookies_, r->body_,
+                                               store_view, &echoed))) {
       StoreVerdict refused = fin;
       refused.action = kPsHtmlStoreActionRefuse;
       refused.reason = kCookieEchoReason;
