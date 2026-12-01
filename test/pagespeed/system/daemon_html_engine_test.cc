@@ -961,16 +961,18 @@ TEST(DaemonHtmlCookieEchoScanTest, FindsAValueWhereverThePiecesMeet) {
 
 // The automaton finds exactly what a search of the text and of its
 // percent-decoded form finds, for values that overlap each other and
-// texts that hold escapes, fed in pieces of every size.
+// texts that hold escapes, fed in pieces of every size.  Most rounds
+// plant a value form in the text, as it is or partly %XX-encoded, so both
+// outcomes are seen.
 TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
+  auto hex = [](char c) {
+    return (c >= '0' && c <= '9')   ? c - '0'
+           : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+           : (c >= 'A' && c <= 'F') ? c - 'A' + 10
+                                    : -1;
+  };
   // PercentDecoded's reading: %XX with two hex digits is one byte.
-  auto decoded = [](const GoogleString& in) {
-    auto hex = [](char c) {
-      return (c >= '0' && c <= '9')   ? c - '0'
-             : (c >= 'a' && c <= 'f') ? c - 'a' + 10
-             : (c >= 'A' && c <= 'F') ? c - 'A' + 10
-                                      : -1;
-    };
+  auto decoded = [&hex](const GoogleString& in) {
     GoogleString out;
     for (size_t i = 0; i < in.size(); ++i) {
       if (in[i] == '%' && i + 2 < in.size() && hex(in[i + 1]) >= 0 &&
@@ -984,6 +986,7 @@ TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
     return out;
   };
   const char kAlphabet[] = "ab%41";
+  const char kHex[] = "0123456789ABCDEF";
   uint32_t seed = 12345;
   auto next = [&seed]() {
     seed = seed * 1103515245u + 12345u;
@@ -994,13 +997,34 @@ TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
     for (size_t i = 0; i < n; ++i) t.push_back(kAlphabet[next() % 5]);
     return t;
   };
+  int positives = 0;
+  int negatives = 0;
   for (int round = 0; round < 400; ++round) {
     std::vector<std::pair<GoogleString, GoogleString>> cookies;
     const int count = 1 + next() % 3;
     for (int c = 0; c < count; ++c) {
       cookies.emplace_back(StrCat("c", c), random_text(8 + next() % 5));
     }
-    const GoogleString text = random_text(next() % 200);
+    GoogleString text = random_text(next() % 200);
+    if (next() % 4 != 0) {
+      // A value form, some of its bytes written as %XX, put somewhere in
+      // the text (it may still not be found: a decoded form under the
+      // minimum, or an escape the text around it completes).
+      const GoogleString& value = cookies[next() % cookies.size()].second;
+      const GoogleString form = next() % 2 == 0 ? value : decoded(value);
+      GoogleString planted;
+      for (const char c : form) {
+        if (next() % 3 == 0) {
+          const unsigned char u = static_cast<unsigned char>(c);
+          planted.push_back('%');
+          planted.push_back(kHex[u >> 4]);
+          planted.push_back(kHex[u & 15]);
+        } else {
+          planted.push_back(c);
+        }
+      }
+      text.insert(next() % (text.size() + 1), planted);
+    }
     bool want = false;
     for (const auto& [name, value] : cookies) {
       for (const GoogleString& form : {value, decoded(value)}) {
@@ -1009,6 +1033,7 @@ TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
                decoded(text).find(form) != GoogleString::npos;
       }
     }
+    ++(want ? positives : negatives);
     for (const size_t piece :
          {size_t{1}, size_t{2}, size_t{3}, size_t{7}, size_t{1000}}) {
       DaemonHtmlCookieEchoScan scan;
@@ -1025,26 +1050,52 @@ TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
       EXPECT_EQ(want, headers.Echoed({{"X-Visitor", text}}, &name)) << text;
     }
   }
+  // Both outcomes are exercised.
+  EXPECT_GT(positives, 100);
+  EXPECT_GT(negatives, 100);
 }
 
 // Listed cookie values longer together than the echo check reads make the
-// request one with a blocking cookie: nothing is stored for it.
+// request one with a blocking cookie: nothing is stored for it, and its
+// lookup is refused too.  A value's percent-decoded form counts toward the
+// total.
 TEST_F(DaemonHtmlEngineTest, ListedValuesOverTheEchoCapacityBlock) {
-  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesIgnorableOnly;
-  const GoogleString value(DaemonHtmlCookieEchoScan::kMaxNeedleBytes + 1, 'v');
-  abi_.ignorable_value = value;
-  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
-  InlinePort port;
-  DaemonHtmlRequestFacts facts = MarkdownRequest();
-  facts.has_cookie = true;
-  facts.cookie_lines = {StrCat("_ga=", value)};
-  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
-  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_cookie_request")->Get());
-  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
-  EXPECT_EQ(DaemonHtmlCookieEchoScan::kMaxNeedleBytes,
-            DaemonHtmlCookieEchoScan::NeedleBytes(
-                {{"_ga", GoogleString(DaemonHtmlCookieEchoScan::kMaxNeedleBytes,
-                                      'v')}}));
+  const size_t kMax = DaemonHtmlCookieEchoScan::kMaxNeedleBytes;
+  EXPECT_EQ(kMax, DaemonHtmlCookieEchoScan::NeedleBytes(
+                      {{"_ga", GoogleString(kMax, 'v')}}));
+  // 2503 bytes as sent, 2501 decoded: under the cap alone, over it together.
+  const GoogleString encoded = StrCat(GoogleString(2500, 'v'), "%41");
+  EXPECT_EQ(2503u + 2501u,
+            DaemonHtmlCookieEchoScan::NeedleBytes({{"_ga", encoded}}));
+  for (const GoogleString& value : {GoogleString(kMax + 1, 'v'), encoded}) {
+    SCOPED_TRACE(value.size());
+    abi_.mutable_injection()->cookies.cookie_class =
+        kPsHtmlCookiesIgnorableOnly;
+    abi_.ignorable_value = value;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_cookie = true;
+    facts.cookie_lines = {StrCat("_ga=", value)};
+    const int64 before =
+        stats_.GetVariable("daemon_html_refused_cookie_request")->Get();
+    const int64 refused_before =
+        stats_.GetVariable("daemon_html_refused")->Get();
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+    const DaemonHtmlServeResult served = engine->Serve(facts, &port);
+    EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, served.kind);
+    EXPECT_EQ("cookie_request", served.reason);
+    // Once at the store and once at the lookup; only the store's count is
+    // in daemon_html_refused.
+    EXPECT_EQ(before + 2,
+              stats_.GetVariable("daemon_html_refused_cookie_request")->Get());
+    EXPECT_EQ(refused_before + 1,
+              stats_.GetVariable("daemon_html_refused")->Get());
+  }
+  // Just under the cap together: listed, and stored as an anonymous request.
+  abi_.ignorable_value = StrCat(GoogleString(2046, 'v'), "%41");
+  EXPECT_EQ(kMax, DaemonHtmlCookieEchoScan::NeedleBytes(
+                      {{"_ga", abi_.ignorable_value}}));
 }
 
 TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {
