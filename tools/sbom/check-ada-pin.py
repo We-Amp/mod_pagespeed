@@ -18,14 +18,18 @@ what the build reads:
     downloads to write the URL corpus.
 
 A tree with neither an ada pin nor ada-pin.json passes: removing ada removes
-both. A tree with only one of them fails.
+both. A tree with only one of them fails. The build files are read with their
+`#` comments removed. The ada rule must be one `http_archive` with exactly one
+sha256 and one URL (the ada-url/ada release archive) and no patch, inline BUILD
+file or second integrity value; any other rule named "ada" fails the check.
 
 The same file is carried, byte for byte, by both repositories.
 
 Usage:
     tools/sbom/check-ada-pin.py               # check this repository
     tools/sbom/check-ada-pin.py --root DIR    # check another tree
-    tools/sbom/check-ada-pin.py --print       # print the record the tree implies
+    tools/sbom/check-ada-pin.py --print       # print only the record the tree implies
+                                              # (JSON on stdout, exit 0; no check)
     tools/sbom/check-ada-pin.py --self-test   # prove the check fails where it should
 
 Exit status: 0 on a match (or no ada at all), 1 on any mismatch.
@@ -38,6 +42,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -62,77 +67,216 @@ def sha256_of(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def pin_from_module_bazel(text):
-    """The `http_archive(name = "ada", ...)` block of MODULE.bazel, or None."""
-    m = re.search(r'http_archive\(\s*name\s*=\s*"ada"\s*,(.*?)\n\)', text, re.S)
-    if not m:
-        return None
-    block = m.group(1)
-    sha = re.search(r'sha256\s*=\s*"([0-9a-f]{64})"', block)
-    url = re.search(r'"(https://github\.com/ada-url/ada/archive/refs/tags/v([^"/]+)\.tar\.gz)"', block)
-    prefix = re.search(r'strip_prefix\s*=\s*"ada-([^"]+)"', block)
-    build = re.search(r'build_file\s*=\s*"//third_party:ada\.BUILD"', block)
+# Attributes that change what is built from the archive, or add a second
+# source of its bytes. The pin admits none of them: a patch or an inline BUILD
+# file would make the same record describe different code.
+FORBIDDEN_ATTRS = (
+    "patches", "patch_args", "patch_cmds", "patch_cmds_win", "patch_strip",
+    "patch_tool", "remote_patches", "remote_patch_strip", "build_file_content",
+    "workspace_file", "workspace_file_content", "add_prefix", "integrity",
+    "remote_file_urls", "remote_file_integrity", "remote_module_file_urls",
+    "remote_module_file_integrity",
+)
+
+ADA_NAME = re.compile(r'\bname\s*=\s*"ada"')
+HEX64 = r"[0-9a-f]{64}"
+RELEASE_URL = r"https://github\.com/ada-url/ada/archive/refs/tags/v"
+
+
+def strip_comments(text):
+    """Starlark text with every `#` comment removed (strings are kept)."""
+    out = []
+    i, n = 0, len(text)
+    quote = None
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                out.append(text[i:i + 2])
+                i += 2
+                continue
+            if text.startswith(quote, i):
+                out.append(quote)
+                i += len(quote)
+                quote = None
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if c == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c in "\"'":
+            quote = c * 3 if text.startswith(c * 3, i) else c
+            out.append(quote)
+            i += len(quote)
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def calls(text):
+    """[(rule, open, close)] for every `identifier(` ... `)` in comment-free
+    text (strings skipped when matching parentheses)."""
+    pairs, stack = [], []
+    i, n = 0, len(text)
+    quote = None
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if text.startswith(quote, i):
+                i += len(quote)
+                quote = None
+                continue
+            i += 1
+            continue
+        if c in "\"'":
+            quote = c * 3 if text.startswith(c * 3, i) else c
+            i += len(quote)
+            continue
+        if c == "(":
+            m = re.search(r"([A-Za-z_][A-Za-z0-9_.]*)\s*$", text[:i])
+            stack.append((m.group(1) if m else "", i))
+        elif c == ")" and stack:
+            rule, start = stack.pop()
+            pairs.append((rule, start, i))
+        i += 1
+    return pairs
+
+
+def ada_rules(text):
+    """[(rule, body)] for every call in comment-free text whose own
+    arguments name the repository "ada" (`name = "ada"`, any position)."""
+    found = []
+    pairs = calls(text)
+    for m in ADA_NAME.finditer(text):
+        enclosing = [p for p in pairs if p[1] < m.start() < p[2]]
+        if not enclosing:
+            found.append(("", text[m.start():m.end()]))
+            continue
+        rule, start, end = max(enclosing, key=lambda p: p[1])
+        # body includes the closing parenthesis, so the last argument can be
+        # matched with a trailing [,)].
+        found.append((rule, text[start + 1:end + 1]))
+    return found
+
+
+def common_block_errors(src, body):
     errors = []
-    if not sha:
-        errors.append("MODULE.bazel: the ada http_archive has no sha256")
-    if not url:
-        errors.append("MODULE.bazel: the ada http_archive has no ada-url/ada release URL")
-    if url and prefix and prefix.group(1) != url.group(2):
-        errors.append(f"MODULE.bazel: strip_prefix ada-{prefix.group(1)} does not match "
-                      f"the URL's version {url.group(2)}")
-    if not build:
-        errors.append("MODULE.bazel: the ada http_archive does not use //third_party:ada.BUILD")
+    for attr in FORBIDDEN_ATTRS:
+        if re.search(rf"\b{attr}\s*=", body):
+            errors.append(f"{src}: the ada http_archive sets {attr}; the pin admits no "
+                          "patch, inline BUILD file or second integrity value")
+    if len(re.findall(r"\bsha256\s*=", body)) != 1:
+        errors.append(f"{src}: the ada http_archive must set sha256 exactly once")
+    if re.search(r"\burls\s*=", body) and re.search(r"\burl\s*=", body):
+        errors.append(f"{src}: the ada http_archive sets both url and urls")
+    if len(re.findall(r'"https?://', body)) != 1:
+        errors.append(f"{src}: the ada http_archive must name exactly one URL, the "
+                      "ada-url/ada release archive")
+    return errors
+
+
+def pin_from_module_bazel(text):
+    """The ada pin in MODULE.bazel (pagespeed-optimizer), or None."""
+    text = strip_comments(text)
+    rules = ada_rules(text)
+    if not rules:
+        return None
+    errors = []
+    if len(rules) > 1:
+        errors.append(f"{MODULE_BAZEL}: {len(rules)} rules are named \"ada\"; keep one")
+    rule, body = rules[0]
+    if rule != "http_archive":
+        errors.append(f"{MODULE_BAZEL}: ada is declared by {rule or 'an unknown rule'}"
+                      "(), not http_archive(); this check does not know that form")
+        return {"source": MODULE_BAZEL, "version": None, "url": None, "sha256": None,
+                "errors": errors}
+    errors.extend(common_block_errors(MODULE_BAZEL, body))
+    shas = re.findall(rf'\bsha256\s*=\s*"({HEX64})"\s*[,)]', body)
+    urls = re.findall(rf'"({RELEASE_URL}([^"/]+)\.tar\.gz)"', body)
+    prefix = re.findall(r'\bstrip_prefix\s*=\s*"ada-([^"]+)"\s*[,)]', body)
+    build = re.findall(r'\bbuild_file\s*=\s*"//third_party:ada\.BUILD"\s*[,)]', body)
+    if len(shas) != 1:
+        errors.append(f"{MODULE_BAZEL}: the ada http_archive has no single literal sha256")
+    if len(urls) != 1:
+        errors.append(f"{MODULE_BAZEL}: the ada http_archive has no single ada-url/ada "
+                      "release URL")
+    if len(prefix) != 1 or (len(urls) == 1 and prefix[0] != urls[0][1]):
+        errors.append(f"{MODULE_BAZEL}: strip_prefix is not ada-<the URL's version>")
+    if len(build) != 1:
+        errors.append(f"{MODULE_BAZEL}: the ada http_archive does not use "
+                      "//third_party:ada.BUILD")
     return {
         "source": MODULE_BAZEL,
-        "version": url.group(2) if url else None,
-        "url": url.group(1) if url else None,
-        "sha256": sha.group(1) if sha else None,
+        "version": urls[0][1] if len(urls) == 1 else None,
+        "url": urls[0][0] if len(urls) == 1 else None,
+        "sha256": shas[0] if len(shas) == 1 else None,
         "errors": errors,
     }
 
 
 def pin_from_repositories_bzl(text):
-    """ADA_VERSION / ADA_SHA from bazel/repositories.bzl, or None."""
-    version = re.search(r'^ADA_VERSION\s*=\s*"([^"]+)"', text, re.M)
-    sha = re.search(r'^ADA_SHA\s*=\s*"([0-9a-f]{64})"', text, re.M)
-    archive = re.search(r'http_archive\(\s*name\s*=\s*"ada"\s*,(.*?)\n\s*\)', text, re.S)
-    if not (version or sha or archive):
+    """The ada pin in bazel/repositories.bzl (mod_pagespeed), or None."""
+    text = strip_comments(text)
+    versions = re.findall(r'^ADA_VERSION\s*=\s*"([^"]+)"\s*$', text, re.M)
+    shas = re.findall(rf'^ADA_SHA\s*=\s*"({HEX64})"\s*$', text, re.M)
+    assigned = re.findall(r"^(ADA_VERSION|ADA_SHA)\s*=", text, re.M)
+    rules = ada_rules(text)
+    if not (assigned or rules):
         return None
+    src = REPOSITORIES_BZL
     errors = []
-    if not version:
-        errors.append("bazel/repositories.bzl: no ADA_VERSION constant")
-    if not sha:
-        errors.append("bazel/repositories.bzl: no ADA_SHA constant")
-    if not archive:
-        errors.append('bazel/repositories.bzl: no http_archive(name = "ada")')
+    if len(versions) != 1 or assigned.count("ADA_VERSION") != 1:
+        errors.append(f'{src}: needs exactly one ADA_VERSION = "<version>"')
+    if len(shas) != 1 or assigned.count("ADA_SHA") != 1:
+        errors.append(f'{src}: needs exactly one ADA_SHA = "<sha256>"')
+    if len(rules) != 1:
+        errors.append(f'{src}: needs exactly one rule named "ada" (found {len(rules)})')
     else:
-        block = archive.group(1)
-        if 'ada-url/ada/archive/refs/tags/v%s.tar.gz" % ADA_VERSION' not in block:
-            errors.append("bazel/repositories.bzl: the ada http_archive does not fetch "
-                          "the ada-url/ada release tag ADA_VERSION names")
-        if "sha256 = ADA_SHA" not in block:
-            errors.append("bazel/repositories.bzl: the ada http_archive does not use ADA_SHA")
-        if 'Label("//third_party:ada.BUILD")' not in block:
-            errors.append("bazel/repositories.bzl: the ada http_archive does not use "
-                          "//third_party:ada.BUILD")
-    v = version.group(1) if version else None
+        rule, body = rules[0]
+        if rule != "http_archive":
+            errors.append(f"{src}: ada is declared by {rule or 'an unknown rule'}(), "
+                          "not http_archive(); this check does not know that form")
+        else:
+            errors.extend(common_block_errors(src, body))
+            if not re.search(rf'\burl\s*=\s*"{RELEASE_URL}%s\.tar\.gz"\s*%\s*ADA_VERSION\s*[,)]',
+                             body):
+                errors.append(f"{src}: the ada http_archive does not fetch the "
+                              "ada-url/ada release tag ADA_VERSION names")
+            if not re.search(r'\bstrip_prefix\s*=\s*"ada-%s"\s*%\s*ADA_VERSION\s*[,)]', body):
+                errors.append(f'{src}: strip_prefix is not "ada-%s" % ADA_VERSION')
+            if not re.search(r"\bsha256\s*=\s*ADA_SHA\s*[,)]", body):
+                errors.append(f"{src}: the ada http_archive does not use sha256 = ADA_SHA")
+            if not re.search(r'\bbuild_file\s*=\s*Label\("//third_party:ada\.BUILD"\)\s*[,)]',
+                             body):
+                errors.append(f"{src}: the ada http_archive does not use "
+                              "//third_party:ada.BUILD")
+    v = versions[0] if len(versions) == 1 else None
     return {
-        "source": REPOSITORIES_BZL,
+        "source": src,
         "version": v,
         "url": ARCHIVE_URL.format(version=v) if v else None,
-        "sha256": sha.group(1) if sha else None,
+        "sha256": shas[0] if len(shas) == 1 else None,
         "errors": errors,
     }
 
 
 def pin_from_corpus_generator(text):
     """The ADA = {...} archive the URL corpus generator downloads, or None."""
+    text = strip_comments(text)
     m = re.search(r'^ADA\s*=\s*\{(.*?)^\}', text, re.S | re.M)
     if not m:
         return None
-    url = re.search(r'"url":\s*"([^"]+)"', m.group(1))
-    sha = re.search(r'"sha256":\s*"([0-9a-f]{64})"', m.group(1))
-    return {"url": url.group(1) if url else None, "sha256": sha.group(1) if sha else None}
+    urls = re.findall(r'"url":\s*"([^"]+)"', m.group(1))
+    shas = re.findall(rf'"sha256":\s*"({HEX64})"', m.group(1))
+    return {"url": urls[0] if len(urls) == 1 else None,
+            "sha256": shas[0] if len(shas) == 1 else None}
 
 
 def build_pin(root):
@@ -162,7 +306,21 @@ def implied_record(pin, build):
     }
 
 
-def check(root, print_record=False):
+def record_for(root):
+    """(record, errors): the record the tree's pin and BUILD file imply."""
+    pins = build_pin(root)
+    if len(pins) != 1:
+        return None, [f"expected one ada pin in MODULE.bazel or bazel/repositories.bzl, "
+                      f"found {len(pins)}"]
+    pin = pins[0]
+    errors = list(pin["errors"])
+    build = read(root, BUILD_FILE)
+    if build is None:
+        errors.append(f"{pin['source']} pins ada but {BUILD_FILE} is missing")
+    return implied_record(pin, build), errors
+
+
+def check(root):
     errors = []
     pins = build_pin(root)
     raw = read(root, PIN_JSON)
@@ -185,8 +343,6 @@ def check(root, print_record=False):
     if build is None:
         errors.append(f"{pin['source']} pins ada but {BUILD_FILE} is missing")
     record = implied_record(pin, build)
-    if print_record:
-        print(json.dumps(record, indent=2))
     if raw is None:
         errors.append(f"{pin['source']} pins ada {pin['version']} but {PIN_JSON} is "
                       "missing; write it with --print")
@@ -310,6 +466,56 @@ def self_test(root):
          both(edit(pin_file, lambda d: strip_pin(d.decode("utf-8")).encode()),
               remove(PIN_JSON)), True),
     ]
+    rec_sha = json.loads(read(root, PIN_JSON))["sha256"]
+
+    def text_edit(fn):
+        return edit(pin_file, lambda d: fn(d.decode("utf-8")).encode())
+
+    def comment_old_hash(text):
+        # The old hash survives in a comment above a changed real one.
+        lines = text.split("\n")
+        i = next(n for n, line in enumerate(lines) if rec_sha in line)
+        lines[i:i + 1] = ["# " + lines[i].strip(), lines[i].replace(rec_sha, "1" * 64)]
+        return "\n".join(lines)
+
+    def insert_in_rule(line):
+        def fn(text):
+            out, n = re.subn(r'(\bname\s*=\s*"ada"\s*,[ \t]*\n)', lambda m: m.group(1) + line + "\n",
+                             text, count=1)
+            assert n == 1
+            return out
+        return fn
+
+    cases += [
+        ("old hash in a comment above a changed pin", text_edit(comment_old_hash), False),
+        ("second sha256 in the ada rule",
+         text_edit(insert_in_rule(f'    sha256 = "{rec_sha}",')), False),
+        ("second URL (a mirror) in the ada rule",
+         text_edit(insert_in_rule('    urls = ["https://mirror.example/ada.tar.gz"],')), False),
+        ("patches on the ada rule",
+         text_edit(insert_in_rule('    patches = ["//third_party:ada.patch"],')), False),
+        ("patch_cmds on the ada rule",
+         text_edit(insert_in_rule('    patch_cmds = ["true"],')), False),
+        ("build_file_content on the ada rule",
+         text_edit(insert_in_rule('    build_file_content = "",')), False),
+        ("ada declared by git_repository",
+         text_edit(lambda t: re.sub(r'http_archive\((\s*name\s*=\s*"ada")', r"git_repository(\1",
+                                    t, count=1)), False),
+        ("unparsed rule named ada (name last), no record",
+         both(text_edit(lambda t: strip_pin(t) + '\nnew_git_repository(\n'
+                        '    remote = "https://github.com/ada-url/ada",\n    name = "ada",\n)\n'),
+              remove(PIN_JSON)), False),
+    ]
+    if pin_file == REPOSITORIES_BZL:
+        cases += [
+            ("sha256 = ADA_SHA_NEXT",
+             text_edit(lambda t: re.sub(r"\bsha256\s*=\s*ADA_SHA\b", "sha256 = ADA_SHA_NEXT", t)
+                       + f'\nADA_SHA_NEXT = "{"1" * 64}"\n'), False),
+            ("url % ADA_VERSION_NEXT",
+             text_edit(lambda t: re.sub(r'(\burl\s*=\s*"[^"]*")\s*%\s*ADA_VERSION\b',
+                                        r"\1 % ADA_VERSION_NEXT", t)
+                       + '\nADA_VERSION_NEXT = "9.9.9"\n'), False),
+        ]
     if read(root, CORPUS_GENERATOR) is not None:
         cases.append(("corpus generator downloads another archive",
                       edit(CORPUS_GENERATOR,
@@ -344,10 +550,17 @@ def self_test(root):
         print(f"{'ok  ' if ok else 'FAIL'} {name}: check "
               f"{'passes' if passed else 'fails'} (want {'pass' if want_pass else 'fail'})"
               + ("" if passed else f" [{errors[0]}]"))
+    # --print writes exactly the committed record (JSON only) and exits 0.
+    proc = subprocess.run([sys.executable, os.path.abspath(__file__), "--print",
+                           "--root", root], capture_output=True)
+    ok = proc.returncode == 0 and proc.stdout == read(root, PIN_JSON)
+    failures += not ok
+    print(f"{'ok  ' if ok else 'FAIL'} --print writes the committed record byte for byte "
+          f"(exit {proc.returncode})")
     if failures:
         print(f"ada-pin self-test: {failures} case(s) wrong", file=sys.stderr)
         return 1
-    print(f"ada-pin self-test: {len(cases)} cases OK")
+    print(f"ada-pin self-test: {len(cases) + 1} cases OK")
     return 0
 
 
@@ -362,7 +575,16 @@ def main():
     args = parser.parse_args()
     if args.self_test:
         return self_test(args.root)
-    errors = check(args.root, print_record=args.print)
+    if args.print:
+        # Only the JSON on stdout, so `--print > tools/sbom/ada-pin.json` works.
+        record, errors = record_for(args.root)
+        for e in errors:
+            print(f"ERROR: {e}", file=sys.stderr)
+        if errors:
+            return 1
+        print(json.dumps(record, indent=2))
+        return 0
+    errors = check(args.root)
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
     if errors:
