@@ -707,6 +707,83 @@ TEST_F(DomainLawyerTest, VerifyWildcardedPortSpec) {
                          &mapped_domain_name));
 }
 
+TEST_F(DomainLawyerTest, WildcardDomainMatchesHostNotUserinfo) {
+  // A wildcarded domain names a scheme, host and port.  Text in the userinfo
+  // part of a URL is not part of the host and must not take part in the match.
+  ASSERT_TRUE(domain_lawyer_.AddDomain("*.example.com:*", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("example.*", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("www.example.net*", &message_handler_));
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  GoogleString mapped;
+
+  // The hosts the entries name still match.
+  EXPECT_TRUE(
+      MapRequest(context_gurl, "http://cdn.example.com:8080/a.css", &mapped));
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://example.org/a.css"));
+  EXPECT_TRUE(
+      IsDomainAuthorized(context_gurl, "http://www.example.net:81/a.css"));
+  // A matching host keeps matching with userinfo in front of it.
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://u@example.org/a.css"));
+
+  // Another host does not match, whatever the userinfo says.
+  EXPECT_FALSE(MapRequest(context_gurl,
+                          "http://cdn.example.com:x@other.com/a.css", &mapped));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://example.com@other.com/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://www.example.net@other.com/a.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(
+      GoogleUrl("http://cdn.example.com:x@other.com/a.css")));
+}
+
+TEST_F(DomainLawyerTest, WildcardDomainDoesNotMatchPathText) {
+  ASSERT_TRUE(domain_lawyer_.AddDomain("*.example.com", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("example.*", &message_handler_));
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://a.example.com/x/y.css"));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://other.com/.example.com/y.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://other.com/x/.example.com/y.css"));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://other.com/example.x/y.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://other.com/y.css?a=/.example.com/"));
+}
+
+TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
+  // A '?' in a domain is a wildcard character, not the start of a query, so
+  // "a?b.com" is a wildcarded domain and not the domain "a".  Mappings that
+  // do not accept wildcarded source domains refuse it.
+  EXPECT_FALSE(AddShard("a", "a?b.com"));
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping("a?b.com", "a", "",
+                                                    &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddTwoProtocolOriginDomainMapping(
+      "a", "a?b.com", "", &message_handler_));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://axb.com/x.css"));
+
+  // Mappings that accept wildcarded source domains map it like any other.
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  GoogleString mapped;
+  ASSERT_TRUE(AddRewriteDomainMapping("http://a", "a?b.com"));
+  EXPECT_TRUE(MapRequest(context_gurl, "http://axb.com/x.css", &mapped));
+  EXPECT_STREQ("http://a/", mapped);
+}
+
+TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
+  // A domain that does not form a valid URL cannot be mapped from or to.
+  const char kNonAsciiDomain[] =
+      "b\xC3\xBC"
+      "cher.example";
+  EXPECT_FALSE(AddOriginDomainMapping("origin.com", kNonAsciiDomain));
+  EXPECT_FALSE(AddOriginDomainMapping(kNonAsciiDomain, "origin.com"));
+  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kNonAsciiDomain));
+  EXPECT_FALSE(AddRewriteDomainMapping(kNonAsciiDomain, "cdn.com"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://origin.com/a.css"));
+  // A mapping with valid domains next to it still works.
+  EXPECT_TRUE(AddOriginDomainMapping("origin.com", "www.example.com"));
+}
+
 TEST_F(DomainLawyerTest, MapRewriteDomain) {
   GoogleUrl context_gurl("http://www.origin.com/index.html");
   ASSERT_TRUE(domain_lawyer_.AddDomain("http://cdn.com/", &message_handler_));

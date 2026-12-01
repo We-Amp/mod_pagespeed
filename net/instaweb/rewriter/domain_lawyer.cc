@@ -467,13 +467,14 @@ DomainLawyer::Domain* DomainLawyer::FindDomain(const GoogleUrl& gurl) const {
     }
   }
 
-  if (domain == nullptr) {
+  // A wildcarded domain names a scheme, host and port, so it is matched
+  // against those parts of the URL only: never userinfo or path text.
+  if (domain == nullptr && !wildcarded_domains_.empty() && gurl.IsWebValid()) {
+    GoogleString origin = StrCat(gurl.Scheme(), "://", gurl.HostAndPort(), "/");
     for (auto wildcarded_domain : wildcarded_domains_) {
-      domain = wildcarded_domain;
-      if (domain->Match(domain_path)) {
+      if (wildcarded_domain->Match(origin)) {
+        domain = wildcarded_domain;
         break;
-      } else {
-        domain = nullptr;
       }
     }
   }
@@ -861,14 +862,17 @@ bool DomainLawyer::MapDomainHelper(
 
   bool ret = false;
   bool mapped_a_domain = false;
+  GoogleUrl to_url(to_domain->name());
   if (to_domain->IsWildcarded()) {
     handler->Message(kError, "Cannot map to a wildcarded domain: %s",
+                     to_domain_name.as_string().c_str());
+  } else if (!to_url.IsAnyValid()) {
+    handler->Message(kWarning, "Cannot map to %s: not a valid domain",
                      to_domain_name.as_string().c_str());
   } else {
     if (authorize_to_domain) {
       to_domain->set_authorized(true);
     }
-    GoogleUrl to_url(to_domain->name());
     StringPieceVector domains;
     SplitStringPieceToVector(comma_separated_from_domains, ",", &domains, true);
     ret = true;
@@ -876,14 +880,25 @@ bool DomainLawyer::MapDomainHelper(
       Domain* from_domain = AddDomainHelper(
           domain_name, false, false /* authorize */, false, handler);
       if (from_domain != nullptr) {
-        GoogleUrl from_url(from_domain->name());
-        if (to_url.Origin() == from_url.Origin()) {
-          // Ignore requests to map to the same scheme://hostname:port/.
-          from_domain->set_authorized(true);
-        } else if (!allow_wildcards && from_domain->IsWildcarded()) {
+        // A wildcarded name is a pattern, not a URL: '?' in it is a wildcard
+        // character, not the start of a query, so it is never parsed as a URL
+        // to compare origins.
+        const bool wildcarded = from_domain->IsWildcarded();
+        GoogleUrl from_url;
+        if (!wildcarded) {
+          from_url.Reset(StringPiece(from_domain->name()));
+        }
+        if (wildcarded && !allow_wildcards) {
           handler->Message(kError, "Cannot map from a wildcarded domain: %s",
                            domain_name.as_string().c_str());
           ret = false;
+        } else if (!wildcarded && !from_url.IsAnyValid()) {
+          handler->Message(kWarning, "Cannot map from %s: not a valid domain",
+                           domain_name.as_string().c_str());
+          ret = false;
+        } else if (!wildcarded && to_url.Origin() == from_url.Origin()) {
+          // Ignore requests to map to the same scheme://hostname:port/.
+          from_domain->set_authorized(true);
         } else {
           if (domain_name == "*") {
             authorize_all_domains_ = true;
