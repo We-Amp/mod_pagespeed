@@ -190,13 +190,14 @@ std::string Run(std::string_view url, std::string_view html, uint8_t seed,
 // or after `begin`; npos otherwise.
 size_t EndTagStart(std::string_view html, size_t begin, size_t end) {
   if (end <= begin || html[end - 1] != '>') return std::string_view::npos;
-  const size_t lt = html.rfind('<', end - 1);
+  // A tag name can hold '<' but never '/', so the last "</" starts the tag.
+  const size_t lt = html.rfind("</", end - 1);
   if (lt == std::string_view::npos || lt < begin || lt + 3 > end - 1 ||
       html[lt + 1] != '/') {
     return std::string_view::npos;
   }
   const std::string_view name = html.substr(lt + 2, end - 1 - (lt + 2));
-  if (name.find_first_of(" \t\n\r\f/<>") != std::string_view::npos) {
+  if (name.find_first_of(" \t\n\r\f/>") != std::string_view::npos) {
     return std::string_view::npos;
   }
   return lt;
