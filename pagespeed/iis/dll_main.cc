@@ -39,6 +39,7 @@
 #include "pagespeed/iis/iis_module_factory.h"
 #include "pagespeed/iis/iis_daemon_html_capture.h"
 #include "pagespeed/iis/iis_daemon_html_serve.h"
+#include "pagespeed/iis/iis_inplace_url_agreement.h"
 #include "pagespeed/iis/iis_server_context.h"
 #include "pagespeed/iis/iis_final_view_module.h"
 #include "pagespeed/iis/iis_registration.h"
@@ -158,6 +159,18 @@ class MyGlobalModule : public CGlobalModule {
                                 cooked.AbsPathLength / sizeof(WCHAR));
         pProvider->GetHttpContext()->GetRootContext()->SetServerVariable(
             "X-PRISTINE-PATH", path.c_str());
+        // And the decoded query of the same request (with its '?', empty
+        // without one): in-place optimization records a response only while
+        // IIS still executes the request under this path and query.  Kept
+        // behind a one-character prefix, so a request without a query is
+        // never read back as one whose query was not kept.
+        std::wstring query(1, net_instaweb::kIisPristineQueryPrefix);
+        if (cooked.pQueryString != nullptr) {
+          query.append(cooked.pQueryString,
+                       cooked.QueryStringLength / sizeof(WCHAR));
+        }
+        pProvider->GetHttpContext()->GetRootContext()->SetServerVariable(
+            "X-PRISTINE-QUERY", query.c_str());
       }
       // And the request target as the client sent it, before an inbound
       // rewrite can replace it: the HTML cache keys a page on it.  The raw

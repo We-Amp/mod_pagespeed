@@ -56,6 +56,17 @@ const char kPagespeedOriginalUrl[] = "mod_pagespeed_original_url";
 const char kPagespeedInPlaceUrlAgreement[] =
     "mod_pagespeed_in_place_url_agreement";
 
+// Saved beside it: httpd's request->uri at the time the verdict was made
+// (see InstawebContext::InPlaceTargetKept).
+const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
+
+// Saved beside it, in the fixups phase after mod_proxy's fixup: the file and
+// handler httpd mapped the request to before any later fixup (a
+// per-directory rewrite, a [P] rule, an alias in an <If>) could move it (see
+// InstawebContext::SaveInPlaceTarget).
+const char kPagespeedInPlaceFilename[] = "mod_pagespeed_in_place_filename";
+const char kPagespeedInPlaceHandler[] = "mod_pagespeed_in_place_handler";
+
 // Saved beside it: the method of the request the client sent (see
 // InstawebContext::SaveClientMethod).
 const char kPagespeedClientMethod[] = "mod_pagespeed_client_method";
@@ -177,6 +188,19 @@ class InstawebContext {
   // when none was recorded there (the first request's translate_name hook
   // did not run, or the walk stopped at a not-found).
   static bool ClientUrlAgreed(request_rec* request);
+
+  // Whether a response to `request` may be recorded in place: it is the
+  // request the client sent (no internal redirect, no subrequest), httpd
+  // still serves it under the URI it read when the verdict was saved, and
+  // mod_rewrite did not rewrite it to another target.  A rewrite can pick
+  // the target from a request header, a cookie or a file on disk, and its
+  // response is then not the URL's for every client.  Looking up stays
+  // allowed; only recording is refused.
+  static bool InPlaceTargetKept(const request_rec* request);
+
+  // Saves the file and handler the request is mapped to, in the fixups
+  // phase after mod_proxy and before mod_rewrite, for InPlaceTargetKept.
+  static void SaveInPlaceTarget(request_rec* request);
 
   // Saves the method of the request the client sent, at translate_name
   // time, beside the URL agreement: the request's own method for a request

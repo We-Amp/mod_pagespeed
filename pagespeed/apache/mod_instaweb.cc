@@ -1547,6 +1547,16 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
   ap_hook_handler(InstawebHandler::instaweb_handler, nullptr, nullptr,
                   APR_HOOK_FIRST - 1);
 
+  // The file and handler the request is mapped to, before any fixup moves
+  // it: in-place optimization records only a response httpd answered from
+  // that mapping.  After mod_proxy's fixup, which puts the target of a
+  // ProxyPass into its final form (query, port, escaping), and before
+  // mod_rewrite's per-directory rules.
+  static const char* const kAfterProxyFixup[] = {"mod_proxy.c", nullptr};
+  static const char* const kBeforeRewriteFixup[] = {"mod_rewrite.c", nullptr};
+  ap_hook_fixups(InstawebHandler::save_in_place_target_hook, kAfterProxyFixup,
+                 kBeforeRewriteFixup, APR_HOOK_FIRST);
+
   // Try to provide more accurate IP information for requests we create.
   // After mod_remoteip, which would otherwise replace the address given to
   // a self-fetch with one taken from a forwarding header.

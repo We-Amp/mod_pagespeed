@@ -12,6 +12,8 @@
 #ifndef PAGESPEED_IIS_IIS_INPLACE_URL_AGREEMENT_H_
 #define PAGESPEED_IIS_IIS_INPLACE_URL_AGREEMENT_H_
 
+#include <string>
+
 #include "pagespeed/kernel/base/string_util.h"
 
 namespace net_instaweb {
@@ -26,6 +28,35 @@ namespace net_instaweb {
 // without regard to case; any other byte must match exactly.  IIS does not
 // merge runs of slashes, so neither does the comparison.
 bool IisInPlaceUrlAgrees(StringPiece iis_path, StringPiece module_path);
+
+// IisInPlaceUrlAgrees, and the request target as the client sent it
+// (`raw_target`, HTTP_REQUEST::pRawUrl: origin or absolute form) already
+// spells its path the way the module keys it (InPlaceRawPathIsCanonical).
+// A rewrite or proxy rule that forwards the target as sent ({UNENCODED_URL})
+// sees the spelling, not IIS's decoded path, so only the one spelling the
+// key names is optimized in place.
+bool IisInPlaceRequestAgrees(StringPiece iis_path, StringPiece raw_target,
+                             StringPiece module_path);
+
+// The server variable X-PRISTINE-QUERY holds the decoded query of the
+// request as it arrived behind this prefix ("q", or "q?a=b").
+inline constexpr wchar_t kIisPristineQueryPrefix = L'q';
+
+// The query kept in X-PRISTINE-QUERY (`value`, `length` wide characters),
+// without its prefix, in *query: false when the prefix is missing (the
+// variable was never set by this module).  An empty query reads back empty.
+bool IisPristineQuery(const wchar_t* value, size_t length, std::wstring* query);
+
+// Whether a response may be recorded in place: IIS still executes the
+// request under the decoded path and query it routed it on (`routed_path`,
+// `routed_query`, kept before any module could change the request), byte for
+// byte.  A URL Rewrite rule can send a request to another path, or the same
+// path with another query, chosen from a request header, a cookie or a
+// server variable; that response is not the URL's for every client.  False
+// when either path is empty.
+bool IisInPlaceRecordUrlKept(StringPiece routed_path, StringPiece routed_query,
+                             StringPiece current_path,
+                             StringPiece current_query);
 
 }  // namespace net_instaweb
 

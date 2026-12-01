@@ -21,6 +21,7 @@ members\\site.css (a backslash in their names) hold another stylesheet.
 
 import http.client
 import random
+import time
 
 import pytest
 
@@ -39,6 +40,14 @@ MEMBERS = f"{READING}/members/site.css"
 OPEN_SPELLED = f"{READING}/open\\site.css"
 MEMBERS_SPELLED = f"{READING}/members\\site.css"
 PASS = {"X-Reading-Pass": "granted"}
+# ipro/variant/: site.css, and the file a rewrite serves in its place for
+# a German request (setup_apache_test.sh).
+VARIANT = "/mod_pagespeed_test/ipro/variant/site.css"
+VARIANT_PLAIN = b"variant-plain"
+VARIANT_OTHER = b"variant-other"
+VARIANT_SIZE = 41
+# The same folder through ProxyPass to this server (setup_apache_test.sh).
+PROXIED = "/mod_pagespeed_test/ipro/proxied/site.css"
 
 OPEN_MARKER = b"reading-open"
 OTHER_MARKER = b"reading-other"
@@ -106,13 +115,41 @@ class TestIproRequestReading:
         self, secondary_client: PageSpeedClient
     ):
         """The plain path, an escaped letter and a doubled slash name the same
-        file to Apache and to the module; each is optimized in place."""
+        file to Apache and to the module, and are the module's own spelling
+        of the path; each is optimized in place."""
         for path in (
             OPEN,
             f"{READING}/open/%73ite.css",
             f"{READING}/open//site.css",
         ):
             _optimize_open(secondary_client, _token(), path)
+
+    def test_non_canonical_spellings_are_left_to_apache(
+        self, secondary_client: PageSpeedClient, secondary_stats_snapshot
+    ):
+        """A dot segment, an escaped dot segment and a single-dot segment name
+        the open stylesheet to Apache and to the module, but are not the
+        module's own spelling of the path.  Each gets Apache's own answer,
+        without an in-place lookup or recording, before and after the plain
+        path is optimized in place."""
+        token = _token()
+        spellings = (
+            f"{READING}/x/../open/site.css",
+            f"{READING}/x/%2e%2e/open/site.css",
+            f"{READING}/open/./site.css",
+        )
+
+        def send():
+            for _ in range(3):
+                for path in spellings:
+                    response = secondary_client.get(f"{path}?r={token}")
+                    assert_http_status(response, 200, path)
+                    assert response.body.startswith(b"." + OPEN_MARKER), path
+                    assert len(response.body) == OPEN_SIZE, path
+
+        _assert_no_in_place_activity(secondary_stats_snapshot, send)
+        _optimize_open(secondary_client, token)
+        _assert_no_in_place_activity(secondary_stats_snapshot, send)
 
     def test_spelling_read_differently_is_not_served_another_entry(
         self, secondary_client: PageSpeedClient, secondary_stats_snapshot
@@ -142,6 +179,77 @@ class TestIproRequestReading:
 
         _assert_no_in_place_activity(secondary_stats_snapshot, send)
         _optimize_open(secondary_client, token)
+
+    def test_fragment_in_the_query_is_left_to_apache(
+        self, secondary_client: PageSpeedClient, secondary_stats_snapshot
+    ):
+        """A fragment after the query is dropped from the module's URL but
+        stays on the request line.  Apache refuses such a request itself; it
+        is neither looked up nor recorded, before or after the plain path is
+        optimized in place."""
+        token = _token()
+
+        def send():
+            for _ in range(3):
+                response = secondary_client.get(f"{OPEN}?r={token}#f")
+                assert_http_status(response, 400)
+
+        _assert_no_in_place_activity(secondary_stats_snapshot, send)
+        _optimize_open(secondary_client, token)
+        _assert_no_in_place_activity(secondary_stats_snapshot, send)
+
+    @pytest.mark.parametrize("headers", [
+        # A per-directory rule to a local file (an internal redirect).
+        {"Accept-Language": "de"},
+        # A server-context rule to a local file (no redirect, same URI).
+        {"X-Variant": "server"},
+        # A per-directory [P] rule to another server (no redirect, same URI).
+        {"X-Variant": "proxy"},
+    ], ids=["per-directory", "server-context", "per-directory-proxy"])
+    def test_file_a_rewrite_chose_for_one_client_is_not_recorded(
+        self, secondary_client: PageSpeedClient, headers
+    ):
+        """A rewrite picks another file, or another server, for a request
+        that carries a header, and the response carries no Vary.  That
+        response is not recorded under the URL: a client without the header
+        still gets the URL's own file, which is optimized in place."""
+        token = _token()
+        url = f"{VARIANT}?r={token}"
+        for _ in range(10):
+            response = secondary_client.get(url, headers=headers)
+            assert_http_status(response, 200)
+            assert VARIANT_OTHER in response.body, response.body
+            time.sleep(0.3)
+        response = secondary_client.get(url)
+        assert_http_status(response, 200)
+        assert VARIANT_PLAIN in response.body, response.body
+        response = secondary_client.fetch_until(
+            url,
+            condition=lambda r: (r.status == 200 and VARIANT_PLAIN in r.body
+                                 and len(r.body) < VARIANT_SIZE),
+            timeout=60.0,
+        )
+        assert_http_status(response, 200)
+        assert VARIANT_PLAIN in response.body, response.body
+
+    def test_proxied_resource_with_a_query_is_optimized_in_place(
+        self, secondary_client: PageSpeedClient
+    ):
+        """A stylesheet answered through ProxyPass, asked for with a query,
+        is still recorded and optimized in place."""
+        token = _token()
+        url = f"{PROXIED}?r={token}"
+        response = secondary_client.get(url)
+        assert_http_status(response, 200)
+        assert VARIANT_PLAIN in response.body, response.body
+        response = secondary_client.fetch_until(
+            url,
+            condition=lambda r: (r.status == 200 and VARIANT_PLAIN in r.body
+                                 and len(r.body) < VARIANT_SIZE),
+            timeout=60.0,
+        )
+        assert_http_status(response, 200)
+        assert VARIANT_PLAIN in response.body, response.body
 
     def test_request_line_naming_another_scheme_is_left_to_apache(
         self, secondary_client: PageSpeedClient, secondary_stats_snapshot

@@ -119,9 +119,6 @@ TEST(IisPristineTargetTest, TheTargetIsReadBackByteForByte) {
   const std::wstring absolute = L"http://www.example.test/a/b";
   ASSERT_TRUE(IisPristineTarget(absolute.data(), absolute.size(), &out));
   EXPECT_EQ("/a/b", out);
-  const std::wstring bare = L"http://www.example.test";
-  ASSERT_TRUE(IisPristineTarget(bare.data(), bare.size(), &out));
-  EXPECT_EQ("/", out);
   const std::wstring high = L"/caf\x00e9";
   ASSERT_TRUE(IisPristineTarget(high.data(), high.size(), &out));
   EXPECT_EQ("/caf\xe9", out);
@@ -150,6 +147,11 @@ TEST(IisPristineTargetTest, AnythingButBytesIsRefused) {
   EXPECT_FALSE(IisPristineTarget(wide.data(), wide.size(), &out));
   const std::wstring nul(L"/a\0b", 4);
   EXPECT_FALSE(IisPristineTarget(nul.data(), nul.size(), &out));
+  // An absolute-form target with no path after its authority.
+  const std::wstring bare = L"http://www.example.test";
+  EXPECT_FALSE(IisPristineTarget(bare.data(), bare.size(), &out));
+  const std::wstring query = L"http://www.example.test?x=/a";
+  EXPECT_FALSE(IisPristineTarget(query.data(), query.size(), &out));
 }
 
 // ---- finalising the Markdown answer at the final-view send

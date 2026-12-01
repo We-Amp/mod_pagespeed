@@ -35,4 +35,41 @@ bool InPlaceUrlAgrees(StringPiece server_uri, StringPiece server_host,
   return path == server_uri;
 }
 
+StringPiece InPlaceRequestTargetPath(StringPiece request_target) {
+  StringPiece path = request_target.substr(0, request_target.find('?'));
+  if (!path.empty() && path[0] == '/') {
+    return path;
+  }
+  const size_t scheme_end = path.find("://");
+  if (scheme_end == StringPiece::npos) {
+    return StringPiece();
+  }
+  const size_t path_start = path.find('/', scheme_end + 3);
+  if (path_start == StringPiece::npos) {
+    return StringPiece();
+  }
+  return path.substr(path_start);
+}
+
+bool InPlaceRawPathIsCanonical(StringPiece request_target,
+                               StringPiece module_path) {
+  // A fragment is never sent, and the module's URL drops one wherever it
+  // starts, query included; a server may still forward it with the target.
+  if (request_target.find('#') != StringPiece::npos) {
+    return false;
+  }
+  const StringPiece path = InPlaceRequestTargetPath(request_target);
+  return !path.empty() && path == module_path;
+}
+
+bool InPlaceRawTargetIsCanonical(StringPiece request_target,
+                                 const GoogleUrl& module_url) {
+  // The module's URL drops a fragment and keeps the rest of the target in
+  // its path and query; a target with a '#' is never its own canonical form.
+  return module_url.IsWebValid() && !request_target.empty() &&
+         request_target[0] == '/' &&
+         request_target.find('#') == StringPiece::npos &&
+         request_target == module_url.PathAndLeaf();
+}
+
 }  // namespace net_instaweb

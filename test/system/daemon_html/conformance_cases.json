@@ -18950,7 +18950,7 @@
       "id": "live-url-disagree-dot-segment-apache",
       "runners": ["live"],
       "ports": ["apache"],
-      "why": "request: a target with a dot segment is never answered from the cache (the request guard's path rule)",
+      "why": "request: a target with a dot segment is not the spelling the page is keyed under, and is never answered from the cache",
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
@@ -18975,7 +18975,7 @@
           },
           {
             "request": {"method": "GET", "path": "/x/../page", "headers": [["Accept", "text/markdown"]]},
-            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_fallthrough_path": 1}}
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_fallthrough_url_disagree": 1}}
           }
         ]
       }
@@ -20101,7 +20101,7 @@
       "id": "live-escaped-path-never-stored",
       "runners": ["live"],
       "why": "request: a percent-escaped path is never stored",
-      "ports": ["nginx"],
+      "ports": ["nginx", "apache"],
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
@@ -20131,7 +20131,7 @@
       "id": "live-merged-slashes-never-stored",
       "runners": ["live"],
       "why": "request: a path the server merged slashes in is never stored",
-      "ports": ["nginx"],
+      "ports": ["nginx", "apache"],
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,

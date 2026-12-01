@@ -76,7 +76,8 @@ std::wstring IisWidenRawTarget(const char* raw, size_t length);
 
 // The request target, path and query, from that variable's value: false
 // when it is empty or holds a character that is not a byte.  An
-// absolute-form target loses its scheme and authority.
+// absolute-form target loses its scheme and authority; one without a path
+// after its authority is refused.
 bool IisPristineTarget(const wchar_t* value, size_t length, GoogleString* out);
 
 // The response the main registration leaves for a Markdown answer it has

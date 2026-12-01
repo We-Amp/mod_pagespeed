@@ -1089,6 +1089,11 @@ bool InstawebHandler::HandleAsInPlace() {
     return handled;
   }
 
+  // A request httpd redirected internally or rewrote to another target is
+  // still looked up, but its response is not recorded under the URL
+  // (InstawebContext::InPlaceTargetKept).
+  const bool may_record = InstawebContext::InPlaceTargetKept(request_);
+
   // Which in-place substrate this server is on.  Resolved once at startup;
   // read here, never recomputed and never logged from, so a missing daemon
   // costs one line at startup rather than one per request.
@@ -1176,7 +1181,7 @@ bool InstawebHandler::HandleAsInPlace() {
     if (ServeFromDaemonSubstrate()) {
       return true;
     }
-    if (!request_->header_only) {
+    if (!request_->header_only && may_record) {
       DaemonRecordRequest record_request;
       BuildDaemonRecordRequest(request_properties, &record_request);
       IproRecorder* recorder = MakeDaemonIproRecorderIfReady(
@@ -1213,6 +1218,11 @@ bool InstawebHandler::HandleAsInPlace() {
   if (fetch_->status_ok()) {
     server_context_->rewrite_stats()->ipro_served()->Add(1);
     handled = true;
+  } else if ((fetch_->response_headers()->status_code() ==
+              CacheUrlAsyncFetcher::kNotInCacheStatus) &&
+             !request_->header_only && !may_record) {
+    // A miss whose response is not this URL's: nothing is recorded.
+    server_context_->rewrite_stats()->ipro_not_in_cache()->Add(1);
   } else if ((fetch_->response_headers()->status_code() ==
               CacheUrlAsyncFetcher::kNotInCacheStatus) &&
              !request_->header_only) {
@@ -2058,6 +2068,12 @@ apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
 //
 // Additionally we store whether or not this request is a pagespeed
 // resource or not in kResourceUrlNote.
+/* static */
+int InstawebHandler::save_in_place_target_hook(request_rec* request) {
+  InstawebContext::SaveInPlaceTarget(request);
+  return DECLINED;
+}
+
 /* static */
 apr_status_t InstawebHandler::save_url_hook(request_rec* request) {
   ApacheServerContext* server_context =

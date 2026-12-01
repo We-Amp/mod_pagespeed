@@ -2311,13 +2311,26 @@ GoogleString ps_determine_url(ngx_http_request_t* r) {
 // is: no lookup, no recording.  Decided in InPlaceUrlAgrees (unit-tested)
 // from the server's normalized URI and the host the module built its URL
 // from, against the path and host of the URL it parsed, with the server
-// block's merge_slashes setting.
+// block's merge_slashes setting.  And the request line must already spell
+// the path the way the module keys it (InPlaceRawPathIsCanonical): nginx
+// forwards the request line as sent to a proxy_pass origin without a URI
+// part, so two spellings of one key could be answered differently there.
+// The server's query must also still be the one sent: a rewrite can give
+// the request another query, chosen from a request header, and keep its
+// path.
 bool ps_in_place_url_agrees(ngx_http_request_t* r, const GoogleUrl& url) {
   const ngx_http_core_srv_conf_t* cscf = static_cast<ngx_http_core_srv_conf_t*>(
       ngx_http_get_module_srv_conf(r, ngx_http_core_module));
+  const StringPiece target = str_to_string_piece(r->unparsed_uri);
+  const size_t query_start = target.find('?');
+  const StringPiece sent_query = query_start == StringPiece::npos
+                                     ? StringPiece()
+                                     : target.substr(query_start + 1);
   if (InPlaceUrlAgrees(str_to_string_piece(r->uri), ps_determine_host(r),
                        url.PathSansQuery(), url.Host(),
-                       cscf->merge_slashes != 0)) {
+                       cscf->merge_slashes != 0) &&
+      InPlaceRawPathIsCanonical(target, url.PathSansQuery()) &&
+      str_to_string_piece(r->args) == sent_query) {
     return true;
   }
   ngx_log_debug1(NGX_LOG_DEBUG_HTTP, r->connection->log, 0,
@@ -5112,6 +5125,8 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       options->IsAllowed(url.Spec()) &&
       (r->method & (NGX_HTTP_GET | NGX_HTTP_HEAD)) && !r->internal &&
       ps_in_place_url_agrees(r, url)) {
+    ctx->in_place_uri = str_to_string_piece(r->uri).as_string();
+    ctx->in_place_args = str_to_string_piece(r->args).as_string();
     const IproDisposition disposition =
         IproDispositionFor(cfg_s->server_context->daemon_health());
     if (disposition == IproDisposition::kDaemonSubstrate) {
@@ -5994,6 +6009,16 @@ void ps_give_origin_caching_headers(ps_request_ctx_t* ctx,
   }
 }
 
+// Whether nginx still serves the request under the URI and query in-place
+// optimization was decided on.  A later step of the same pass (try_files
+// picking another file, chosen from a request header or a flag file) can
+// serve another file's response without an internal redirect; that response
+// is never recorded under the client's URL.
+bool ps_in_place_uri_kept(ngx_http_request_t* r, const ps_request_ctx_t* ctx) {
+  return str_to_string_piece(r->uri) == ctx->in_place_uri &&
+         str_to_string_piece(r->args) == ctx->in_place_args;
+}
+
 // Header filter to support IPRO.
 //
 // The control flow here is tricky, probably excessively so.
@@ -6011,6 +6036,9 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
     // here, at the same point in the filter chain where the classic path
     // hands its recorder the preliminary headers.
     ctx->daemon_record_pending = false;
+    // A response nginx served under another URI than the one the decision
+    // was made on is not recorded (ps_in_place_uri_kept).
+    //
     // NOT the HEAD guard, and not a 204/304 guard either: nginx's core
     // header filter sets header_only for a HEAD, a 204 and a 304 DOWNSTREAM
     // of this filter, so at this position the flag is effectively never
@@ -6018,7 +6046,7 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
     // nginx's post_action.  A HEAD never gets the mark (the method is
     // tested there), and status filtering is the recorder's: it refuses
     // anything but a 200.
-    if (!r->header_only) {
+    if (!r->header_only && ps_in_place_uri_kept(r, ctx)) {
       ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
       NgxServerContext* server_context = cfg_s->server_context;
       const SystemRewriteOptions* options =
@@ -6127,6 +6155,13 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
                    "ps in place check header filter recording: %V", &r->uri);
 
     CHECK(!ctx->in_place);
+
+    // The recorder was built when the lookup missed, before the rest of the
+    // pass ran; a response nginx then served under another URI is not this
+    // URL's, and nothing is recorded (ps_in_place_uri_kept).
+    if (!ps_in_place_uri_kept(r, ctx)) {
+      ctx->recorder->Fail();
+    }
 
     // We didn't find this resource in cache originally, so we're recording it
     // as it passes us by.  At this point the headers from things that run

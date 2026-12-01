@@ -53,9 +53,14 @@ class InPlaceUrlAgreementNoteTest : public testing::Test {
   }
 
   // Saves the verdict for `request` against the module's parse of `url`.
+  // Unless the test set the request target the client sent, it is `url`
+  // itself, as a request line in absolute form.
   bool Save(request_rec* request, const char* url, bool merge_slashes = true,
             StringPiece server_host = kHost,
             StringPiece server_scheme = "http") {
+    if (request->unparsed_uri == nullptr) {
+      request->unparsed_uri = apr_pstrdup(pool_, url);
+    }
     GoogleUrl gurl(url);
     return InstawebContext::SaveInPlaceUrlAgreement(
         request, gurl, server_scheme, server_host, merge_slashes);
@@ -81,6 +86,148 @@ TEST_F(InPlaceUrlAgreementNoteTest, ARequestReadDifferentlyIsLeftToApache) {
   request_rec* request = NewRequest("/styles\\site.css");
   EXPECT_FALSE(Save(request, "http://www.example.com/styles\\site.css"));
   EXPECT_FALSE(InstawebContext::InPlaceUrlAgreed(request));
+}
+
+// httpd and the module both resolve a dot segment, so such a spelling reads alike to both; but the
+// request line is what a proxied origin receives, so only the spelling the
+// module keys on is optimized in place.
+TEST_F(InPlaceUrlAgreementNoteTest, OnlyTheCanonicalSpellingIsInPlace) {
+  const struct {
+    const char* sent;  // the request target on the request line
+    const char* uri;   // httpd's reading of it
+  } kOther[] = {
+      {"/x/../app.js", "/app.js"}, {"/x/%2e%2e/app.js", "/app.js"},
+      {"/./app.js", "/app.js"},    {"/app%2Ejs", "/app.js"},
+      {"/app.js#frag", "/app.js"}, {"/app.js?cb=a#frag", "/app.js"},
+  };
+  for (const auto& spelling : kOther) {
+    request_rec* request = NewRequest(spelling.uri);
+    request->unparsed_uri = apr_pstrdup(pool_, spelling.sent);
+    EXPECT_FALSE(
+        Save(request, StrCat("http://www.example.com", spelling.sent).c_str()))
+        << spelling.sent;
+    EXPECT_FALSE(InstawebContext::InPlaceUrlAgreed(request)) << spelling.sent;
+  }
+  const struct {
+    const char* sent;
+    const char* uri;
+  } kCanonical[] = {
+      {"/app.js", "/app.js"},
+      {"/app.js?v=%41", "/app.js"},
+      {"/a%20b.js", "/a b.js"},
+      // An escaped letter stays escaped in the module's URL: its own key.
+      {"/%61pp.js", "/app.js"},
+      {"/caf%C3%A9.js", "/caf\xC3\xA9.js"},
+      {"http://www.example.com/app.js", "/app.js"},
+  };
+  for (const auto& spelling : kCanonical) {
+    request_rec* request = NewRequest(spelling.uri);
+    request->unparsed_uri = apr_pstrdup(pool_, spelling.sent);
+    const GoogleString url =
+        spelling.sent[0] == '/'
+            ? StrCat("http://www.example.com", spelling.sent)
+            : GoogleString(spelling.sent);
+    EXPECT_TRUE(Save(request, url.c_str())) << spelling.sent;
+    EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(request)) << spelling.sent;
+  }
+}
+
+// A response is recorded only for the request the client sent, still
+// served under the URI httpd read when the verdict was saved, from the file
+// and handler it was mapped to before any fixup, and not rewritten by
+// mod_rewrite to another target.
+TEST_F(InPlaceUrlAgreementNoteTest, OnlyAnUnrewrittenRequestIsRecorded) {
+  // A request mapped to a file, with the mapping saved at fixups.
+  auto mapped = [this](const char* uri) {
+    request_rec* request = NewRequest(uri);
+    EXPECT_TRUE(Save(request, "http://www.example.com/styles/site.css"));
+    request->filename = apr_pstrdup(pool_, "/var/www/styles/site.css");
+    InstawebContext::SaveInPlaceTarget(request);
+    return request;
+  };
+
+  request_rec* plain = mapped("/styles/site.css");
+  EXPECT_TRUE(InstawebContext::InPlaceTargetKept(plain));
+  // mod_rewrite's note when no rule applied.
+  apr_table_setn(plain->notes, "mod_rewrite_rewritten", "0");
+  EXPECT_TRUE(InstawebContext::InPlaceTargetKept(plain));
+  // httpd fills in the media type, or its default handler, as the handler
+  // of a request that has none, for the handler phase.
+  plain->content_type = "text/css; charset=utf-8";
+  plain->handler = "text/css";
+  EXPECT_TRUE(InstawebContext::InPlaceTargetKept(plain));
+  plain->handler = "default-handler";
+  EXPECT_TRUE(InstawebContext::InPlaceTargetKept(plain));
+  plain->handler = nullptr;
+
+  // A server-context rule chose another file: request->uri is unchanged,
+  // and so is the mapping it made at translate_name; mod_rewrite's note is
+  // the trace.
+  request_rec* rewritten = mapped("/styles/site.css");
+  apr_table_setn(rewritten->notes, "mod_rewrite_rewritten", "1");
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(rewritten));
+  EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(rewritten));
+
+  // A per-directory [P] rule: proxied to another server by a fixup, with no
+  // internal redirect and request->uri unchanged.
+  request_rec* proxied = mapped("/styles/site.css");
+  proxied->filename =
+      apr_pstrdup(pool_, "proxy:http://backend-b.example.com/styles/site.css");
+  proxied->handler = "proxy-server";
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(proxied));
+  proxied->handler = nullptr;
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(proxied));
+
+  // An alias in an <If>, applied by a fixup: another file.
+  request_rec* aliased = mapped("/styles/site.css");
+  aliased->filename = apr_pstrdup(pool_, "/srv/other/site.css");
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(aliased));
+
+  // A handler set by a fixup.
+  request_rec* handled = mapped("/styles/site.css");
+  handled->handler = "proxy-server";
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(handled));
+  // One set before fixups (AddHandler) and still in place.
+  request_rec* typed = NewRequest("/styles/site.css");
+  ASSERT_TRUE(Save(typed, "http://www.example.com/styles/site.css"));
+  typed->filename = apr_pstrdup(pool_, "/var/www/styles/site.css");
+  typed->handler = "my-handler";
+  InstawebContext::SaveInPlaceTarget(typed);
+  EXPECT_TRUE(InstawebContext::InPlaceTargetKept(typed));
+  typed->handler = "other-handler";
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(typed));
+
+  // A per-directory rewrite to a local path, whose internal redirect
+  // mod_rewrite's own handler makes after this module's handler has run.
+  request_rec* per_dir = mapped("/styles/site.css");
+  per_dir->filename = apr_pstrdup(pool_, "redirect:/de/styles/site.css");
+  per_dir->handler = "redirect-handler";
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(per_dir));
+
+  // A pass-through rule or another module changed request->uri.
+  request_rec* moved = mapped("/styles/site.css");
+  moved->uri = apr_pstrdup(pool_, "/de/styles/site.css");
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(moved));
+
+  // An internal redirect keeps the verdict, so the lookup still runs, but
+  // nothing is recorded.
+  request_rec* original = mapped("/styles/site.css");
+  request_rec* redirected = NewRequest("/de/styles/site.css");
+  redirected->prev = original;
+  EXPECT_TRUE(Save(redirected, "http://www.example.com/styles/site.css"));
+  InstawebContext::SaveInPlaceTarget(redirected);
+  EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(redirected));
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(redirected));
+
+  // A subrequest; a request whose mapping was never saved; one with no
+  // saved verdict.
+  request_rec* sub = mapped("/styles/site.css");
+  sub->main = plain;
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(sub));
+  request_rec* unsaved = NewRequest("/styles/site.css");
+  ASSERT_TRUE(Save(unsaved, "http://www.example.com/styles/site.css"));
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(unsaved));
+  EXPECT_FALSE(InstawebContext::InPlaceTargetKept(NewRequest("/a.css")));
 }
 
 TEST_F(InPlaceUrlAgreementNoteTest, SlashRunsFollowTheServersMergeSlashes) {
@@ -366,6 +513,39 @@ TEST(InPlaceUrlAgreementWiringTest, EveryInPlacePathRequiresTheVerdict) {
     ASSERT_NE(GoogleString::npos, at) << path;
     EXPECT_LT(gate, at) << path << " runs before the agreement is checked";
   }
+}
+
+// The mapping is saved after mod_proxy's fixup has put a ProxyPass target
+// into its final form, and before mod_rewrite's per-directory rules move it.
+TEST(InPlaceUrlAgreementWiringTest, TheMappingIsSavedBetweenProxyAndRewrite) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/apache/mod_instaweb.cc");
+  EXPECT_NE(GoogleString::npos,
+            cc.find("kAfterProxyFixup[]={\"mod_proxy.c\",nullptr};"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("kBeforeRewriteFixup[]={\"mod_rewrite.c\",nullptr};"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("ap_hook_fixups(InstawebHandler::save_in_place_target_hook,"
+                    "kAfterProxyFixup,kBeforeRewriteFixup,APR_HOOK_FIRST);"));
+}
+
+TEST(InPlaceUrlAgreementWiringTest, BothRecordersRequireAnUnrewrittenTarget) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/apache/instaweb_handler.cc");
+  const size_t handler = cc.find("boolInstawebHandler::HandleAsInPlace(){");
+  ASSERT_NE(GoogleString::npos, handler);
+  const size_t kept = cc.find(
+      "constboolmay_record=InstawebContext::InPlaceTargetKept(request_);",
+      handler);
+  ASSERT_NE(GoogleString::npos, kept);
+  EXPECT_NE(GoogleString::npos,
+            cc.find("if(!request_->header_only&&may_record){", kept));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("!request_->header_only&&!may_record){", kept));
+  const size_t daemon = cc.find("MakeDaemonIproRecorderIfReady(", handler);
+  const size_t classic = cc.find("MakeIproRecorderIfClassic(", handler);
+  EXPECT_LT(kept, daemon);
+  EXPECT_LT(cc.find("!request_->header_only&&!may_record){", kept), classic);
 }
 
 }  // namespace
