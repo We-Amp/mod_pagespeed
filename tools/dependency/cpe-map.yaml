@@ -153,11 +153,6 @@ deps:
     justification: "rockdaboot/libpsl (Public Suffix List parser) has no NVD CPE; replaced the dead apache/incubator-pagespeed-drp (SEC drp->libpsl)"
     release_date: "2024-01-13"                  # 0.21.5 release (GitHub release date)
 
-  ada:
-    cpe: "N/A"
-    justification: "ada-url/ada (WHATWG URL parser) has no NVD CPE and no NVD CVE (CPE and CVE APIs, 0 results, 2026-12-01); the SBOM carries cpe:2.3:a:ada-url:ada for grype, and upstream security advisories are watched directly"
-    release_date: "2026-11-19"                  # 4.1.1 - GitHub release published 2026-11-19
-
   giflib:
     cpe: "cpe:2.3:a:giflib_project:giflib"     # NVD: 14 CVEs
     release_date: "2024-02-19"                  # 5.2.2 — in-tarball source mtimes all 2024-02-19; NEWS says 5.2.2 fixes CVE-2023-48161 (2023-11-22) + CVE-2022-28506, so it postdates those. (SourceForge file-upload date 2026-03-10 is a bulk re-host, NOT the release date — do not use it.)

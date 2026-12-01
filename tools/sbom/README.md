@@ -213,7 +213,8 @@ and fails unless each one is caught.
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
 corpus generator, regenerate the record with
 `tools/sbom/check-ada-pin.py --print > tools/sbom/ada-pin.json`, regenerate the
-SBOM, notices and the URL corpus, and make the same change in both
-repositories. The SBOM lists ada with the CPE
+URL corpus, and make the same change in both repositories. ada joins this
+repository's SBOM and THIRD-PARTY-NOTICES (with the CPE
 `cpe:2.3:a:ada-url:ada:<version>:*:*:*:*:*:*:*`, which is what grype matches
-C and C++ advisories against.
+C and C++ advisories against) once a shipped build links it; from then on a
+bump regenerates those too.
