@@ -225,6 +225,15 @@ bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
     "${OVERRIDE_FLAGS[@]}" \
     //pagespeed/nginx:ngx_pagespeed_module.so
 
+# ada (WHATWG URL parser). No shipped target depends on it yet, so the fetches
+# above never reach it; fetch the repo itself so an offline build of anything
+# that uses it finds the archive in the repository cache.
+bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+    --repository_cache="$REPO_CACHE" \
+    --repo_contents_cache= \
+    "${OVERRIDE_FLAGS[@]}" \
+    --repo=@ada
+
 # Fetch IIS module deps (may fail analysis on non-Windows due to target_compatible_with,
 # but all external repos are still cached during loading).
 bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
@@ -290,6 +299,7 @@ check_dep "boringssl" "$(sha_of BORINGSSL_SHA)"
 check_dep "abseil"    "$(sha_of _ABSEIL_SHA)"
 check_dep "protobuf"  "$(sha_of PROTOBUF_SHA)"
 check_dep "libpng"    "$(sha_of LIBPNG_SHA)"
+check_dep "ada"       "$(sha_of ADA_SHA)"
 # ed25519 is pinned inline in its http_archive (nginx module only).
 check_dep "ed25519"   "$(grep -A6 'name = "ed25519"' bazel/repositories.bzl | grep sha256 | head -1 | sed 's/.*"\([0-9a-f]\{64\}\)".*/\1/')"
 # The four prebuilt protoc repos: Bazel checks each archive against the sha256
