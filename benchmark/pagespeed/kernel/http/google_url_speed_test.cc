@@ -9,8 +9,9 @@
 //
 // Operations goes through GoogleUrl's public API only, on the parser the build
 // selected.  BothParsers times the same groups on googleurl and on ada in
-// one binary, alternating between the two run by run, and prints the ratio
-// of the medians (ada / googleurl) per group.
+// one binary, alternating between the two run by run (and which goes first),
+// and prints each parser's median with its interquartile range and the
+// ratio of the medians (ada / googleurl) per group.
 
 #include <algorithm>
 #include <chrono>
@@ -224,30 +225,61 @@ TEST(GoogleUrlSpeedTest, BothParsers) {
       corpus.absolute.size(), corpus.relative.size(),
       parsed[0]->web_valid.size(), parsed[1]->web_valid.size());
 
+  // GOOGLE_URL_SPEED_RUNS: timed runs per parser and group (default 11).
+  // GOOGLE_URL_SPEED_GROUPS: comma-separated group names (default all).
+  int repetitions = kRepetitions;
+  if (const char* runs_env = getenv("GOOGLE_URL_SPEED_RUNS")) {
+    repetitions = std::max(1, atoi(runs_env));
+  }
+  StringPieceVector only;
+  if (const char* groups_env = getenv("GOOGLE_URL_SPEED_GROUPS")) {
+    SplitStringPieceToVector(groups_env, ",", &only, true);
+  }
+
   size_t sink = 0;
-  printf("group\tgoogleurl ns/op\tada ns/op\tada/googleurl\n");
+  printf("group\tgoogleurl ns/op [IQR]\tada ns/op [IQR]\tada/googleurl "
+         "(per-run ratio median [IQR])\n");
   for (int g = 0; g < kGroups; ++g) {
+    if (!only.empty() &&
+        std::find(only.begin(), only.end(), StringPiece(kGroupNames[g])) ==
+            only.end()) {
+      continue;
+    }
     std::vector<double> runs[2];
-    for (int rep = -1; rep < kRepetitions; ++rep) {  // -1: warm-up
-      for (int p = 0; p < 2; ++p) {
+    std::vector<double> ratios;
+    for (int rep = -1; rep < repetitions; ++rep) {  // -1: warm-up
+      // Each run alternates which parser goes first.
+      double ns[2];
+      for (int k = 0; k < 2; ++k) {
+        const int p = (rep & 1) ? 1 - k : k;
         ScopedUrlBackendForTesting on(parsers[p]);
         const Parsed& data = *parsed[p];
         const size_t n = GroupSize(g, corpus, data);
         ASSERT_LT(0u, n) << kGroupNames[g];
-        const double ns =
+        ns[p] =
             TimeRun(n, [&](size_t i) { sink += GroupOp(g, i, corpus, data); });
-        if (rep >= 0) {
-          runs[p].push_back(ns);
-        }
+      }
+      if (rep >= 0) {
+        runs[0].push_back(ns[0]);
+        runs[1].push_back(ns[1]);
+        ratios.push_back(ns[1] / ns[0]);
       }
     }
-    double median[2];
-    for (int p = 0; p < 2; ++p) {
-      std::sort(runs[p].begin(), runs[p].end());
-      median[p] = runs[p][runs[p].size() / 2];
-    }
-    printf("%s\t%.1f\t%.1f\t%.2f\n", kGroupNames[g], median[0], median[1],
-           median[1] / median[0]);
+    // Median and quartiles (nearest rank) of a sample.
+    auto quartiles = [](std::vector<double> v, double out[3]) {
+      std::sort(v.begin(), v.end());
+      out[0] = v[v.size() / 4];
+      out[1] = v[v.size() / 2];
+      out[2] = v[(v.size() * 3) / 4];
+    };
+    double q[2][3];
+    double r[3];
+    quartiles(runs[0], q[0]);
+    quartiles(runs[1], q[1]);
+    quartiles(ratios, r);
+    printf("%s\t%.2f [%.2f-%.2f]\t%.2f [%.2f-%.2f]\t%.3f (%.3f [%.3f-%.3f])\n",
+           kGroupNames[g], q[0][1], q[0][0], q[0][2], q[1][1], q[1][0],
+           q[1][2], q[1][1] / q[0][1], r[1], r[0], r[2]);
   }
   printf("sink %zu\n", sink);
 }
