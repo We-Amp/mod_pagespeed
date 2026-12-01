@@ -38,11 +38,12 @@ quiet() {
   local status
   # A crash report quotes the unit, and a unit can look like a status line:
   # the log is cut at the first report (a sanitizer or libFuzzer
-  # `==<pid>==` line, or a fork-mode parent's `INFO: log from the inner
-  # process:`), only lines of the exact status shape count (`#<n>: cov:`
+  # `==<pid>== ERROR` line, a `runtime error:` or `SUMMARY:` line, or a
+  # fork-mode parent's `INFO: log from the inner process:`), only lines of the exact status shape count (`#<n>: cov:`
   # in fork mode, `#<n><TAB><EVENT> cov:` otherwise), and their mutation
   # (MS:) and dictionary (DE:) parts, which can quote input bytes, are cut.
-  status="$(sed -e '/^INFO: log from the inner process:/,$d' -e '/^==[0-9]*==/,$d' "$log" |
+  status="$(sed -e '/^INFO: log from the inner process:/,$d' -e '/^==[0-9]*==[[:space:]]*ERROR/,$d' \
+    -e '/runtime error:/,$d' -e '/^SUMMARY:/,$d' "$log" |
     grep -aE '^#[0-9]+(:|[[:space:]]+[A-Z]+)[[:space:]]+cov: [0-9]+ ft: [0-9]+ corp: [0-9]+' |
     tail -1 | sed -E 's/[[:space:]](MS|DE):.*//' | tr '\t' ' ' | tr -cd '[:print:]' | cut -c1-200)"
   echo "rc=${rc}${status:+; last status: ${status}}"
@@ -131,13 +132,21 @@ echo "==12== ERROR: libFuzzer: deadly signal"
 printf '#9\tDONE   cov: 1 ft: 1 corp: 1 SECRET-UNIT\n'
 exit 1
 MOCK
-  chmod +x "$tmp/forker" "$tmp/crasher"
+  cat > "$tmp/warner" <<'MOCK'
+#!/usr/bin/env bash
+printf '#1\tINITED cov: 1 ft: 1 corp: 1/1b\n'
+echo "==51==WARNING: Failed to use and restart external symbolizer!"
+printf '#8\tNEW    cov: 2 ft: 2 corp: 2/2b\n'
+MOCK
+  chmod +x "$tmp/forker" "$tmp/crasher" "$tmp/warner"
   out="$(quiet "$tmp/logs/fork.log" -- "$tmp/forker")"
   check "fork mode: no unit from the inner log" "0" "$(printf '%s' "$out" | grep -c SECRET)"
   check "fork mode: the parent's status line" "1" "$(printf '%s' "$out" | grep -c '#100: cov: 10')"
   out="$(quiet "$tmp/logs/crash.log" -- "$tmp/crasher")"
   check "after a crash report: no unit" "0" "$(printf '%s' "$out" | grep -c SECRET)"
   check "after a crash report: the last status line before it" "1" "$(printf '%s' "$out" | grep -c '#5 NEW')"
+  out="$(quiet "$tmp/logs/warn.log" -- "$tmp/warner")"
+  check "a sanitizer warning does not cut the log" "1" "$(printf '%s' "$out" | grep -c '#8 NEW')"
 
   mkdir -p "$tmp/ev/crashes"
   echo "SECRET-INPUT-BYTES" > "$tmp/ev/crashes/crash-1"
