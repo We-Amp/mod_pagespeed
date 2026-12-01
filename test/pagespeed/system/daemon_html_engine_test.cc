@@ -9,6 +9,7 @@
 #include "pagespeed/system/daemon_html_engine.h"
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -391,6 +392,31 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
                ? kReasons[reason]
                : nullptr;
   }
+
+  // With a value set, the cookie classifier reports it as the one
+  // ignorable value, found in the first Cookie line that holds it.
+  int HtmlClassifyCookies(const char* const* lines, size_t line_count,
+                          int ignore_builtin, const char* const* additions,
+                          size_t addition_count,
+                          PsHtmlCookieSpan* ignorable_values,
+                          size_t ignorable_capacity,
+                          PsHtmlCookieClass* out) const override {
+    const int rc = InjectedVerdictDaemonAbi::HtmlClassifyCookies(
+        lines, line_count, ignore_builtin, additions, addition_count,
+        ignorable_values, ignorable_capacity, out);
+    if (rc != 0 || ignorable_value.empty()) return rc;
+    for (size_t i = 0; i < line_count; ++i) {
+      const char* at = strstr(lines[i], ignorable_value.c_str());
+      if (at != nullptr && ignorable_capacity > 0) {
+        ignorable_values[0] = {i, static_cast<size_t>(at - lines[i]),
+                               ignorable_value.size()};
+        out->ignorable_count = 1;
+        break;
+      }
+    }
+    return rc;
+  }
+  GoogleString ignorable_value;
 
   // The mode and request flags of every store classification, in order.
   mutable std::vector<int> store_modes;
@@ -862,6 +888,44 @@ TEST_F(DaemonHtmlEngineTest, AnOversizedBodyIsReportedRefusedForItsSize) {
   EXPECT_EQ(0, stats_.GetVariable("daemon_html_would_store")->Get());
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_size")->Get());
   EXPECT_EQ(0, budget_.in_use());
+}
+
+// Report-only keeps only the body's prefix.  A listed cookie's value that
+// the page repeats past it, across two pieces, is still found: the report
+// refuses the page as a store would.
+TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesIgnorableOnly;
+  abi_.ignorable_value = "GA1.2.1234567890";
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  for (const bool echoed : {false, true}) {
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_cookie = true;
+    facts.cookie_lines = {"_ga=GA1.2.1234567890"};
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    const GoogleString value = echoed ? "GA1.2.1234567890" : "GA1.2.0000000000";
+    const GoogleString body =
+        StrCat("<html><body>", GoogleString(70 * 1024, 'x'), "<p>", value,
+               "</p></body></html>");
+    const size_t split = body.find(value) + 5;
+    rec->AddBody(body.data(), split);
+    rec->AddBody(body.data() + split, body.size() - split);
+    rec->set_body_ended();
+    rec->Finish(false);
+  }
+  EXPECT_EQ(2, stats_.GetVariable("daemon_html_evaluated")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_would_store")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_cookie_echo")->Get());
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
 }
 
 TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {

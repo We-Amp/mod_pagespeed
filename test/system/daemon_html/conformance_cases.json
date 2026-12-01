@@ -6061,7 +6061,12 @@
             },
             "expect": {
               "calls_exclude": ["ps_html_store_classify"],
-              "counters": {"daemon_html_refused_request_header": 1}
+              "counters": {
+                "daemon_html_refused_request_header": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_refused": 1,
+                "daemon_html_would_store": 0
+              }
             }
           }
         ]
@@ -32661,7 +32666,9 @@
                 "contains": ["\"detail\":\"X-Forwarded-Host\""]
               },
               "counters": {
-                "daemon_html_refused_request_header": 1
+                "daemon_html_refused_request_header": 1,
+                "daemon_html_evaluated": 0,
+                "daemon_html_refused": 0
               }
             }
           }
@@ -33368,6 +33375,545 @@
                 }
               ],
               "counters": {
+                "daemon_html_refused_cookie_echo": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-cookie-echo-body-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: an echoed listed cookie value is refused as a store would refuse it (body)",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": [
+              "GA1.2.1234567890"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "cookie": true,
+              "cookie_lines": [
+                "_ga=GA1.2.1234567890"
+              ],
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page_echo"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": {
+                "absent": [
+                  "GA1.2.1234567890",
+                  "\"action\":\"would_store\""
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-cookie-echo-header-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: an echoed listed cookie value is refused as a store would refuse it (header)",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": [
+              "GA1.2.1234567890"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "cookie": true,
+              "cookie_lines": [
+                "_ga=GA1.2.1234567890"
+              ],
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ],
+                [
+                  "Link",
+                  "</t?v=GA1.2.1234567890>; rel=preload"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": {
+                "absent": [
+                  "GA1.2.1234567890",
+                  "\"action\":\"would_store\""
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-cookie-echo-percent-encoded-in-body-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: an echoed listed cookie value is refused as a store would refuse it (percent-encoded-in-body)",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": [
+              "GA1.2.1234567890"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "cookie": true,
+              "cookie_lines": [
+                "_ga=GA1.2.1234567890"
+              ],
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page_echo_encoded_only"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": {
+                "absent": [
+                  "GA1.2.1234567890",
+                  "\"action\":\"would_store\""
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-cookie-echo-split-across-chunks-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: an echoed listed cookie value is refused as a store would refuse it (split-across-chunks)",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": [
+              "GA1.2.1234567890"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "cookie": true,
+              "cookie_lines": [
+                "_ga=GA1.2.1234567890"
+              ],
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page_echo",
+              "split_at": 109
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": {
+                "absent": [
+                  "GA1.2.1234567890",
+                  "\"action\":\"would_store\""
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-cookie-echo-short-value-would-store",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: a listed cookie value shorter than the echo minimum is not looked for",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "ignorable_only",
+            "ignorable_values": [
+              "GA1.2.3"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "would_store",
+            "reason": "none",
+            "lifetime_s": 300,
+            "flags": [
+              "lifetime_explicit",
+              "request_anonymous"
+            ]
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "cookie": true,
+              "cookie_lines": [
+                "_gid=GA1.2.3"
+              ],
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page_echo_short"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_original_site"
+                }
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 1,
+                "daemon_html_refused": 0,
                 "daemon_html_refused_cookie_echo": 0
               }
             }
@@ -36039,6 +36585,319 @@
               ],
               "counters": {
                 "daemon_html_refused_request_header": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-request-header-evaluated-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: a request refused for a request header is evaluated and refused",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_request_guard",
+            "reason": "request_header",
+            "header_index": 0,
+            "xfp": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "request_headers": [
+                [
+                  "X-Forwarded-Host",
+                  "attacker.example"
+                ]
+              ]
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_html_store_classify"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_request_header": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "report-only-path-evaluated-refused",
+      "runners": [
+        "engine"
+      ],
+      "why": "report: a request refused for its path is evaluated and refused",
+      "engine": {
+        "config": {
+          "mode": "report-only",
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_request_guard",
+            "reason": "path"
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_html_store_classify"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_path": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "store-request-header-evaluated-refused-mode2",
+      "runners": [
+        "engine"
+      ],
+      "why": "unkeyed header: a store refused for a request header is evaluated and refused",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_request_guard",
+            "reason": "request_header",
+            "header_index": 0,
+            "xfp": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "request_headers": [
+                [
+                  "X-Forwarded-Host",
+                  "attacker.example"
+                ]
+              ]
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site",
+                "ps_html_store_classify"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_request_header": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "store-cookie-request-evaluated-refused-mode2",
+      "runners": [
+        "engine"
+      ],
+      "why": "credentials: a store refused for a blocking cookie is evaluated and refused",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 60,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 15
+        },
+        "verdicts": [
+          {
+            "fn": "ps_html_classify_cookies",
+            "class": "blocking",
+            "first_blocking": "sid"
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "cookie": true,
+              "cookie_lines": [
+                "sid=abc12345"
+              ]
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ],
+                [
+                  "ETag",
+                  "\"v1\""
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site",
+                "ps_html_store_classify"
+              ],
+              "counters": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_request": 1
               }
             }
           }
@@ -44433,6 +45292,108 @@
             "expect": {
               "origin_requests_delta": 1,
               "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-report-only-cookie-echo-refused",
+      "runners": [
+        "live"
+      ],
+      "why": "report: an echoed analytics value is refused as a store would refuse it",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "report-only",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/echo-ga",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 1,
+                "daemon_html_refused": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/echo-ga",
+              "headers": [
+                [
+                  "Cookie",
+                  "_ga=GA1.2.1234567890"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_cookie_echo": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-report-only-forwarding-header-refused",
+      "runners": [
+        "live"
+      ],
+      "why": "report: a request refused for a forwarding header is evaluated and refused",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "report-only",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/reflect-host",
+              "headers": [
+                [
+                  "X-Forwarded-Host",
+                  "attacker.example"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1,
+                "daemon_html_refused_request_header": 1
+              }
             }
           }
         ]
