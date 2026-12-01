@@ -1055,6 +1055,32 @@ TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
   EXPECT_GT(negatives, 100);
 }
 
+// A value that ends inside a longer value's beginning is found where the
+// longer one breaks off, and a value inside a longer one where the longer
+// one is complete.
+TEST(DaemonHtmlCookieEchoScanTest, FindsAValueInsideAnother) {
+  const std::vector<std::pair<GoogleString, GoogleString>> cookies = {
+      {"long", "zabcdefghij"}, {"short", "abcdefgh"}};
+  for (const GoogleString& text :
+       {GoogleString("<p>zabcdefghX</p>"), GoogleString("<p>zabcdefgh</p>"),
+        GoogleString("<p>zab%63defghX</p>")}) {
+    for (size_t piece = 1; piece <= text.size(); ++piece) {
+      DaemonHtmlCookieEchoScan scan;
+      scan.Init(cookies);
+      for (size_t i = 0; i < text.size(); i += piece) {
+        scan.Add(StringPiece(text).substr(i, piece));
+      }
+      GoogleString name;
+      EXPECT_TRUE(scan.Echoed({}, &name)) << text << " in pieces of " << piece;
+      EXPECT_EQ("short", name) << text;
+    }
+    DaemonHtmlCookieEchoScan headers;
+    headers.Init(cookies);
+    GoogleString name;
+    EXPECT_TRUE(headers.Echoed({{"X-Visitor", text}}, &name)) << text;
+  }
+}
+
 // Listed cookie values longer together than the echo check reads make the
 // request one with a blocking cookie: nothing is stored for it, and its
 // lookup is refused too.  A value's percent-decoded form counts toward the
