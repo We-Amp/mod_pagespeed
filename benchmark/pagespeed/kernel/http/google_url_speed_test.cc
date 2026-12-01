@@ -237,12 +237,12 @@ TEST(GoogleUrlSpeedTest, BothParsers) {
   }
 
   size_t sink = 0;
-  printf("group\tgoogleurl ns/op [IQR]\tada ns/op [IQR]\tada/googleurl "
-         "(per-run ratio median [IQR])\n");
+  printf(
+      "group\tgoogleurl ns/op [IQR]\tada ns/op [IQR]\tada/googleurl "
+      "(per-run ratio median [IQR])\n");
   for (int g = 0; g < kGroups; ++g) {
-    if (!only.empty() &&
-        std::find(only.begin(), only.end(), StringPiece(kGroupNames[g])) ==
-            only.end()) {
+    if (!only.empty() && std::find(only.begin(), only.end(),
+                                   StringPiece(kGroupNames[g])) == only.end()) {
       continue;
     }
     std::vector<double> runs[2];
@@ -278,8 +278,8 @@ TEST(GoogleUrlSpeedTest, BothParsers) {
     quartiles(runs[1], q[1]);
     quartiles(ratios, r);
     printf("%s\t%.2f [%.2f-%.2f]\t%.2f [%.2f-%.2f]\t%.3f (%.3f [%.3f-%.3f])\n",
-           kGroupNames[g], q[0][1], q[0][0], q[0][2], q[1][1], q[1][0],
-           q[1][2], q[1][1] / q[0][1], r[1], r[0], r[2]);
+           kGroupNames[g], q[0][1], q[0][0], q[0][2], q[1][1], q[1][0], q[1][2],
+           q[1][1] / q[0][1], r[1], r[0], r[2]);
   }
   printf("sink %zu\n", sink);
 }
