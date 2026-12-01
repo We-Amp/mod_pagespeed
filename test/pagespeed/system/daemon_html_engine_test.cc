@@ -9,6 +9,7 @@
 #include "pagespeed/system/daemon_html_engine.h"
 
 #include <atomic>
+#include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -391,6 +392,33 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
                ? kReasons[reason]
                : nullptr;
   }
+
+  // With a value set, the cookie classifier reports it as the one
+  // ignorable value, found in the first Cookie line that holds it.
+  int HtmlClassifyCookies(const char* const* lines, size_t line_count,
+                          int ignore_builtin, const char* const* additions,
+                          size_t addition_count,
+                          PsHtmlCookieSpan* ignorable_values,
+                          size_t ignorable_capacity,
+                          PsHtmlCookieClass* out) const override {
+    const int rc = InjectedVerdictDaemonAbi::HtmlClassifyCookies(
+        lines, line_count, ignore_builtin, additions, addition_count,
+        ignorable_values, ignorable_capacity, out);
+    if (rc != 0 || ignorable_value.empty()) return rc;
+    for (size_t i = 0; i < line_count; ++i) {
+      const char* at = lines[i] == nullptr
+                           ? nullptr
+                           : strstr(lines[i], ignorable_value.c_str());
+      if (at != nullptr && ignorable_capacity > 0) {
+        ignorable_values[0] = {i, static_cast<size_t>(at - lines[i]),
+                               ignorable_value.size()};
+        out->ignorable_count = 1;
+        break;
+      }
+    }
+    return rc;
+  }
+  GoogleString ignorable_value;
 
   // The mode and request flags of every store classification, in order.
   mutable std::vector<int> store_modes;
@@ -862,6 +890,238 @@ TEST_F(DaemonHtmlEngineTest, AnOversizedBodyIsReportedRefusedForItsSize) {
   EXPECT_EQ(0, stats_.GetVariable("daemon_html_would_store")->Get());
   EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_size")->Get());
   EXPECT_EQ(0, budget_.in_use());
+}
+
+// Report-only keeps only the body's prefix.  A listed cookie's value that
+// the page repeats past it, across two pieces, is still found: the report
+// refuses the page as a store would.
+TEST_F(DaemonHtmlEngineTest, ReportOnlyRefusesAnEchoPastTheKeptPrefix) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesIgnorableOnly;
+  abi_.ignorable_value = "GA1.2.1234567890";
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  for (const bool echoed : {false, true}) {
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    abi_.Queue(kPsHtmlStoreActionWouldStore, "none");
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_cookie = true;
+    facts.cookie_lines = {"_ga=GA1.2.1234567890"};
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    const GoogleString value = echoed ? "GA1.2.1234567890" : "GA1.2.0000000000";
+    const GoogleString body =
+        StrCat("<html><body>", GoogleString(70 * 1024, 'x'), "<p>", value,
+               "</p></body></html>");
+    const size_t split = body.find(value) + 5;
+    rec->AddBody(body.data(), split);
+    rec->AddBody(body.data() + split, body.size() - split);
+    rec->set_body_ended();
+    rec->Finish(false);
+  }
+  EXPECT_EQ(2, stats_.GetVariable("daemon_html_evaluated")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_would_store")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused")->Get());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_refused_cookie_echo")->Get());
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+}
+
+// The echo check of a body fed in pieces finds what one whole body shows,
+// wherever the pieces meet, also percent-encoded, and finds nothing else.
+TEST(DaemonHtmlCookieEchoScanTest, FindsAValueWhereverThePiecesMeet) {
+  const std::vector<std::pair<GoogleString, GoogleString>> cookies = {
+      {"_ga", "GA1.2.1234567890"}};
+  for (const GoogleString& shown :
+       {GoogleString("GA1.2.1234567890"), GoogleString("GA1%2E2%2E1234567890"),
+        GoogleString("%47%41%31%2E%32%2E%31%32%33%34%35%36%37%38%39%30")}) {
+    const GoogleString body = StrCat("<p>", shown, "</p>");
+    for (size_t piece = 1; piece <= body.size(); ++piece) {
+      DaemonHtmlCookieEchoScan scan;
+      scan.Init(cookies);
+      for (size_t i = 0; i < body.size(); i += piece) {
+        scan.Add(StringPiece(body).substr(i, piece));
+      }
+      GoogleString name;
+      EXPECT_TRUE(scan.Echoed({}, &name)) << shown << " in pieces of " << piece;
+      EXPECT_EQ("_ga", name);
+    }
+  }
+  DaemonHtmlCookieEchoScan scan;
+  scan.Init(cookies);
+  scan.Add("<p>GA1.2.123456789</p>");
+  scan.Add("0");
+  GoogleString name;
+  EXPECT_FALSE(scan.Echoed({}, &name));
+  EXPECT_TRUE(scan.Echoed({{"X-Visitor", "GA1.2.1234567890"}}, &name));
+}
+
+// The automaton finds exactly what a search of the text and of its
+// percent-decoded form finds, for values that overlap each other and
+// texts that hold escapes, fed in pieces of every size.  Most rounds
+// plant a value form in the text, as it is or partly %XX-encoded, so both
+// outcomes are seen.
+TEST(DaemonHtmlCookieEchoScanTest, MatchesASearchOfTheTextAndItsDecodedForm) {
+  auto hex = [](char c) {
+    return (c >= '0' && c <= '9')   ? c - '0'
+           : (c >= 'a' && c <= 'f') ? c - 'a' + 10
+           : (c >= 'A' && c <= 'F') ? c - 'A' + 10
+                                    : -1;
+  };
+  // PercentDecoded's reading: %XX with two hex digits is one byte.
+  auto decoded = [&hex](const GoogleString& in) {
+    GoogleString out;
+    for (size_t i = 0; i < in.size(); ++i) {
+      if (in[i] == '%' && i + 2 < in.size() && hex(in[i + 1]) >= 0 &&
+          hex(in[i + 2]) >= 0) {
+        out.push_back(static_cast<char>(hex(in[i + 1]) * 16 + hex(in[i + 2])));
+        i += 2;
+      } else {
+        out.push_back(in[i]);
+      }
+    }
+    return out;
+  };
+  const char kAlphabet[] = "ab%41";
+  const char kHex[] = "0123456789ABCDEF";
+  uint32_t seed = 12345;
+  auto next = [&seed]() {
+    seed = seed * 1103515245u + 12345u;
+    return (seed >> 16) & 0x7fff;
+  };
+  auto random_text = [&](size_t n) {
+    GoogleString t;
+    for (size_t i = 0; i < n; ++i) t.push_back(kAlphabet[next() % 5]);
+    return t;
+  };
+  int positives = 0;
+  int negatives = 0;
+  for (int round = 0; round < 400; ++round) {
+    std::vector<std::pair<GoogleString, GoogleString>> cookies;
+    const int count = 1 + next() % 3;
+    for (int c = 0; c < count; ++c) {
+      cookies.emplace_back(StrCat("c", c), random_text(8 + next() % 5));
+    }
+    GoogleString text = random_text(next() % 200);
+    if (next() % 4 != 0) {
+      // A value form, some of its bytes written as %XX, put somewhere in
+      // the text (it may still not be found: a decoded form under the
+      // minimum, or an escape the text around it completes).
+      const GoogleString& value = cookies[next() % cookies.size()].second;
+      const GoogleString form = next() % 2 == 0 ? value : decoded(value);
+      GoogleString planted;
+      for (const char c : form) {
+        if (next() % 3 == 0) {
+          const unsigned char u = static_cast<unsigned char>(c);
+          planted.push_back('%');
+          planted.push_back(kHex[u >> 4]);
+          planted.push_back(kHex[u & 15]);
+        } else {
+          planted.push_back(c);
+        }
+      }
+      text.insert(next() % (text.size() + 1), planted);
+    }
+    bool want = false;
+    for (const auto& [name, value] : cookies) {
+      for (const GoogleString& form : {value, decoded(value)}) {
+        if (form.size() < 8) continue;
+        want = want || text.find(form) != GoogleString::npos ||
+               decoded(text).find(form) != GoogleString::npos;
+      }
+    }
+    ++(want ? positives : negatives);
+    for (const size_t piece :
+         {size_t{1}, size_t{2}, size_t{3}, size_t{7}, size_t{1000}}) {
+      DaemonHtmlCookieEchoScan scan;
+      scan.Init(cookies);
+      for (size_t i = 0; i < text.size(); i += piece) {
+        scan.Add(StringPiece(text).substr(i, piece));
+      }
+      GoogleString name;
+      EXPECT_EQ(want, scan.Echoed({}, &name))
+          << "round " << round << " piece " << piece << " text " << text;
+      // The same through a header value.
+      DaemonHtmlCookieEchoScan headers;
+      headers.Init(cookies);
+      EXPECT_EQ(want, headers.Echoed({{"X-Visitor", text}}, &name)) << text;
+    }
+  }
+  // Both outcomes are exercised.
+  EXPECT_GT(positives, 100);
+  EXPECT_GT(negatives, 100);
+}
+
+// A value that ends inside a longer value's beginning is found where the
+// longer one breaks off, and a value inside a longer one where the longer
+// one is complete.
+TEST(DaemonHtmlCookieEchoScanTest, FindsAValueInsideAnother) {
+  const std::vector<std::pair<GoogleString, GoogleString>> cookies = {
+      {"long", "zabcdefghij"}, {"short", "abcdefgh"}};
+  for (const GoogleString& text :
+       {GoogleString("<p>zabcdefghX</p>"), GoogleString("<p>zabcdefgh</p>"),
+        GoogleString("<p>zab%63defghX</p>")}) {
+    for (size_t piece = 1; piece <= text.size(); ++piece) {
+      DaemonHtmlCookieEchoScan scan;
+      scan.Init(cookies);
+      for (size_t i = 0; i < text.size(); i += piece) {
+        scan.Add(StringPiece(text).substr(i, piece));
+      }
+      GoogleString name;
+      EXPECT_TRUE(scan.Echoed({}, &name)) << text << " in pieces of " << piece;
+      EXPECT_EQ("short", name) << text;
+    }
+    DaemonHtmlCookieEchoScan headers;
+    headers.Init(cookies);
+    GoogleString name;
+    EXPECT_TRUE(headers.Echoed({{"X-Visitor", text}}, &name)) << text;
+  }
+}
+
+// Listed cookie values longer together than the echo check reads make the
+// request one with a blocking cookie: nothing is stored for it, and its
+// lookup is refused too.  A value's percent-decoded form counts toward the
+// total.
+TEST_F(DaemonHtmlEngineTest, ListedValuesOverTheEchoCapacityBlock) {
+  const size_t kMax = DaemonHtmlCookieEchoScan::kMaxNeedleBytes;
+  EXPECT_EQ(kMax, DaemonHtmlCookieEchoScan::NeedleBytes(
+                      {{"_ga", GoogleString(kMax, 'v')}}));
+  // 2503 bytes as sent, 2501 decoded: under the cap alone, over it together.
+  const GoogleString encoded = StrCat(GoogleString(2500, 'v'), "%41");
+  EXPECT_EQ(2503u + 2501u,
+            DaemonHtmlCookieEchoScan::NeedleBytes({{"_ga", encoded}}));
+  for (const GoogleString& value : {GoogleString(kMax + 1, 'v'), encoded}) {
+    SCOPED_TRACE(value.size());
+    abi_.mutable_injection()->cookies.cookie_class =
+        kPsHtmlCookiesIgnorableOnly;
+    abi_.ignorable_value = value;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_cookie = true;
+    facts.cookie_lines = {StrCat("_ga=", value)};
+    const int64 before =
+        stats_.GetVariable("daemon_html_refused_cookie_request")->Get();
+    const int64 refused_before =
+        stats_.GetVariable("daemon_html_refused")->Get();
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+    const DaemonHtmlServeResult served = engine->Serve(facts, &port);
+    EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, served.kind);
+    EXPECT_EQ("cookie_request", served.reason);
+    // Once at the store and once at the lookup; only the store's count is
+    // in daemon_html_refused.
+    EXPECT_EQ(before + 2,
+              stats_.GetVariable("daemon_html_refused_cookie_request")->Get());
+    EXPECT_EQ(refused_before + 1,
+              stats_.GetVariable("daemon_html_refused")->Get());
+  }
+  // Just under the cap together: listed, and stored as an anonymous request.
+  abi_.ignorable_value = StrCat(GoogleString(2046, 'v'), "%41");
+  EXPECT_EQ(kMax, DaemonHtmlCookieEchoScan::NeedleBytes(
+                      {{"_ga", abi_.ignorable_value}}));
 }
 
 TEST_F(DaemonHtmlEngineTest, AnEntryStoredAgainIsRemovedOnTheNextRefusal) {

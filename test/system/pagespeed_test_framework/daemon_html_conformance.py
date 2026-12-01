@@ -715,10 +715,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 152
+LIVE_ROWS_THAT_RUN = 154
 LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 326
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 328
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 

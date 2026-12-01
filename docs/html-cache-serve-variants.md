@@ -172,13 +172,19 @@ Consequences to plan for:
   non-empty `X-MicrosoftAjax` or `X-Prototype-Version`. It counts
   `daemon_html_refused_request_header` once at the store and, for a Markdown
   request, once more at the lookup, together with
-  `daemon_markdown_fallthrough_request_header`. In
-  `report-only` such a request is not evaluated either: it counts only in
-  `daemon_html_refused_request_header`. With optimizer C API 1.15,
-  `report-only` applies the whole request policy the same way, so its numbers
-  say what serving would do: a request with only listed analytics cookies
-  counts as one that would be stored, and one refused for a request header,
-  its path or a mismatched `X-Forwarded-Proto` is not evaluated.
+  `daemon_markdown_fallthrough_request_header`. At the store, in every
+  mode, it also counts once in `daemon_html_evaluated` and
+  `daemon_html_refused`, as any other refusal does. With optimizer C API
+  1.15, `report-only` applies the whole request policy the same way, so its
+  numbers say what serving would keep: a request with only listed analytics
+  cookies counts as one that would be stored, unless the page repeats the
+  value of one of those cookies (counted refused, in
+  `daemon_html_refused_cookie_echo`, as a store refuses it), and one refused
+  for a request header, its path or a mismatched `X-Forwarded-Proto` counts
+  as evaluated and refused for that reason. A request with more than 32
+  listed cookie values, or with values more than 4 KiB long together
+  (counting their percent-decoded forms), is treated as carrying a cookie
+  outside the ignore list.
 
 ### Apache
 
@@ -263,9 +269,10 @@ All are on the statistics page and in the admin console's HTML cache panel.
 
 | Counter | Meaning |
 |---|---|
-| `daemon_html_evaluated`, `daemon_html_would_store`, `daemon_html_refused`, `daemon_html_refused_<reason>` | The judgement of each HTML response, as in `report-only` (the engine's own refusals below excepted). |
+| `daemon_html_evaluated`, `daemon_html_would_store`, `daemon_html_refused`, `daemon_html_refused_<reason>` | The judgement of each HTML response, as in `report-only` (the engine's own refusals below excepted). A request the request policy refuses at the store (for its credentials, a request header or its path) counts once in `daemon_html_evaluated` and `daemon_html_refused`, in every mode. |
 | `daemon_html_stored`, `daemon_html_removed`, `daemon_html_removed_on_refusal` | Entries written and removed. |
-| `daemon_html_refused_url_disagree`, `daemon_html_refused_request_header`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, a script's request, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. `daemon_html_refused_request_header` (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. |
+| `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
+| `daemon_html_refused_request_header` | Requests refused for a request header (a script's request, or with optimizer C API 1.15 a header the cache key does not contain). This counter (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. Only the store's count is part of `daemon_html_evaluated` and `daemon_html_refused`. |
 | `daemon_html_serve_unavailable` | HTML responses seen while the library or worker does not allow serving. |
 | `daemon_html_notify_sent`, `daemon_html_notify_limited` | Requests to the worker to derive a copy, and ones skipped by the rate limit. |
 | `daemon_markdown_served`, `daemon_markdown_not_modified` | Markdown `200` and `304` answers. |

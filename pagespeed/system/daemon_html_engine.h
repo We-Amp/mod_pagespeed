@@ -585,6 +585,63 @@ DaemonMarkdownCompressDemands* ProcessDaemonMarkdownCompressDemands();
 
 class DaemonHtmlEngine;
 
+// Looks for the values of ignore-listed cookies in a page, as they are or
+// percent-decoded, in a body fed piece by piece without keeping it.  One
+// automaton over every value form (Aho-Corasick), built once, reads each
+// byte once in each reading, so the cost is linear in the body whatever
+// values a request sends; the decoded reading keeps at most two bytes of an
+// escape between pieces.
+class DaemonHtmlCookieEchoScan {
+ public:
+  // The most bytes the value forms looked for may take together; a request
+  // whose listed values need more is refused before anything is read
+  // (DaemonHtmlEngine treats it as carrying a blocking cookie, "capacity").
+  static constexpr size_t kMaxNeedleBytes = 4096;
+  // The bytes the value forms of `cookies` take (what Init would build).
+  static size_t NeedleBytes(
+      const std::vector<std::pair<GoogleString, GoogleString>>& cookies);
+
+  // The (name, value) pairs looked for; a value shorter than the minimum is
+  // never looked for.  Starts the scan again.
+  void Init(const std::vector<std::pair<GoogleString, GoogleString>>& cookies);
+  // Whether there is anything to look for.
+  bool active() const { return nodes_.size() > 1; }
+  // The next piece of the body.
+  void Add(StringPiece piece);
+  // Whether a value occurs in the body fed so far or in a value of
+  // `headers`, with that cookie's name in *name.
+  bool Echoed(const DaemonHtmlHeaderLines& headers, GoogleString* name) const;
+
+ private:
+  struct Node {
+    std::vector<std::pair<unsigned char, int>> next;
+    int fail = 0;
+    // The first value form that ends here (itself or by its fail chain).
+    int match = -1;
+  };
+  // One reading of a text: the automaton's state, and for the decoded
+  // reading the escape read so far ('%' and at most one hex digit).
+  struct Reader {
+    int state = 0;
+    char pending[2] = {0, 0};
+    int pending_len = 0;
+  };
+  int Child(int node, unsigned char c) const;
+  int Step(int node, unsigned char c) const;
+  // Feeds one byte to `r`; returns the value form that ends there, or -1.
+  int Feed(Reader* r, unsigned char c) const;
+  int FeedDecoded(Reader* r, unsigned char c) const;
+  int FlushDecoded(Reader* r) const;
+  int ScanText(StringPiece text) const;
+
+  std::vector<Node> nodes_;
+  std::vector<size_t> owner_;
+  std::vector<GoogleString> names_;
+  Reader raw_;
+  Reader decoded_;
+  int found_ = -1;
+};
+
 // The capture of one response: created by StartRecording, fed by the port,
 // finished once.  Not thread-safe; one request.
 class DaemonHtmlRecording {
@@ -662,6 +719,10 @@ class DaemonHtmlRecording {
   bool cookie_classified_ = false;
   bool blocking_cookie_ = false;
   std::vector<std::pair<GoogleString, GoogleString>> ignorable_cookies_;
+  // A recording that only reports keeps the body's prefix alone, so the echo
+  // check reads the body as it arrives: the report refuses what a store
+  // would.
+  DaemonHtmlCookieEchoScan echo_scan_;
   // With C API 1.15: the stamp the stored page records, bound to the
   // request's target (DaemonHtmlBoundPolicyStamp).
   uint64 request_stamp_ = 0;
@@ -979,6 +1040,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                           const RequestPolicy& policy,
                           const GoogleString& reason,
                           const GoogleString& detail, const char* mode);
+  // A response the request policy refused at the store, before it was
+  // recorded: evaluated and refused, as a library refusal is.
+  void NoteEvaluatedRefused();
   // Why the engine does not evaluate this request as an internal request
   // or by its target binding (DaemonHtmlRequestFacts::internal,
   // front_controller_hop, target_required), or nullptr: the cause, which
@@ -1065,8 +1129,6 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
               const DaemonHtmlHeaderLines& store_view,
               const std::vector<GoogleString>& age_lines,
               const GoogleString& body, bool agent_request,
-              const std::vector<std::pair<GoogleString, GoogleString>>&
-                  ignorable_cookies,
               uint64 request_stamp);
   void MaybeRemoveOnRefusal(const DaemonHtmlRequestFacts& facts,
                             const GoogleString& url,
