@@ -361,6 +361,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":domain_lawyer_host",
+        ":refused_base_policy",
         ":rewriter_protos_cc",
         "//net/instaweb:net_instaweb_lib",
         "//net/instaweb/http",
@@ -379,6 +380,18 @@ cc_library(
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/flags:parse",
     ],
+)
+
+# What a <base> the URL parser refuses means for the page's base URL
+# (public/refused_base_policy.h); it depends on the URL parser the build uses.
+cc_library(
+    name = "refused_base_policy",
+    srcs = select({
+        "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
+        "//conditions:default": ["refused_base_policy_gurl.cc"],
+    }),
+    hdrs = ["public/refused_base_policy.h"],
+    visibility = ["//visibility:public"],
 )
 
 # How DomainLawyer writes a configured host so that it compares equal to a

@@ -716,6 +716,38 @@ TEST_F(EmittedUrlTest, EscapedDotsInPagespeedNames) {
   EXPECT_EQ(!UrlBackendIsAda(), server_context()->IsPagespeedResource(one_dot));
 }
 
+// A <base> the parser refuses is not used.  On ada, a refused <base> may
+// still be one a browser uses (a host longer than the parser accepts that the
+// browser's host conversion shortens), so the page's base URL is not known
+// and nothing is made relative to it; the default build keeps the page URL
+// as the base, as before.
+TEST_F(EmittedUrlTest, RefusedBaseLeavesBaseUnknown) {
+  // A soft hyphen written as "%C2%AD": the text is ASCII and over 1 KB, and
+  // a browser's host conversion drops every soft hyphen.
+  GoogleString host;
+  for (int i = 0; i < 200; ++i) {
+    host.append("a%C2%AD");
+  }
+  StrAppend(&host, ".example.com");
+  const GoogleString page = StrCat(kTestDomain, "base.html");
+  // Whether the page's base URL is known once the <base> was seen.  The flag
+  // is the driver's for the whole page, so each case is a fresh document and
+  // the case that sets it comes last.
+  auto base_unknown = [&](StringPiece base_href) {
+    SetupWriter();
+    EXPECT_TRUE(rewrite_driver()->StartParse(page));
+    rewrite_driver()->ParseText(
+        StrCat("<html><head><base href=\"", base_href,
+               "\"></head><body><img src=\"a.png\"></body></html>"));
+    rewrite_driver()->Flush();
+    const bool unknown = rewrite_driver()->other_base_problem();
+    rewrite_driver()->FinishParse();
+    return unknown;
+  };
+  EXPECT_FALSE(base_unknown("http://cdn.example.com/"));
+  EXPECT_EQ(UrlBackendIsAda(), base_unknown(StrCat("http://", host, "/")));
+}
+
 // URLs written back into a page stay inside their attribute, whatever the
 // parser left raw: quotes, angle brackets, backtick and '|' in the path, and
 // the characters ada leaves raw in a host.  The value is read back and must

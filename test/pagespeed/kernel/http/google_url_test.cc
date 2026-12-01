@@ -1057,6 +1057,20 @@ TEST_P(GoogleUrlTest, LongHostsAreBounded) {
     GoogleUrl url(base, StrCat(prefix, ascii_long, ".com/"));
     EXPECT_EQ(!IsAda(), url.IsWebValid()) << prefix;
   }
+  // In a file: URL '@' does not end userinfo, so the whole span up to the
+  // first separator is measured, '@' included.
+  GoogleUrl file_base("file:///d/x.html");
+  for (const GoogleString& host : {cjk, ascii_long}) {
+    EXPECT_FALSE(GoogleUrl(StrCat("file://", host, "@a/")).IsWebValid());
+    if (IsAda()) {
+      EXPECT_FALSE(GoogleUrl(StrCat("file://", host, "@a/")).IsAnyValid());
+      EXPECT_FALSE(GoogleUrl(file_base, StrCat("//", host, "@a/")).IsAnyValid());
+      EXPECT_FALSE(
+          GoogleUrl(file_base, StrCat("\\\\", host, "@a/")).IsAnyValid());
+      EXPECT_FALSE(GoogleUrl(StrCat("FILE:\\\\", host, "@a/")).IsAnyValid());
+      EXPECT_FALSE(GoogleUrl(StrCat("http://", host, "@a/")).IsAnyValid());
+    }
+  }
   // A long path, query or opaque URL is not a long host.
   EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/", ascii_long)).IsWebValid());
   EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/?", ascii_long)).IsWebValid());

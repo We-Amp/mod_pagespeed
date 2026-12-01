@@ -60,6 +60,7 @@
 #include "net/instaweb/rewriter/public/output_resource.h"
 #include "net/instaweb/rewriter/public/output_resource_kind.h"
 #include "net/instaweb/rewriter/public/property_cache_util.h"
+#include "net/instaweb/rewriter/public/refused_base_policy.h"
 #include "net/instaweb/rewriter/public/request_properties.h"
 #include "net/instaweb/rewriter/public/resource.h"
 #include "net/instaweb/rewriter/public/resource_namer.h"
@@ -2545,6 +2546,9 @@ void RewriteDriver::SetBaseUrlIfUnset(const StringPiece& new_base) {
   } else {
     InfoHere("Invalid base tag %s relative to %s", new_base.as_string().c_str(),
              current_base_url.spec_c_str());
+    if (RefusedBaseLeavesBaseUnknown()) {
+      set_other_base_problem();
+    }
   }
 }
 
