@@ -2869,7 +2869,7 @@ jobs:
           rm -rf "${ev}"
           mkdir -p "${ev}/out"
           tar -C "${RUNNER_TEMP}/url-fuzz" -cf "${ev}/evidence.tar" \
-            --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
+            --ignore-failed-read crashes replay.log fuzz-invariant.log fuzz-differential.log scrub.log result 2>/dev/null || true
           [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
           if ! age -R tools/ci/fuzz-evidence-recipient.txt \
               -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_ARCH}.tar.age" "${ev}/evidence.tar"; then
@@ -3079,7 +3079,7 @@ jobs:
           rm -rf "${ev}"
           mkdir -p "${ev}/out"
           tar -C "${RUNNER_TEMP}/url-fuzz" -cf "${ev}/evidence.tar" \
-            --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
+            --ignore-failed-read crashes replay.log fuzz-invariant.log fuzz-differential.log scrub.log result 2>/dev/null || true
           [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
           if ! age -R tools/ci/fuzz-evidence-recipient.txt \
               -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_ARCH}.tar.age" "${ev}/evidence.tar"; then
