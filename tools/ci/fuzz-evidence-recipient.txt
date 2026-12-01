@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# age recipient for the fuzz lanes' evidence (crash units, logs): the
+# maintainers' key. The lanes encrypt evidence to it before upload
+# (`age -R tools/ci/fuzz-evidence-recipient.txt`); nothing else is uploaded.
+age1dqxct3gysvj6hr7jc274z4fgf69h0g5v4v0phkgddvsxt3du047stks9pe
