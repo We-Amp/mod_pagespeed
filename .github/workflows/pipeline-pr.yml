@@ -223,7 +223,7 @@ jobs:
             if grep -qE "^(install/|${wf})" "${changed}"; then
               upgrade=true
             fi
-            if grep -qE "^(third_party/css_parser/|pagespeed/kernel/html/|tools/html-parse-corpus/|pagespeed/kernel/packs/|tools/pack-loader-corpus/|tools/rule-pack-filter-corpus/|pagespeed/kernel/js/|tools/js-minify-corpus/|tools/ci/classify-js-fuzz-artifacts\.sh|${wf})" "${changed}"; then
+            if grep -qE "^(third_party/css_parser/|pagespeed/kernel/html/|tools/html-parse-corpus/|pagespeed/kernel/packs/|tools/pack-loader-corpus/|tools/rule-pack-filter-corpus/|pagespeed/kernel/js/|tools/js-minify-corpus/|tools/ci/classify-js-fuzz-artifacts\.sh|tools/ci/fuzz-evidence\.sh|${wf})" "${changed}"; then
               fuzz=true
             fi
             # Anything the IIS module compiles or the IIS system tests run:
@@ -2753,7 +2753,12 @@ jobs:
               set -euo pipefail
               B=/workspace/.fuzz-bin
               T=/tmp/fuzz-scratch
-              mkdir -p "$T/css-corpus" "$T/css-crashes" "$T/html-corpus" "$T/html-crashes" "$T/nightly-empty"
+              # Units and libFuzzer logs go straight to the mounted workspace,
+              # where the evidence steps below encrypt them; a crash ends this
+              # script (set -e) with them already in place.
+              E=/workspace/.fuzz-evidence
+              mkdir -p "$T/css-corpus" "$T/html-corpus" "$T/nightly-empty" \
+                "$E/css-crashes" "$E/html-crashes" "$E/logs"
               # BAZEL_CONFIG is an intentional flag list -> word-splitting.
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out build ${BAZEL_CONFIG} --config=clang-asan -c opt \
@@ -2775,29 +2780,40 @@ jobs:
               export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
               "$B/parser_fuzz_replay" --dump_corpus="$T/css-seed"
               cp -n "$T"/css-seed/seed-* "$T/css-corpus"/
-              "$B/parser_fuzz_lf" "$T/css-corpus" "$T/nightly-empty" \
+              bash tools/ci/fuzz-evidence.sh quiet "$E/logs/css-fuzz.log" -- \
+                "$B/parser_fuzz_lf" "$T/css-corpus" "$T/nightly-empty" \
                 -max_total_time=60 -max_len=4096 -rss_limit_mb=4096 \
-                -artifact_prefix="$T/css-crashes/" -print_final_stats=1
+                -artifact_prefix="$E/css-crashes/" -print_final_stats=1
               cp -n tools/html-parse-corpus/seeds/* "$T/html-corpus"/
-              "$B/html_fuzz_lf" "$T/html-corpus" "$T/nightly-empty" \
+              bash tools/ci/fuzz-evidence.sh quiet "$E/logs/html-fuzz.log" -- \
+                "$B/html_fuzz_lf" "$T/html-corpus" "$T/nightly-empty" \
                 -max_total_time=60 -max_len=4096 -rss_limit_mb=4096 \
-                -artifact_prefix="$T/html-crashes/" -print_final_stats=1
-              # Crash reproducers go to the mounted workspace for the upload.
-              mkdir -p /workspace/.fuzz-evidence
-              cp -r "$T/css-crashes" "$T/html-crashes" /workspace/.fuzz-evidence/ 2>/dev/null || true
+                -artifact_prefix="$E/html-crashes/" -print_final_stats=1
             '
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload crash evidence
+      # A unit is a reproducer and this repository is public: units and
+      # libFuzzer logs leave the runner only encrypted to the maintainers'
+      # key (tools/ci/fuzz-evidence-recipient.txt). Fail closed: if age is
+      # missing or the encryption fails, nothing is uploaded.
+      - name: Encrypt the crash evidence
+        id: encrypt
         if: failure()
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; } || true
+          bash tools/ci/fuzz-evidence.sh encrypt \
+            "${RUNNER_TEMP}/fuzz-smoke-evidence/fuzz-smoke-evidence.tar.age" \
+            "${GITHUB_WORKSPACE}/.fuzz-evidence" css-crashes html-crashes logs
+
+      # A refused upload (artifact storage full) must not add a failure of
+      # its own.
+      - name: Upload the encrypted crash evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fuzz-smoke-evidence
-          path: .fuzz-evidence/
-          include-hidden-files: true
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/fuzz-smoke-evidence/fuzz-smoke-evidence.tar.age
+          if-no-files-found: error
           retention-days: 3
 
       - name: Remove this job's dev image tag

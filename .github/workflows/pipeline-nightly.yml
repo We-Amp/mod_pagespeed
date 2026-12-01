@@ -1905,6 +1905,12 @@ jobs:
           cp -f bazel-bin/third_party/css_parser/parser_fuzz "${RUNNER_TEMP}/css-fuzz-bin/parser_fuzz_lf"
           EOS
 
+      # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
       - name: Restore the persisted corpus (css-fuzz-corpus)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -1941,7 +1947,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/css-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          "${RUNNER_TEMP}/css-fuzz-bin/parser_fuzz_lf" "${RUNNER_TEMP}/css-fuzz-corpus" \
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/css-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/css-fuzz-bin/parser_fuzz_lf" "${RUNNER_TEMP}/css-fuzz-corpus" \
             -max_total_time="${FUZZ_SECONDS}" \
             -max_len=4096 \
             -rss_limit_mb=4096 \
@@ -1949,6 +1955,27 @@ jobs:
             -print_final_stats=1
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
+
+      # A corpus input that passed on an earlier commit can fail on this one,
+      # and libFuzzer leaves the unit it stopped on in the corpus directory.
+      # Before anything is cached or uploaded, tools/ci/scrub-fuzz-corpus.sh
+      # moves every such input out of the corpus into the crash directory,
+      # which leaves the runner only encrypted. A corpus it cannot check is
+      # not cached.
+      - name: Scrub the corpus
+        if: always() && env.FUZZ_RC != ''
+        run: |
+          set +e
+          docker exec -i -e ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1" "${CTR}" bash -s <<'EOS'
+          rc=0
+          mkdir -p "${RUNNER_TEMP}/css-fuzz-logs"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/css-fuzz-corpus" "${RUNNER_TEMP}/css-fuzz-crashes" \
+            "${RUNNER_TEMP}/css-fuzz-bin/parser_fuzz_replay" "${RUNNER_TEMP}/css-fuzz-logs/scrub.log" || rc=1
+          exit "$rc"
+          EOS
+          echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
+          n="$(cat "${RUNNER_TEMP}/css-fuzz-logs/scrub.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
         run: |
@@ -1967,38 +1994,56 @@ jobs:
             {
               echo "### libFuzzer found a crashing input (rc=${FUZZ_RC})"
               echo
-              echo "Reproducers and the corpus: the nightly-css-fuzz-evidence artifact of the run."
+              echo "The units and logs are in the run's nightly-css-fuzz-evidence artifact, encrypted to the maintainers' key (tools/ci/fuzz-evidence-recipient.txt)."
               echo "Replay locally with:"
               echo
               echo '    bazel run --config=clang-asan -c opt //third_party/css_parser:parser_fuzz -- <crash-file>'
             } >> "$F"
+          fi
+          if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
+            {
+              echo "### ${SCRUB_REMOVED} corpus input(s) fail on this commit"
+              echo
+              echo "Inputs that passed on an earlier commit fail the replay on this one. They were taken out of the corpus and are in the run's nightly-css-fuzz-evidence artifact, encrypted to the maintainers' key."
+            } >> "$F"
+          fi
+          if [ "${SCRUB_RC:-1}" != "0" ]; then
+            echo "::warning::the corpus could not be checked; it is not cached tonight"
           fi
           if [ -s "$F" ]; then
             cat "$F" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload the evidence (crash reproducers and corpus)
+      # Units and logs leave the runner only encrypted to the maintainers'
+      # key (tools/ci/fuzz-evidence-recipient.txt): a unit is a reproducer
+      # and this repository is public. Fail closed: if the encryption fails,
+      # nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
         if: failure()
+        run: |
+          bash tools/ci/fuzz-evidence.sh encrypt \
+            "${RUNNER_TEMP}/css-fuzz-evidence/nightly-css-fuzz-evidence.tar.age" \
+            "${RUNNER_TEMP}" css-fuzz-crashes css-fuzz-logs
+
+      # A refused upload (artifact storage full) must not add a failure of
+      # its own.
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-css-fuzz-evidence
-          path: |
-            ${{ runner.temp }}/css-fuzz-crashes/
-            ${{ runner.temp }}/css-fuzz-corpus/
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/css-fuzz-evidence/nightly-css-fuzz-evidence.tar.age
+          if-no-files-found: error
           retention-days: 3
 
-      # Save even on findings: libFuzzer writes a crash unit into the corpus
-      # directory before it stops, and keeping it makes the finding a
-      # persistent regression input once the bug is fixed. Guarded on the
-      # lane having run so a build-stage failure cannot error the save on a
-      # missing path.
+      # Only a corpus the scrub checked is cached: it holds no input that
+      # fails on this commit. Guarded on the lane having run so a build-stage
+      # failure cannot error the save on a missing path.
       - name: Persist the corpus (css-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/css-fuzz-corpus
@@ -2136,6 +2181,12 @@ jobs:
           cp -f bazel-bin/pagespeed/kernel/html/html_fuzz "${RUNNER_TEMP}/html-fuzz-bin/html_fuzz_lf"
           EOS
 
+      # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
       - name: Restore the persisted corpus (html-fuzz-corpus)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2174,7 +2225,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/html-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          "${RUNNER_TEMP}/html-fuzz-bin/html_fuzz_lf" "${RUNNER_TEMP}/html-fuzz-corpus" \
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/html-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/html-fuzz-bin/html_fuzz_lf" "${RUNNER_TEMP}/html-fuzz-corpus" \
             -max_total_time="${FUZZ_SECONDS}" \
             -max_len=4096 \
             -rss_limit_mb=4096 \
@@ -2182,6 +2233,27 @@ jobs:
             -print_final_stats=1
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
+
+      # A corpus input that passed on an earlier commit can fail on this one,
+      # and libFuzzer leaves the unit it stopped on in the corpus directory.
+      # Before anything is cached or uploaded, tools/ci/scrub-fuzz-corpus.sh
+      # moves every such input out of the corpus into the crash directory,
+      # which leaves the runner only encrypted. A corpus it cannot check is
+      # not cached.
+      - name: Scrub the corpus
+        if: always() && env.FUZZ_RC != ''
+        run: |
+          set +e
+          docker exec -i -e ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0" "${CTR}" bash -s <<'EOS'
+          rc=0
+          mkdir -p "${RUNNER_TEMP}/html-fuzz-logs"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/html-fuzz-corpus" "${RUNNER_TEMP}/html-fuzz-crashes" \
+            "${RUNNER_TEMP}/html-fuzz-bin/html_fuzz_replay" "${RUNNER_TEMP}/html-fuzz-logs/scrub.log" || rc=1
+          exit "$rc"
+          EOS
+          echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
+          n="$(cat "${RUNNER_TEMP}/html-fuzz-logs/scrub.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
         run: |
@@ -2200,38 +2272,56 @@ jobs:
             {
               echo "### libFuzzer found a crashing input (rc=${FUZZ_RC})"
               echo
-              echo "Reproducers and the corpus: the nightly-html-fuzz-evidence artifact of the run."
+              echo "The units and logs are in the run's nightly-html-fuzz-evidence artifact, encrypted to the maintainers' key (tools/ci/fuzz-evidence-recipient.txt)."
               echo "Replay locally with:"
               echo
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/html:html_fuzz -- <crash-file>'
             } >> "$F"
+          fi
+          if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
+            {
+              echo "### ${SCRUB_REMOVED} corpus input(s) fail on this commit"
+              echo
+              echo "Inputs that passed on an earlier commit fail the replay on this one. They were taken out of the corpus and are in the run's nightly-html-fuzz-evidence artifact, encrypted to the maintainers' key."
+            } >> "$F"
+          fi
+          if [ "${SCRUB_RC:-1}" != "0" ]; then
+            echo "::warning::the corpus could not be checked; it is not cached tonight"
           fi
           if [ -s "$F" ]; then
             cat "$F" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload the evidence (crash reproducers and corpus)
+      # Units and logs leave the runner only encrypted to the maintainers'
+      # key (tools/ci/fuzz-evidence-recipient.txt): a unit is a reproducer
+      # and this repository is public. Fail closed: if the encryption fails,
+      # nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
         if: failure()
+        run: |
+          bash tools/ci/fuzz-evidence.sh encrypt \
+            "${RUNNER_TEMP}/html-fuzz-evidence/nightly-html-fuzz-evidence.tar.age" \
+            "${RUNNER_TEMP}" html-fuzz-crashes html-fuzz-logs
+
+      # A refused upload (artifact storage full) must not add a failure of
+      # its own.
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-html-fuzz-evidence
-          path: |
-            ${{ runner.temp }}/html-fuzz-crashes/
-            ${{ runner.temp }}/html-fuzz-corpus/
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/html-fuzz-evidence/nightly-html-fuzz-evidence.tar.age
+          if-no-files-found: error
           retention-days: 3
 
-      # Save even on findings: libFuzzer writes a crash unit into the corpus
-      # directory before it stops, and keeping it makes the finding a
-      # persistent regression input once the bug is fixed. Guarded on the
-      # lane having run so a build-stage failure cannot error the save on a
-      # missing path.
+      # Only a corpus the scrub checked is cached: it holds no input that
+      # fails on this commit. Guarded on the lane having run so a build-stage
+      # failure cannot error the save on a missing path.
       - name: Persist the corpus (html-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/html-fuzz-corpus
@@ -2376,6 +2466,12 @@ jobs:
           cp -f bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf"
           EOS
 
+      # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
       - name: Restore the persisted corpus (pack-fuzz-corpus)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2423,14 +2519,14 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf" "${RUNNER_TEMP}/pack-fuzz-corpus" \
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf" "${RUNNER_TEMP}/pack-fuzz-corpus" \
             -max_total_time="${FUZZ_SECONDS}" \
             -max_len=16384 \
             -rss_limit_mb=4096 \
             -artifact_prefix="${RUNNER_TEMP}/pack-fuzz-crashes/" \
             -print_final_stats=1
           LOADER_RC=$?
-          "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf" "${RUNNER_TEMP}/pack-filter-fuzz-corpus" \
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf" "${RUNNER_TEMP}/pack-filter-fuzz-corpus" \
             -max_total_time="${FUZZ_SECONDS}" \
             -max_len=8192 \
             -rss_limit_mb=4096 \
@@ -2440,6 +2536,39 @@ jobs:
           exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
+
+      # A corpus input that passed on an earlier commit can fail on this one,
+      # and libFuzzer leaves the unit it stopped on in the corpus directory.
+      # Before anything is cached or uploaded, tools/ci/scrub-fuzz-corpus.sh
+      # moves every such input out of the corpus into the crash directory,
+      # which leaves the runner only encrypted. A corpus it cannot check is
+      # not cached.
+      - name: Scrub the corpus
+        if: always() && env.FUZZ_RC != ''
+        run: |
+          set +e
+          docker exec -i -e ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0" "${CTR}" bash -s <<'EOS'
+          rc=0
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-logs"
+          # The pack replays need at least one file; every scrub replay
+          # starts with a checked-in seed.
+          W="${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_scrub_replay"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_replay" \
+            "/workspace/test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json" > "$W"
+          chmod +x "$W"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-fuzz-crashes" \
+            "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" || rc=1
+          W="${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_scrub_replay"
+          S="$(find /workspace/tools/rule-pack-filter-corpus/seeds -type f | sort | head -1)"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay" "$S" > "$W"
+          chmod +x "$W"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/pack-filter-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
+            "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" || rc=1
+          exit "$rc"
+          EOS
+          echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
+          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
         run: |
@@ -2458,7 +2587,7 @@ jobs:
             {
               echo "### libFuzzer found a crashing input (rc=${FUZZ_RC})"
               echo
-              echo "Reproducers and the corpora: the nightly-packs-fuzz-evidence artifact of the run."
+              echo "The units and logs are in the run's nightly-packs-fuzz-evidence artifact, encrypted to the maintainers' key (tools/ci/fuzz-evidence-recipient.txt)."
               echo "Replay locally with:"
               echo
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:pack_loader_fuzz -- <crash-file>'
@@ -2467,41 +2596,57 @@ jobs:
               echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/.)'
             } >> "$F"
           fi
+          if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
+            {
+              echo "### ${SCRUB_REMOVED} corpus input(s) fail on this commit"
+              echo
+              echo "Inputs that passed on an earlier commit fail the replay on this one. They were taken out of the corpus and are in the run's nightly-packs-fuzz-evidence artifact, encrypted to the maintainers' key."
+            } >> "$F"
+          fi
+          if [ "${SCRUB_RC:-1}" != "0" ]; then
+            echo "::warning::the corpus could not be checked; it is not cached tonight"
+          fi
           if [ -s "$F" ]; then
             cat "$F" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload the evidence (crash reproducers and corpus)
+      # Units and logs leave the runner only encrypted to the maintainers'
+      # key (tools/ci/fuzz-evidence-recipient.txt): a unit is a reproducer
+      # and this repository is public. Fail closed: if the encryption fails,
+      # nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
         if: failure()
+        run: |
+          bash tools/ci/fuzz-evidence.sh encrypt \
+            "${RUNNER_TEMP}/packs-fuzz-evidence/nightly-packs-fuzz-evidence.tar.age" \
+            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes pack-fuzz-logs
+
+      # A refused upload (artifact storage full) must not add a failure of
+      # its own.
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-packs-fuzz-evidence
-          path: |
-            ${{ runner.temp }}/pack-fuzz-crashes/
-            ${{ runner.temp }}/pack-fuzz-corpus/
-            ${{ runner.temp }}/pack-filter-fuzz-crashes/
-            ${{ runner.temp }}/pack-filter-fuzz-corpus/
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/packs-fuzz-evidence/nightly-packs-fuzz-evidence.tar.age
+          if-no-files-found: error
           retention-days: 3
 
-      # Save even on findings: libFuzzer writes a crash unit into the corpus
-      # directory before it stops, and keeping it makes the finding a
-      # persistent regression input once the bug is fixed. Guarded on the
-      # lane having run so a build-stage failure cannot error the save on a
-      # missing path.
+      # Only a corpus the scrub checked is cached: it holds no input that
+      # fails on this commit. Guarded on the lane having run so a build-stage
+      # failure cannot error the save on a missing path.
       - name: Persist the corpus (pack-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pack-fuzz-corpus
           key: pack-fuzz-corpus-v1-${{ github.run_id }}
 
       - name: Persist the corpus (pack-filter-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/pack-filter-fuzz-corpus
@@ -2651,6 +2796,12 @@ jobs:
           cp -f bazel-bin/pagespeed/kernel/js/js_minify_fuzz "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_lf"
           EOS
 
+      # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
       - name: Restore the persisted corpus (js-fuzz-corpus)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2712,7 +2863,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/js-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_lf" "${RUNNER_TEMP}/js-fuzz-corpus" \
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/js-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_lf" "${RUNNER_TEMP}/js-fuzz-corpus" \
             -fork=2 -ignore_crashes=1 \
             -max_total_time="${FUZZ_SECONDS}" \
             -max_len=4096 \
@@ -2722,67 +2873,122 @@ jobs:
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
 
-      # Bucket the artifacts; only needs-triage items (plus a red floor or a
-      # campaign that never ran) reach the findings file and turn the job red.
+      # A corpus input that passed on an earlier commit can fail on this one.
+      # Before anything is cached or uploaded, tools/ci/scrub-fuzz-corpus.sh
+      # moves every such input out of the corpus into the crash directory,
+      # which leaves the runner only encrypted; the gate below fails on any
+      # such input. A corpus it cannot check is not cached.
+      - name: Scrub the corpus
+        if: always() && env.FUZZ_RC != ''
+        run: |
+          set +e
+          docker exec -i -e ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0" "${CTR}" bash -s <<'EOS'
+          mkdir -p "${RUNNER_TEMP}/js-fuzz-logs" "${RUNNER_TEMP}/js-fuzz-crashes"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/js-fuzz-corpus" "${RUNNER_TEMP}/js-fuzz-crashes" \
+            "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_replay" "${RUNNER_TEMP}/js-fuzz-logs/scrub.log"
+          EOS
+          echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
+          n="$(grep -c '^corpus-fail ' "${RUNNER_TEMP}/js-fuzz-logs/scrub.log" 2>/dev/null)"
+          echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
+
+      # The classifier's findings name each unit and quote it, so they stay
+      # in the encrypted evidence (js-fuzz-logs/findings.md); the job summary
+      # gets the verdict and the counts only. The lane fails on a red replay
+      # floor, a campaign that failed without a unit, or a unit outside the
+      # documented known-find classes.
       - name: Classify the artifacts and gate
         run: |
           set -uo pipefail
           echo "LANE_RAN=1" >> "$GITHUB_ENV"
           set +e
-          docker exec -i -e REPLAY_RC -e FUZZ_RC "${CTR}" bash -s <<'EOS'
+          docker exec -i -e REPLAY_RC -e FUZZ_RC -e SCRUB_REMOVED "${CTR}" bash -s <<'EOS'
           set -uo pipefail
-          F="${RUNNER_TEMP}/js-fuzz-crashes/findings.md"; mkdir -p "${RUNNER_TEMP}/js-fuzz-crashes"; : > "$F"
+          L="${RUNNER_TEMP}/js-fuzz-logs"; C="${RUNNER_TEMP}/js-fuzz-crashes"
+          mkdir -p "$L" "$C"
+          F="$L/findings.md"; : > "$F"
+          S="$L/summary.md"; : > "$S"
+          fail=0
           if [ "${REPLAY_RC:-1}" != "0" ]; then
             {
               echo "### deterministic replay floor is RED (rc=${REPLAY_RC})"
               echo
               echo "The valid-seed battery or the fixed corpus sources trip an oracle or a sanitizer on the default branch: a genuine regression, not a fuzz find. See the run log."
               echo
-            } >> "$F"
+            } >> "$S"
+            fail=1
           fi
-          # Fork mode exits non-zero when it FOUND crashes (artifacts in the
-          # crash directory): a normal night. Non-zero with ZERO artifacts
-          # means the campaign never ran, which must be reported.
-          n_artifacts="$(find "${RUNNER_TEMP}/js-fuzz-crashes" -type f ! -name findings.md | wc -l | tr -d ' ')"
+          n_artifacts="$(find "$C" -type f | wc -l | tr -d ' ')"
           if [ "${FUZZ_RC:-1}" != "0" ] && [ "$n_artifacts" = "0" ]; then
             {
               echo "### libFuzzer campaign failed (rc=${FUZZ_RC}, zero artifacts)"
               echo
-              echo "The fuzzer exited non-zero without producing a single unit: a startup or campaign failure, not a fuzz find. See the run log."
+              echo "The fuzzer exited non-zero without producing a single unit: a startup or campaign failure, not a fuzz find. Its log is in the run's nightly-js-fuzz-evidence artifact, encrypted to the maintainers' key."
               echo
-            } >> "$F"
+            } >> "$S"
+            fail=1
           fi
           bash tools/ci/classify-js-fuzz-artifacts.sh \
-            "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_replay" "${RUNNER_TEMP}/js-fuzz-crashes" "$F"
-          [ -s "$F" ] || exit 0
-          cat "$F"
-          exit 1
+            "${RUNNER_TEMP}/js-fuzz-bin/js_fuzz_replay" "$C" "$F" > "$L/classify.log" 2>&1
+          counts="$(grep -a '^js-fuzz triage: [0-9]' "$L/classify.log" | tail -1 | tr -cd '[:alnum:] ,:/-')"
+          if [ -s "$F" ]; then
+            {
+              echo "### unit(s) outside the known-find classes need triage"
+              echo
+              echo "The units and the classifier's findings are in the run's nightly-js-fuzz-evidence artifact, encrypted to the maintainers' key (tools/ci/fuzz-evidence-recipient.txt)."
+              echo
+            } >> "$S"
+            fail=1
+          fi
+          if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
+            {
+              echo "### ${SCRUB_REMOVED} corpus input(s) fail on this commit"
+              echo
+              echo "Inputs that passed on an earlier commit fail the replay on this one. They were taken out of the corpus and are in the run's nightly-js-fuzz-evidence artifact, encrypted to the maintainers' key."
+              echo
+            } >> "$S"
+            fail=1
+          fi
+          if [ -n "$counts" ]; then
+            echo "- ${counts}" >> "$S"
+          fi
+          exit "$fail"
           EOS
           rc=$?
-          [ -s "${RUNNER_TEMP}/js-fuzz-crashes/findings.md" ] && cat "${RUNNER_TEMP}/js-fuzz-crashes/findings.md" >> "$GITHUB_STEP_SUMMARY"
+          [ -s "${RUNNER_TEMP}/js-fuzz-logs/summary.md" ] && cat "${RUNNER_TEMP}/js-fuzz-logs/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${SCRUB_RC:-1}" != "0" ]; then
+            echo "::warning::the corpus could not be checked; it is not cached tonight"
+          fi
           exit "$rc"
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload the evidence (crash reproducers and corpus)
+      # Units and logs leave the runner only encrypted to the maintainers'
+      # key (tools/ci/fuzz-evidence-recipient.txt): a unit is a reproducer
+      # and this repository is public. Fail closed: if the encryption fails,
+      # nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
         if: failure()
+        run: |
+          bash tools/ci/fuzz-evidence.sh encrypt \
+            "${RUNNER_TEMP}/js-fuzz-evidence/nightly-js-fuzz-evidence.tar.age" \
+            "${RUNNER_TEMP}" js-fuzz-crashes js-fuzz-logs
+
+      # A refused upload (artifact storage full) must not add a failure of
+      # its own.
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nightly-js-fuzz-evidence
-          path: |
-            ${{ runner.temp }}/js-fuzz-crashes/
-            ${{ runner.temp }}/js-fuzz-corpus/
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/js-fuzz-evidence/nightly-js-fuzz-evidence.tar.age
+          if-no-files-found: error
           retention-days: 3
 
-      # Save even on findings: libFuzzer writes a crash unit into the corpus
-      # directory before it stops, and keeping it makes the finding a
-      # persistent regression input once the bug is fixed. Guarded on the
-      # lane having run so a build-stage failure cannot error the save on a
-      # missing path.
+      # Only a corpus the scrub checked is cached: it holds no input that
+      # fails on this commit. Guarded on the lane having run so a build-stage
+      # failure cannot error the save on a missing path.
       - name: Persist the corpus (js-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/js-fuzz-corpus
