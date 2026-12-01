@@ -1,0 +1,203 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# Hand-written edge cases for a URL parser: escapes, dot segments, ports,
+# IPv4 and IPv6 hosts, whitespace and control characters, relative
+# references against a page URL.
+#
+# Format: <base><TAB><input>, one row per line; <base> is empty for an
+# absolute input. Fields use the escapes described in README.md.
+	http://a.com/a%7eb
+	http://a.com/a%7Eb
+	http://a.com/%41%42c
+	http://a.com/a%2fb
+	http://a.com/a%2Fb
+	http://a.com/a%zzb
+	http://a.com/a%
+	http://a.com/a b
+	http://a.com/a"b
+	http://a.com/a<b>c
+	http://a.com/a^b
+	http://a.com/a`b
+	http://a.com/a{b}c
+	http://a.com/a|b
+	http://a.com/a\\b
+	http://a.com/a'b
+	http://a.com/a[b]c
+	http://a.com/x?a b
+	http://a.com/x?a"b
+	http://a.com/x?a'b
+	http://a.com/x?a<b>
+	http://a.com/x?a`b
+	http://a.com/x?a{b}|c^d
+	http://a.com/x?a%7eb%7E
+	http://a.com/x?\xc3\xa9=\xc3\xbc
+	http://a.com/\xc3\xa9/\xc3\xbc.css
+	http://a.com/x#a b
+	http://a.com/x#a`b
+	http://a.com/x#a"b
+	http://a.com/x#a<b>
+	http://a.com/a/./b/../c
+	http://a.com/a/%2e/b/%2E%2E/c
+	http://a.com/a/.%2e/c
+	http://a.com/a/%2e%2e%2fc
+	http://a.com/..
+	http://a.com/a/b/..
+	http://a.com/a//b
+	http://a.com/a;b,c+d!e$f&g=h
+	http://a.com/a.pagespeed.ce.HASH.css
+	http://a.com/a.css+b.css.pagespeed.cc.HASH.css
+	http://a.com/a,qv=1.css.pagespeed.cf.HASH.css
+	http://a.com/x/a.png.pagespeed.ic.HASH.webp
+	http://a.com/,2Fx,3Fy.pagespeed.jm.HASH.js
+	http://A.COM/
+	http://a.com./
+	http://a.com:80/
+	http://a.com:080/
+	http://a.com:0/
+	http://a.com:65535/
+	http://a.com:65536/
+	https://a.com:443/
+	https://a.com:80/
+	http://a.com:/
+	http://user:pass@a.com/
+	http://user@a.com/
+	http://@a.com/
+	http://:@a.com/
+	http://a.com@b.com/
+	http://0x7f.1/
+	http://127.1/
+	http://127.0.0.1/
+	http://0177.0.0.1/
+	http://2130706433/
+	http://127.0.0.1.4/
+	http://256.256.256.256/
+	http://1.2.3.256/
+	http://0x100000000/
+	http://4294967296/
+	http://1.2.3.09/
+	http://foo.0x4/
+	http://foo.09/
+	http://[::1]/
+	http://[::127.0.0.1]/
+	http://[0:0:0:0:0:0:0:1]/
+	http://[1:0:0:0:1:0:0:0]/
+	http://[::ffff:192.168.0.1]/
+	http://[::1/
+	http://[::1]x/
+	http://[fe80::1%25en0]/
+	http://xn--nxasmq6b.com/
+	http://b\xc3\xbccher.de/
+	http://B\xc3\x9cCHER.de/
+	http://\xc3\x9f.de/
+	http://xn--a.com/
+	http://xn--zca.com/
+	http://a.com%2Fb/
+	http://a%20b.com/
+	http://a<b.com/
+	http://a b.com/
+	http://a%41.com/
+	http://a.com%00/
+	http://exa_mple.com/
+	http://a*b.com/
+	http://a!b.com/
+	http://-a.com/
+	http:/a.com/x
+	http:a.com/x
+	http:\\\\a.com\\x
+	http://a.com\\x\\y
+	HTTP://A.COM/X
+	http://a.com/x
+	 http://a.com/x
+http://a.com/x	y
+	http://a.com/x
+	http://a.com
+	http://
+	http:///x
+	http://?x
+	http://#x
+	http://a.com?x
+	http://a.com#x
+	https://
+	ftp://a.com/x
+	ws://a.com/x
+	wss://a.com:443/x
+	file:///etc/passwd
+	file://localhost/etc/passwd
+	file://host/share/x
+	file:c:/x
+	file:///C:/x/../../y
+	data:text/plain,hello world
+	data:image/png;base64,iVBORw0K GgoAAAANSUhEUg==
+	data:text/css,a{b:c}#x
+	DATA:text/plain,x
+	javascript:alert(1)
+	javascript:void(0)
+	JavaScript:alert(1)
+	mailto:a@b.com
+	about:blank
+	blob:http://a.com/uuid
+	foo://a.com/x
+	foo://a.com/x y
+	foo:bar
+	foo:/a/../b
+	custom-scheme://Host/Path
+	//a.com/x
+	/x/y
+	x/y
+	?q
+	#f
+	
+	./
+	../../../x
+	http://a.com/x?y=1&z=%2
+	http://a.com/x?%41
+	http://a.com/x?a=1+2
+	http://a.com/x?a=%e9
+	http://a.com/x?a=\xc3\xa9
+	http://a.com/x?a=\\x
+	http://a.com/%%30
+	http://a.com/x;jsessionid=1
+	http://a.com/x/%5c
+	http://a.com/x\\..\\y
+	http://a.com/x/%09y
+	http://a.com/x/%0Ay
+	http://a.com:8080/x
+	http://a.com:08080/x
+	http://a.com:80a/x
+	http://a.com:99999999999/x
+http://a.com/d/p.html	x.css
+http://a.com/d/p.html	../x.css
+http://a.com/d/p.html	../../../../x.css
+http://a.com/d/p.html	%2e%2e/x.css
+http://a.com/d/p.html	.%2e/x.css
+http://a.com/d/p.html	\\x.css
+http://a.com/d/p.html	\\\\b.com\\x.css
+http://a.com/d/p.html	//b.com/x.css
+http://a.com/d/p.html	/x y.css
+http://a.com/d/p.html	x y.css
+http://a.com/d/p.html	 x.css
+http://a.com/d/p.html	x\t.css
+http://a.com/d/p.html	x
+	.css
+http://a.com/d/p.html	?q=1
+http://a.com/d/p.html	#f
+	http://a.com/d/p.html
+http://a.com/d/p.html	http:x.css
+http://a.com/d/p.html	https:x.css
+http://a.com/d/p.html	http:/x.css
+http://a.com/d/p.html	http:\\\\b.com\\x.css
+http://a.com/d/p.html	javascript:alert(1)
+http://a.com/d/p.html	data:,x
+http://a.com/d/p.html	a.css+b.css.pagespeed.cc.HASH.css
+http://a.com/d/p.html	x.css?a"b
+http://a.com/d/p.html	x.css?a'b
+http://a.com/d/p.html	x.css?a`b
+http://a.com/d/p.html	\xc3\xa9.css
+http://a.com/d/p.html	%7e.css
+http://a.com/d/p.html	;x
+http://a.com/d/p.html	//[::1]/x
+http://a.com/d/p.html	//0x7f.1/x
+http://a.com/d/p.html	//b\xc3\xbccher.de/x
+http://a.com/d/p.html	x:y
+http://a.com/d/p.html	foo:bar

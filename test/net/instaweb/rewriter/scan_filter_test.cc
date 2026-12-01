@@ -736,8 +736,8 @@ TEST_F(ScanFilterTest, BaseAfterPlaintextIsNotThePageBase) {
       "<plaintext><base href=\"http://other.example.org/\">",
       "<plaintext></plaintext><base href=\"http://other.example.org/\">",
       "<plaintext/><base href=\"http://other.example.org/\">",
-      "<noscript><plaintext></noscript><base "
-      "href=\"http://other.example.org/\">",
+      ("<noscript><plaintext></noscript><base "
+       "href=\"http://other.example.org/\">"),
   };
   int n = 0;
   for (const char* page : kPages) {
