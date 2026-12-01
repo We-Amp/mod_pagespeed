@@ -2690,14 +2690,15 @@ jobs:
           r="${RUNNER_TEMP}/url-fuzz/result"
           if [ ! -s "$r" ]; then
             echo "::error::the URL fuzz lane wrote no verdict"
-            echo "### URL fuzz (${URL_FUZZ_x64}): no verdict" >> "$GITHUB_STEP_SUMMARY"
+            echo "### URL fuzz (${URL_FUZZ_ARCH}): no verdict" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           cat "$r" >> "$GITHUB_OUTPUT"
-          # shellcheck disable=SC1090
-          . "$r"
+          field() { sed -n "s/^$1=//p" "$r" | tail -1; }
+          replay_rc="$(field replay_rc)"; inv_rc="$(field inv_rc)"; diff_rc="$(field diff_rc)"
+          units="$(field units)"; removed="$(field removed)"
           {
-            echo "### URL fuzz (${URL_FUZZ_x64})"
+            echo "### URL fuzz (${URL_FUZZ_ARCH})"
             echo
             echo "- commit: \`${GITHUB_SHA}\`"
             echo "- seed replay (both modes): $([ "${replay_rc}" = 0 ] && echo clean || echo red)"
@@ -2706,7 +2707,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "${replay_rc}" != 0 ] || [ "${inv_rc}" != 0 ] || [ "${diff_rc}" != 0 ] || \
              [ "${units}" != 0 ] || [ "${removed}" != 0 ]; then
-            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_x64} artifact"
+            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_ARCH} artifact"
             exit 1
           fi
 
@@ -2725,7 +2726,7 @@ jobs:
             --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
           [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
           if ! age -R tools/ci/fuzz-evidence-recipient.txt \
-              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_x64}.tar.age" "${ev}/evidence.tar"; then
+              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_ARCH}.tar.age" "${ev}/evidence.tar"; then
             rm -rf "${ev}"
             echo "::error::could not encrypt the evidence; nothing is uploaded"
             exit 1
@@ -2899,14 +2900,15 @@ jobs:
           r="${RUNNER_TEMP}/url-fuzz/result"
           if [ ! -s "$r" ]; then
             echo "::error::the URL fuzz lane wrote no verdict"
-            echo "### URL fuzz (${URL_FUZZ_arm64}): no verdict" >> "$GITHUB_STEP_SUMMARY"
+            echo "### URL fuzz (${URL_FUZZ_ARCH}): no verdict" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           cat "$r" >> "$GITHUB_OUTPUT"
-          # shellcheck disable=SC1090
-          . "$r"
+          field() { sed -n "s/^$1=//p" "$r" | tail -1; }
+          replay_rc="$(field replay_rc)"; inv_rc="$(field inv_rc)"; diff_rc="$(field diff_rc)"
+          units="$(field units)"; removed="$(field removed)"
           {
-            echo "### URL fuzz (${URL_FUZZ_arm64})"
+            echo "### URL fuzz (${URL_FUZZ_ARCH})"
             echo
             echo "- commit: \`${GITHUB_SHA}\`"
             echo "- seed replay (both modes): $([ "${replay_rc}" = 0 ] && echo clean || echo red)"
@@ -2915,7 +2917,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           if [ "${replay_rc}" != 0 ] || [ "${inv_rc}" != 0 ] || [ "${diff_rc}" != 0 ] || \
              [ "${units}" != 0 ] || [ "${removed}" != 0 ]; then
-            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_arm64} artifact"
+            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_ARCH} artifact"
             exit 1
           fi
 
@@ -2934,7 +2936,7 @@ jobs:
             --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
           [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
           if ! age -R tools/ci/fuzz-evidence-recipient.txt \
-              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_arm64}.tar.age" "${ev}/evidence.tar"; then
+              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_ARCH}.tar.age" "${ev}/evidence.tar"; then
             rm -rf "${ev}"
             echo "::error::could not encrypt the evidence; nothing is uploaded"
             exit 1

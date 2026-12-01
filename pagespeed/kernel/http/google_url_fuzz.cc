@@ -268,9 +268,10 @@ bool InvalidUtf8(std::string_view s) {
   return false;
 }
 
-// True when the authority of s (what follows "scheme:" and any slashes or
-// backslashes, up to the next one or '?' or '#') contains %2A, any case.
-bool PercentStarInAuthority(std::string_view s) {
+// True when the host of s (the authority that follows "scheme:" and any
+// slashes or backslashes, after its last '@' and before a ":port") contains
+// %2A, any case.
+bool PercentStarInHost(std::string_view s) {
   const GoogleString t = Stripped(s);
   size_t at = 0;
   const size_t colon = t.find(':');
@@ -282,10 +283,16 @@ bool PercentStarInAuthority(std::string_view s) {
   }
   while (at < t.size() && (t[at] == '/' || t[at] == '\\')) ++at;
   const size_t end = t.find_first_of("/\\?#", at);
-  GoogleString authority =
+  GoogleString host =
       t.substr(at, end == GoogleString::npos ? GoogleString::npos : end - at);
-  for (char& c : authority) c = std::tolower(static_cast<unsigned char>(c));
-  return authority.find("%2a") != GoogleString::npos;
+  const size_t userinfo_end = host.rfind('@');
+  if (userinfo_end != GoogleString::npos) host = host.substr(userinfo_end + 1);
+  if (host.empty() || host[0] != '[') {
+    const size_t port = host.find(':');
+    if (port != GoogleString::npos) host = host.substr(0, port);
+  }
+  for (char& c : host) c = std::tolower(static_cast<unsigned char>(c));
+  return host.find("%2a") != GoogleString::npos;
 }
 
 // Differences outside the corpus classes (url_difference_class.h) that
@@ -295,16 +302,19 @@ bool PercentStarInAuthority(std::string_view s) {
 //   invalid-utf8: the input holds bytes that are not valid UTF-8.  Where
 //     googleurl writes U+FFFD (%EF%BF%BD) for them (userinfo, query,
 //     fragment), ada percent-encodes the bytes as they are.  In a path both
-//     percent-encode the bytes.
+//     percent-encode the bytes.  Only the parts that hold those bytes may
+//     differ: Compare() still requires the same validity, scheme, host,
+//     port, origin (without the userinfo) and path.
 //   pct-star-host: the host holds %2A.  ada decodes it to '*' (as in the
-//     star-host class), googleurl keeps %2A.
+//     star-host class), googleurl keeps %2A.  Compare() still requires the
+//     same URL once googleurl's host is read with %2A as '*'.
 const char* FuzzFoundClass(const std::string_view* base,
                            std::string_view input) {
   if (InvalidUtf8(input) || (base != nullptr && InvalidUtf8(*base))) {
     return "invalid-utf8";
   }
-  if (PercentStarInAuthority(input) ||
-      (base != nullptr && PercentStarInAuthority(*base))) {
+  if (PercentStarInHost(input) ||
+      (base != nullptr && PercentStarInHost(*base))) {
     return "pct-star-host";
   }
   return nullptr;
@@ -343,36 +353,112 @@ bool SameComponents(const GoogleUrl& a, const GoogleUrl& b) {
 
 // The two parsers' answers for one URL: same validity, same Spec() and,
 // for http(s), same components; or a known class.
+void PrintBoth(const GoogleUrl& ada, const GoogleUrl& gurl) {
+  std::fprintf(stderr, "  ada:       %s \"%s\"\n  googleurl: %s \"%s\"\n",
+               ada.IsAnyValid() ? "valid" : "invalid",
+               Escaped(ada.UncheckedSpec()).c_str(),
+               gurl.IsAnyValid() ? "valid" : "invalid",
+               Escaped(gurl.UncheckedSpec()).c_str());
+}
+
+// GoogleUrl::Origin() is the spec up to the path, userinfo included; the
+// origin proper leaves the userinfo out.
+GoogleString OriginSansUserinfo(const GoogleUrl& url) {
+  GoogleString origin = url.Origin().as_string();
+  const size_t scheme_end = origin.find("://");
+  const size_t at = origin.rfind('@');
+  if (scheme_end != GoogleString::npos && at != GoogleString::npos &&
+      at > scheme_end) {
+    origin.erase(scheme_end + 3, at - scheme_end - 2);
+  }
+  return origin;
+}
+
+// text with every %2A (any case) read as '*'.  Applied to host text only.
+GoogleString StarHost(StringPiece text) {
+  GoogleString out;
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '%' && i + 2 < text.size() && text[i + 1] == '2' &&
+        (text[i + 2] == 'A' || text[i + 2] == 'a')) {
+      out.push_back('*');
+      i += 2;
+    } else {
+      out.push_back(text[i]);
+    }
+  }
+  return out;
+}
+
+// googleurl's spec with %2A (any case) in its host read as '*'.
+GoogleString StarHostSpec(const GoogleUrl& gurl) {
+  const StringPiece spec = gurl.Spec();
+  const StringPiece host = gurl.Host();
+  if (host.data() < spec.data() ||
+      host.data() + host.size() > spec.data() + spec.size()) {
+    return spec.as_string();
+  }
+  const size_t begin = host.data() - spec.data();
+  const GoogleString mapped = StarHost(host);
+  return StrCat(spec.substr(0, begin), mapped,
+                spec.substr(begin + host.size()));
+}
+
+// The two parsers' answers for one URL: same validity, same Spec() and,
+// for http(s), same components; or a known class.  Two fuzz-found classes
+// narrow the comparison instead of skipping it (FuzzFoundClass()).
 void Compare(const GoogleUrl& ada, const GoogleUrl& gurl, const char* cls,
              std::string_view base, std::string_view input) {
-  if (std::strcmp(cls, "-") != 0) {
+  const bool invalid_utf8 = std::strcmp(cls, "invalid-utf8") == 0;
+  const bool star_host = std::strcmp(cls, "pct-star-host") == 0;
+  if (std::strcmp(cls, "-") != 0 && !invalid_utf8 && !star_host) {
     return;
   }
-  const bool same =
-      ada.IsAnyValid() == gurl.IsAnyValid() &&
-      (!ada.IsAnyValid() ||
-       (ada.Spec() == gurl.Spec() && ada.IsWebValid() == gurl.IsWebValid() &&
-        (!ada.IsWebValid() || SameComponents(ada, gurl))));
-  if (!same) {
-    std::fprintf(stderr, "  ada:       %s \"%s\"\n  googleurl: %s \"%s\"\n",
-                 ada.IsAnyValid() ? "valid" : "invalid",
-                 Escaped(ada.UncheckedSpec()).c_str(),
-                 gurl.IsAnyValid() ? "valid" : "invalid",
-                 Escaped(gurl.UncheckedSpec()).c_str());
-  }
   if (ada.IsAnyValid() != gurl.IsAnyValid()) {
+    PrintBoth(ada, gurl);
     Fail("unclassified difference: validity", base, input);
   }
   if (!ada.IsAnyValid()) {
     return;
   }
-  if (ada.Spec() != gurl.Spec()) {
-    Fail("unclassified difference: Spec()", base, input);
-  }
   if (ada.IsWebValid() != gurl.IsWebValid()) {
+    PrintBoth(ada, gurl);
     Fail("unclassified difference: IsWebValid()", base, input);
   }
+  if (invalid_utf8) {
+    // Only the userinfo, query and fragment may differ.  googleurl's host is
+    // read with %2A as '*' (ada always decodes it there), so an input that
+    // is in the pct-star-host class as well is compared the same way.
+    if (ada.IsWebValid() &&
+        !(ada.Scheme() == gurl.Scheme() &&
+          ada.Host() == StarHost(gurl.Host()) &&
+          ada.HostAndPort() == StarHost(gurl.HostAndPort()) &&
+          OriginSansUserinfo(ada) == StarHost(OriginSansUserinfo(gurl)) &&
+          ada.PathSansQuery() == gurl.PathSansQuery() &&
+          ada.EffectiveIntPort() == gurl.EffectiveIntPort())) {
+      PrintBoth(ada, gurl);
+      Fail(
+          "unclassified difference: invalid-utf8 input differs outside "
+          "the userinfo, query and fragment",
+          base, input);
+    }
+    return;
+  }
+  if (star_host) {
+    if (ada.Spec() != StarHostSpec(gurl)) {
+      PrintBoth(ada, gurl);
+      Fail(
+          "unclassified difference: pct-star-host input differs beyond "
+          "%2A read as '*' in the host",
+          base, input);
+    }
+    return;
+  }
+  if (ada.Spec() != gurl.Spec()) {
+    PrintBoth(ada, gurl);
+    Fail("unclassified difference: Spec()", base, input);
+  }
   if (ada.IsWebValid() && !SameComponents(ada, gurl)) {
+    PrintBoth(ada, gurl);
     Fail("unclassified difference: components", base, input);
   }
 }

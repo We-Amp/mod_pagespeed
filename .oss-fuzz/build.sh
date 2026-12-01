@@ -97,7 +97,8 @@ for h in "${HARNESSES[@]}"; do
 done
 bazel build "${fuzz[@]}" -- "${targets[@]}"
 
-# 3. Binaries, the file-based seed corpora and the dictionaries into $OUT.
+# 3. Binaries, the file-based seed corpora, the dictionaries and the options
+#    files into $OUT.
 for h in "${HARNESSES[@]}"; do
   IFS='|' read -r label name _ _ seeds <<<"${h}"
   cp -f "$(bin_of "${label}")" "${OUT}/${name}"
@@ -108,6 +109,9 @@ for h in "${HARNESSES[@]}"; do
   esac
   if [ -f ".oss-fuzz/dicts/${name}.dict" ]; then
     cp -f ".oss-fuzz/dicts/${name}.dict" "${OUT}/${name}.dict"
+  fi
+  if [ -f ".oss-fuzz/options/${name}.options" ]; then
+    cp -f ".oss-fuzz/options/${name}.options" "${OUT}/${name}.options"
   fi
 done
 
