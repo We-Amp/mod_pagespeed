@@ -163,6 +163,23 @@ cc_library(
     ],
 )
 
+# The spellings of a URL that operator patterns are matched against
+# (url_spellings.h): one with googleurl, a second for the few forms the ada
+# parser writes differently.
+cc_library(
+    name = "url_spellings",
+    srcs = select({
+        ":url_backend_ada": ["url_spellings_ada.cc"],
+        "//conditions:default": ["url_spellings_gurl.cc"],
+    }),
+    hdrs = ["url_spellings.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@com_google_absl//absl/functional:function_ref",
+    ],
+)
+
 # The known AI agent table (a build-time snapshot, known_agent_table.inc,
 # written by tools/gen_known_agent_table.py) and its User-Agent matcher.
 cc_library(

@@ -32,6 +32,7 @@
 #include "pagespeed/opt/http/property_cache.h"
 #include "pagespeed/opt/http/property_store.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/http/url_backend_testing.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/opt/http/mock_property_page.h"
 
@@ -222,6 +223,34 @@ TEST_F(FallbackPropertyPageTest, TestGetFallbackPageUrl) {
             FallbackPropertyPage::GetFallbackPageUrl(url_query));
   EXPECT_EQ(StrCat(fallback_path, "#fallback"),
             FallbackPropertyPage::GetFallbackPageUrl(url_base_path));
+}
+
+// The fallback key is built from the request URL's own serialization, so it
+// follows the parser's spelling of the forms the two parsers write
+// differently (pipe-in-path, pct2e-in-segment); the structure of the key does
+// not change.
+TEST_F(FallbackPropertyPageTest, FallbackKeyFollowsTheParsersSpelling) {
+  const struct {
+    const char* url;
+    const char* gurl_key;
+    const char* ada_key;
+  } kRows[] = {
+      {"http://www.abc.com/a|b/c/", "http://www.abc.com/a%7Cb/#fallback",
+       "http://www.abc.com/a|b/#fallback"},
+      {"http://www.abc.com/a%2eb/c", "http://www.abc.com/a.b/#fallback",
+       "http://www.abc.com/a%2eb/#fallback"},
+      {"http://www.abc.com/a/%2e%2e/b/c/", "http://www.abc.com/b/#fallback",
+       "http://www.abc.com/b/#fallback"},
+      {"http://www.abc.com/a|b/?c=d", "http://www.abc.com/a%7Cb/@fallback",
+       "http://www.abc.com/a|b/@fallback"},
+  };
+  for (const auto& row : kRows) {
+    GoogleUrl url(row.url);
+    ASSERT_TRUE(url.IsWebValid()) << row.url;
+    EXPECT_EQ(UrlBackendIsAda() ? row.ada_key : row.gurl_key,
+              FallbackPropertyPage::GetFallbackPageUrl(url))
+        << row.url;
+  }
 }
 
 TEST_F(FallbackPropertyPageTest, TestIsFallbackUrl) {

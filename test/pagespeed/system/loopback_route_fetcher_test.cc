@@ -47,6 +47,7 @@
 #include "test/net/instaweb/http/reflecting_test_fetcher.h"
 #include "test/net/instaweb/rewriter/rewrite_options_test_base.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/http/url_backend_testing.h"
 
 namespace net_instaweb {
 
@@ -187,6 +188,46 @@ TEST_F(LoopbackRouteFetcherTest, LoopbackRouteFetcherWorks) {
 // transport scheme, otherwise we synthesize structurally unfetchable URLs
 // like https://127.0.0.1:<plain-http-port>/... — a guaranteed TLS handshake
 // failure whose result is then remembered by the 300s failure cache.
+// The loopback fetch connects to this server and names the original host in
+// the Host header: the host GoogleUrl reports, never a raw spelling.  An
+// internationalized host is valid only on ada, which reports it in punycode;
+// a host GoogleUrl refuses is never fetched.
+TEST_F(LoopbackRouteFetcherTest, HostHeaderIsTheHostGoogleUrlReports) {
+  ExpectStringAsyncFetch idn(
+      UrlBackendIsAda(),
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  loopback_route_fetcher_.Fetch(
+      "http://b\xc3\xbc" "cher.de/a.css", &handler_, &idn);
+  if (UrlBackendIsAda()) {
+    EXPECT_STREQ(StrCat("http://", kOwnIp, ":42/a.css"), idn.buffer());
+    EXPECT_STREQ("xn--bcher-kva.de", idn.response_headers()->Lookup1("Host"));
+  }
+
+  ExpectStringAsyncFetch space(
+      !UrlBackendIsAda(),
+      RequestContext::NewTestRequestContext(thread_system_.get()));
+  loopback_route_fetcher_.Fetch("http://a b.example.com/a.css", &handler_,
+                                &space);
+  if (!UrlBackendIsAda()) {
+    EXPECT_STREQ("a%20b.example.com",
+                 space.response_headers()->Lookup1("Host"));
+  }
+
+  ExpectStringAsyncFetch star(
+      true, RequestContext::NewTestRequestContext(thread_system_.get()));
+  loopback_route_fetcher_.Fetch("http://a*b.example.com/a.css", &handler_,
+                                &star);
+  EXPECT_STREQ(UrlBackendIsAda() ? "a*b.example.com" : "a%2Ab.example.com",
+               star.response_headers()->Lookup1("Host"));
+
+  ExpectStringAsyncFetch userinfo(
+      true, RequestContext::NewTestRequestContext(thread_system_.get()));
+  loopback_route_fetcher_.Fetch("http://somehost.com@evil.com/a.css",
+                                &handler_, &userinfo);
+  EXPECT_STREQ("evil.com", userinfo.response_headers()->Lookup1("Host"));
+  EXPECT_STREQ(StrCat("http://", kOwnIp, ":42/a.css"), userinfo.buffer());
+}
+
 TEST_F(LoopbackRouteFetcherTest, MungesWithConnectionSchemeOverPlainHttp) {
   // https resource URL (from an X-Forwarded-Proto: https page) arriving over
   // the plain-http listener on 8080 must loop back over plain http.

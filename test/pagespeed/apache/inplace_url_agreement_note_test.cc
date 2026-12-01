@@ -24,6 +24,7 @@
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/http/url_backend_testing.h"
 
 namespace net_instaweb {
 
@@ -97,8 +98,8 @@ TEST_F(InPlaceUrlAgreementNoteTest, OnlyTheCanonicalSpellingIsInPlace) {
     const char* uri;   // httpd's reading of it
   } kOther[] = {
       {"/x/../app.js", "/app.js"}, {"/x/%2e%2e/app.js", "/app.js"},
-      {"/./app.js", "/app.js"},    {"/app%2Ejs", "/app.js"},
-      {"/app.js#frag", "/app.js"}, {"/app.js?cb=a#frag", "/app.js"},
+      {"/./app.js", "/app.js"},    {"/app.js#frag", "/app.js"},
+      {"/app.js?cb=a#frag", "/app.js"},
   };
   for (const auto& spelling : kOther) {
     request_rec* request = NewRequest(spelling.uri);
@@ -129,6 +130,38 @@ TEST_F(InPlaceUrlAgreementNoteTest, OnlyTheCanonicalSpellingIsInPlace) {
             : GoogleString(spelling.sent);
     EXPECT_TRUE(Save(request, url.c_str())) << spelling.sent;
     EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(request)) << spelling.sent;
+  }
+}
+
+// The spellings whose canonical form differs between the two URL parsers
+// (pipe-in-path, pct2e-in-segment), beside the ones it does not.  httpd's
+// reading must agree, and the target must be byte for byte the module's
+// path, on either parser.
+TEST_F(InPlaceUrlAgreementNoteTest, ParserDependentSpellings) {
+  const struct {
+    const char* sent;
+    const char* uri;  // httpd's reading of it
+    bool in_place_on_gurl;
+    bool in_place_on_ada;
+  } kRows[] = {
+      {"/app%2Ejs", "/app.js", false, true},
+      {"/app%2ejs", "/app.js", false, true},
+      {"/a|b.js", "/a|b.js", false, true},
+      {"/a%7Cb.js", "/a|b.js", true, true},
+      {"/x/%2E%2E/app.js", "/app.js", false, false},
+      {"/x/.%2e/app.js", "/app.js", false, false},
+      {"/x/../app.js", "/app.js", false, false},
+      {"/x\\app.js", "/x\\app.js", false, false},
+  };
+  for (const auto& row : kRows) {
+    request_rec* request = NewRequest(row.uri);
+    request->unparsed_uri = apr_pstrdup(pool_, row.sent);
+    const bool want =
+        UrlBackendIsAda() ? row.in_place_on_ada : row.in_place_on_gurl;
+    EXPECT_EQ(want,
+              Save(request, StrCat("http://www.example.com", row.sent).c_str()))
+        << row.sent;
+    EXPECT_EQ(want, InstawebContext::InPlaceUrlAgreed(request)) << row.sent;
   }
 }
 

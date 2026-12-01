@@ -131,6 +131,20 @@ pagespeed_cc_test(
     ],
 )
 
+# The curl fetcher connects to the host and port GoogleUrl reports, on the
+# URL parser the build uses, for every row of the shared URL corpus.
+pagespeed_cc_test(
+    name = "curl_host_agreement_test",
+    srcs = ["curl_host_agreement_test.cc"],
+    data = ["//test/pagespeed/kernel/http:url_corpus"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//bazel:curl",
+        "//pagespeed/kernel/http",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # UDS daemon-reader tests - hermetic (in-process unix-socket server).
 pagespeed_cc_test(
     name = "daemon_reader_test",
@@ -245,6 +259,7 @@ pagespeed_cc_test(
     shard_count = 1,
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//test/pagespeed/kernel/http:url_backend_testing",
         "//test/pagespeed/system:test_base_core",
     ],
 )
@@ -1105,6 +1120,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/http",
         "//pagespeed/system:inplace_url_agreement",
         "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
 

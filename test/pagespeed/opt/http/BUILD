@@ -23,5 +23,8 @@ pagespeed_cc_test_library(
 pagespeed_cc_test(
     name = "http",
     srcs = glob(["*_test.cc"]),
-    deps = [":test_base"],
+    deps = [
+        ":test_base",
+        "//test/pagespeed/kernel/http:url_backend_testing",
+    ],
 )

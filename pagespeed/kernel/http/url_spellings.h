@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+//
+// Operator patterns -- Allow and Disallow, cache invalidation and purges,
+// LoadFromFile mappings -- are written against URL text.  The two URL parsers
+// GoogleUrl can be built with (--//pagespeed/kernel/http:url_backend) write a
+// few rare forms differently: a '|' in a path, or an escaped dot inside a path
+// segment.  A pattern written for one form must keep matching a URL the other
+// parser wrote, so these checks ask about every spelling of the URL.
+//
+// With the default parser a URL has one spelling, its own text, and these
+// functions only ever see that.
+
+#ifndef PAGESPEED_KERNEL_HTTP_URL_SPELLINGS_H_
+#define PAGESPEED_KERNEL_HTTP_URL_SPELLINGS_H_
+
+#include "absl/functional/function_ref.h"
+#include "pagespeed/kernel/base/string_util.h"
+
+namespace net_instaweb {
+
+// Calls `check` with url and then with each other spelling of it, stopping at
+// the first false.  Returns true when every call returned true.  Use it so
+// that a refusal for any spelling is a refusal for the URL.
+bool EveryUrlSpelling(StringPiece url,
+                      absl::FunctionRef<bool(StringPiece spelling)> check);
+
+}  // namespace net_instaweb
+
+#endif  // PAGESPEED_KERNEL_HTTP_URL_SPELLINGS_H_

@@ -5121,11 +5121,21 @@ void RewriteOptions::UrlValuedAttribute(
 bool RewriteOptions::IsUrlCacheValidIgnoringGlobal(StringPiece url,
                                                    int64 time_ms) const {
   ThreadSystem::ScopedReader read_lock(cache_purge_mutex_.get());
-  return purge_set_->IsValidIgnoringGlobal(url.as_string(), time_ms);
+  const PurgeSet& purge_set = *purge_set_;
+  return EveryUrlSpelling(url, [&purge_set, time_ms](StringPiece spelling) {
+    return purge_set.IsValidIgnoringGlobal(spelling.as_string(), time_ms);
+  });
 }
 
 bool RewriteOptions::IsUrlCacheValid(StringPiece url, int64 time_ms,
                                      bool search_wildcards) const {
+  return EveryUrlSpelling(url, [&](StringPiece spelling) {
+    return IsUrlSpellingCacheValid(spelling, time_ms, search_wildcards);
+  });
+}
+
+bool RewriteOptions::IsUrlSpellingCacheValid(StringPiece url, int64 time_ms,
+                                             bool search_wildcards) const {
   {
     ThreadSystem::ScopedReader read_lock(cache_purge_mutex_.get());
     if (!purge_set_->IsValid(url.as_string(), time_ms)) {

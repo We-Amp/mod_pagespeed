@@ -156,7 +156,9 @@ class AdaBackend : public UrlBackend {
   }
 
  protected:
-  // Silent: googleurl reports nothing here either.
+  // Silent.  The googleurl build this repository pins compiles its own
+  // report of such an access out, so neither backend reports it today;
+  // callers must not rely on a report from either.
   void ReportInvalidSpecAccess() const override {}
 
  private:
@@ -239,16 +241,25 @@ GoogleString CanonicalizePath(StringPiece path) {
   // ada has no path canonicalizer of its own, so parse the path under a
   // placeholder origin and take the pathname back.  googleurl treats the
   // whole input as path, so a '?' or '#' in it is escaped first rather than
-  // read as the start of a query or fragment.
+  // read as the start of a query or fragment.  A URL parse also drops tabs and
+  // newlines anywhere and trims control characters and spaces from the ends,
+  // which googleurl's path canonicalizer does not: it escapes them.  Escaping
+  // them here first keeps every such byte, as googleurl does.
   GoogleString url = "http://h";
   if (path.empty() || (path[0] != '/' && path[0] != '\\')) {
     url.push_back('/');
   }
   for (char c : path) {
+    const unsigned char byte = static_cast<unsigned char>(c);
     if (c == '?') {
       url.append("%3F");
     } else if (c == '#') {
       url.append("%23");
+    } else if (byte <= 0x20) {
+      static const char kHex[] = "0123456789ABCDEF";
+      url.push_back('%');
+      url.push_back(kHex[byte >> 4]);
+      url.push_back(kHex[byte & 0xF]);
     } else {
       url.push_back(c);
     }

@@ -94,6 +94,7 @@ pagespeed_cc_test(
         "//pagespeed/system:optimization_thread_policy",
         "//test/pagespeed/apache:test_base",
         "//test/pagespeed/kernel/http:agent_vectors",
+        "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
 

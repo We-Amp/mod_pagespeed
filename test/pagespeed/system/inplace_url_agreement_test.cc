@@ -8,6 +8,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/http/url_backend_testing.h"
 
 namespace net_instaweb {
 namespace {
@@ -274,8 +275,6 @@ TEST(InPlaceRawPathIsCanonicalTest, AnotherSpellingIsLeftToTheServer) {
       // A backslash, which the module reads as a slash.
       "/x\\a.css",
       "/x\\..\\a.css",
-      // An escaped dot, which the module decodes.
-      "/a%2Ecss",
       // A fragment, which the module drops.
       "/a.css#f",
       "/a.css#f?x",
@@ -291,6 +290,10 @@ TEST(InPlaceRawPathIsCanonicalTest, AnotherSpellingIsLeftToTheServer) {
   for (const char* target : kOther) {
     EXPECT_FALSE(RawPathIsCanonical(target)) << target;
   }
+  // An escaped dot inside a segment: googleurl decodes it, so the target is
+  // another spelling; ada keeps it, so the target is its own canonical form
+  // and names only itself (class pct2e-in-segment).
+  EXPECT_EQ(UrlBackendIsAda(), RawPathIsCanonical("/a%2Ecss"));
   // Control bytes: the module's URL escapes or drops them.
   EXPECT_FALSE(InPlaceRawPathIsCanonical("/a\x01.css", "/a%01.css"));
   EXPECT_FALSE(InPlaceRawPathIsCanonical("/a\t.css", "/a.css"));
@@ -314,7 +317,8 @@ TEST(InPlaceRawTargetIsCanonicalTest, PathAndQueryAreTheModulesOwn) {
   EXPECT_FALSE(RawTargetIsCanonical("/other/%2e%2e/static/a.css"));
   EXPECT_FALSE(RawTargetIsCanonical("/static\\a.css"));
   EXPECT_TRUE(RawTargetIsCanonical("/static/%61.css"));
-  EXPECT_FALSE(RawTargetIsCanonical("/static/a%2Ecss"));
+  // Class pct2e-in-segment, as above.
+  EXPECT_EQ(UrlBackendIsAda(), RawTargetIsCanonical("/static/a%2Ecss"));
   EXPECT_FALSE(RawTargetIsCanonical("/static/a.css#f"));
   EXPECT_FALSE(RawTargetIsCanonical("/static/a.css?x#f"));
   EXPECT_FALSE(RawTargetIsCanonical("/a.css?x=<y>"));
@@ -328,6 +332,56 @@ TEST(InPlaceRawTargetIsCanonicalTest, PathAndQueryAreTheModulesOwn) {
   EXPECT_FALSE(
       InPlaceRawTargetIsCanonical("", GoogleUrl("http://www.example.com/")));
   EXPECT_FALSE(InPlaceRawTargetIsCanonical("/a.css", GoogleUrl("not a url")));
+}
+
+// The spellings whose canonical form differs between the two URL parsers,
+// and those it does not.  Whatever the parser, a target is in place only when
+// it is byte for byte the path the module keys on, so each key names one
+// spelling; the rows show which spellings that is on each parser.  nginx and
+// Envoy use these two checks as they are; Apache and IIS have their own rows.
+TEST(InPlaceRawPathIsCanonicalTest, ParserDependentSpellings) {
+  const struct {
+    const char* target;
+    bool canonical_on_gurl;
+    bool canonical_on_ada;
+  } kRows[] = {
+      // pipe-in-path: googleurl writes "%7C", ada keeps '|'.
+      {"/a|b.css", false, true},
+      {"/a%7Cb.css", true, true},
+      {"/a%7cb.css", true, true},
+      // pct2e-in-segment: googleurl decodes, ada keeps.
+      {"/a%2eb.css", false, true},
+      {"/a%2Eb.css", false, true},
+      {"/a.b.css", true, true},
+      // A whole escaped dot segment is resolved by both.
+      {"/x/%2e/a.css", false, false},
+      {"/x/%2E%2E/a.css", false, false},
+      {"/x/.%2e/a.css", false, false},
+      {"/x/../a.css", false, false},
+      // A backslash is a separator to both.
+      {"/x\\a.css", false, false},
+      {"/x%5Ca.css", true, true},
+  };
+  for (const auto& row : kRows) {
+    const bool want =
+        UrlBackendIsAda() ? row.canonical_on_ada : row.canonical_on_gurl;
+    EXPECT_EQ(want, RawPathIsCanonical(row.target)) << row.target;
+    EXPECT_EQ(want, RawTargetIsCanonical(row.target)) << row.target;
+    // Every target in place is the module's own path, byte for byte.
+    GoogleUrl url(StrCat("http://", kHost, row.target));
+    if (RawPathIsCanonical(row.target)) {
+      EXPECT_EQ(row.target, url.PathSansQuery()) << row.target;
+    }
+  }
+}
+
+// Only a broken comparison would put another spelling in place: the rows
+// above fail against one that decodes before comparing.
+TEST(InPlaceRawPathIsCanonicalTest, TheComparisonIsByteForByte) {
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/a%2Ecss", "/a.css"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/a|b.css", "/a%7Cb.css"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/a%7Cb.css", "/a|b.css"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/A.css", "/a.css"));
 }
 
 }  // namespace

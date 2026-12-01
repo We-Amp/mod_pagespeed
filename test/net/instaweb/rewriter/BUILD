@@ -64,7 +64,10 @@ pagespeed_cc_test(
     name = "rewriter",
     srcs = glob(
         ["*_test.cc"],
-        exclude = ["rule_pack_fixture_test.cc"],
+        exclude = [
+            "rule_pack_fixture_test.cc",
+            "url_backend_policy_test.cc",
+        ],
     ),
     data = [
         ":testdata",
@@ -74,6 +77,17 @@ pagespeed_cc_test(
     deps = [
         "//pagespeed/kernel/packs:pack_loader",
         "//test/net/instaweb/rewriter:test_base",
+    ],
+)
+
+# Decisions that compare URL text against configuration, on the URL parser
+# the build uses (//pagespeed/kernel/http:url_backend).
+pagespeed_cc_test(
+    name = "url_backend_policy_test",
+    srcs = ["url_backend_policy_test.cc"],
+    deps = [
+        "//test/net/instaweb/rewriter:test_base",
+        "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
 

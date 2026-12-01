@@ -936,6 +936,97 @@ TEST_P(GoogleUrlTest, CanonicalizePathKeepsQueryAndFragmentCharsInPath) {
   EXPECT_EQ("/", GoogleUrl::CanonicalizePath(""));
 }
 
+// Control bytes and spaces in a path component are kept, escaped, by both
+// parsers, at either end of the component too.  CSP path matching
+// canonicalizes each component of a policy's path this way, so a trailing
+// control byte must not vanish and widen the match.
+TEST_P(GoogleUrlTest, CanonicalizePathKeepsControlBytes) {
+  EXPECT_EQ("/a%01", GoogleUrl::CanonicalizePath("/a\x01"));
+  EXPECT_EQ("/a%1F", GoogleUrl::CanonicalizePath("a\x1f"));
+  EXPECT_EQ("/a%20", GoogleUrl::CanonicalizePath("/a "));
+  EXPECT_EQ("/%20a", GoogleUrl::CanonicalizePath("/ a"));
+  EXPECT_EQ("/a%09b", GoogleUrl::CanonicalizePath("/a\tb"));
+  EXPECT_EQ("/a%0A", GoogleUrl::CanonicalizePath("/a\n"));
+  EXPECT_EQ("/a%0D", GoogleUrl::CanonicalizePath("/a\r"));
+  EXPECT_EQ("/a%00", GoogleUrl::CanonicalizePath(StringPiece("/a\0", 3)));
+  EXPECT_EQ("/a%7F", GoogleUrl::CanonicalizePath("/a\x7f"));
+  EXPECT_NE(GoogleUrl::CanonicalizePath("a"),
+            GoogleUrl::CanonicalizePath("a\x01"));
+}
+
+// The per-site admin console tells sites apart by host and explicit port; an
+// explicit default port reads as no port on both parsers.
+TEST_P(GoogleUrlTest, ExplicitPortForTheAdminConsole) {
+  const struct {
+    const char* url;
+    int port;
+  } kRows[] = {
+      {"http://h/", -1},         {"http://h:80/", -1},
+      {"https://h:443/", -1},    {"http://h:080/", -1},
+      {"http://h:8080/", 8080},  {"http://h:443/", 443},
+      {"https://h:80/", 80},     {"http://h:0/", 0},
+      {"http://h:00008080/", 8080},
+  };
+  for (const auto& row : kRows) {
+    GoogleUrl url(row.url);
+    ASSERT_TRUE(url.IsWebValid()) << row.url;
+    EXPECT_EQ(row.port, url.IntPort()) << row.url;
+  }
+  EXPECT_FALSE(GoogleUrl("http://h:65536/").IsAnyValid());
+}
+
+// Every IPv4 spelling is read as its dotted-decimal address before any host
+// comparison.  The forms that need IDNA mapping (fullwidth digits, the
+// ideographic full stop) are read only by ada; googleurl, built without ICU,
+// refuses them.
+TEST_P(GoogleUrlTest, Ipv4FormsCanonicalize) {
+  const char* const kLoopback[] = {
+      "http://0x7f.1/",      "http://2130706433/", "http://0177.0.0.1/",
+      "http://127.1/",       "http://%31%32%37.0.0.1/",
+      "http://0x7F.0.0.1/",  "http://127.0.0.1./",
+  };
+  for (const char* spec : kLoopback) {
+    GoogleUrl url(spec);
+    ASSERT_TRUE(url.IsWebValid()) << spec;
+    EXPECT_EQ("127.0.0.1", url.Host()) << spec;
+  }
+  const char* const kMapped[] = {
+      "http://\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.1/",  // fullwidth 127
+      "http://127\xe3\x80\x82" "0\xe3\x80\x82" "0\xe3\x80\x82" "1/",
+  };
+  for (const char* spec : kMapped) {
+    GoogleUrl url(spec);
+    if (IsAda()) {
+      ASSERT_TRUE(url.IsWebValid()) << spec;
+      EXPECT_EQ("127.0.0.1", url.Host()) << spec;
+    } else {
+      EXPECT_FALSE(url.IsAnyValid()) << spec;
+    }
+  }
+  GoogleUrl v6("http://[0:0:0:0:0:0:0:1]/");
+  ASSERT_TRUE(v6.IsWebValid());
+  EXPECT_EQ("[::1]", v6.Host());
+}
+
+// Userinfo never makes its way into a URL resolved from a reference that
+// has none, and never moves into the host.
+TEST_P(GoogleUrlTest, UserinfoIsNeverAdded) {
+  GoogleUrl base("http://a.com/d/p.html");
+  const char* const kRefs[] = {"x.css", "/x.css", "//b.com/x.css",
+                               "?q", "#f", "http://b.com/"};
+  for (const char* ref : kRefs) {
+    GoogleUrl resolved(base, ref);
+    ASSERT_TRUE(resolved.IsWebValid()) << ref;
+    EXPECT_EQ(StringPiece::npos, resolved.Spec().find('@')) << ref;
+  }
+  GoogleUrl with_userinfo("http://a.com@b.com/x");
+  ASSERT_TRUE(with_userinfo.IsWebValid());
+  EXPECT_EQ("b.com", with_userinfo.Host());
+  GoogleUrl at_in_path(base, "/x@b.com/y");
+  ASSERT_TRUE(at_in_path.IsWebValid());
+  EXPECT_EQ("a.com", at_in_path.Host());
+}
+
 TEST_P(GoogleUrlTest, SwapAndResetKeepBackendState) {
   GoogleUrl a("http://a.com/x");
   GoogleUrl b("not a url");
