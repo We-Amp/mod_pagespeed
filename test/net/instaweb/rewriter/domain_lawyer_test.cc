@@ -734,6 +734,23 @@ TEST_F(DomainLawyerTest, WildcardDomainMatchesHostNotUserinfo) {
                                   "http://www.example.net@other.com/a.css"));
   EXPECT_FALSE(domain_lawyer_.IsOriginKnown(
       GoogleUrl("http://cdn.example.com:x@other.com/a.css")));
+
+  // The same holds for https entries.
+  ASSERT_TRUE(
+      domain_lawyer_.AddDomain("https://*.example.org", &message_handler_));
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "https://a.example.org/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "https://a.example.org@other.com/a.css"));
+}
+
+TEST_F(DomainLawyerTest, WildcardOriginMappingMatchesHostNotUserinfo) {
+  ASSERT_TRUE(AddOriginDomainMapping("localhost", "*.example.com"));
+  GoogleString mapped;
+  ASSERT_TRUE(MapOrigin("http://a.example.com/x.css", &mapped));
+  EXPECT_STREQ("http://localhost/x.css", mapped);
+  // A URL on another host is not mapped, whatever its userinfo says.
+  ASSERT_TRUE(MapOrigin("http://a.example.com@other.com/x.css", &mapped));
+  EXPECT_STREQ("http://a.example.com@other.com/x.css", mapped);
 }
 
 TEST_F(DomainLawyerTest, WildcardDomainDoesNotMatchPathText) {
@@ -779,6 +796,9 @@ TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
   EXPECT_FALSE(AddOriginDomainMapping(kNonAsciiDomain, "origin.com"));
   EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kNonAsciiDomain));
   EXPECT_FALSE(AddRewriteDomainMapping(kNonAsciiDomain, "cdn.com"));
+  // A port out of range makes the domain invalid too.
+  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", "example.com:99999"));
+  EXPECT_FALSE(AddRewriteDomainMapping("example.com:99999", "cdn.com"));
   EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://origin.com/a.css"));
   // A mapping with valid domains next to it still works.
   EXPECT_TRUE(AddOriginDomainMapping("origin.com", "www.example.com"));
