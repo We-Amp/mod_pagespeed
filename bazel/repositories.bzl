@@ -99,6 +99,11 @@ GOOGLEURL_SHA = "9b998fea702bfcfa7d8e763389e56a1e889f718a11ada6b7c4e8c77b43d5a99
 # pre-generated include/libpsl.h; we still generate suffixes_dafsa.h + config.h).
 LIBPSL_VERSION = "0.21.5"
 LIBPSL_SHA = "1dcc9ceae8b128f3c0b3f654decd0e1e891afc6ff81098f227ef260449dae208"
+# ada - WHATWG URL Standard parser (Apache-2.0 OR MIT), the parser Node.js
+# uses. Built from the release source tree without its URLPattern part
+# (//third_party:ada.BUILD, the same file and pin as pagespeed-optimizer's).
+ADA_VERSION = "4.1.1"
+ADA_SHA = "ed818cfe260ec063e1f1d93fdafca4d158162ba515369bef085adc366a03a41c"
 GIFLIB_COMMIT = "5.2.2"  # Updated Jan 2026
 GIFLIB_SHA = "be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb"
 OPTIPNG_COMMIT = "0.7.8"  # Updated Jan 2026 - security fix for GIF decoder buffer overflow (CVE)
@@ -723,6 +728,14 @@ filegroup(
         build_file_content = libpsl_build_rule,
         strip_prefix = "libpsl-%s" % LIBPSL_VERSION,
         sha256 = LIBPSL_SHA,
+    )
+
+    http_archive(
+        name = "ada",
+        strip_prefix = "ada-%s" % ADA_VERSION,
+        url = "https://github.com/ada-url/ada/archive/refs/tags/v%s.tar.gz" % ADA_VERSION,
+        build_file = Label("//third_party:ada.BUILD"),
+        sha256 = ADA_SHA,
     )
 
     http_archive(
