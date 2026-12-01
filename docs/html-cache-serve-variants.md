@@ -181,7 +181,10 @@ Consequences to plan for:
   value of one of those cookies (counted refused, in
   `daemon_html_refused_cookie_echo`, as a store refuses it), and one refused
   for a request header, its path or a mismatched `X-Forwarded-Proto` counts
-  as evaluated and refused for that reason.
+  as evaluated and refused for that reason. A request with more than 32
+  listed cookie values, or with values more than 4 KiB long together
+  (counting their percent-decoded forms), is treated as carrying a cookie
+  outside the ignore list.
 
 ### Apache
 

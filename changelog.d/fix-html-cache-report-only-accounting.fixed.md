@@ -9,4 +9,8 @@
   also counts once in `daemon_html_evaluated` and `daemon_html_refused`, as
   every other refusal does; a lookup's refusal still counts only in its
   reason's counter. The would-store numbers of `report-only` now match what
-  serving keeps.
+  serving keeps. The check of a page for listed cookie values now costs time
+  in proportion to the page, whatever values a request sends; a request whose
+  listed cookie values are more than 4 KiB long together (with their
+  percent-decoded forms) is now treated as carrying a cookie outside the
+  ignore list, as one with more than 32 such values already was.

@@ -586,15 +586,26 @@ DaemonMarkdownCompressDemands* ProcessDaemonMarkdownCompressDemands();
 class DaemonHtmlEngine;
 
 // Looks for the values of ignore-listed cookies in a page, as they are or
-// percent-decoded, in a body fed piece by piece without keeping it: where
-// two pieces meet is read through a short tail of the earlier one.
+// percent-decoded, in a body fed piece by piece without keeping it.  One
+// automaton over every value form (Aho-Corasick), built once, reads each
+// byte once in each reading, so the cost is linear in the body whatever
+// values a request sends; the decoded reading keeps at most two bytes of an
+// escape between pieces.
 class DaemonHtmlCookieEchoScan {
  public:
+  // The most bytes the value forms looked for may take together; a request
+  // whose listed values need more is refused before anything is read
+  // (DaemonHtmlEngine treats it as carrying a blocking cookie, "capacity").
+  static constexpr size_t kMaxNeedleBytes = 4096;
+  // The bytes the value forms of `cookies` take (what Init would build).
+  static size_t NeedleBytes(
+      const std::vector<std::pair<GoogleString, GoogleString>>& cookies);
+
   // The (name, value) pairs looked for; a value shorter than the minimum is
   // never looked for.  Starts the scan again.
   void Init(const std::vector<std::pair<GoogleString, GoogleString>>& cookies);
   // Whether there is anything to look for.
-  bool active() const { return !needles_.empty(); }
+  bool active() const { return nodes_.size() > 1; }
   // The next piece of the body.
   void Add(StringPiece piece);
   // Whether a value occurs in the body fed so far or in a value of
@@ -602,14 +613,32 @@ class DaemonHtmlCookieEchoScan {
   bool Echoed(const DaemonHtmlHeaderLines& headers, GoogleString* name) const;
 
  private:
-  int Scan(StringPiece text) const;
+  struct Node {
+    std::vector<std::pair<unsigned char, int>> next;
+    int fail = 0;
+    // The first value form that ends here (itself or by its fail chain).
+    int match = -1;
+  };
+  // One reading of a text: the automaton's state, and for the decoded
+  // reading the escape read so far ('%' and at most one hex digit).
+  struct Reader {
+    int state = 0;
+    char pending[2] = {0, 0};
+    int pending_len = 0;
+  };
+  int Child(int node, unsigned char c) const;
+  int Step(int node, unsigned char c) const;
+  // Feeds one byte to `r`; returns the value form that ends there, or -1.
+  int Feed(Reader* r, unsigned char c) const;
+  int FeedDecoded(Reader* r, unsigned char c) const;
+  int FlushDecoded(Reader* r) const;
+  int ScanText(StringPiece text) const;
 
-  std::vector<GoogleString> needles_;
+  std::vector<Node> nodes_;
   std::vector<size_t> owner_;
   std::vector<GoogleString> names_;
-  // The longest stretch of body one occurrence can take, less one byte.
-  size_t overlap_ = 0;
-  GoogleString tail_;
+  Reader raw_;
+  Reader decoded_;
   int found_ = -1;
 };
 

@@ -53,7 +53,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "In-place requests the server could not optimize, either because the URL is already known to be unoptimizable or because the lookup failed; the origin bytes are served unchanged.",
 
   daemon_html_evaluated:
-    "HTML responses the HTML cache report classified; nothing is stored or served because of it. Not seen: on Apache, headers set by output filters that run after the report; on nginx built from its config file, expires and header directives.",
+    "HTML responses the HTML cache judged: classified by the policy, or refused by the request policy before that (counted once, at the store). Nothing is stored or served because of the report. Not seen: on Apache, headers set by output filters that run after the report; on nginx built from its config file, expires and header directives.",
   daemon_html_would_store:
     "HTML responses the policy would store if storing were on. Inside the evaluated count.",
   daemon_html_would_store_no_notify:
@@ -61,7 +61,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_would_store_bytes:
     "Total body bytes of the responses the policy would store.",
   daemon_html_refused:
-    "HTML responses the policy would not store. The refused-by-reason counters add up to this.",
+    "HTML responses the policy would not store. The refused-by-reason counts made at the store add up to this; some reasons are also counted at each lookup.",
   daemon_html_refused_other:
     "Refusals for a reason this module has no counter for: an optimizer library newer than the module.",
   daemon_html_refused_method:
@@ -79,7 +79,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_refused_path:
     "Refused (C API 1.15): the request path has a form the cache does not key, such as a parameter, an encoded slash or a dot segment.",
   daemon_html_refused_cookie_echo:
-    "Stores refused (C API 1.15): the page repeats the value of an ignore-listed cookie.",
+    "Refusals (C API 1.15): the page repeats the value of an ignore-listed cookie. Counted in every mode, report-only included.",
   daemon_html_refused_set_cookie:
     "Refusals: the response sets a cookie.",
   daemon_html_refused_private:

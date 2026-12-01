@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <iterator>
 #include <limits>
@@ -520,30 +521,6 @@ GoogleString CookieNameBefore(StringPiece line, size_t offset) {
   return name.as_string();
 }
 
-// The index of the first of `needles` that occurs in `haystack`, or -1: one
-// pass over the haystack, each position tried only against the needles
-// that start with its byte.
-int FirstNeedleIn(StringPiece haystack,
-                  const std::vector<GoogleString>& needles) {
-  std::vector<int> by_byte[256];
-  for (size_t n = 0; n < needles.size(); ++n) {
-    if (!needles[n].empty()) {
-      by_byte[static_cast<unsigned char>(needles[n][0])].push_back(
-          static_cast<int>(n));
-    }
-  }
-  for (size_t i = 0; i < haystack.size(); ++i) {
-    for (const int n : by_byte[static_cast<unsigned char>(haystack[i])]) {
-      const GoogleString& needle = needles[n];
-      if (haystack.size() - i >= needle.size() &&
-          haystack.substr(i, needle.size()) == needle) {
-        return n;
-      }
-    }
-  }
-  return -1;
-}
-
 // Whether the body or a stored header value repeats the value of an
 // ignore-listed cookie, with that cookie's name in *name.
 bool EchoedCookie(
@@ -610,13 +587,26 @@ class ServeReads {
 
 }  // namespace
 
+size_t DaemonHtmlCookieEchoScan::NeedleBytes(
+    const std::vector<std::pair<GoogleString, GoogleString>>& cookies) {
+  size_t total = 0;
+  for (const auto& [name, value] : cookies) {
+    const GoogleString decoded = PercentDecoded(value);
+    if (value.size() >= kCookieEchoMinBytes) total += value.size();
+    if (decoded != value && decoded.size() >= kCookieEchoMinBytes) {
+      total += decoded.size();
+    }
+  }
+  return total;
+}
+
 void DaemonHtmlCookieEchoScan::Init(
     const std::vector<std::pair<GoogleString, GoogleString>>& cookies) {
-  needles_.clear();
+  nodes_.assign(1, Node());
   owner_.clear();
   names_.clear();
-  tail_.clear();
-  overlap_ = 0;
+  raw_ = Reader();
+  decoded_ = Reader();
   found_ = -1;
   for (size_t c = 0; c < cookies.size(); ++c) {
     names_.push_back(cookies[c].first);
@@ -625,48 +615,135 @@ void DaemonHtmlCookieEchoScan::Init(
     for (const GoogleString* form : {&value, &decoded}) {
       if (form->size() < kCookieEchoMinBytes) continue;
       if (form == &decoded && decoded == value) continue;
-      needles_.push_back(*form);
+      int node = 0;
+      for (const char ch : *form) {
+        const unsigned char byte = static_cast<unsigned char>(ch);
+        int child = Child(node, byte);
+        if (child < 0) {
+          child = static_cast<int>(nodes_.size());
+          nodes_[node].next.emplace_back(byte, child);
+          nodes_.emplace_back();
+        }
+        node = child;
+      }
+      if (nodes_[node].match < 0) {
+        nodes_[node].match = static_cast<int>(owner_.size());
+      }
       owner_.push_back(c);
-      // Percent-encoded in the body, a value takes up to three bytes for
-      // each of its own.
-      overlap_ = std::max(overlap_, 3 * form->size() - 1);
+    }
+  }
+  // The fail links, breadth first: each node's is the longest proper suffix
+  // of its text that is also a prefix of a value form.
+  std::deque<int> queue;
+  for (const auto& [byte, child] : nodes_[0].next) queue.push_back(child);
+  while (!queue.empty()) {
+    const int node = queue.front();
+    queue.pop_front();
+    for (const auto& [byte, child] : nodes_[node].next) {
+      nodes_[child].fail = node == 0 ? 0 : Step(nodes_[node].fail, byte);
+      if (nodes_[child].match < 0) {
+        nodes_[child].match = nodes_[nodes_[child].fail].match;
+      }
+      queue.push_back(child);
     }
   }
 }
 
-int DaemonHtmlCookieEchoScan::Scan(StringPiece text) const {
-  int n = FirstNeedleIn(text, needles_);
-  if (n < 0 && text.find('%') != StringPiece::npos) {
-    n = FirstNeedleIn(PercentDecoded(text), needles_);
+int DaemonHtmlCookieEchoScan::Child(int node, unsigned char c) const {
+  for (const auto& [byte, child] : nodes_[node].next) {
+    if (byte == c) return child;
   }
-  return n;
+  return -1;
+}
+
+int DaemonHtmlCookieEchoScan::Step(int node, unsigned char c) const {
+  while (true) {
+    const int child = Child(node, c);
+    if (child >= 0) return child;
+    if (node == 0) return 0;
+    node = nodes_[node].fail;
+  }
+}
+
+int DaemonHtmlCookieEchoScan::Feed(Reader* r, unsigned char c) const {
+  r->state = Step(r->state, c);
+  return nodes_[r->state].match;
+}
+
+// The decoded reading, as PercentDecoded reads a whole text: %XX with two
+// hex digits is one byte, read once (never decoded again); anything else is
+// kept as it is.
+int DaemonHtmlCookieEchoScan::FeedDecoded(Reader* r, unsigned char c) const {
+  if (r->pending_len == 0) {
+    if (c == '%') {
+      r->pending[0] = '%';
+      r->pending_len = 1;
+      return -1;
+    }
+    return Feed(r, c);
+  }
+  if (HexValue(static_cast<char>(c)) >= 0) {
+    if (r->pending_len == 1) {
+      r->pending[1] = static_cast<char>(c);
+      r->pending_len = 2;
+      return -1;
+    }
+    const int byte =
+        HexValue(r->pending[1]) * 16 + HexValue(static_cast<char>(c));
+    r->pending_len = 0;
+    return Feed(r, static_cast<unsigned char>(byte));
+  }
+  // Not an escape: what was held is read as it is, then `c` anew.
+  const int match = FlushDecoded(r);
+  return match >= 0 ? match : FeedDecoded(r, c);
+}
+
+int DaemonHtmlCookieEchoScan::FlushDecoded(Reader* r) const {
+  const int held = r->pending_len;
+  r->pending_len = 0;
+  for (int i = 0; i < held; ++i) {
+    const int match = Feed(r, static_cast<unsigned char>(r->pending[i]));
+    if (match >= 0) return match;
+  }
+  return -1;
+}
+
+int DaemonHtmlCookieEchoScan::ScanText(StringPiece text) const {
+  Reader raw;
+  Reader decoded;
+  for (const char ch : text) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    int match = Feed(&raw, c);
+    if (match < 0) match = FeedDecoded(&decoded, c);
+    if (match >= 0) return match;
+  }
+  return FlushDecoded(&decoded);
 }
 
 void DaemonHtmlCookieEchoScan::Add(StringPiece piece) {
-  if (needles_.empty() || found_ >= 0 || piece.empty()) return;
-  if (!tail_.empty()) {
-    // An occurrence that starts in the tail ends within the first overlap_
-    // bytes of this piece.
-    GoogleString join = tail_;
-    join.append(piece.data(), std::min(piece.size(), overlap_));
-    found_ = Scan(join);
-    if (found_ >= 0) return;
-  }
-  found_ = Scan(piece);
-  if (found_ >= 0) return;
-  if (piece.size() >= overlap_) {
-    tail_.assign(piece.data() + piece.size() - overlap_, overlap_);
-  } else {
-    tail_.append(piece.data(), piece.size());
-    if (tail_.size() > overlap_) tail_.erase(0, tail_.size() - overlap_);
+  if (!active() || found_ >= 0) return;
+  for (const char ch : piece) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    int match = Feed(&raw_, c);
+    if (match < 0) match = FeedDecoded(&decoded_, c);
+    if (match >= 0) {
+      found_ = match;
+      return;
+    }
   }
 }
 
 bool DaemonHtmlCookieEchoScan::Echoed(const DaemonHtmlHeaderLines& headers,
                                       GoogleString* name) const {
+  if (!active()) return false;
   int n = found_;
+  if (n < 0) {
+    // The body's end: an escape it ended in is read as it is.
+    Reader decoded = decoded_;
+    n = FlushDecoded(&decoded);
+  }
   for (size_t h = 0; n < 0 && h < headers.size(); ++h) {
-    n = Scan(headers[h].second);
+    n = ScanText(headers[h].second);
   }
   if (n < 0) return false;
   *name = names_[owner_[n]];
@@ -1430,7 +1507,11 @@ void DaemonHtmlRecording::AddBody(const char* data, size_t size) {
     if (body_.size() < kBodyPrefixBytes) {
       body_.append(data, std::min(size, kBodyPrefixBytes - body_.size()));
     }
-    echo_scan_.Add(StringPiece(data, size));
+    // Past the size cap the library refuses the page by its byte count, so
+    // what the echo check would find there is never read.
+    if (static_cast<int64>(body_bytes_) <= engine_->config_.max_bytes) {
+      echo_scan_.Add(StringPiece(data, size));
+    }
     return;
   }
   if (budget_refused_ || over_size_) return;
@@ -1935,6 +2016,14 @@ void DaemonHtmlEngine::EvaluateRequestPolicy(
                                  spans[i].offset),
                 value.as_string());
           }
+          // Values longer together than the echo check reads: fails
+          // closed, as too many values do.
+          if (!out->blocking_cookie &&
+              DaemonHtmlCookieEchoScan::NeedleBytes(out->ignorable_cookies) >
+                  DaemonHtmlCookieEchoScan::kMaxNeedleBytes) {
+            out->blocking_cookie = true;
+            detail = "capacity";
+          }
         }
       }
     }
@@ -2001,9 +2090,11 @@ const char* DaemonHtmlEngine::BindingRefusal(
 
 void DaemonHtmlEngine::NoteEvaluatedRefused() {
   // A response the request policy refused before it was recorded is judged
-  // like one the library refused: its reason counter, already counted, adds
-  // up with the others to daemon_html_refused.  Counted at the store only,
-  // never at a lookup, so once per response.
+  // like one the library refused, in daemon_html_evaluated and
+  // daemon_html_refused.  Counted at the store only, never at a lookup, so
+  // once per response.  Its reason counter is counted by the caller, and
+  // for request_header, auth, cookie_request and path also at each lookup,
+  // so those reason counters do not add up to daemon_html_refused.
   counters_->evaluated->Add(1);
   counters_->refused->Add(1);
 }
@@ -2815,6 +2906,26 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
                    r->status_, r->body_.size(),
                    std::min(store.lifetime_s, fin.lifetime_s), nullptr, -1,
                    nullptr, echoed);
+      // A sampled would-serve page is still compared with this answer (the
+      // case the comparison exists for: an origin that answers a listed
+      // cookie with another page), hashed on the store's runner as a store
+      // would be.  Nothing is written.
+      GoogleString url;
+      GoogleString hostname;
+      CacheKey(r->facts_, &url, &hostname);
+      std::shared_ptr<BudgetHold> hold =
+          std::make_shared<BudgetHold>(deps_.budget, r->reserved_);
+      r->reserved_ = 0;
+      GoogleString body;
+      body.swap(r->body_);
+      r->port_->RunBlocking(DaemonHtmlCommit(
+          [this, identity = VolumeIdentity(url, hostname, r->facts_.scheme),
+           capture_s = r->facts_.capture_start_ms / Timer::kSecondMs,
+           body = std::move(body), hold] {
+            uint8_t hash[kPsHtmlHashBytes];
+            Sha256(body, hash);
+            CheckShadowBody(identity, hash, capture_s);
+          }));
       return;
     }
   }
