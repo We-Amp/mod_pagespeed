@@ -9,8 +9,8 @@
 #
 #   fuzz-evidence.sh quiet LOG -- COMMAND [ARG...]
 #       Runs COMMAND with all of its output appended to LOG. Prints only
-#       COMMAND's exit code and the last libFuzzer status line (`#<n> ...`,
-#       counters only: its MS: and DE: parts are cut off), and exits with COMMAND's exit code. libFuzzer's crash
+#       COMMAND's exit code and the counters of the last libFuzzer status
+#       line (`#<n> ... cov: <n> ft: <n> corp: <n>`, nothing else), and exits with COMMAND's exit code. libFuzzer's crash
 #       report, which quotes the input, stays in LOG.
 #
 #   fuzz-evidence.sh encrypt OUT BASE PATH...
@@ -39,13 +39,15 @@ quiet() {
   # A crash report quotes the unit, and a unit can look like a status line:
   # the log is cut at the first report (a sanitizer or libFuzzer
   # `==<pid>== ERROR` line, a `runtime error:` or `SUMMARY:` line, or a
-  # fork-mode parent's `INFO: log from the inner process:`), only lines of the exact status shape count (`#<n>: cov:`
-  # in fork mode, `#<n><TAB><EVENT> cov:` otherwise), and their mutation
-  # (MS:) and dictionary (DE:) parts, which can quote input bytes, are cut.
+  # fork-mode parent's `INFO: log from the inner process:`), and only the
+  # counters of a line in libFuzzer's exact status shape are printed
+  # (`#<n>: cov: <n> ft: <n> corp: <n>` in fork mode,
+  # `#<n> <EVENT> cov: <n> ft: <n> corp: <n>` otherwise), never the rest of
+  # the line: a harness can print an input on the same line.
   status="$(sed -e '/^INFO: log from the inner process:/,$d' -e '/^==[0-9]*==[[:space:]]*ERROR/,$d' \
     -e '/runtime error:/,$d' -e '/^SUMMARY:/,$d' "$log" |
-    grep -aE '^#[0-9]+(:|[[:space:]]+[A-Z]+)[[:space:]]+cov: [0-9]+ ft: [0-9]+ corp: [0-9]+' |
-    tail -1 | sed -E 's/[[:space:]](MS|DE):.*//' | tr '\t' ' ' | tr -cd '[:print:]' | cut -c1-200)"
+    grep -aoE '^#[0-9]+(:|[[:space:]]+(INITED|NEW|REDUCE|RELOAD|pulse|DONE))[[:space:]]+cov: [0-9]+ ft: [0-9]+ corp: [0-9]+' |
+    tail -1 | tr '\t' ' ')"
   echo "rc=${rc}${status:+; last status: ${status}}"
   return "$rc"
 }
@@ -138,13 +140,30 @@ printf '#1\tINITED cov: 1 ft: 1 corp: 1/1b\n'
 echo "==51==WARNING: Failed to use and restart external symbolizer!"
 printf '#8\tNEW    cov: 2 ft: 2 corp: 2/2b\n'
 MOCK
-  chmod +x "$tmp/forker" "$tmp/crasher" "$tmp/warner"
+  # A harness that prints the input on a status line, and a fork-mode
+  # parent that re-prints an inner line.
+  cat > "$tmp/inline" <<'MOCK'
+#!/usr/bin/env bash
+printf '#6\tNEW    cov: 1 ft: 1 corp: 1 <script>SECRET-UNIT-BYTES</script>\n'
+exit 1
+MOCK
+  cat > "$tmp/reprint" <<'MOCK'
+#!/usr/bin/env bash
+echo "#7: cov: 1 ft: 1 corp: 1 SECRET-UNIT ERROR:"
+exit 1
+MOCK
+  chmod +x "$tmp/forker" "$tmp/crasher" "$tmp/warner" "$tmp/inline" "$tmp/reprint"
   out="$(quiet "$tmp/logs/fork.log" -- "$tmp/forker")"
   check "fork mode: no unit from the inner log" "0" "$(printf '%s' "$out" | grep -c SECRET)"
   check "fork mode: the parent's status line" "1" "$(printf '%s' "$out" | grep -c '#100: cov: 10')"
   out="$(quiet "$tmp/logs/crash.log" -- "$tmp/crasher")"
   check "after a crash report: no unit" "0" "$(printf '%s' "$out" | grep -c SECRET)"
   check "after a crash report: the last status line before it" "1" "$(printf '%s' "$out" | grep -c '#5 NEW')"
+  out="$(quiet "$tmp/logs/inline.log" -- "$tmp/inline")"
+  check "an input on a status line is not printed" "0" "$(printf '%s' "$out" | grep -c SECRET)"
+  check "its counters are" "1" "$(printf '%s' "$out" | grep -c '#6 NEW    cov: 1 ft: 1 corp: 1$')"
+  out="$(quiet "$tmp/logs/reprint.log" -- "$tmp/reprint")"
+  check "a re-printed inner line is cut to its counters" "0" "$(printf '%s' "$out" | grep -cE 'SECRET|ERROR')"
   out="$(quiet "$tmp/logs/warn.log" -- "$tmp/warner")"
   check "a sanitizer warning does not cut the log" "1" "$(printf '%s' "$out" | grep -c '#8 NEW')"
 
