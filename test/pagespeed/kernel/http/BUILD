@@ -26,7 +26,10 @@ pagespeed_cc_test(
     name = "http",
     srcs = glob(
         ["*_test.cc"],
-        exclude = ["known_agent_table_test.cc"],
+        exclude = [
+            "known_agent_table_test.cc",
+            "url_corpus_checksum_test.cc",
+        ],
     ),
     deps = [
         "//test/pagespeed/kernel/http:http_test_base",
@@ -53,5 +56,18 @@ pagespeed_cc_test(
     deps = [
         ":agent_vectors",
         "//pagespeed/kernel/http:known_agent_table",
+    ],
+)
+
+# The shared URL corpus (also in pagespeed-optimizer, same bytes) and the
+# module's googleurl reference column; tools/url-corpus/README.md.
+pagespeed_cc_test(
+    name = "url_corpus_checksum_test",
+    srcs = ["url_corpus_checksum_test.cc"],
+    data = glob(["testdata/url-corpus-v1*"]),
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@boringssl//:crypto",
     ],
 )

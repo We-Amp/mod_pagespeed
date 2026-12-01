@@ -86,3 +86,11 @@ License: MPL-1.1 or GPL-2+ or LGPL-2.1+
 Files: third_party/redis-crc/*
 Copyright: 2006-2015 Salvatore Sanfilippo
 License: BSD-3-clause
+
+Files: test/pagespeed/kernel/http/testdata/url-corpus-v1*.tsv
+Copyright: web-platform-tests contributors
+License: BSD-3-clause
+Comment: The rows whose source column is "wpt" are derived from
+ web-platform-tests url/resources/urltestdata.json (tools/url-corpus/README.md);
+ the corpus header quotes the license text in full. The other rows are
+ covered by the "Files: *" stanza.

@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# Hand-written rows for the URL corpus: at least three per known difference
+# class, plus rows a later security review names (IPv4 forms after IDNA
+# mapping, characters that must stay attribute-safe when a URL is written
+# back into HTML).
+#
+# Format: <class><TAB><base><TAB><input>, one row per line. <class> is the
+# class generate.py must assign to the row ("-" for none); generate.py fails
+# when its classifier disagrees. <base> is empty for an absolute input. Fields
+# use the escapes described in README.md (\\, \t, \n, \r, \xHH); other text,
+# including non-ASCII characters, is taken as UTF-8.
+
+pipe-in-path		http://a.example/a|b
+pipe-in-path		http://a.example/|
+pipe-in-path		https://a.example/x/y|z.css?q=1
+pipe-in-path	http://a.example/d/p.html	x|y.css
+pipe-in-path	http://a.example/d/p.html	/a|b/c.js
+-		http://a.example/a%7Cb
+-		http://a.example/a%7cb
+
+pct2e-in-segment		http://a.example/a%2eb
+pct2e-in-segment		http://a.example/a%2Eb/c
+pct2e-in-segment		http://a.example/%2ex
+pct2e-in-segment		http://a.example/x%2e
+pct2e-in-segment		http://a.example/a/%2e%2e%2fc
+pct2e-in-segment	http://a.example/d/p.html	a%2eb.css
+
+pct2e2e-segment		http://a.example/a/%2e%2e/b
+pct2e2e-segment		http://a.example/a/%2E%2E/b
+pct2e2e-segment		http://a.example/a/.%2e/b
+pct2e2e-segment		http://a.example/a/%2e./b
+pct2e2e-segment		http://a.example/a/%2e/b
+pct2e2e-segment	http://a.example/d/p.html	%2e%2e/x.css
+pct2e2e-segment	http://a.example/d/p.html	.%2E/x.css
+
+star-host		http://*/
+star-host		http://*.a.example/x
+star-host		https://a.*.example/
+star-host		http://*:8080/
+star-host	http://a.example/d/p.html	//*.b.example/x.css
+
+idn-host		http://bücher.example/
+idn-host		http://münchen.example/a
+idn-host		http://例え.example/
+idn-host		http://ＡＢＣ.example/
+idn-host		http://b%C3%BCcher.example/
+idn-host	http://a.example/d/p.html	//bücher.example/x.css
+idn-host		http://１２７.0.0.1/
+idn-host		http://127。0。0。1/
+-		http://xn--bcher-kva.example/
+
+space-in-host		http://a b.example/
+space-in-host		http://a%20b.example/
+space-in-host		https://a.example%20/x
+space-in-host	http://a.example/d/p.html	//a b.example/x.css
+
+quote-in-userinfo		http://a'b@a.example/
+quote-in-userinfo		http://u:p'w@a.example/
+quote-in-userinfo		http://'@a.example/x
+quote-in-userinfo	http://a.example/d/p.html	//x'y@b.example/x.css
+-		http://u:p@a.example/
+
+ipv6-host-form		http://%5b::1%5d/
+ipv6-host-form		http://%5B::1%5D:8080/x
+ipv6-host-form		http://[::1.2.3.04]/
+ipv6-host-form		http://[0:1:2:3:4:5:192.0.2.01]/
+ipv6-host-form		http://[::0x7f.0.0.1]/
+ipv6-host-form		http://[::1.2.3.0x4]/
+ipv6-host-form		http://[::%31]/
+ipv6-host-form	http://a.example/d/p.html	//%5B::1%5D/x.css
+
+non-web-scheme		file:///tmp/x.css
+non-web-scheme		file://host.example/share/x
+non-web-scheme		foo://a.example/p?q
+non-web-scheme		data:text/css,a{b:c}
+non-web-scheme		data:,x y
+non-web-scheme		mailto:a@a.example
+non-web-scheme		javascript:void(0)
+non-web-scheme	http://a.example/d/p.html	data:image/png;base64,AAAA
+non-web-scheme	http://a.example/d/p.html	blob:http://a.example/x
+non-web-scheme	file:///d/p.html	x.css
+
+-		http://0x7f.1/
+-		http://2130706433/
+-		http://0177.0.0.1/
+-		http://127.1/
+-		http://%31%32%37.0.0.1/
+-		http://[::1]/
+-		http://[::ffff:127.0.0.1]/
+-		http://a.example/"x"
+-		http://a.example/'x'
+-		http://a.example/<x>
+-		http://a.example/`x`
+-		http://a.example/{x}^
+-		http://a"b.example/
+-		http://a`b.example/
+-		http://a{b}.example/
+-	http://a.example/d/p.html	a\\b.css
+-	http://a.example/d/p.html	\\\\b.example\\x.css
+-	http://a.example/d/p.html	 x\t.css\n
