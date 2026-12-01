@@ -223,7 +223,7 @@ jobs:
             if grep -qE "^(install/|${wf})" "${changed}"; then
               upgrade=true
             fi
-            if grep -qE "^(third_party/css_parser/|pagespeed/kernel/html/|tools/html-parse-corpus/|pagespeed/kernel/packs/|tools/pack-loader-corpus/|tools/rule-pack-filter-corpus/|pagespeed/kernel/js/|tools/js-minify-corpus/|tools/ci/classify-js-fuzz-artifacts\.sh|tools/ci/fuzz-evidence\.sh|${wf})" "${changed}"; then
+            if grep -qE "^(third_party/css_parser/|pagespeed/kernel/html/|tools/html-parse-corpus/|pagespeed/kernel/packs/|tools/pack-loader-corpus/|tools/rule-pack-filter-corpus/|pagespeed/kernel/js/|tools/js-minify-corpus/|tools/ci/classify-js-fuzz-artifacts\.sh|tools/ci/fuzz-evidence\.sh|tools/ci/scrub-fuzz-corpus\.sh|${wf})" "${changed}"; then
               fuzz=true
             fi
             # Anything the IIS module compiles or the IIS system tests run:
@@ -2720,6 +2720,9 @@ jobs:
                 exit 1
               }
               bash tools/ci/classify-js-fuzz-artifacts.sh --self-test
+              # The filters that keep fuzz reproducers out of the public log.
+              bash tools/ci/fuzz-evidence.sh --self-test
+              bash tools/ci/scrub-fuzz-corpus.sh --self-test
             '
 
       - name: 60s libFuzzer smoke runs (CSS and HTML)
