@@ -197,6 +197,10 @@ void ForEachUrlPatternSpelling(StringPiece pattern,
       return;
     }
   }
+  if (scheme_end == StringPiece::npos &&
+      !HasNonAscii(pattern.substr(0, pattern.find('/')))) {
+    return;  // the Unicode text is in what can only be a path
+  }
   LOG(WARNING) << "URL pattern " << pattern
                << " has a host in Unicode that is matched only against the "
                   "Unicode spelling of a URL's host (lowercase, normalization "

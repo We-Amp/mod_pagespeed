@@ -74,9 +74,25 @@ bool IsSlash(char c) { return c == '/' || c == '\\'; }
 // A linear scan for the host span of input, as an absolute URL or a
 // reference: what follows "scheme:" (for a scheme with hosts) or a leading
 // "//", up to the first '/', '\\', '?' or '#'.  True when it is longer than
-// kMaxHostSpan.  Tabs and newlines, which a parse removes, are counted; that
-// only errs on the side of refusing.
+// kMaxHostSpan.  The parser removes tabs and newlines anywhere before it
+// reads the input, so the scan reads the input without them too.
+bool HostSpanTooLongIn(StringPiece input);
+
 bool HostSpanTooLong(StringPiece input) {
+  if (input.find_first_of("\t\n\r") == StringPiece::npos) {
+    return HostSpanTooLongIn(input);
+  }
+  GoogleString stripped;
+  stripped.reserve(input.size());
+  for (const char c : input) {
+    if (c != '\t' && c != '\n' && c != '\r') {
+      stripped.push_back(c);
+    }
+  }
+  return HostSpanTooLongIn(stripped);
+}
+
+bool HostSpanTooLongIn(StringPiece input) {
   size_t i = 0;
   while (i < input.size() && static_cast<unsigned char>(input[i]) <= 0x20) {
     ++i;

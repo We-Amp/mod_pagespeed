@@ -1044,9 +1044,19 @@ TEST_P(GoogleUrlTest, LongHostsAreBounded) {
     cjk.append("\xe4\xb8\xad");  // U+4E2D
   }
   EXPECT_FALSE(GoogleUrl(StrCat("http://", cjk, ".com/")).IsWebValid());
+  // Tabs and newlines are removed before parsing, wherever they are.
+  for (const char* prefix : {"ht\ttp://", "h\nttp://", "http\r://",
+                             "http:/\t/", "http:\t//"}) {
+    GoogleUrl url(StrCat(prefix, ascii_long, ".com/"));
+    EXPECT_EQ(!IsAda(), url.IsWebValid()) << prefix;
+  }
   GoogleUrl base("http://a.com/d/p.html");
   EXPECT_EQ(!IsAda(),
             GoogleUrl(base, StrCat("//", ascii_long, ".com/")).IsWebValid());
+  for (const char* prefix : {"/\t/", "/\n/", "\\\t\\"}) {
+    GoogleUrl url(base, StrCat(prefix, ascii_long, ".com/"));
+    EXPECT_EQ(!IsAda(), url.IsWebValid()) << prefix;
+  }
   // A long path, query or opaque URL is not a long host.
   EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/", ascii_long)).IsWebValid());
   EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/?", ascii_long)).IsWebValid());
