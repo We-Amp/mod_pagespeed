@@ -915,8 +915,10 @@ struct StubServeRequest {
 };
 
 // The size a 1.15 request has (the 1.14 one plus scope, class, cap, a
-// reserved word and the stamp).
+// reserved word and the stamp). Only the 1.15 and later stubs read it.
+#if defined(PS_STUB_HTML_SERVE_15) || defined(PS_STUB_HTML_SERVE_16)
 constexpr size_t kServeRequestSize15 = 88;
+#endif
 
 struct StubStoredFacts {
   size_t struct_size;
