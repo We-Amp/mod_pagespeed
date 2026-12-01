@@ -188,3 +188,32 @@ sha256sum -c --ignore-missing SHA256SUMS
 gpg --verify pagespeed-1.1-<version>.spdx.json.asc pagespeed-1.1-<version>.spdx.json
 grype sbom:pagespeed-1.1-<version>.spdx.json --vex pagespeed-1.1-<version>.vex.json
 ```
+
+## The ada pin record (`ada-pin.json`, `check-ada-pin.py`)
+
+The ada URL library is built from a pinned release archive with a
+hand-written BUILD file, `third_party/ada.BUILD`. pagespeed-optimizer and
+mod_pagespeed pin the same release with the same BUILD file, byte for byte.
+`ada-pin.json` records the pin in one place (version, archive URL and
+SHA-256, BUILD file SHA-256), so the two repositories can be compared with
+each other, and `check-ada-pin.py` (a CI step next to the SBOM checks)
+fails when the record and the tree disagree:
+
+- the pin itself (pagespeed-optimizer: the `ada` `http_archive` in
+  `MODULE.bazel`; mod_pagespeed: `ADA_VERSION` and `ADA_SHA` in
+  `bazel/repositories.bzl`);
+- the SHA-256 of `third_party/ada.BUILD` (a one-byte edit fails);
+- the archive `tools/url-corpus/generate.py` downloads, when that file is
+  present.
+
+A tree with neither an ada pin nor `ada-pin.json` passes; one with only one
+of them fails. `--self-test` runs the check against broken copies of the tree
+and fails unless each one is caught.
+
+To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
+corpus generator, regenerate the record with
+`tools/sbom/check-ada-pin.py --print > tools/sbom/ada-pin.json`, regenerate the
+SBOM, notices and the URL corpus, and make the same change in both
+repositories. The SBOM lists ada with the CPE
+`cpe:2.3:a:ada-url:ada:<version>:*:*:*:*:*:*:*`, which is what grype matches
+C and C++ advisories against.

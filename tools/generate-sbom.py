@@ -81,6 +81,10 @@ def read_product_version():
 #   holder       copyright holder (free text)
 #   repo         github "owner/repo" for the PURL, or None (no github PURL)
 #   purl_version explicit PURL/tag version; None → use the resolved version
+#   cpe          optional; CPE 2.3 vendor:product ("ada-url:ada"). The
+#                package gets a cpe23Type reference at the resolved version,
+#                which is what grype matches C/C++ advisories against (it
+#                does not match a pkg:github purl).
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -138,6 +142,11 @@ CPP_DEPS = [
      "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None},
     {"name": "libpsl", "version": {"key": "LIBPSL_VERSION"}, "license": "MIT",
      "holder": "Tim Ruehsen and contributors", "repo": "rockdaboot/libpsl", "purl_version": "0.21.5"},
+    # ada (WHATWG URL parser), the same pin and BUILD file as
+    # pagespeed-optimizer's (tools/sbom/ada-pin.json).
+    {"name": "ada", "version": {"key": "ADA_VERSION"}, "license": "Apache-2.0 OR MIT",
+     "holder": "Yagiz Nizipli and Daniel Lemire", "repo": "ada-url/ada", "purl_version": None,
+     "cpe": "ada-url:ada"},
     {"name": "giflib", "version": {"key": "GIFLIB_COMMIT"}, "license": "MIT",
      "holder": "Eric S. Raymond", "repo": None,
      "download": "https://sourceforge.net/projects/giflib/", "purl_version": None},
@@ -268,7 +277,7 @@ def sanitize_spdx_id(name):
 
 
 def make_package(name, version, license_expr, copyright_text, supplier,
-                 download_location, purl="", sha256=""):
+                 download_location, purl="", sha256="", cpe=""):
     """Create an SPDX package dict."""
     spdx_id = f"SPDXRef-Package-{sanitize_spdx_id(name)}"
     pkg = {
@@ -288,6 +297,12 @@ def make_package(name, version, license_expr, copyright_text, supplier,
             "referenceCategory": "PACKAGE-MANAGER",
             "referenceType": "purl",
             "referenceLocator": purl,
+        })
+    if cpe:
+        pkg["externalRefs"].append({
+            "referenceCategory": "SECURITY",
+            "referenceType": "cpe23Type",
+            "referenceLocator": cpe,
         })
     if sha256:
         pkg["checksums"] = [{"algorithm": "SHA256", "checksumValue": sha256}]
@@ -348,8 +363,12 @@ def generate_sbom():
                 purl_ver = "v" + resolved_module_version(dep["purl_module"], resolved)
             purl = f"pkg:github/{repo}@{purl_ver}"
             download = download or f"https://github.com/{repo}"
+        cpe = ""
+        if dep.get("cpe"):
+            cpe = f"cpe:2.3:a:{dep['cpe']}:{version}:*:*:*:*:*:*:*"
         pkg = make_package(dep["name"], version, dep["license"], dep["holder"],
-                           dep["holder"], download or "NOASSERTION", purl=purl)
+                           dep["holder"], download or "NOASSERTION", purl=purl,
+                           cpe=cpe)
         if dep.get("source_only"):
             pkg["comment"] = SOURCE_ONLY_DEP_COMMENT
         add(pkg, source_only=bool(dep.get("source_only")))

@@ -650,6 +650,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 tools/sbom/check-third-party-notices.py
 
+      # The ada URL library is pinned by hand, with a hand-written BUILD file,
+      # the same in mod_pagespeed and pagespeed-optimizer. tools/sbom/ada-pin.json
+      # records version, archive SHA-256 and BUILD file SHA-256; the check
+      # fails when the record, the bazel/repositories.bzl pin,
+      # third_party/ada.BUILD or the URL corpus generator's download
+      # disagree, and passes when there is neither a pin nor a record. The
+      # self-test proves it fails on broken copies (a one-byte BUILD edit
+      # among them).
+      - name: ada pin record - check-ada-pin.py
+        if: ${{ !cancelled() }}
+        run: |
+          python3 tools/sbom/check-ada-pin.py --self-test
+          python3 tools/sbom/check-ada-pin.py
+
       - name: VEX file format sanity
         if: ${{ !cancelled() }}
         id: vex
