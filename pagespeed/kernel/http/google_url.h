@@ -28,9 +28,9 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 
-class GURL;
-
 namespace net_instaweb {
+
+class UrlBackend;
 
 // Prepare for flattening of the namespaces in newer Chromiums.
 
@@ -161,10 +161,13 @@ class GoogleUrl {
   // It is illegal to call this for invalid urls (check IsWebValid() first).
   StringPiece Spec() const;
 
-  // Returns gurl_->spec_ without checking to see if it's valid or empty.
+  // Returns the URL text without checking to see if it's valid or empty.
+  // For an invalid URL this is whatever the parser kept, at worst the raw
+  // input: use it for messages only, never to build a fetch or a cache key.
   StringPiece UncheckedSpec() const;
 
-  // This method is primarily for printf purposes.
+  // This method is primarily for printf purposes.  Same caveat as
+  // UncheckedSpec().
   const char* spec_c_str() const;
 
   int IntPort() const;
@@ -183,8 +186,7 @@ class GoogleUrl {
 
   bool SchemeIs(const char* lower_ascii_scheme) const;
 
-  // TODO(nforman): get GURL to take a StringPiece so we don't have to do
-  // any copying.
+  // Same as above; lower_ascii_scheme need not be NUL-terminated.
   bool SchemeIs(StringPiece lower_ascii_scheme) const;
 
   // Find out how relative the URL string is.
@@ -249,23 +251,21 @@ class GoogleUrl {
   static const char kReservedChars[];
   static bool IsReservedChar(char c);
 
-  explicit GoogleUrl(const GURL& gurl);
+  // Takes ownership of backend.
+  explicit GoogleUrl(UrlBackend* backend);
   void Init();
 
-  static size_t LeafEndPosition(const GURL& gurl);
-  static size_t LeafStartPosition(const GURL& gurl);
-  static size_t PathStartPosition(const GURL& gurl);
   size_t LeafEndPosition() const;
   size_t LeafStartPosition() const;
   size_t PathStartPosition() const;
   static GoogleString UnescapeHelper(StringPiece escaped,
                                      bool convert_plus_to_space);
 
-  // Resolves a URL against a base. Returns whether the resolution worked.
-  inline bool ResolveHelper(const GURL& base, const std::string& path_and_leaf);
-  void setGurlInternal(GURL* gurl);
+  // Replaces the parsed URL (takes ownership) and recomputes the flags.
+  void SetBackend(UrlBackend* backend);
 
-  GURL* gurl_{nullptr};
+  // The parser's view of this URL (google_url_backend.h).  Never null.
+  UrlBackend* backend_{nullptr};
   bool is_web_valid_{false};
   bool is_web_or_data_valid_{false};
 

@@ -27,11 +27,10 @@
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url_backend.h"
 #include "pagespeed/kernel/util/simple_random.h"
 #include "test/pagespeed/kernel/base/gmock.h"
 #include "test/pagespeed/kernel/base/gtest.h"
-#undef DISALLOW_COPY_AND_ASSIGN  // Will be redefined below.
-#include "url/gurl.h"
 
 namespace {
 
@@ -45,9 +44,15 @@ const char kBadQueryString[] =
 
 namespace net_instaweb {
 
-class GoogleUrlTest : public testing::Test {
+// Every test runs once per URL parser (google_url_backend.h).  Where the
+// two parsers are known to differ (the URL library notes list the classes),
+// a test states each parser's answer; everywhere else they must agree.
+class GoogleUrlTest : public testing::TestWithParam<const UrlBackendOps*> {
  protected:
-  GoogleUrlTest() : gurl_(kUrl), gurl_with_port_(kUrlWithPort) {}
+  GoogleUrlTest()
+      : backend_(GetParam()), gurl_(kUrl), gurl_with_port_(kUrlWithPort) {}
+
+  bool IsAda() const { return GetParam() == &kAdaUrlBackend; }
 
   void TestCopyAndAddQueryParam(const char* before, const char* key,
                                 const char* value, const char* after) {
@@ -119,12 +124,21 @@ class GoogleUrlTest : public testing::Test {
                             GoogleUrl::EscapeQueryParam(value)));
   }
 
+  // Declared first: the URLs below are created on the selected parser.
+  ScopedUrlBackendForTesting backend_;
   GoogleUrl gurl_;
   GoogleUrl gurl_with_port_;
 };
 
+INSTANTIATE_TEST_SUITE_P(
+    UrlBackends, GoogleUrlTest,
+    testing::Values(&kGurlUrlBackend, &kAdaUrlBackend),
+    [](const testing::TestParamInfo<const UrlBackendOps*>& info) {
+      return GoogleString(info.param == &kAdaUrlBackend ? "Ada" : "Gurl");
+    });
+
 // Document which sorts of strings are and are not valid.
-TEST_F(GoogleUrlTest, TestNotValid) {
+TEST_P(GoogleUrlTest, TestNotValid) {
   GoogleUrl empty_url;
   EXPECT_FALSE(empty_url.IsWebValid());
   EXPECT_FALSE(empty_url.IsWebOrDataValid());
@@ -155,7 +169,7 @@ TEST_F(GoogleUrlTest, TestNotValid) {
   EXPECT_TRUE(data_url.IsAnyValid());
 }
 
-TEST_F(GoogleUrlTest, TestSpec) {
+TEST_P(GoogleUrlTest, TestSpec) {
   EXPECT_STREQ(kUrl, gurl_.Spec());
   EXPECT_STREQ("http://a.com/b/c/", gurl_.AllExceptLeaf());
   EXPECT_STREQ("d.ext?f=g/h", gurl_.LeafWithQuery());
@@ -165,7 +179,7 @@ TEST_F(GoogleUrlTest, TestSpec) {
   EXPECT_STREQ("/b/c/d.ext", gurl_.PathSansQuery());
 }
 
-TEST_F(GoogleUrlTest, TestSpecWithPort) {
+TEST_P(GoogleUrlTest, TestSpecWithPort) {
   EXPECT_STREQ(kUrlWithPort, gurl_with_port_.Spec());
   EXPECT_STREQ("http://a.com:8080/b/c/", gurl_with_port_.AllExceptLeaf());
   EXPECT_STREQ("d.ext?f=g/h", gurl_with_port_.LeafWithQuery());
@@ -176,7 +190,7 @@ TEST_F(GoogleUrlTest, TestSpecWithPort) {
   EXPECT_STREQ("/b/c/", gurl_.PathSansLeaf());
 }
 
-TEST_F(GoogleUrlTest, TestDots) {
+TEST_P(GoogleUrlTest, TestDots) {
   GoogleUrl url1("http://www.example.com/foo/../bar/baz/./../index.html");
   EXPECT_EQ("http://www.example.com/bar/index.html", url1.Spec());
 
@@ -190,7 +204,7 @@ TEST_F(GoogleUrlTest, TestDots) {
 // Note: These tests are basically gold tests done for documentation more
 // than expectation. If they change that should be fine, we just want to
 // know what is decoded and what is not.
-TEST_F(GoogleUrlTest, TestDecode) {
+TEST_P(GoogleUrlTest, TestDecode) {
   // Not "%20" -> " "
   GoogleUrl url1("http://www.example.com/foo%20bar.html");
   EXPECT_EQ("http://www.example.com/foo%20bar.html", url1.Spec());
@@ -214,7 +228,7 @@ TEST_F(GoogleUrlTest, TestDecode) {
   EXPECT_EQ("http://www.example.com/%53%2D%38%25%32%35", url4.Spec());
 }
 
-TEST_F(GoogleUrlTest, TestCopyAndAddQueryParam) {
+TEST_P(GoogleUrlTest, TestCopyAndAddQueryParam) {
   TestCopyAndAddQueryParam("http://a.com/b/c/d.ext", "r", "s",
                            "http://a.com/b/c/d.ext?r=s");
 
@@ -238,7 +252,7 @@ TEST_F(GoogleUrlTest, TestCopyAndAddQueryParam) {
                            "http://a.com/?key");
 }
 
-TEST_F(GoogleUrlTest, TestAllExceptQuery) {
+TEST_P(GoogleUrlTest, TestAllExceptQuery) {
   TestAllExceptQueryCase("http://a.com/b/c/d.ext", "http://a.com/b/c/d.ext");
 
   TestAllExceptQueryCase("http://a.com/b/c/d.ext?p=p&q=q",
@@ -247,7 +261,7 @@ TEST_F(GoogleUrlTest, TestAllExceptQuery) {
   TestAllExceptQueryCase("http://a.com?p=p&q=q", "http://a.com/");
 }
 
-TEST_F(GoogleUrlTest, TestAllAfterQuery) {
+TEST_P(GoogleUrlTest, TestAllAfterQuery) {
   TestAllAfterQueryCase("http://a.com/b/c/d.ext", "");
 
   TestAllAfterQueryCase("http://a.com/b/c/d.ext?p=p&q=q", "");
@@ -260,14 +274,14 @@ TEST_F(GoogleUrlTest, TestAllAfterQuery) {
   TestAllAfterQueryCase("http://a.com#ref", "#ref");
 }
 
-TEST_F(GoogleUrlTest, TestTrivialAllExceptLeaf) {
+TEST_P(GoogleUrlTest, TestTrivialAllExceptLeaf) {
   GoogleUrl queryless("http://a.com/b/c/d.ext");
   EXPECT_STREQ("http://a.com/b/c/", queryless.AllExceptLeaf());
   GoogleUrl queryful("http://a.com/b/c/d.ext?p=p&q=q");
   EXPECT_STREQ("http://a.com/b/c/", queryful.AllExceptLeaf());
 }
 
-TEST_F(GoogleUrlTest, TestAllExceptLeafIsIdempotent) {
+TEST_P(GoogleUrlTest, TestAllExceptLeafIsIdempotent) {
   // In various places the code takes either a full URL or the URL's
   // AllExceptLeaf and depends on the fact that calling AllExceptLeaf on either
   // gives you the same thing. This test is catch any breakage to that.
@@ -278,14 +292,14 @@ TEST_F(GoogleUrlTest, TestAllExceptLeafIsIdempotent) {
   EXPECT_EQ(all_except_leaf, all_except_leaf_url.AllExceptLeaf());
 }
 
-TEST_F(GoogleUrlTest, TestTrivialLeafSansQuery) {
+TEST_P(GoogleUrlTest, TestTrivialLeafSansQuery) {
   GoogleUrl queryless("http://a.com/b/c/d.ext");
   EXPECT_STREQ("d.ext", queryless.LeafSansQuery());
 }
 
 // The leaf ends where the path ends: the fragment is no more part of it than
 // the query is, and the directory in front of it does not change.
-TEST_F(GoogleUrlTest, LeafExcludesFragment) {
+TEST_P(GoogleUrlTest, LeafExcludesFragment) {
   GoogleUrl fragment("http://a.com/b/c/d.ext#ref");
   EXPECT_STREQ("d.ext", fragment.LeafSansQuery());
   EXPECT_STREQ("d.ext#ref", fragment.LeafWithQuery());
@@ -301,7 +315,7 @@ TEST_F(GoogleUrlTest, LeafExcludesFragment) {
 
 // A '/' inside the fragment is not a path separator, so it neither starts the
 // leaf nor extends the directory.
-TEST_F(GoogleUrlTest, SlashInFragmentDoesNotStartLeaf) {
+TEST_P(GoogleUrlTest, SlashInFragmentDoesNotStartLeaf) {
   GoogleUrl slash_in_fragment("http://a.com/b/c/d.ext#e/f.other");
   EXPECT_STREQ("d.ext", slash_in_fragment.LeafSansQuery());
   EXPECT_STREQ("d.ext#e/f.other", slash_in_fragment.LeafWithQuery());
@@ -319,7 +333,7 @@ TEST_F(GoogleUrlTest, SlashInFragmentDoesNotStartLeaf) {
 // A URL with nothing between its scheme and its fragment has no path, so it
 // has no leaf and no directory, whatever the fragment holds; every piece
 // returned lies within the spec.
-TEST_F(GoogleUrlTest, PathlessUrlWithFragmentHasNoLeaf) {
+TEST_P(GoogleUrlTest, PathlessUrlWithFragmentHasNoLeaf) {
   GoogleUrl pathless("custom:#part/one");
   ASSERT_TRUE(pathless.IsAnyValid());
   EXPECT_STREQ("", pathless.LeafSansQuery());
@@ -330,7 +344,7 @@ TEST_F(GoogleUrlTest, PathlessUrlWithFragmentHasNoLeaf) {
   EXPECT_LE(pathless.AllExceptLeaf().size(), pathless.Spec().size());
 }
 
-TEST_F(GoogleUrlTest, ResolveRelative) {
+TEST_P(GoogleUrlTest, ResolveRelative) {
   GoogleUrl base(StringPiece("http://www.google.com"));
   ASSERT_TRUE(base.IsWebValid());
   GoogleUrl resolved(base, "test.html");
@@ -339,7 +353,7 @@ TEST_F(GoogleUrlTest, ResolveRelative) {
   EXPECT_STREQ("/test.html", resolved.PathSansQuery());
 }
 
-TEST_F(GoogleUrlTest, ResolveAbsolute) {
+TEST_P(GoogleUrlTest, ResolveAbsolute) {
   GoogleUrl base(StringPiece("http://www.google.com"));
   ASSERT_TRUE(base.IsWebValid());
   GoogleUrl resolved(base, "http://www.google.com");
@@ -348,7 +362,7 @@ TEST_F(GoogleUrlTest, ResolveAbsolute) {
   EXPECT_STREQ("/", resolved.PathSansQuery());
 }
 
-TEST_F(GoogleUrlTest, TestReset) {
+TEST_P(GoogleUrlTest, TestReset) {
   GoogleUrl url("http://www.google.com");
   EXPECT_TRUE(url.IsWebValid());
   url.Clear();
@@ -357,7 +371,7 @@ TEST_F(GoogleUrlTest, TestReset) {
   EXPECT_TRUE(url.UncheckedSpec().empty());
 }
 
-TEST_F(GoogleUrlTest, TestHostAndPort) {
+TEST_P(GoogleUrlTest, TestHostAndPort) {
   const char kExpected5[] = "example.com:5";
   EXPECT_EQ(kExpected5, GoogleUrl("http://example.com:5").HostAndPort());
   EXPECT_EQ(kExpected5, GoogleUrl("http://example.com:5/a/b").HostAndPort());
@@ -377,7 +391,7 @@ TEST_F(GoogleUrlTest, TestHostAndPort) {
   EXPECT_EQ(kExpected, GoogleUrl("https://example.com:443/a.js").HostAndPort());
 }
 
-TEST_F(GoogleUrlTest, TestPort) {
+TEST_P(GoogleUrlTest, TestPort) {
   EXPECT_EQ(5, GoogleUrl("http://example.com:5").IntPort());
   EXPECT_EQ(5, GoogleUrl("http://example.com:5").EffectiveIntPort());
   EXPECT_EQ(5, GoogleUrl("https://example.com:5").IntPort());
@@ -388,7 +402,7 @@ TEST_F(GoogleUrlTest, TestPort) {
   EXPECT_EQ(443, GoogleUrl("https://example.com").EffectiveIntPort());
 }
 
-TEST_F(GoogleUrlTest, TestExtraSlash) {
+TEST_P(GoogleUrlTest, TestExtraSlash) {
   // We always preserve // in URLs.
   GoogleUrl no_base("http://example.com//extra_slash/index.html");
   EXPECT_STREQ("http://example.com//extra_slash/index.html", no_base.Spec());
@@ -404,26 +418,26 @@ TEST_F(GoogleUrlTest, TestExtraSlash) {
   EXPECT_STREQ("http://a.com///extra_slash/index.html", three_slashes.Spec());
 }
 
-TEST_F(GoogleUrlTest, SchemeRelativeBase) {
+TEST_P(GoogleUrlTest, SchemeRelativeBase) {
   GoogleUrl base("http://www.example.com");
   GoogleUrl resolved(base, "//other.com/file.ext");
   ASSERT_TRUE(resolved.IsWebValid());
   EXPECT_STREQ("http://other.com/file.ext", resolved.Spec());
 }
 
-TEST_F(GoogleUrlTest, SchemeRelativeHttpsBase) {
+TEST_P(GoogleUrlTest, SchemeRelativeHttpsBase) {
   GoogleUrl base("https://www.example.com");
   GoogleUrl resolved(base, "//other.com/file.ext");
   ASSERT_TRUE(resolved.IsWebValid());
   EXPECT_STREQ("https://other.com/file.ext", resolved.Spec());
 }
 
-TEST_F(GoogleUrlTest, SchemeRelativeNoBase) {
+TEST_P(GoogleUrlTest, SchemeRelativeNoBase) {
   GoogleUrl gurl("//other.com/file.ext");
   EXPECT_FALSE(gurl.IsWebValid());
 }
 
-TEST_F(GoogleUrlTest, FindRelativity) {
+TEST_P(GoogleUrlTest, FindRelativity) {
   EXPECT_EQ(kAbsoluteUrl, GoogleUrl::FindRelativity(
                               "http://example.com/foo/bar/file.ext?k=v#f"));
   EXPECT_EQ(kNetPath,
@@ -433,7 +447,7 @@ TEST_F(GoogleUrlTest, FindRelativity) {
   EXPECT_EQ(kRelativePath, GoogleUrl::FindRelativity("bar/file.ext?k=v#f"));
 }
 
-TEST_F(GoogleUrlTest, Relativize) {
+TEST_P(GoogleUrlTest, Relativize) {
   GoogleUrl url("http://example.com/foo/bar/file.ext?k=v#f");
   GoogleUrl good_base_url("http://example.com/foo/index.html");
 
@@ -496,7 +510,7 @@ TEST_F(GoogleUrlTest, Relativize) {
             no_slash_url.Relativize(kRelativePath, no_slash_base));
 }
 
-TEST_F(GoogleUrlTest, RelativeUrls) {
+TEST_P(GoogleUrlTest, RelativeUrls) {
   const StringPiece base_urls[] = {
       "http://example.com/",
       "https://example.com/foo/bar/file.ext?k=v#f",
@@ -597,7 +611,7 @@ TEST_F(GoogleUrlTest, RelativeUrls) {
 }
 
 // Make sure weird URLs don't crash our system.
-TEST_F(GoogleUrlTest, TestNoCrash) {
+TEST_P(GoogleUrlTest, TestNoCrash) {
   RunAllMethods("http://www.example.com/");
   RunAllMethods("http:foo.css");
   RunAllMethods("data:");
@@ -613,7 +627,7 @@ TEST_F(GoogleUrlTest, TestNoCrash) {
   RunAllMethods("ftp://ftp.example.com/");
 }
 
-TEST_F(GoogleUrlTest, Query) {
+TEST_P(GoogleUrlTest, Query) {
   // First try very simple names and values.
   GoogleUrl gurl("http://example.com/a?b=c&d=e");
   ASSERT_TRUE(gurl.IsWebValid());
@@ -627,7 +641,7 @@ TEST_F(GoogleUrlTest, Query) {
                GoogleUrl::UnescapeQueryParam(gurl.Query()));
 }
 
-TEST_F(GoogleUrlTest, URLQuery) {
+TEST_P(GoogleUrlTest, URLQuery) {
   // Test that the result of Query() is encoded as we expect (and rely on in
   // QueryParams), so that we know if our assumptions become invalid:
   // 1. HASHes ('#') cannot be in the result as that terminates the component.
@@ -678,7 +692,7 @@ TEST_F(GoogleUrlTest, URLQuery) {
   }
 }
 
-TEST_F(GoogleUrlTest, UnescapeQueryParam) {
+TEST_P(GoogleUrlTest, UnescapeQueryParam) {
   EXPECT_STREQ("", GoogleUrl::UnescapeQueryParam(""));
   EXPECT_STREQ("noescaping", GoogleUrl::UnescapeQueryParam("noescaping"));
   EXPECT_STREQ("http://example.com:8080/src/example.html?a=b&a=c,d",
@@ -688,7 +702,7 @@ TEST_F(GoogleUrlTest, UnescapeQueryParam) {
   EXPECT_STREQ("%:%1z%zZ%a%", GoogleUrl::UnescapeQueryParam("%%3a%1z%zZ%a%"));
 }
 
-TEST_F(GoogleUrlTest, EscapeQueryParam) {
+TEST_P(GoogleUrlTest, EscapeQueryParam) {
   EXPECT_STREQ("Hello1234-5678_910~",
                GoogleUrl::EscapeQueryParam("Hello1234-5678_910~"));
 
@@ -707,7 +721,7 @@ TEST_F(GoogleUrlTest, EscapeQueryParam) {
   TestEscapeUnescape(GoogleUrl::EscapeQueryParam(kBadQueryString));
 }
 
-TEST_F(GoogleUrlTest, Sanitize) {
+TEST_P(GoogleUrlTest, Sanitize) {
   // Test URL-looking example.
   EXPECT_STREQ(
       "http://example.com/messy,file:name%20with%25lots%20of%22punctuation",
@@ -749,7 +763,7 @@ TEST_F(GoogleUrlTest, Sanitize) {
   EXPECT_STREQ(escaped_random, GoogleUrl::Sanitize(escaped_random));
 }
 
-TEST_F(GoogleUrlTest, DefaultPortForScheme) {
+TEST_P(GoogleUrlTest, DefaultPortForScheme) {
   EXPECT_TRUE(GoogleUrl::isPortGurlUnspecified(
       GoogleUrl::DefaultPortForScheme("chipmunk")));
   EXPECT_EQ(80, GoogleUrl::DefaultPortForScheme("http"));
@@ -758,13 +772,199 @@ TEST_F(GoogleUrlTest, DefaultPortForScheme) {
   EXPECT_EQ(443, GoogleUrl::DefaultPortForScheme("wss"));
 }
 
-TEST_F(GoogleUrlTest, CanonicalizePath) {
+TEST_P(GoogleUrlTest, CanonicalizePath) {
   // Some cleverness around / vs. %2f, etc.
   EXPECT_EQ("/foo%2fbar", GoogleUrl::CanonicalizePath("/foo%2fbar"));
   // WHATWG/RFC-3986: percent-encoded unreserved chars are preserved verbatim,
   // not decoded. Upstream googleurl removed the IE-era decode (crbug.com/1509295),
   // so %61 stays %61 instead of collapsing to "a".
   EXPECT_EQ("/b%61r", GoogleUrl::CanonicalizePath("/b%61r"));
+}
+
+// The classes where the two parsers are known to answer differently.  Each
+// row states both answers; everything not listed here must agree.
+
+// '|' in a path: googleurl escapes it, ada keeps it.
+TEST_P(GoogleUrlTest, PipeInPath) {
+  GoogleUrl url("http://a.com/a|b.css");
+  ASSERT_TRUE(url.IsWebValid());
+  EXPECT_EQ(IsAda() ? "http://a.com/a|b.css" : "http://a.com/a%7Cb.css",
+            url.Spec());
+  GoogleUrl base("http://a.com/d/p.html");
+  GoogleUrl resolved(base, "x|y.css");
+  ASSERT_TRUE(resolved.IsWebValid());
+  EXPECT_EQ(IsAda() ? "http://a.com/d/x|y.css" : "http://a.com/d/x%7Cy.css",
+            resolved.Spec());
+  EXPECT_EQ(IsAda() ? "/a|b" : "/a%7Cb", GoogleUrl::CanonicalizePath("/a|b"));
+  // Both leave it alone in a query.
+  EXPECT_EQ("http://a.com/?q=|", GoogleUrl("http://a.com/?q=|").Spec());
+}
+
+// "%2e" inside a segment: googleurl decodes it, ada keeps it.  As a whole
+// segment both read it as a dot segment.
+TEST_P(GoogleUrlTest, EncodedDotInSegment) {
+  EXPECT_EQ(IsAda() ? "http://a.com/a%2eb" : "http://a.com/a.b",
+            GoogleUrl("http://a.com/a%2eb").Spec());
+  EXPECT_EQ("http://a.com/y", GoogleUrl("http://a.com/x/%2e%2e/y").Spec());
+  GoogleUrl base("http://a.com/d/p.html");
+  EXPECT_EQ("http://a.com/x", GoogleUrl(base, "%2e%2e/x").Spec());
+}
+
+// '*' as a host: googleurl escapes it, ada keeps it.
+TEST_P(GoogleUrlTest, StarHost) {
+  GoogleUrl url("http://*.example.com/");
+  ASSERT_TRUE(url.IsWebValid());
+  EXPECT_EQ(IsAda() ? "*.example.com" : "%2A.example.com", url.Host());
+}
+
+// An internationalized host: googleurl (built without ICU) refuses it, ada
+// converts it to punycode.
+TEST_P(GoogleUrlTest, InternationalizedHost) {
+  GoogleUrl url(
+      "http://b\xc3\xbc"
+      "cher.de/");
+  if (IsAda()) {
+    ASSERT_TRUE(url.IsWebValid());
+    EXPECT_EQ("http://xn--bcher-kva.de/", url.Spec());
+    EXPECT_EQ("xn--bcher-kva.de", url.Host());
+  } else {
+    EXPECT_FALSE(url.IsWebValid());
+    EXPECT_FALSE(url.IsAnyValid());
+  }
+}
+
+// A space in a host: googleurl escapes it and accepts the URL, ada refuses
+// it, so nothing is fetched or rewritten under such a host.
+TEST_P(GoogleUrlTest, SpaceInHost) {
+  GoogleUrl url("http://a b.com/x");
+  if (IsAda()) {
+    EXPECT_FALSE(url.IsWebValid());
+    EXPECT_FALSE(url.IsAnyValid());
+  } else {
+    ASSERT_TRUE(url.IsWebValid());
+    EXPECT_EQ("http://a%20b.com/x", url.Spec());
+  }
+  GoogleUrl base("http://a.com/d/p.html");
+  GoogleUrl resolved(base, "//a b.com/x");
+  EXPECT_EQ(!IsAda(), resolved.IsWebValid());
+}
+
+// A quote in the userinfo: googleurl escapes it, ada keeps it.
+TEST_P(GoogleUrlTest, QuoteInUserinfo) {
+  EXPECT_EQ(IsAda() ? "http://u'v@a.com/" : "http://u%27v@a.com/",
+            GoogleUrl("http://u'v@a.com/").Spec());
+}
+
+// The text of an invalid URL is for messages only.  On ada it is the raw
+// input; googleurl keeps whatever it canonicalized before it gave up.
+TEST_P(GoogleUrlTest, InvalidUrlText) {
+  GoogleUrl not_a_url("Hello, world!");
+  EXPECT_FALSE(not_a_url.IsAnyValid());
+  EXPECT_STREQ(IsAda() ? "Hello, world!" : "", not_a_url.UncheckedSpec());
+  EXPECT_STREQ(IsAda() ? "Hello, world!" : "", not_a_url.spec_c_str());
+
+  GoogleUrl bad_port("http://a.com:99999/");
+  EXPECT_FALSE(bad_port.IsAnyValid());
+  EXPECT_STREQ("http://a.com:99999/", bad_port.UncheckedSpec());
+  EXPECT_STREQ("http://a.com:99999/", bad_port.spec_c_str());
+
+  // Resolving against an invalid base, or failing to resolve, leaves an
+  // empty URL on both.
+  GoogleUrl from_invalid_base(bad_port, "x.css");
+  EXPECT_FALSE(from_invalid_base.IsAnyValid());
+  EXPECT_TRUE(from_invalid_base.is_empty());
+  GoogleUrl base("http://a.com/");
+  GoogleUrl unresolvable(base, "http://[");
+  EXPECT_FALSE(unresolvable.IsAnyValid());
+  EXPECT_TRUE(unresolvable.is_empty());
+}
+
+// Schemes: only http and https are web-valid, data is web-or-data-valid,
+// on either parser.
+TEST_P(GoogleUrlTest, SchemeRules) {
+  const char* const kOther[] = {
+      "file:///etc/hosts", "ftp://a.com/x",       "ws://a.com/",
+      "mailto:a@b.com",    "javascript:x()",      "foo://a.com/x",
+      "about:blank",       "blob:http://a.com/x",
+  };
+  for (const char* spec : kOther) {
+    GoogleUrl url(spec);
+    EXPECT_TRUE(url.IsAnyValid()) << spec;
+    EXPECT_FALSE(url.IsWebValid()) << spec;
+    EXPECT_FALSE(url.IsWebOrDataValid()) << spec;
+  }
+  EXPECT_TRUE(GoogleUrl("HTTPS://A.com/").IsWebValid());
+  EXPECT_TRUE(GoogleUrl("data:,x").IsWebOrDataValid());
+  EXPECT_FALSE(GoogleUrl("data:,x").IsWebValid());
+}
+
+TEST_P(GoogleUrlTest, ComponentsWithUserinfoAndPort) {
+  GoogleUrl url("http://u:p@a.com:8080/b/c.d;e?f=g#h");
+  ASSERT_TRUE(url.IsWebValid());
+  EXPECT_STREQ("a.com", url.Host());
+  EXPECT_STREQ("a.com:8080", url.HostAndPort());
+  EXPECT_STREQ("http://u:p@a.com:8080", url.Origin());
+  EXPECT_STREQ("/b/c.d;e?f=g#h", url.PathAndLeaf());
+  EXPECT_STREQ("/b/c.d;e", url.PathSansQuery());
+  EXPECT_STREQ("/b/", url.PathSansLeaf());
+  EXPECT_STREQ("f=g", url.Query());
+  EXPECT_STREQ("#h", url.AllAfterQuery());
+  EXPECT_EQ("c.d", url.ExtractFileName());
+  EXPECT_EQ(8080, url.IntPort());
+  EXPECT_EQ(8080, url.EffectiveIntPort());
+
+  GoogleUrl ipv6("http://[::1]:81/x");
+  ASSERT_TRUE(ipv6.IsWebValid());
+  EXPECT_STREQ("[::1]", ipv6.Host());
+  EXPECT_STREQ("[::1]:81", ipv6.HostAndPort());
+
+  GoogleUrl file("file:///tmp/x.txt");
+  ASSERT_TRUE(file.IsAnyValid());
+  EXPECT_STREQ("", file.Host());
+  EXPECT_EQ("x.txt", file.ExtractFileName());
+  EXPECT_EQ(-1, file.EffectiveIntPort());
+
+  EXPECT_EQ(21, GoogleUrl::DefaultPortForScheme("ftp"));
+  EXPECT_TRUE(GoogleUrl::isPortGurlUnspecified(
+      GoogleUrl::DefaultPortForScheme("file")));
+}
+
+TEST_P(GoogleUrlTest, CanonicalizePathKeepsQueryAndFragmentCharsInPath) {
+  EXPECT_EQ("/a%3Fb%23c", GoogleUrl::CanonicalizePath("/a?b#c"));
+  EXPECT_EQ("/x/y", GoogleUrl::CanonicalizePath("\\x\\y"));
+  EXPECT_EQ("/a%20b", GoogleUrl::CanonicalizePath("/a b"));
+  EXPECT_EQ("/", GoogleUrl::CanonicalizePath(""));
+}
+
+TEST_P(GoogleUrlTest, SwapAndResetKeepBackendState) {
+  GoogleUrl a("http://a.com/x");
+  GoogleUrl b("not a url");
+  a.Swap(&b);
+  EXPECT_FALSE(a.IsWebValid());
+  EXPECT_TRUE(b.IsWebValid());
+  EXPECT_STREQ("http://a.com/x", b.Spec());
+  a.Reset(b);
+  EXPECT_TRUE(a.IsWebValid());
+  EXPECT_TRUE(a == b);
+  a.Clear();
+  EXPECT_TRUE(a.is_empty());
+  EXPECT_TRUE(a != b);
+}
+
+// The build links exactly one parser into GoogleUrl, and this test binary
+// links both: switching between them must not leak into URLs made before.
+TEST(GoogleUrlBackendTest, UrlKeepsItsParser) {
+  GoogleUrl* on_gurl;
+  {
+    ScopedUrlBackendForTesting gurl(&kGurlUrlBackend);
+    on_gurl = new GoogleUrl("http://a.com/d/p.html");
+  }
+  ScopedUrlBackendForTesting ada(&kAdaUrlBackend);
+  GoogleUrl resolved(*on_gurl, "x|y.css");
+  EXPECT_EQ("http://a.com/d/x%7Cy.css", resolved.Spec());
+  delete on_gurl;
+  EXPECT_EQ("http://a.com/d/x|y.css",
+            GoogleUrl("http://a.com/d/x|y.css").Spec());
 }
 
 }  // namespace net_instaweb
