@@ -268,6 +268,74 @@ TEST_F(HttpFilterTest, InPlaceLookupServesOnlyGetAndHead) {
   EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
 }
 
+// Envoy routes on and forwards the path header as sent; the cache is keyed
+// on the module's canonical parse of it.  A path header that is not already
+// that canonical form is neither looked up nor recorded, and is passed on to
+// the rest of the chain untouched; the canonical spelling still is.
+TEST_F(HttpFilterTest, InPlaceLookupNeedsTheCanonicalPath) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+  auto new_filter = [&]() {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    return filter;
+  };
+
+  for (const char* path :
+       {"/other/../static/a.css", "/other/%2e%2e/static/a.css",
+        "/static/./a.css", "/static\\a.css", "/static/a%2Ecss",
+        "/static/a.css#frag", "/static/a.css?x=<y>", "/static/a.css?x=\"y\""}) {
+    auto filter = new_filter();
+    Envoy::Http::TestRequestHeaderMapImpl headers{
+        {":method", "GET"}, {":path", path}, {":authority", "example.com"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(headers, true))
+        << path;
+    EXPECT_EQ(path, headers.get_(":path"));
+  }
+  EXPECT_EQ(0u, fake_dispatcher.pendingCallbackCount());
+  EXPECT_EQ(0, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
+
+  // The canonical spelling, with a query, is looked up and its miss starts a
+  // recording.
+  auto filter = new_filter();
+  Envoy::Http::TestRequestHeaderMapImpl headers{{":method", "GET"},
+                                                {":path", "/static/a.css?v=1"},
+                                                {":authority", "example.com"}};
+  EXPECT_EQ(FilterHeadersStatus::StopIteration,
+            filter->decodeHeaders(headers, true));
+  for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+  fake_dispatcher.runAllPendingCallbacks();
+  EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
+}
+
 // DaemonHtmlCache has no recording on this server: report-only and
 // serve-variants count each HTML response the report would cover as
 // unavailable and change nothing about it; off counts nothing.

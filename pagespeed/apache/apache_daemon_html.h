@@ -123,6 +123,15 @@ class ApacheDaemonHtmlInFlight {
 // the path and the raw query.
 bool ApacheDaemonHtmlKeyablePath(StringPiece decoded_path);
 
+// Whether the request target as the client sent it (`unparsed_uri`, origin
+// or absolute form) spells its path exactly as httpd's decoded path reads:
+// no escape, dot segment or slash run httpd normalized away, and no
+// fragment anywhere.  Only then is
+// the decoded path the one spelling the cache keys a page under, and the
+// one an application reading the raw target sees.
+bool ApacheDaemonHtmlPathSentAsKeyed(StringPiece unparsed_uri,
+                                     StringPiece decoded_path);
+
 // The site id the optimizer's volume keys `server`'s entries under: the
 // keyspace of the record (its own cache fragment, or its configuration's).
 GoogleString ApacheDaemonHtmlSiteId(const server_rec* server,

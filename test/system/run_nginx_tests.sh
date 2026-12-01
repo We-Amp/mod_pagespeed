@@ -853,6 +853,32 @@ EOF
             root $DOC_ROOT/mod_pagespeed_test/redirected/named_root;
         }
 
+        # A file chosen by a request header through try_files, served without
+        # an internal redirect: with X-Variant: /alt the request is answered
+        # from ipro/variant/alt/site.css under the client's URL.
+        location = /mod_pagespeed_test/ipro/variant/site.css {
+            try_files /mod_pagespeed_test/ipro/variant\$http_x_variant/site.css =404;
+        }
+
+        # A rewrite that keeps the path and gives the request another query,
+        # chosen by a request header, ahead of an origin that answers from
+        # the query and sends no Vary.
+        location = /mod_pagespeed_test/ipro/variant/query.css {
+            rewrite ^ \$uri?v=\$http_x_variant break;
+            proxy_set_header Host \$host;
+            proxy_pass http://127.0.0.1:$NGINX_PORT/mod_pagespeed_test/ipro/variant_echo\$is_args\$args;
+        }
+        location = /mod_pagespeed_test/ipro/variant_echo {
+            pagespeed off;
+            default_type text/css;
+            add_header Cache-Control "max-age=200" always;
+            set \$variant plain;
+            if (\$arg_v = "q") {
+                set \$variant other;
+            }
+            return 200 ".variant-\$variant  {  color :  #336699 ;  }\n";
+        }
+
         # The flatten size limit is configuration only (not settable per
         # request); these locations give the flatten_css_imports tests a
         # small limit.

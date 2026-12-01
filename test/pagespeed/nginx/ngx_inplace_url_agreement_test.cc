@@ -54,6 +54,28 @@ TEST(NgxInPlaceUrlAgreementWiringTest, TheInPlaceBranchConsultsTheDecision) {
                     "cscf->merge_slashes!=0)"))
       << "the in-place agreement is no longer decided from the server's URI "
          "and the module's path";
+  // And the request line spells the path the one way the module keys it.
+  EXPECT_NE(GoogleString::npos,
+            cc.find("cscf->merge_slashes!=0)&&InPlaceRawPathIsCanonical("
+                    "target,url.PathSansQuery())&&str_to_string_piece(r->args)"
+                    "==sent_query){returntrue;}"))
+      << "the in-place agreement no longer requires the request line to "
+         "spell the path canonically";
+  // A response nginx served under another URI than the one the in-place
+  // decision was made on is not recorded, on either recording path.
+  EXPECT_NE(
+      GoogleString::npos,
+      cc.find("ps_in_place_url_agrees(r,url)){ctx->in_place_uri="
+              "str_to_string_piece(r->uri).as_string();ctx->in_place_args="
+              "str_to_string_piece(r->args).as_string();"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("returnstr_to_string_piece(r->uri)==ctx->in_place_uri&&"
+                    "str_to_string_piece(r->args)==ctx->in_place_args;"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("if(!r->header_only&&ps_in_place_uri_kept(r,ctx)){"));
+  EXPECT_NE(
+      GoogleString::npos,
+      cc.find("if(!ps_in_place_uri_kept(r,ctx)){ctx->recorder->Fail();}"));
   // The in-place branch -- lookup, daemon serve and recorder mark alike --
   // is entered only when the two readings agree.
   EXPECT_NE(GoogleString::npos,

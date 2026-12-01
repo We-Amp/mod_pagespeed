@@ -31,6 +31,13 @@ static_resources:
           generate_request_id: true
           codec_type: AUTO
           stat_prefix: ingress_http
+          # Route on, and forward, the normalized path: dot segments resolved
+          # and backslashes read as slashes.  In-place optimization only
+          # caches a request whose path is already in that form, so without
+          # this setting such requests are passed upstream unoptimized.
+          # merge_slashes and path_with_escaped_slashes_action are optional
+          # and change the path upstream receives (see docs/install-envoy.md).
+          normalize_path: true
           route_config:
             name: local_route
             virtual_hosts:

@@ -550,17 +550,75 @@ static GoogleString IisRoutedPath(IHttpContext* http_context) {
   return utf8;
 }
 
+// The request target as the client sent it: the one kept before any module
+// could change the request, else the request's own.  Empty when neither can
+// be read.
+static GoogleString IisSentTarget(IHttpContext* http_context) {
+  PCWSTR pristine = nullptr;
+  DWORD pristine_length = 0;
+  GoogleString target;
+  if (SUCCEEDED(http_context->GetRootContext()->GetServerVariable(
+          kIisPristineTargetVariable, &pristine, &pristine_length)) &&
+      IisPristineTarget(pristine, pristine_length, &target)) {
+    return target;
+  }
+  const HTTP_REQUEST* raw =
+      http_context->GetRootContext()->GetRequest()->GetRawHttpRequest();
+  if (raw == nullptr || raw->pRawUrl == nullptr || raw->RawUrlLength == 0) {
+    return GoogleString();
+  }
+  return GoogleString(raw->pRawUrl, raw->RawUrlLength);
+}
+
 // In-place optimization keys its lookups and recordings on the URL the
 // module parsed; IIS routed the request, matched its <location> sections
 // and applied request filtering on its own decoded reading of the path.  An
-// entry is only right when both name the same path.  `iis_path` receives
-// IIS's reading.
+// entry is only right when both name the same path, and the request target
+// as sent spells it the way the module keys it.  `iis_path` receives IIS's
+// reading.
 static bool IisInPlaceUrlAgreesForRequest(IHttpContext* http_context,
                                           const GoogleUrl& url,
                                           GoogleString* iis_path) {
   *iis_path = IisRoutedPath(http_context);
   return !iis_path->empty() &&
-         IisInPlaceUrlAgrees(*iis_path, url.PathSansQuery());
+         IisInPlaceRequestAgrees(*iis_path, IisSentTarget(http_context),
+                                 url.PathSansQuery());
+}
+
+// Whether IIS still executes the request under the path and query it routed
+// it on: a response to a request URL Rewrite sent to another path, or gave
+// another query, is not recorded in place (IisInPlaceRecordUrlKept).  The
+// query kept at arrival must be readable.
+static bool IisInPlaceRecordAllowed(IHttpContext* http_context) {
+  const HTTP_REQUEST* raw = http_context->GetRequest()->GetRawHttpRequest();
+  if (raw == nullptr || raw->CookedUrl.pAbsPath == nullptr) {
+    return false;
+  }
+  PCWSTR routed_query = nullptr;
+  DWORD routed_query_len = 0;
+  std::wstring routed_query_wide;
+  if (FAILED(http_context->GetRootContext()->GetServerVariable(
+          "X-PRISTINE-QUERY", &routed_query, &routed_query_len)) ||
+      routed_query == nullptr ||
+      !IisPristineQuery(routed_query, wcslen(routed_query),
+                        &routed_query_wide)) {
+    return false;
+  }
+  GoogleString routed_query_utf8;
+  IisWideToUtf8(routed_query_wide.data(), routed_query_wide.size(), 0,
+                &routed_query_utf8);
+  GoogleString current_path;
+  IisWideToUtf8(raw->CookedUrl.pAbsPath,
+                raw->CookedUrl.AbsPathLength / sizeof(WCHAR), 0, &current_path);
+  GoogleString current_query;
+  if (raw->CookedUrl.pQueryString != nullptr) {
+    IisWideToUtf8(raw->CookedUrl.pQueryString,
+                  raw->CookedUrl.QueryStringLength / sizeof(WCHAR), 0,
+                  &current_query);
+  }
+  return IisInPlaceRecordUrlKept(IisRoutedPath(http_context),
+                                 routed_query_utf8, current_path,
+                                 current_query);
 }
 
 // The IIS site id of the site that admitted the request; 0 without one.
@@ -2616,6 +2674,16 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
 					innerContext->set_recorder(nullptr);
 				}
+			}
+
+			// A response IIS executes under another path than the one it
+			// routed the request on (a URL Rewrite rule, possibly chosen from
+			// a request header) is not this URL's: nothing is recorded.
+			if (innerContext->recorder() != nullptr &&
+				!IisInPlaceRecordAllowed(pHttpContext)) {
+				innerContext->recorder()->Fail();
+				innerContext->recorder()->DoneAndSetHeaders(nullptr, false);
+				innerContext->set_recorder(nullptr);
 			}
 
 			if (pProvider->GetHeadersBeingSent() && innerContext->recorder() != nullptr)

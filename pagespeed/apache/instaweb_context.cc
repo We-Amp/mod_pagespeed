@@ -558,13 +558,21 @@ bool InstawebContext::SaveInPlaceUrlAgreement(request_rec* request,
   if (verdict == nullptr) {
     // A request line may name a scheme other than the one httpd serves the
     // request under; httpd then routes it on the Host header and its own
-    // scheme, so the scheme is part of the reading.
+    // scheme, so the scheme is part of the reading.  And the request line
+    // must already spell the path the way the module keys it: a proxied
+    // request (nocanon, or a rewrite to the raw target) reaches its origin
+    // as sent.
     const bool agrees =
         url.IsWebValid() && (request->uri != nullptr) &&
+        (request->unparsed_uri != nullptr) &&
         StringCaseEqual(url.Scheme(), server_scheme) &&
         InPlaceUrlAgrees(request->uri, server_host, url.PathSansQuery(),
-                         url.Host(), merge_slashes);
+                         url.Host(), merge_slashes) &&
+        InPlaceRawPathIsCanonical(request->unparsed_uri, url.PathSansQuery());
     verdict = agrees ? kInPlaceUrlAgrees : kInPlaceUrlDiffers;
+    if (request->uri != nullptr) {
+      apr_table_set(request->notes, kPagespeedInPlaceUri, request->uri);
+    }
   }
   // Both values are string literals, so the table need not copy them.
   apr_table_setn(request->notes, kPagespeedInPlaceUrlAgreement, verdict);
@@ -602,6 +610,70 @@ const char* RequestLineMethod(request_rec* request) {
 }
 
 }  // namespace
+
+namespace {
+
+// Whether `request` still runs the handler saved at fixups.  When none was
+// set, httpd runs the handler with the response's media type (or its
+// default handler) filled in for the duration of the handler phase; that is
+// the same handler.
+bool InPlaceHandlerKept(const char* saved, const request_rec* request) {
+  const StringPiece now(request->handler == nullptr ? "" : request->handler);
+  if (*saved != '\0') return now == saved;
+  if (now.empty() || now == "default-handler") return true;
+  if (request->content_type == nullptr) return false;
+  StringPiece type(request->content_type);
+  type = type.substr(0, type.find(';'));
+  TrimWhitespace(&type);
+  return now == type;
+}
+
+}  // namespace
+
+void InstawebContext::SaveInPlaceTarget(request_rec* request) {
+  apr_table_set(request->notes, kPagespeedInPlaceFilename,
+                request->filename == nullptr ? "" : request->filename);
+  apr_table_set(request->notes, kPagespeedInPlaceHandler,
+                request->handler == nullptr ? "" : request->handler);
+}
+
+bool InstawebContext::InPlaceTargetKept(const request_rec* request) {
+  if (request->prev != nullptr || request->main != nullptr ||
+      request->uri == nullptr) {
+    return false;
+  }
+  const char* saved = apr_table_get(request->notes, kPagespeedInPlaceUri);
+  if (saved == nullptr || strcmp(saved, request->uri) != 0) {
+    return false;
+  }
+  // A fixup that moved the request to another file or handler: a
+  // per-directory rewrite, a [P] rule proxying it to another server, an
+  // alias in an <If>.  A request whose mapping was never saved is refused
+  // too.
+  const char* filename =
+      apr_table_get(request->notes, kPagespeedInPlaceFilename);
+  const char* handler = apr_table_get(request->notes, kPagespeedInPlaceHandler);
+  if (filename == nullptr || handler == nullptr ||
+      strcmp(filename, request->filename == nullptr ? "" : request->filename) !=
+          0 ||
+      !InPlaceHandlerKept(handler, request)) {
+    return false;
+  }
+  // A per-directory rule leaves the request to mod_rewrite's own handler,
+  // which redirects it internally after this module's handler has run.
+  if ((request->filename != nullptr &&
+       strncmp(request->filename, "redirect:", 9) == 0) ||
+      (request->handler != nullptr &&
+       strcmp(request->handler, "redirect-handler") == 0)) {
+    return false;
+  }
+  // mod_rewrite notes how its server-context rules ended; "0" is no rule
+  // applied.  A rewrite to a local file keeps request->uri and changes only
+  // the file served, so the note is the one trace of it.
+  const char* rewritten =
+      apr_table_get(request->notes, "mod_rewrite_rewritten");
+  return rewritten == nullptr || strcmp(rewritten, "0") == 0;
+}
 
 void InstawebContext::SaveClientMethod(request_rec* request) {
   if (apr_table_get(request->notes, kPagespeedClientMethod) != nullptr) return;

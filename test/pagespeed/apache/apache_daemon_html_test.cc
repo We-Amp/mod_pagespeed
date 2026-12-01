@@ -525,6 +525,30 @@ TEST(ApacheDaemonHtmlKeyablePathTest, OnlyAPathThatCannotBeReadAsAnother) {
   EXPECT_FALSE(ApacheDaemonHtmlKeyablePath("/a\x7f"));
 }
 
+// A page is keyed on httpd's decoded path, so only a target that already
+// spells its path that way is stored or served: an escape, a dot segment or
+// a slash run httpd normalized names the key of another spelling.
+TEST(ApacheDaemonHtmlPathSentAsKeyedTest, OnlyTheSpellingTheKeyNames) {
+  EXPECT_TRUE(ApacheDaemonHtmlPathSentAsKeyed("/", "/"));
+  EXPECT_TRUE(ApacheDaemonHtmlPathSentAsKeyed("/a/b.html", "/a/b.html"));
+  EXPECT_TRUE(ApacheDaemonHtmlPathSentAsKeyed("/a/b.html?x=1", "/a/b.html"));
+  EXPECT_TRUE(ApacheDaemonHtmlPathSentAsKeyed("/a/b?x=%41", "/a/b"));
+  EXPECT_TRUE(
+      ApacheDaemonHtmlPathSentAsKeyed("http://www.example.com/a/b", "/a/b"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/a//b", "/a/b"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/f%6Fo", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/a%2Fb", "/a/b"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/x/../foo", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/x/%2e%2e/foo", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/./foo", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/foo#f", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/foo?x#f", "/foo"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("/caf%C3%A9", "/caf\xc3\xa9"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("", "/"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("*", "/"));
+  EXPECT_FALSE(ApacheDaemonHtmlPathSentAsKeyed("http://www.example.com", "/"));
+}
+
 // The wait for work in flight is bounded, and takes no lock.
 TEST(ApacheDaemonHtmlInFlightTest, TheWaitIsBounded) {
   ApacheDaemonHtmlInFlight in_flight;

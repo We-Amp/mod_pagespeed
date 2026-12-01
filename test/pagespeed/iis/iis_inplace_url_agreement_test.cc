@@ -99,6 +99,104 @@ TEST(IisInPlaceUrlAgreementTest, NoPathIsLeftToIis) {
   EXPECT_FALSE(IisInPlaceUrlAgrees("", "/iua/held.css"));
 }
 
+// IIS hands the module the decoded full URL, so the module's path is the
+// canonical spelling of IIS's reading; the request target as sent must be
+// that spelling too.  `raw_target` is what the client put on the request
+// line, `decoded_full_url` what HTTP.sys made of it.
+bool RequestAgrees(StringPiece iis_path, StringPiece raw_target,
+                   StringPiece decoded_full_url) {
+  GoogleUrl url(decoded_full_url);
+  CHECK(url.IsWebValid()) << decoded_full_url;
+  return IisInPlaceRequestAgrees(iis_path, raw_target, url.PathSansQuery());
+}
+
+TEST(IisInPlaceRequestAgreesTest, TheCanonicalSpellingIsOptimizedInPlace) {
+  EXPECT_TRUE(RequestAgrees("/iua/site.css", "/iua/site.css",
+                            "http://localhost/iua/site.css"));
+  EXPECT_TRUE(RequestAgrees("/iua/site.css", "/iua/site.css?v=%41",
+                            "http://localhost/iua/site.css?v=A"));
+  EXPECT_TRUE(
+      RequestAgrees("/a b.css", "/a%20b.css", "http://localhost/a b.css"));
+  EXPECT_TRUE(RequestAgrees("/caf\xC3\xA9.css", "/caf%C3%A9.css",
+                            "http://localhost/caf\xC3\xA9.css"));
+  EXPECT_TRUE(RequestAgrees("/iua/site.css", "http://localhost/iua/site.css",
+                            "http://localhost/iua/site.css"));
+}
+
+TEST(IisInPlaceRequestAgreesTest, AnotherSpellingOfThePathIsLeftToIis) {
+  // HTTP.sys resolves the dot segment, decodes the escape, reads the
+  // backslash as a separator; the module's URL is that cooked reading, so
+  // the request line is the only place the spelling shows.
+  EXPECT_FALSE(
+      RequestAgrees("/app.js", "/x/../app.js", "http://localhost/app.js"));
+  EXPECT_FALSE(
+      RequestAgrees("/app.js", "/x/%2e%2e/app.js", "http://localhost/app.js"));
+  EXPECT_FALSE(
+      RequestAgrees("/app.js", "/%61pp.js", "http://localhost/app.js"));
+  EXPECT_FALSE(RequestAgrees("/a/b.js", "/a\\b.js", "http://localhost/a/b.js"));
+  EXPECT_FALSE(
+      RequestAgrees("/app.js", "/app.js#frag", "http://localhost/app.js"));
+  EXPECT_FALSE(RequestAgrees("/app.js", "/app.js?cb=a#frag",
+                             "http://localhost/app.js?cb=a"));
+  EXPECT_FALSE(
+      RequestAgrees("/a/~b.js", "/a/%7Eb.js", "http://localhost/a/~b.js"));
+  // No target at all.
+  EXPECT_FALSE(RequestAgrees("/app.js", "", "http://localhost/app.js"));
+  // And IIS's own reading still has to agree.
+  EXPECT_FALSE(
+      RequestAgrees("/other.js", "/app.js", "http://localhost/app.js"));
+}
+
+// A URL Rewrite rule that sends the request to another path, or keeps the
+// path and changes the query -- for example from Accept-Language, as in
+// {R:0}?lang=fr -- leaves IIS executing another URL; its response is not
+// recorded for the URL.
+TEST(IisInPlaceRecordUrlKeptTest, OnlyTheRoutedUrlIsRecorded) {
+  EXPECT_TRUE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "", "/iua/site.css", ""));
+  EXPECT_TRUE(IisInPlaceRecordUrlKept("/iua/site.css", "?v=1", "/iua/site.css",
+                                      "?v=1"));
+  EXPECT_TRUE(IisInPlaceRecordUrlKept("/a b.css", "", "/a b.css", ""));
+  EXPECT_FALSE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "", "/de/iua/site.css", ""));
+  EXPECT_FALSE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "", "/iua/alt/site.css", ""));
+  EXPECT_FALSE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "", "/IUA/site.css", ""));
+  // The query alone changed.
+  EXPECT_FALSE(IisInPlaceRecordUrlKept("/iua/site.css", "", "/iua/site.css",
+                                       "?lang=fr"));
+  EXPECT_FALSE(IisInPlaceRecordUrlKept("/iua/site.css", "?v=1", "/iua/site.css",
+                                       "?v=1&lang=fr"));
+  EXPECT_FALSE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "?v=1", "/iua/site.css", ""));
+  EXPECT_FALSE(IisInPlaceRecordUrlKept("", "", "", ""));
+  EXPECT_FALSE(IisInPlaceRecordUrlKept("/iua/site.css", "", "", ""));
+}
+
+// The query kept at arrival is read back behind its prefix: a request
+// without a query reads back as an empty query, never as one whose query was
+// not kept.
+TEST(IisPristineQueryTest, AnEmptyQueryIsNotAnUnsetOne) {
+  std::wstring query = L"x";
+  const std::wstring empty = L"q";
+  ASSERT_TRUE(IisPristineQuery(empty.data(), empty.size(), &query));
+  EXPECT_TRUE(query.empty());
+  const std::wstring some = L"q?v=1";
+  ASSERT_TRUE(IisPristineQuery(some.data(), some.size(), &query));
+  EXPECT_EQ(L"?v=1", query);
+  // Unset, or set by something other than this module.
+  EXPECT_FALSE(IisPristineQuery(nullptr, 0, &query));
+  const std::wstring none = L"";
+  EXPECT_FALSE(IisPristineQuery(none.data(), none.size(), &query));
+  const std::wstring other = L"?v=1";
+  EXPECT_FALSE(IisPristineQuery(other.data(), other.size(), &query));
+  // A query-less request still records when IIS executes it as routed.
+  ASSERT_TRUE(IisPristineQuery(empty.data(), empty.size(), &query));
+  EXPECT_TRUE(
+      IisInPlaceRecordUrlKept("/iua/site.css", "", "/iua/site.css", ""));
+}
+
 // --- Wiring pins ----------------------------------------------------------
 
 GoogleString ReadStrippedSource(const GoogleString& file_name) {
@@ -124,6 +222,15 @@ TEST(IisInPlaceUrlAgreementWiringTest, ThePathIsKeptBesideThePristineUrl) {
       cc.find("SetServerVariable(\"X-PRISTINE-PATH\",path.c_str());", url);
   ASSERT_NE(GoogleString::npos, path)
       << "the path IIS routes on is no longer kept beside the pristine URL";
+  EXPECT_NE(
+      GoogleString::npos,
+      cc.find("SetServerVariable(\"X-PRISTINE-QUERY\",query.c_str());", path))
+      << "the query IIS routes on is no longer kept beside the path";
+  // Behind its prefix, so an empty query is not an unset one.
+  EXPECT_NE(
+      GoogleString::npos,
+      cc.find("std::wstringquery(1,net_instaweb::kIisPristineQueryPrefix);",
+              path));
   EXPECT_NE(GoogleString::npos,
             cc.substr(url, path - url).find("cooked.pAbsPath"));
 }
@@ -150,6 +257,35 @@ TEST(IisInPlaceUrlAgreementWiringTest, EveryInPlacePathRequiresAgreement) {
     ASSERT_NE(GoogleString::npos, at) << step;
     EXPECT_LT(gate, at) << step << " runs before the agreement is checked";
   }
+  // A response is recorded only while IIS executes the routed path.
+  const size_t refuse = cc.find(
+      "if(innerContext->recorder()!=nullptr&&!IisInPlaceRecordAllowed("
+      "pHttpContext)){innerContext->recorder()->Fail();");
+  ASSERT_NE(GoogleString::npos, refuse)
+      << "a response under a rewritten path is recorded again";
+  const size_t feed = cc.find(
+      "if(pProvider->GetHeadersBeingSent()&&innerContext->recorder()!="
+      "nullptr)",
+      refuse);
+  EXPECT_NE(GoogleString::npos, feed);
+  EXPECT_NE(GoogleString::npos,
+            cc.find("returnIisInPlaceRecordUrlKept(IisRoutedPath(http_context),"
+                    "routed_query_utf8,current_path,current_query);"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("GetServerVariable(\"X-PRISTINE-QUERY\",&routed_query,"
+                    "&routed_query_len))"));
+  EXPECT_NE(GoogleString::npos,
+            cc.find("!IisPristineQuery(routed_query,wcslen(routed_query),"
+                    "&routed_query_wide)"));
+  // The request target as sent is part of the decision.
+  EXPECT_NE(GoogleString::npos,
+            cc.find("IisInPlaceRequestAgrees(*iis_path,IisSentTarget("
+                    "http_context),url.PathSansQuery())"))
+      << "the in-place agreement no longer reads the request target as sent";
+  EXPECT_NE(GoogleString::npos,
+            cc.find("GetServerVariable(kIisPristineTargetVariable,&pristine,"
+                    "&pristine_length))&&IisPristineTarget(pristine,"
+                    "pristine_length,&target)"));
   // The decision is made on IIS's own path, kept before any module could
   // change the request.
   EXPECT_NE(GoogleString::npos,

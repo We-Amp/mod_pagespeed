@@ -3,6 +3,8 @@
 
 #include "pagespeed/iis/iis_inplace_url_agreement.h"
 
+#include <string>
+
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -31,6 +33,29 @@ bool IisInPlaceUrlAgrees(StringPiece iis_path, StringPiece module_path) {
     }
   }
   return InPlaceUrlAgrees(iis, "", module, "", false /* merge_slashes */);
+}
+
+bool IisInPlaceRequestAgrees(StringPiece iis_path, StringPiece raw_target,
+                             StringPiece module_path) {
+  return IisInPlaceUrlAgrees(iis_path, module_path) &&
+         InPlaceRawPathIsCanonical(raw_target, module_path);
+}
+
+bool IisPristineQuery(const wchar_t* value, size_t length,
+                      std::wstring* query) {
+  query->clear();
+  if (value == nullptr || length == 0 || value[0] != kIisPristineQueryPrefix) {
+    return false;
+  }
+  query->assign(value + 1, length - 1);
+  return true;
+}
+
+bool IisInPlaceRecordUrlKept(StringPiece routed_path, StringPiece routed_query,
+                             StringPiece current_path,
+                             StringPiece current_query) {
+  return !routed_path.empty() && routed_path == current_path &&
+         routed_query == current_query;
 }
 
 }  // namespace net_instaweb

@@ -395,6 +395,21 @@ SetEnvIf X-Reading-Pass "^granted$" reading_pass
     Require env reading_pass
 </Location>
 
+# system/test_ipro_request_reading.py: another file answers for the
+# stylesheet when the request names German as its language, and another
+# server (this one, through mod_proxy) when it carries X-Variant: proxy;
+# neither rule adds a Vary.  The ipro.example.com virtual host adds a
+# server-context rule for X-Variant: server.
+<Directory "/var/www/html/mod_pagespeed_test/ipro/variant/" >
+    Header set Cache-control "max-age=200"
+    Options +FollowSymLinks
+    RewriteEngine on
+    RewriteCond %{HTTP:Accept-Language} ^de [NV]
+    RewriteRule ^site\.css$ alt/site.css [L]
+    RewriteCond %{HTTP:X-Variant} ^proxy$ [NV]
+    RewriteRule ^site\.css$ http://127.0.0.1:%{SERVER_PORT}/mod_pagespeed_test/ipro/variant/alt/site.css [P]
+</Directory>
+
 # debug.conf.template
 <Directory "/var/www/html/mod_pagespeed_test/ipro/wait/" >
     # TODO(jmarantz): ModPagespeedInPlaceWaitForOptimized should be superfluous,
@@ -3217,6 +3232,22 @@ Listen $APACHE_SECONDARY_PORT
     Header always set X-Test-Vhost "ipro.example.com"
 
     DocumentRoot /var/www/html
+
+    # system/test_ipro_request_reading.py: a server-context rule picks another
+    # file for the stylesheet when the request carries X-Variant: server, and
+    # adds no Vary.
+    # And a ProxyPass to this server, at a path where PageSpeed is off: the
+    # proxied stylesheet, with a query, is optimized in place by the proxying
+    # request alone.
+    Alias /mod_pagespeed_test/ipro/variant-origin/ /var/www/html/mod_pagespeed_test/ipro/variant/
+    <Location /mod_pagespeed_test/ipro/variant-origin/>
+        ModPagespeed off
+    </Location>
+    ProxyPass /mod_pagespeed_test/ipro/proxied/ http://127.0.0.1:$APACHE_SECONDARY_PORT/mod_pagespeed_test/ipro/variant-origin/
+
+    RewriteEngine on
+    RewriteCond %{HTTP:X-Variant} ^server\$ [NV]
+    RewriteRule ^/mod_pagespeed_test/ipro/variant/site\.css\$ /mod_pagespeed_test/ipro/variant/alt/site.css [L]
 
     # Allow .htaccess files for IPRO test subdirectories (nocache, no-cache-control-header)
     <Directory "/var/www/html/mod_pagespeed_test">

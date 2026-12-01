@@ -20,6 +20,8 @@
 
 namespace net_instaweb {
 
+class GoogleUrl;
+
 // True when the server and the module read the request alike.  `server_uri`
 // is the server's normalized request path (percent-decoded, dot segments
 // resolved, slash runs merged when the server merges them, no query);
@@ -33,6 +35,35 @@ namespace net_instaweb {
 bool InPlaceUrlAgrees(StringPiece server_uri, StringPiece server_host,
                       StringPiece module_path, StringPiece module_host,
                       bool merge_slashes);
+
+// The path of a request target as the client sent it, without query: the
+// target itself up to its first '?' in origin form ("/p?q"), the part from
+// the first '/' after the authority in absolute form ("http://h/p?q").
+// Empty for a target of neither form.
+StringPiece InPlaceRequestTargetPath(StringPiece request_target);
+
+// True when the request target as the client sent it already spells its path
+// the one way the module keys it: the target's path (see
+// InPlaceRequestTargetPath) is byte for byte `module_path`, the path of the
+// URL the module parsed, in its canonical form and without query.  A target
+// that holds a '#' anywhere, its query included, never is.
+//
+// The module's parser resolves dot segments (escaped ones too), reads a
+// backslash as a slash, escapes bytes outside printable ASCII and drops a
+// fragment, and a server
+// may forward the target to an origin as it was sent.  A target the parser
+// changed is therefore one of several spellings that share the module's key
+// while the origin may read them apart; such a request is left to the
+// server: no lookup, no recording.
+bool InPlaceRawPathIsCanonical(StringPiece request_target,
+                               StringPiece module_path);
+
+// For a server that routes on and forwards the request target exactly as
+// sent, path and query: true when `request_target`, in origin form, is byte
+// for byte the path and query of `module_url`, the URL the module parsed
+// from it, and carries no fragment.
+bool InPlaceRawTargetIsCanonical(StringPiece request_target,
+                                 const GoogleUrl& module_url);
 
 }  // namespace net_instaweb
 

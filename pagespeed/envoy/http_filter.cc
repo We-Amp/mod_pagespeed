@@ -50,6 +50,7 @@
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/circuit_breaker.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
+#include "pagespeed/system/inplace_url_agreement.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_request_context.h"
 #include "pagespeed/system/system_rewrite_options.h"
@@ -815,8 +816,17 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
   // FetchInPlaceResource will return kNotInCacheStatus and we'll record the
   // response for future optimization in the encode path.
   // Only GET and HEAD requests are answered from the cache.
+  //
+  // Envoy routes on, and forwards upstream, the path header as it was sent,
+  // while the module keys the cache on its own canonical parse of it, which
+  // resolves dot segments (escaped ones too) and reads a backslash as a
+  // slash.  So the lookup -- and the recording that follows
+  // its miss -- happens only when the path header already is that canonical
+  // form; any other spelling is passed on untouched.
   if (net_instaweb::HeaderUtils::MayServeFromCache(client_method_) &&
-      ShouldTryIpro(fetch_url, options_)) {
+      ShouldTryIpro(fetch_url, options_) &&
+      net_instaweb::InPlaceRawTargetIsCanonical(
+          headers.Path()->value().getStringView(), *pristine_url_)) {
     // Create a RewriteDriver for the IPRO lookup, using custom options
     // (from query params and request headers like PageSpeedFilters,
     // CssFlattenMaxBytes) if they were computed.

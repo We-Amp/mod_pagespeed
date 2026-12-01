@@ -201,6 +201,14 @@ struct ps_request_ctx_t {
   // gets by stripping our special query params and honoring X-Forwarded-Proto.
   GoogleString url_string;
 
+  // The URI nginx served the request under when in-place optimization was
+  // decided on (r->uri).  A response is recorded only while nginx still
+  // serves that URI: try_files can move a request to another file without an
+  // internal redirect, and that file's response is not the client URL's.
+  GoogleString in_place_uri;
+  // And its query (r->args), compared the same way.
+  GoogleString in_place_args;
+
   // We need to remember if the upstream had headers_out->location set, because
   // we should mirror that when we write it back. nginx may absolutify
   // Location: headers that start with '/' without regarding X-Forwarded-Proto.

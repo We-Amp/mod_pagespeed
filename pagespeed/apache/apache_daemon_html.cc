@@ -22,6 +22,7 @@
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/inplace_url_agreement.h"
 #include "pagespeed/system/site_cache_fragment.h"
 // httpd after the module's own headers (see apache_httpd_includes.h).
 #include "apr_optional.h"   // NOLINT
@@ -217,6 +218,15 @@ GoogleString ApacheDaemonHtmlSiteId(const server_rec* server,
   return SiteIdFromServerFragment(
       fragment != nullptr ? *fragment
                           : context->global_config()->cache_fragment());
+}
+
+bool ApacheDaemonHtmlPathSentAsKeyed(StringPiece unparsed_uri,
+                                     StringPiece decoded_path) {
+  // A fragment, wherever it starts, is dropped from the key but may be
+  // forwarded with the target.
+  if (unparsed_uri.find('#') != StringPiece::npos) return false;
+  const StringPiece sent = InPlaceRequestTargetPath(unparsed_uri);
+  return !sent.empty() && sent == decoded_path;
 }
 
 bool ApacheDaemonHtmlMainRequest(const request_rec* r) {
@@ -487,7 +497,15 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   // The client URL's agreement, saved at the first request's translate_name
   // and read through the chain: never one a later request computed for its
   // own URL, which would agree with itself.
-  facts->url_agreed = keyable && InstawebContext::ClientUrlAgreed(r);
+  // The target as sent must spell the path as the key does: "/a//b" or
+  // "/f%6Fo" decode to the key of "/a/b" or "/foo", yet an application that
+  // routes on the raw target may answer them differently.
+  facts->url_agreed =
+      keyable &&
+      ApacheDaemonHtmlPathSentAsKeyed(
+          client->unparsed_uri == nullptr ? "" : client->unparsed_uri,
+          decoded) &&
+      InstawebContext::ClientUrlAgreed(r);
   // A subrequest or an internal redirect is evaluated only as one vouched
   // front-controller hop; any other is refused by the engine with its cause.
   const char* cause = nullptr;

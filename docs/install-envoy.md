@@ -54,6 +54,29 @@ http_filters:
 
 The options are the fields of the `pagespeed.Decoder` message in `pagespeed/envoy/http_filter.proto`; other PageSpeed directives go in a virtual host's `custom_options` map.
 
+### Path normalization
+
+In-place resource optimization looks up and records a resource only when the
+request path and query are already in their canonical form: no dot segments,
+no backslashes, no fragment and no bytes that need escaping. Any other spelling is
+passed upstream untouched and never cached. Set `normalize_path` on the
+`HttpConnectionManager`, as `pagespeed-envoy.yaml` does, so that Envoy routes
+and forwards the normalized path and such requests are optimized too:
+
+```yaml
+normalize_path: true
+```
+
+Two related settings are optional. They do not let more requests be
+optimized, and both change the path the upstream receives:
+
+- `merge_slashes: true` merges runs of slashes before routing and
+  forwarding.
+- `path_with_escaped_slashes_action` decides what happens to `%2F` and
+  `%5C` in a path. `UNESCAPE_AND_REDIRECT` redirects every such request to
+  the unescaped path, which breaks APIs that use escaped slashes and is
+  refused for gRPC; `KEEP_UNCHANGED` forwards them as sent.
+
 ### HTML caching
 
 Rewritten HTML is served as not cacheable by shared caches by default. The

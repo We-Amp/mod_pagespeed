@@ -50,12 +50,13 @@ bool IisPristineTarget(const wchar_t* value, size_t length, GoogleString* out) {
   }
   if (target[0] != '/') {
     const size_t scheme_end = target.find("://");
+    // The authority ends at the first '/', '?' or '#'; only a '/' starts a
+    // path.
     const size_t path_start = scheme_end == GoogleString::npos
                                   ? GoogleString::npos
-                                  : target.find('/', scheme_end + 3);
-    if (path_start == GoogleString::npos) {
-      *out = "/";
-      return true;
+                                  : target.find_first_of("/?#", scheme_end + 3);
+    if (path_start == GoogleString::npos || target[path_start] != '/') {
+      return false;
     }
     target.erase(0, path_start);
   }

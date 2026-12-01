@@ -199,5 +199,136 @@ TEST(InPlaceUrlAgreementTest, ApacheHostCaseDoesNotMatter) {
   EXPECT_FALSE(ApacheAgrees(kPlain, "www.example.com", "static.example.com"));
 }
 
+// --- The request target as sent ------------------------------------------
+//
+// A server may forward the request target to an origin as it was sent, so
+// the module's key must name one spelling only: the target's own path must
+// already be the module's canonical path.  Each case is a request target; the
+// module's side is its own parse of that target.
+
+bool RawPathIsCanonical(StringPiece target) {
+  GoogleUrl url(StrCat("http://", kHost, target));
+  CHECK(url.IsWebValid()) << target;
+  return InPlaceRawPathIsCanonical(target, url.PathSansQuery());
+}
+
+bool RawTargetIsCanonical(StringPiece target) {
+  GoogleUrl url(StrCat("http://", kHost, target));
+  CHECK(url.IsWebValid()) << target;
+  return InPlaceRawTargetIsCanonical(target, url);
+}
+
+TEST(InPlaceRequestTargetPathTest, OriginAndAbsoluteForm) {
+  EXPECT_EQ("/a/b.css", InPlaceRequestTargetPath("/a/b.css"));
+  EXPECT_EQ("/a/b.css", InPlaceRequestTargetPath("/a/b.css?x=1?y"));
+  EXPECT_EQ("/", InPlaceRequestTargetPath("/?x"));
+  EXPECT_EQ("/a/b.css",
+            InPlaceRequestTargetPath("http://www.example.com/a/b.css?x"));
+  EXPECT_EQ("/", InPlaceRequestTargetPath("https://www.example.com:8443/"));
+  EXPECT_EQ("", InPlaceRequestTargetPath("http://www.example.com"));
+  EXPECT_EQ("", InPlaceRequestTargetPath("http://www.example.com?/a"));
+  EXPECT_EQ("", InPlaceRequestTargetPath("*"));
+  EXPECT_EQ("", InPlaceRequestTargetPath(""));
+  EXPECT_EQ("", InPlaceRequestTargetPath("?a=/b"));
+}
+
+TEST(InPlaceRawPathIsCanonicalTest, TheCanonicalSpellingIsInPlace) {
+  const char* const kCanonical[] = {
+      "/",
+      "/a.css",
+      "/a.css?x=1",
+      "/a.css?x=%41&y=<z>",  // the query takes no part
+      "/a+b.css",
+      "/a%20b.css",
+      "/caf%C3%A9.css",
+      "/a%23b.css",
+      "/a%3Fb.css",
+      "/100%25.css",
+      "/a%2Fb.css",
+      "/a//b.css",
+      "/a%5Cb.css",
+      // Escaped unreserved characters stay escaped in the module's URL: the
+      // spelling is a key of its own.
+      "/%61.css",
+      "/%7Ea.css",
+      "/a%2Db.css",
+      "/a%5Fb.css",
+  };
+  for (const char* target : kCanonical) {
+    EXPECT_TRUE(RawPathIsCanonical(target)) << target;
+  }
+  EXPECT_TRUE(
+      InPlaceRawPathIsCanonical("http://www.example.com/a.css?x", "/a.css"));
+}
+
+TEST(InPlaceRawPathIsCanonicalTest, AnotherSpellingIsLeftToTheServer) {
+  const char* const kOther[] = {
+      // Dot segments, plain and escaped.
+      "/x/../a.css",
+      "/x/%2e%2e/a.css",
+      "/x/%2E%2E/a.css",
+      "/x/.%2e/a.css",
+      "/./a.css",
+      "/x/%2e/a.css",
+      "/x/..",
+      // A backslash, which the module reads as a slash.
+      "/x\\a.css",
+      "/x\\..\\a.css",
+      // An escaped dot, which the module decodes.
+      "/a%2Ecss",
+      // A fragment, which the module drops.
+      "/a.css#f",
+      "/a.css#f?x",
+      "/a.css?x#f",
+      "/a.css?cb=a#b",
+      // Bytes the module escapes.
+      "/a b.css",
+      "/a\"b.css",
+      "/a<b>.css",
+      "/caf\xC3\xA9.css",
+      "/a\x7F.css",
+  };
+  for (const char* target : kOther) {
+    EXPECT_FALSE(RawPathIsCanonical(target)) << target;
+  }
+  // Control bytes: the module's URL escapes or drops them.
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/a\x01.css", "/a%01.css"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("/a\t.css", "/a.css"));
+  EXPECT_FALSE(
+      InPlaceRawPathIsCanonical(StringPiece("/a\0.css", 7), "/a%00.css"));
+  // No path to compare.
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("", "/"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("*", "/"));
+  EXPECT_FALSE(InPlaceRawPathIsCanonical("http://www.example.com", "/"));
+}
+
+TEST(InPlaceRawTargetIsCanonicalTest, PathAndQueryAreTheModulesOwn) {
+  EXPECT_TRUE(RawTargetIsCanonical("/a.css"));
+  EXPECT_TRUE(RawTargetIsCanonical("/a.css?v=1"));
+  EXPECT_TRUE(RawTargetIsCanonical("/a.css?v=%41&w"));
+  EXPECT_TRUE(RawTargetIsCanonical("/a%20b.css"));
+  EXPECT_TRUE(RawTargetIsCanonical("/a//b.css"));
+  EXPECT_TRUE(RawTargetIsCanonical("/"));
+
+  EXPECT_FALSE(RawTargetIsCanonical("/other/../static/a.css"));
+  EXPECT_FALSE(RawTargetIsCanonical("/other/%2e%2e/static/a.css"));
+  EXPECT_FALSE(RawTargetIsCanonical("/static\\a.css"));
+  EXPECT_TRUE(RawTargetIsCanonical("/static/%61.css"));
+  EXPECT_FALSE(RawTargetIsCanonical("/static/a%2Ecss"));
+  EXPECT_FALSE(RawTargetIsCanonical("/static/a.css#f"));
+  EXPECT_FALSE(RawTargetIsCanonical("/static/a.css?x#f"));
+  EXPECT_FALSE(RawTargetIsCanonical("/a.css?x=<y>"));
+  EXPECT_FALSE(RawTargetIsCanonical("/a.css?x=\"y\""));
+  EXPECT_FALSE(RawTargetIsCanonical("/a.css?x y"));
+  EXPECT_FALSE(RawTargetIsCanonical("/a.css?\xC3\xA9"));
+  // Origin form only.
+  EXPECT_FALSE(
+      InPlaceRawTargetIsCanonical("http://www.example.com/a.css",
+                                  GoogleUrl("http://www.example.com/a.css")));
+  EXPECT_FALSE(
+      InPlaceRawTargetIsCanonical("", GoogleUrl("http://www.example.com/")));
+  EXPECT_FALSE(InPlaceRawTargetIsCanonical("/a.css", GoogleUrl("not a url")));
+}
+
 }  // namespace
 }  // namespace net_instaweb

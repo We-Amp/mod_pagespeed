@@ -179,6 +179,11 @@ class InstawebHandler {
   // prevent instaweb_handler from being able to decode the resource.
   static apr_status_t save_url_hook(request_rec* request);
 
+  // A fixups hook after mod_proxy's and before mod_rewrite's: saves the file
+  // and handler the request is mapped to
+  // (InstawebContext::SaveInPlaceTarget).  Always declines.
+  static int save_in_place_target_hook(request_rec* request);
+
   // Implementation of the Apache 'translate_name' hook. Used by the actual hook
   // 'save_url_hook' and directly when we already have the server context.
   static apr_status_t save_url_in_note(request_rec* request,

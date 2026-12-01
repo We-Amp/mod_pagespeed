@@ -27,6 +27,7 @@ requests return the optimized version once it's ready.
 import json
 import random
 import re
+import time
 
 import pytest
 
@@ -493,6 +494,8 @@ class TestNginxIproRequestSpelling:
     # ipro/cc200/example.css: 41 bytes as served by the server, fewer once
     # optimized in place.
     ORIGINAL_SIZE = 41
+    # ipro/variant/site.css as served by the server.
+    VARIANT_SIZE = 41
 
     @pytest.mark.nginx_only
     @pytest.mark.requires_module
@@ -500,7 +503,8 @@ class TestNginxIproRequestSpelling:
         self, client: PageSpeedClient, test_root: str
     ):
         """An escaped letter and an escaped slash in the path name the same
-        file to the server as the plain spelling; both are optimized in place.
+        file to the server as the plain spelling, and are already the
+        module's own spelling of their path; both are optimized in place.
         """
         token = random.randint(1, 100000)
         for path in (
@@ -514,6 +518,55 @@ class TestNginxIproRequestSpelling:
             )
             assert_http_status(response, 200)
             assert len(response.body) < self.ORIGINAL_SIZE, path
+
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    def test_non_canonical_spellings_are_left_to_the_server(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """A dot segment, an escaped dot segment, a single-dot segment and a
+        fragment after the query name the plain file to the server, but are
+        not the module's own spelling of the target.  Each gets the server's
+        own answer: it is neither looked up nor recorded, so it never turns
+        optimized, and the plain path asked for afterwards still starts from
+        its own content."""
+        token = random.randint(1, 100000)
+        spellings = (
+            f"{test_root}/ipro/x/../cc200/example.css",
+            f"{test_root}/ipro/x/%2e%2e/cc200/example.css",
+            f"{test_root}/ipro/cc200/./example.css",
+        )
+        # A fragment after the query: dropped from the module's URL, kept on
+        # the request line.
+        fragment = f"{test_root}/ipro/cc200/example.css?r={token}#f"
+        for _ in range(5):
+            for path in spellings:
+                response = client.get(f"{path}?r={token}")
+                assert_http_status(response, 200, path)
+                assert len(response.body) == self.ORIGINAL_SIZE, path
+            response = client.get(fragment)
+            assert_http_status(response, 200, fragment)
+            assert len(response.body) == self.ORIGINAL_SIZE, fragment
+        plain = f"{test_root}/ipro/cc200/example.css?r={token}"
+        response = client.get(plain)
+        assert_http_status(response, 200)
+        assert len(response.body) == self.ORIGINAL_SIZE
+
+        # Once the plain path is optimized in place, the spellings still get
+        # the server's own answer.
+        response = client.fetch_until(
+            plain,
+            condition=lambda r: len(r.body) < self.ORIGINAL_SIZE,
+            timeout=60.0,
+        )
+        assert_http_status(response, 200)
+        for path in spellings:
+            response = client.get(f"{path}?r={token}")
+            assert_http_status(response, 200, path)
+            assert len(response.body) == self.ORIGINAL_SIZE, path
+        response = client.get(fragment)
+        assert_http_status(response, 200, fragment)
+        assert len(response.body) == self.ORIGINAL_SIZE, fragment
 
     @pytest.mark.nginx_only
     @pytest.mark.requires_module
@@ -569,6 +622,59 @@ class TestNginxIproRequestSpelling:
             client.get(f"{test_root}/ipro/ipro/cc200/example.css?r={token}"),
             404,
         )
+
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    def test_a_file_chosen_for_one_client_is_not_recorded_for_the_url(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """try_files picks another file from a request header, without an
+        internal redirect.  That response is the one client's, and is never
+        recorded under the URL: a client without the header asked for the
+        URL afterwards gets the URL's own file, and that file is still
+        optimized in place."""
+        token = random.randint(1, 100000)
+        url = f"{test_root}/ipro/variant/site.css?r={token}"
+        other = {"X-Variant": "/alt"}
+        for _ in range(10):
+            response = client.get(url, headers=other)
+            assert_http_status(response, 200)
+            assert b"variant-other" in response.body, response.body
+            time.sleep(0.3)
+        response = client.get(url)
+        assert_http_status(response, 200)
+        assert b"variant-plain" in response.body, response.body
+        response = client.fetch_until(
+            url,
+            condition=lambda r: len(r.body) < self.VARIANT_SIZE,
+            timeout=60.0,
+        )
+        assert_http_status(response, 200)
+        assert b"variant-plain" in response.body, response.body
+
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    def test_a_query_chosen_for_one_client_is_not_recorded_for_the_url(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """A rewrite keeps the path and gives the request another query, built
+        from a request header, and the origin answers from the query with no
+        Vary.  A response to a query the server rewrote is never recorded
+        under the URL the client sent: a client without the header never gets
+        the answer another client's header chose."""
+        token = random.randint(1, 100000)
+        url = f"{test_root}/ipro/variant/query.css?r={token}"
+        other = {"X-Variant": "q"}
+        for _ in range(10):
+            response = client.get(url, headers=other)
+            assert_http_status(response, 200)
+            assert b"variant-other" in response.body, response.body
+            time.sleep(0.3)
+        for _ in range(5):
+            response = client.get(url)
+            assert_http_status(response, 200)
+            assert b"variant-plain" in response.body, response.body
+            time.sleep(0.3)
 
     @pytest.mark.nginx_only
     @pytest.mark.requires_module
