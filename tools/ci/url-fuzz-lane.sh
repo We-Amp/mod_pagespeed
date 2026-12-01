@@ -35,19 +35,21 @@
 
 set -uo pipefail
 
-# The last libFuzzer status line of LOG, counters only. A crash report
-# quotes the unit, and a unit can look like a status line, so the log is
-# cut at the first report: a sanitizer or libFuzzer `==<pid>== ERROR` line,
-# a `runtime error:` or `SUMMARY:` line, or a fork-mode parent's
-# `INFO: log from the inner process:` (a sanitizer warning does not cut it).
-# Only lines of the exact status shape count (`#<n>: cov: ...` in fork
-# mode, `#<n><TAB><EVENT> cov: ...` otherwise), and their mutation (MS:)
-# and dictionary (DE:) parts are cut off.
+# The counters of the last libFuzzer status line of LOG, nothing else. A
+# crash report quotes the unit, and a unit can look like a status line, so
+# the log is cut at the first report: a sanitizer or libFuzzer
+# `==<pid>== ERROR` line, a `runtime error:` or `SUMMARY:` line, or a
+# fork-mode parent's `INFO: log from the inner process:` (a sanitizer
+# warning does not cut it). Only the counters of a line in libFuzzer's exact
+# status shape are printed (`#<n>: cov: <n> ft: <n> corp: <n>` in fork mode,
+# `#<n> <EVENT> cov: <n> ft: <n> corp: <n>` otherwise), never the rest of
+# the line: a harness can print an input on the same line. The same filter
+# as tools/ci/fuzz-evidence.sh in mod_pagespeed's fuzz lanes.
 status_line() {
   sed -e '/^INFO: log from the inner process:/,$d' -e '/^==[0-9]*==[[:space:]]*ERROR/,$d' \
     -e '/runtime error:/,$d' -e '/^SUMMARY:/,$d' "$1" |
-    grep -aE '^#[0-9]+(:|[[:space:]]+[A-Z]+)[[:space:]]+cov: [0-9]+ ft: [0-9]+ corp: [0-9]+' |
-    tail -1 | sed -E 's/[[:space:]](MS|DE):.*//' | tr -cd '[:print:][:space:]' | cut -c1-200
+    grep -aoE '^#[0-9]+(:|[[:space:]]+(INITED|NEW|REDUCE|RELOAD|pulse|DONE))[[:space:]]+cov: [0-9]+ ft: [0-9]+ corp: [0-9]+' |
+    tail -1 | tr '\t' ' '
 }
 
 if [ "${1:-}" = --self-test ]; then
@@ -62,7 +64,7 @@ if [ "${1:-}" = --self-test ]; then
     'INFO: log from the inner process:' \
     '#7: cov: 1 ft: 1 corp: 1 SECRET-UNIT' \
     '#200: cov: 99 ft: 99 corp: 99 SECRET-AFTER' > "$t/fork.log"
-  check "fork mode: the parent's status line" "#100: cov: 10 ft: 20 corp: 30 exec/s: 0 oom/timeout/crash: 0/0/0 time: 1s job: 1 dft_time: 0" "$(status_line "$t/fork.log")"
+  check "fork mode: the parent's status line" "#100: cov: 10 ft: 20 corp: 30" "$(status_line "$t/fork.log")"
   # Plain mode: status lines with their mutation parts, then a crash report
   # whose unit is written to look like a status line.
   printf '%s\n' \
@@ -76,6 +78,12 @@ if [ "${1:-}" = --self-test ]; then
   printf '%s\n' $'#1\tINITED cov: 1 ft: 1 corp: 1/1b' '==51==WARNING: Failed to use and restart external symbolizer!' \
     $'#8\tNEW    cov: 2 ft: 2 corp: 2/2b' > "$t/warn.log"
   check "a sanitizer warning does not cut the log" "1" "$(status_line "$t/warn.log" | grep -c '^#8')"
+  # A harness that prints the input on a status line, and a fork-mode
+  # parent that re-prints an inner line.
+  printf '%s\n' $'#6\tNEW    cov: 1 ft: 1 corp: 1 <script>SECRET-UNIT-BYTES</script>' > "$t/inline.log"
+  check "an input on a status line is cut to the counters" "#6 NEW    cov: 1 ft: 1 corp: 1" "$(status_line "$t/inline.log")"
+  printf '%s\n' '#7: cov: 1 ft: 1 corp: 1 SECRET-UNIT ERROR:' > "$t/reprint.log"
+  check "a re-printed inner line is cut to the counters" "#7: cov: 1 ft: 1 corp: 1" "$(status_line "$t/reprint.log")"
   printf '%s\n' '#3 a unit only: cov: 1 ft: 1 corp: 1' 'hello' > "$t/other.log"
   check "a line of another shape is not a status line" "" "$(status_line "$t/other.log")"
   [ "$fails" -eq 0 ] && { echo "url-fuzz-lane self-test: all checks passed"; exit 0; }
