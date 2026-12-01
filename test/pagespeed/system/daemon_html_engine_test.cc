@@ -406,7 +406,9 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
         ignorable_values, ignorable_capacity, out);
     if (rc != 0 || ignorable_value.empty()) return rc;
     for (size_t i = 0; i < line_count; ++i) {
-      const char* at = strstr(lines[i], ignorable_value.c_str());
+      const char* at = lines[i] == nullptr
+                           ? nullptr
+                           : strstr(lines[i], ignorable_value.c_str());
       if (at != nullptr && ignorable_capacity > 0) {
         ignorable_values[0] = {i, static_cast<size_t>(at - lines[i]),
                                ignorable_value.size()};

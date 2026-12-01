@@ -3423,6 +3423,11 @@ class RunnerShape {
          *c != nullptr; ++c) {
       if (name == *c) return true;
     }
+    // The report's totals, which the engine moves as it judges a response.
+    for (const char* c : {"daemon_html_evaluated", "daemon_html_would_store",
+                          "daemon_html_refused", "daemon_html_log_dropped"}) {
+      if (name == c) return true;
+    }
     for (const char* const* r = RewriteStats::kDaemonMarkdownFallthroughReasons;
          *r != nullptr; ++r) {
       if (name == StrCat("daemon_markdown_fallthrough_", *r)) return true;
@@ -3691,7 +3696,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(514, kRegisteredRows);
+  EXPECT_EQ(523, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
