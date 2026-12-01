@@ -51,10 +51,22 @@ pagespeed_cc_test(
             "google_url_test.cc",
             "known_agent_table_test.cc",
             "url_corpus_checksum_test.cc",
+            "url_spellings_test.cc",
         ],
     ),
     deps = [
         "//test/pagespeed/kernel/http:http_test_base",
+    ],
+)
+
+# The spellings patterns and URLs are compared in, on the build's parser.
+pagespeed_cc_test(
+    name = "url_spellings_test",
+    srcs = ["url_spellings_test.cc"],
+    deps = [
+        ":url_backend_testing",
+        "//pagespeed/kernel/http:url_spellings",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 

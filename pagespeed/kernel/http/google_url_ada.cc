@@ -57,6 +57,59 @@ int DefaultPortForScheme(StringPiece scheme) {
   return kUrlPortUnspecified;
 }
 
+// The longest host (authority) span a URL may have on this backend.  Host
+// conversion (IDNA) does work that grows faster than the host's length, so a
+// URL with a longer host is refused before it is parsed.  No host name in DNS
+// comes near it.
+constexpr size_t kMaxHostSpan = 1024;
+
+bool IsSpecialScheme(StringPiece scheme) {
+  return StringCaseEqual(scheme, "http") || StringCaseEqual(scheme, "https") ||
+         StringCaseEqual(scheme, "ws") || StringCaseEqual(scheme, "wss") ||
+         StringCaseEqual(scheme, "ftp") || StringCaseEqual(scheme, "file");
+}
+
+bool IsSlash(char c) { return c == '/' || c == '\\'; }
+
+// A linear scan for the host span of input, as an absolute URL or a
+// reference: what follows "scheme:" (for a scheme with hosts) or a leading
+// "//", up to the first '/', '\\', '?' or '#'.  True when it is longer than
+// kMaxHostSpan.  Tabs and newlines, which a parse removes, are counted; that
+// only errs on the side of refusing.
+bool HostSpanTooLong(StringPiece input) {
+  size_t i = 0;
+  while (i < input.size() && static_cast<unsigned char>(input[i]) <= 0x20) {
+    ++i;
+  }
+  if (i + 1 < input.size() && IsSlash(input[i]) && IsSlash(input[i + 1])) {
+    // A network-path reference.
+  } else {
+    size_t j = i;
+    while (j < input.size() &&
+           (IsAsciiAlphaNumeric(input[j]) || input[j] == '+' ||
+            input[j] == '-' || input[j] == '.')) {
+      ++j;
+    }
+    if (j == i || j >= input.size() || input[j] != ':' ||
+        !IsSpecialScheme(input.substr(i, j - i))) {
+      return false;
+    }
+    i = j + 1;
+  }
+  while (i < input.size() && IsSlash(input[i])) {
+    ++i;
+  }
+  size_t end = i;
+  while (end < input.size() && !IsSlash(input[end]) && input[end] != '?' &&
+         input[end] != '#') {
+    ++end;
+    if (end - i > kMaxHostSpan) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class AdaBackend : public UrlBackend {
  public:
   // An empty invalid URL.
@@ -75,6 +128,9 @@ class AdaBackend : public UrlBackend {
   }
 
   static AdaBackend* Parse(StringPiece spec) {
+    if (HostSpanTooLong(spec)) {
+      return Invalid(spec);
+    }
     ada::result<ada::url_aggregator> parsed =
         ada::parse<ada::url_aggregator>(View(spec));
     if (!parsed) {
@@ -91,7 +147,7 @@ class AdaBackend : public UrlBackend {
   }
 
   UrlBackend* Resolve(StringPiece relative) const override {
-    if (!is_valid_) {
+    if (!is_valid_ || HostSpanTooLong(relative)) {
       return new AdaBackend();
     }
     ada::result<ada::url_aggregator> resolved =

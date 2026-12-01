@@ -28,11 +28,18 @@ namespace net_instaweb {
 bool EveryUrlSpelling(StringPiece url,
                       absl::FunctionRef<bool(StringPiece spelling)> check);
 
+// As EveryUrlSpelling, for a URL's path alone: the spellings of a '|' or an
+// escaped dot in it.
+bool EveryUrlPathSpelling(StringPiece path,
+                          absl::FunctionRef<bool(StringPiece spelling)> check);
+
 // Calls `add` with an operator's URL pattern and with each other spelling of
 // it.  With ada, a pattern written as "scheme://host..." with a host in
 // Unicode is also added with that host in the punycode form ada reports, as
 // configured domains are; together with the Unicode spelling of a URL (above)
-// a pattern then matches the URL whichever way either is written.  With the
+// a pattern then matches the URL whichever way either is written.  A pattern
+// in Unicode that gets no punycode form (no scheme, or a host that cannot be
+// converted) is reported with a warning.  With the
 // default parser the pattern is added once, as written.
 void ForEachUrlPatternSpelling(StringPiece pattern,
                                absl::FunctionRef<void(StringPiece)> add);

@@ -140,6 +140,27 @@ TEST_F(DomainAuthorizationTest, UnreadableUnicodeEntriesAreRefused) {
       "\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.*",
       "*.0x\xef\xbc\x97"
       "f",
+      // Fullwidth solidus, commercial at and colon map to '/', '@', ':'.
+      "b\xc3\xbc"
+      "cher\xef\xbc\x8f"
+      "evil.com",
+      "b\xc3\xbc"
+      "cher\xef\xbc\xa0"
+      "evil.com",
+      "b\xc3\xbc"
+      "cher\xef\xbc\x9a"
+      "80",
+      // A dot written as U+3002, U+FF0E or U+FF61 inside a wildcard entry's
+      // label would change which labels the wildcard covers.
+      "*.b\xc3\xbc"
+      "cher\xe3\x80\x82"
+      "de",
+      "*.b\xc3\xbc"
+      "cher\xef\xbc\x8e"
+      "de",
+      "*.b\xc3\xbc"
+      "cher\xef\xbd\xa1"
+      "de",
   };
   for (const char* entry : kRefused) {
     DomainLawyer lawyer;
@@ -159,6 +180,21 @@ TEST_F(DomainAuthorizationTest, UnreadableUnicodeEntriesAreRefused) {
           lawyer.IsDomainAuthorized(GoogleUrl("http://page.test/"), gurl))
           << entry << " " << url;
     }
+  }
+}
+
+// In a host without wildcards, U+3002, U+FF0E and U+FF61 separate labels as
+// a dot does.
+TEST_F(DomainAuthorizationTest, UnicodeFullStopsSeparateLabels) {
+  const char* const kStops[] = {"\xe3\x80\x82", "\xef\xbc\x8e", "\xef\xbd\xa1"};
+  for (const char* stop : kStops) {
+    DomainLawyer lawyer;
+    ASSERT_TRUE(
+        lawyer.AddDomain(StrCat("b\xc3\xbc", "cher", stop, "de"), &handler_))
+        << stop;
+    GoogleUrl punycode(StrCat("http://", kPunycodeHost, "/a.css"));
+    EXPECT_EQ(UrlBackendIsAda(), lawyer.IsDomainAuthorized(page_, punycode))
+        << stop;
   }
 }
 
@@ -546,6 +582,27 @@ TEST_F(UrlPatternTest, UnicodeHostPatterns) {
   EXPECT_TRUE(allow->IsAllowed(url.Spec()));
 }
 
+// A '?' in a pattern's host is a wildcard, not the start of a query: a
+// Unicode label holding one is not converted, so no punycode form widens the
+// pattern.
+TEST_F(UrlPatternTest, WildcardInUnicodePatternHostIsNotConverted) {
+  options_->Disallow("*");
+  options_->Allow("http://b\xc3\xbc?her.de/*");
+  EXPECT_FALSE(options_->IsAllowed("http://xn--b-xkazher.de/a.css"));
+  EXPECT_FALSE(options_->IsAllowed("http://xn--b-xka/a.css"));
+}
+
+// A pattern host in fullwidth letters is stored in the ASCII form it maps to
+// as well, so it covers that host (pin).
+TEST_F(UrlPatternTest, FullwidthPatternHostCoversItsAsciiForm) {
+  options_->Disallow("*");
+  options_->Allow(
+      "http://\xef\xbd\x85\xef\xbd\x98\xef\xbd\x81\xef\xbd\x8d\xef\xbd\x90"
+      "\xef\xbd\x8c\xef\xbd\x85.com/*");
+  EXPECT_EQ(UrlBackendIsAda(), options_->IsAllowed("http://example.com/a.css"));
+  EXPECT_FALSE(options_->IsAllowed("http://example.org/a.css"));
+}
+
 // --- LoadFromFile -------------------------------------------------------
 
 // A URL maps to the same file on both parsers or, on ada, to no file at all
@@ -610,6 +667,24 @@ TEST(LoadFromFileTest, SameFileOrNoFile) {
       EXPECT_EQ(GoogleString::npos, filename.find("/./")) << row.url;
     }
   }
+}
+
+// The file is named after the path alone: a LoadFromFile prefix written with
+// the ASCII form of an internationalized host applies on both parsers.
+TEST(LoadFromFileTest, PunycodeHostPrefix) {
+  FileLoadPolicy policy;
+  policy.Associate("http://xn--bcher-kva.de/static/", "/var/www/static/");
+  GoogleString filename;
+  GoogleUrl ascii("http://xn--bcher-kva.de/static/a.css");
+  ASSERT_TRUE(policy.ShouldLoadFromFile(ascii, &filename));
+  EXPECT_EQ("/var/www/static/a.css", filename);
+  GoogleUrl unicode(StrCat("http://", kUnicodeHost, "/static/a.css"));
+  filename.clear();
+  EXPECT_EQ(UrlBackendIsAda(), policy.ShouldLoadFromFile(unicode, &filename));
+  // A path spelling still keeps the file out.
+  GoogleUrl pipe("http://xn--bcher-kva.de/static/a|b.css");
+  filename.clear();
+  EXPECT_EQ(!UrlBackendIsAda(), policy.ShouldLoadFromFile(pipe, &filename));
 }
 
 // --- .pagespeed. names and emitted URLs ----------------------------------

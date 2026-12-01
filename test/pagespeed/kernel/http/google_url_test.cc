@@ -1027,6 +1027,34 @@ TEST_P(GoogleUrlTest, UserinfoIsNeverAdded) {
   EXPECT_EQ("a.com", at_in_path.Host());
 }
 
+// ada refuses a URL whose host is longer than 1 KB, found before parsing,
+// so converting a long internationalized host never runs: the input that
+// reaches the converter is bounded.  googleurl, built without IDNA, keeps
+// accepting a long ASCII host.
+TEST_P(GoogleUrlTest, LongHostsAreBounded) {
+  const GoogleString ascii_1k(1020, 'a');
+  EXPECT_TRUE(GoogleUrl(StrCat("http://", ascii_1k, ".com/")).IsWebValid());
+  const GoogleString ascii_long(2000, 'a');
+  for (const char* prefix : {"http://", "https:\\\\", "HTTP:", "http:///"}) {
+    GoogleUrl url(StrCat(prefix, ascii_long, ".com/x?q#f"));
+    EXPECT_EQ(!IsAda(), url.IsWebValid()) << prefix;
+  }
+  GoogleString cjk;
+  for (int i = 0; i < 5000; ++i) {
+    cjk.append("\xe4\xb8\xad");  // U+4E2D
+  }
+  EXPECT_FALSE(GoogleUrl(StrCat("http://", cjk, ".com/")).IsWebValid());
+  GoogleUrl base("http://a.com/d/p.html");
+  EXPECT_EQ(!IsAda(),
+            GoogleUrl(base, StrCat("//", ascii_long, ".com/")).IsWebValid());
+  // A long path, query or opaque URL is not a long host.
+  EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/", ascii_long)).IsWebValid());
+  EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/?", ascii_long)).IsWebValid());
+  EXPECT_TRUE(GoogleUrl(StrCat("data:text/plain,", ascii_long))
+                  .IsWebOrDataValid());
+  EXPECT_TRUE(GoogleUrl(base, ascii_long).IsWebValid());
+}
+
 TEST_P(GoogleUrlTest, SwapAndResetKeepBackendState) {
   GoogleUrl a("http://a.com/x");
   GoogleUrl b("not a url");

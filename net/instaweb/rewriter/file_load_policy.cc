@@ -72,11 +72,11 @@ bool FileLoadPolicy::ShouldLoadFromFileHelper(const GoogleUrl& url,
   }
 
   const StringPiece url_string = url.AllExceptQuery();
-  // A file is named after the URL's text, so a URL that may be spelled more
-  // than one way (url_spellings.h) is left to the server, which reads it.
-  const bool one_spelling = EveryUrlSpelling(
-      url_string,
-      [url_string](StringPiece spelling) { return spelling == url_string; });
+  // A file is named after the URL's path, so a URL whose path may be spelled
+  // more than one way (url_spellings.h) is left to the server, which reads it.
+  const StringPiece path = url.PathSansQuery();
+  const bool one_spelling = EveryUrlPathSpelling(
+      path, [path](StringPiece spelling) { return spelling == path; });
   if (one_spelling && !url_string.empty()) {
     // TODO(sligocki): Consider layering a cache over this lookup.
     // Note: Later associations take precedence over earlier ones.

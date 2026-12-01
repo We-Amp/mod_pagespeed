@@ -12,6 +12,11 @@ bool EveryUrlSpelling(StringPiece url,
   return check(url);
 }
 
+bool EveryUrlPathSpelling(StringPiece path,
+                          absl::FunctionRef<bool(StringPiece spelling)> check) {
+  return check(path);
+}
+
 void ForEachUrlPatternSpelling(StringPiece pattern,
                                absl::FunctionRef<void(StringPiece)> add) {
   add(pattern);

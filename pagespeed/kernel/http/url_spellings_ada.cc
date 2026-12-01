@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "ada.h"
+#include "base/logging.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/http/configured_host_ada.h"
 #include "pagespeed/kernel/http/url_spellings.h"
@@ -48,6 +49,23 @@ void AppendSegment(StringPiece segment, GoogleString* out) {
   }
 }
 
+// The googleurl spelling of a path, appended to out.
+void AppendPathSpelling(StringPiece path, GoogleString* out) {
+  size_t begin = 0;
+  while (begin <= path.size()) {
+    size_t end = path.find('/', begin);
+    if (end == StringPiece::npos) {
+      end = path.size();
+    }
+    AppendSegment(path.substr(begin, end - begin), out);
+    if (end == path.size()) {
+      break;
+    }
+    out->push_back('/');
+    begin = end + 1;
+  }
+}
+
 // The googleurl spelling of url, or url itself when it has none other.
 GoogleString OtherSpelling(StringPiece url) {
   const size_t authority = url.find("://");
@@ -70,20 +88,7 @@ GoogleString OtherSpelling(StringPiece url) {
     return url.as_string();
   }
   GoogleString result(url.data(), path_start);
-  StringPiece path = url.substr(path_start, path_end - path_start);
-  size_t begin = 0;
-  while (begin <= path.size()) {
-    size_t end = path.find('/', begin);
-    if (end == StringPiece::npos) {
-      end = path.size();
-    }
-    AppendSegment(path.substr(begin, end - begin), &result);
-    if (end == path.size()) {
-      break;
-    }
-    result.push_back('/');
-    begin = end + 1;
-  }
+  AppendPathSpelling(url.substr(path_start, path_end - path_start), &result);
   url.substr(path_end).AppendToString(&result);
   return result;
 }
@@ -112,7 +117,9 @@ GoogleString UnicodeHostSpelling(StringPiece url) {
     authority.remove_prefix(at + 1);
   }
   StringPiece host = authority.substr(0, authority.find(':'));
-  if (host.find("xn--") == StringPiece::npos) {
+  // A host name has at most 253 bytes; a longer one is not converted, which
+  // also bounds the conversion's work.
+  if (host.size() > 253 || host.find("xn--") == StringPiece::npos) {
     return url.as_string();
   }
   const std::string unicode =
@@ -144,26 +151,57 @@ bool EveryUrlSpelling(StringPiece url,
   return unicode == url || check(unicode);
 }
 
+bool EveryUrlPathSpelling(StringPiece path,
+                          absl::FunctionRef<bool(StringPiece spelling)> check) {
+  if (!check(path)) {
+    return false;
+  }
+  if (path.find('|') == StringPiece::npos &&
+      path.find("%2") == StringPiece::npos) {
+    return true;
+  }
+  GoogleString other;
+  AppendPathSpelling(path, &other);
+  return other == path || check(other);
+}
+
 void ForEachUrlPatternSpelling(StringPiece pattern,
                                absl::FunctionRef<void(StringPiece)> add) {
   add(pattern);
-  size_t begin = 0;
-  const StringPiece authority = Authority(pattern, &begin);
-  if (!HasNonAscii(authority) || authority.find('@') != StringPiece::npos) {
+  if (!HasNonAscii(pattern)) {
     return;
   }
-  StringPiece host = authority;
-  StringPiece port;
-  const size_t colon = authority.rfind(':');
-  if (colon != StringPiece::npos) {
-    host = authority.substr(0, colon);
-    port = authority.substr(colon);
-  }
+  // In a pattern '?' is a wildcard, so the host runs to the first '/' only.
   GoogleString ascii;
-  if (ConfiguredHostToAscii(host, &ascii)) {
-    add(StrCat(pattern.substr(0, begin), ascii, port,
-               pattern.substr(begin + authority.size())));
+  const size_t scheme_end = pattern.find("://");
+  if (scheme_end != StringPiece::npos) {
+    const size_t begin = scheme_end + 3;
+    size_t end = pattern.find('/', begin);
+    if (end == StringPiece::npos) {
+      end = pattern.size();
+    }
+    const StringPiece authority = pattern.substr(begin, end - begin);
+    if (!HasNonAscii(authority)) {
+      return;  // the Unicode text is in the path
+    }
+    StringPiece host = authority;
+    StringPiece port;
+    const size_t colon = authority.rfind(':');
+    if (colon != StringPiece::npos) {
+      host = authority.substr(0, colon);
+      port = authority.substr(colon);
+    }
+    if (authority.find('@') == StringPiece::npos &&
+        ConfiguredHostToAscii(host, &ascii)) {
+      add(StrCat(pattern.substr(0, begin), ascii, port, pattern.substr(end)));
+      return;
+    }
   }
+  LOG(WARNING) << "URL pattern " << pattern
+               << " has a host in Unicode that is matched only against the "
+                  "Unicode spelling of a URL's host (lowercase, normalization "
+                  "form C); write it as scheme://host, in that form, for it "
+                  "to match the host as URLs report it.";
 }
 
 }  // namespace net_instaweb
