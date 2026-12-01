@@ -3056,20 +3056,26 @@ class RewriteOptions {
   // previous Disallow wildcards.
   void Allow(StringPiece wildcard_pattern) {
     Modify();
-    allow_resources_.MakeWriteable()->Allow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_resources_.MakeWriteable()->Allow(spelling);
+    });
   }
 
   // Registers a wildcard pattern for to be disallowed, potentially overriding
   // previous Allow wildcards.
   void Disallow(StringPiece wildcard_pattern) {
     Modify();
-    allow_resources_.MakeWriteable()->Disallow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_resources_.MakeWriteable()->Disallow(spelling);
+    });
   }
 
   // Like Allow().  See IsAllowedWhenInlining().
   void AllowWhenInlining(StringPiece wildcard_pattern) {
     Modify();
-    allow_when_inlining_resources_.MakeWriteable()->Allow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_when_inlining_resources_.MakeWriteable()->Allow(spelling);
+    });
   }
 
   // Helper function to Disallow something except when inlining.  Useful for
@@ -3083,7 +3089,9 @@ class RewriteOptions {
   // Like Disallow().  See IsAllowedWhenInlining().
   void DisallowWhenInlining(StringPiece wildcard_pattern) {
     Modify();
-    allow_when_inlining_resources_.MakeWriteable()->Disallow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_when_inlining_resources_.MakeWriteable()->Disallow(spelling);
+    });
   }
 
   // Blacklist of javascript files that don't like their names changed.

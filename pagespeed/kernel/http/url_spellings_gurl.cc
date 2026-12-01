@@ -12,4 +12,9 @@ bool EveryUrlSpelling(StringPiece url,
   return check(url);
 }
 
+void ForEachUrlPatternSpelling(StringPiece pattern,
+                               absl::FunctionRef<void(StringPiece)> add) {
+  add(pattern);
+}
+
 }  // namespace net_instaweb

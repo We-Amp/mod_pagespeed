@@ -117,6 +117,29 @@ TEST_F(DomainAuthorizationTest, UnreadableUnicodeEntriesAreRefused) {
       // A forbidden code point.
       "b\xc3\xbc"
       "cher<.de",
+      // Characters that map to a wildcard character: an entry must never
+      // become a wildcard it was not written as (fullwidth and small
+      // asterisk).
+      "\xef\xbc\x8a.example.com",
+      "\xef\xbc\x8a",
+      "a\xef\xb9\xa1"
+      "b.example.com",
+      "*.a\xef\xbc\x8a"
+      "b.com",
+      // Text that only a whole-URL parse would read as another host, or as a
+      // host plus a fragment or a path.
+      "b\xc3\xbc"
+      "cher.de@evil.com",
+      "b\xc3\xbc"
+      "cher#x.evil.com",
+      "b\xc3\xbc"
+      "cher\\evil.com",
+      "b\xc3\xbc"
+      "cher%2Ede",
+      // A wildcard entry whose labels map to an address.
+      "\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.*",
+      "*.0x\xef\xbc\x97"
+      "f",
   };
   for (const char* entry : kRefused) {
     DomainLawyer lawyer;
@@ -125,8 +148,17 @@ TEST_F(DomainAuthorizationTest, UnreadableUnicodeEntriesAreRefused) {
     EXPECT_EQ(UrlBackendIsAda() ? before + 1 : before,
               handler_.MessagesOfType(kWarning))
         << entry;
-    GoogleUrl loopback("http://127.0.0.1/a.css");
-    EXPECT_FALSE(lawyer.IsDomainAuthorized(page_, loopback)) << entry;
+    const char* const kNever[] = {
+        "http://127.0.0.1/a.css",       "http://evil.com/a.css",
+        "http://www.example.com/a.css", "http://xn--bcher-kva.de/a.css",
+        "http://a.example.com/a.css",   "http://x.a.b.com/a.css",
+    };
+    for (const char* url : kNever) {
+      GoogleUrl gurl(url);
+      EXPECT_FALSE(
+          lawyer.IsDomainAuthorized(GoogleUrl("http://page.test/"), gurl))
+          << entry << " " << url;
+    }
   }
 }
 
@@ -251,6 +283,15 @@ TEST_F(DomainAuthorizationTest, EscapedStarHostIsNeverAWildcard) {
   ASSERT_TRUE(star_entry.AddDomain("%2A.example.com", &handler_));
   GoogleUrl other("http://b.example.com/a.css");
   EXPECT_FALSE(star_entry.IsDomainAuthorized(page_, other));
+}
+
+// A '?' wildcard matches the one character ada decodes "%2A" to; googleurl
+// keeps the escape, which '?' cannot match (class pct-star-host).
+TEST_F(DomainAuthorizationTest, QuestionWildcardAgainstEscapedStar) {
+  ASSERT_TRUE(Add("a?b.example.com"));
+  EXPECT_EQ(UrlBackendIsAda(), Authorized("http://a%2Ab.example.com/a.css"));
+  EXPECT_TRUE(Authorized("http://axb.example.com/a.css"));
+  EXPECT_FALSE(Authorized("http://ab.example.com/a.css"));
 }
 
 // Mapping writes the configured target, and the fetch sees the host that
@@ -465,6 +506,44 @@ TEST_F(UrlPatternTest, InvalidUtf8InQuery) {
   ASSERT_TRUE(url.IsWebValid());
   EXPECT_FALSE(options_->IsAllowed(url.Spec()));
   EXPECT_EQ(UrlBackendIsAda() ? "secret=%FF" : "secret=%EF%BF%BD", url.Query());
+}
+
+// Patterns that name an internationalized host: ada reports the host in
+// punycode, so a pattern written in Unicode still applies to it.  googleurl
+// refuses such URLs, so nothing is rewritten under them there.
+TEST_F(UrlPatternTest, UnicodeHostPatterns) {
+  const GoogleString unicode_url = StrCat("http://", kUnicodeHost, "/a.css");
+  GoogleUrl url(unicode_url);
+  if (!UrlBackendIsAda()) {
+    EXPECT_FALSE(url.IsAnyValid());
+    return;
+  }
+  ASSERT_TRUE(url.IsWebValid());
+  options_->Disallow(StrCat("http://", kUnicodeHost, "/*"));
+  options_->Disallow(StrCat("*.b\xc3\xbc", "cher.org/*"));
+  EXPECT_FALSE(options_->IsAllowed(url.Spec()));
+  GoogleUrl sub(StrCat("http://www.b\xc3\xbc", "cher.org/a.css"));
+  ASSERT_TRUE(sub.IsWebValid());
+  EXPECT_FALSE(options_->IsAllowed(sub.Spec()));
+  EXPECT_TRUE(options_->IsAllowed("http://example.com/a.css"));
+  // A pattern without a scheme still names the host.
+  std::unique_ptr<RewriteOptions> bare(options()->NewOptions());
+  bare->Disallow(
+      "*b\xc3\xbc"
+      "cher*");
+  EXPECT_FALSE(bare->IsAllowed(url.Spec()));
+  // Purges and invalidation written in Unicode reach the punycode URL.
+  options_->PurgeUrl(unicode_url, 1000);
+  EXPECT_FALSE(options_->IsUrlCacheValid(url.Spec(), 500, false));
+  options_->AddUrlCacheInvalidationEntry(
+      StrCat("http://", kUnicodeHost, "/x/*"), 1000, false);
+  GoogleUrl under(StrCat("http://", kUnicodeHost, "/x/b.css"));
+  EXPECT_FALSE(options_->IsUrlCacheValid(under.Spec(), 500, true));
+  // An allow list in Unicode keeps working for that host.
+  std::unique_ptr<RewriteOptions> allow(options()->NewOptions());
+  allow->Disallow("*");
+  allow->Allow(StrCat("http://", kUnicodeHost, "/*"));
+  EXPECT_TRUE(allow->IsAllowed(url.Spec()));
 }
 
 // --- LoadFromFile -------------------------------------------------------

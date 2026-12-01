@@ -395,7 +395,9 @@ cc_library(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
     ] + select({
-        "//pagespeed/kernel/http:url_backend_ada": ["@ada"],
+        "//pagespeed/kernel/http:url_backend_ada": [
+            "//pagespeed/kernel/http:configured_host_ada",
+        ],
         "//conditions:default": [],
     }),
 )

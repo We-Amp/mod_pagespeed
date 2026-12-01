@@ -4,11 +4,17 @@
 // The ada parser (WHATWG URL Standard) keeps a '|' in a path and an escaped
 // dot inside a path segment ("a%2eb") as written; the googleurl parser writes
 // "%7C" and decodes the dot.  A URL this build wrote therefore has a second
-// spelling, the one an operator pattern written before may name.
+// spelling, the one an operator pattern written before may name.  A host ada
+// reports in punycode is also checked in Unicode, the way an operator may
+// have written it.
 
 #include <cstddef>
+#include <string>
+#include <string_view>
 
+#include "ada.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/http/configured_host_ada.h"
 #include "pagespeed/kernel/http/url_spellings.h"
 
 namespace net_instaweb {
@@ -82,6 +88,41 @@ GoogleString OtherSpelling(StringPiece url) {
   return result;
 }
 
+// The authority of text written "scheme://authority/...", or empty.
+StringPiece Authority(StringPiece text, size_t* begin) {
+  const size_t scheme_end = text.find("://");
+  if (scheme_end == StringPiece::npos) {
+    return StringPiece();
+  }
+  *begin = scheme_end + 3;
+  size_t end = text.find_first_of("/?#", *begin);
+  if (end == StringPiece::npos) {
+    end = text.size();
+  }
+  return text.substr(*begin, end - *begin);
+}
+
+// url with a punycode host written in Unicode, or url itself.
+GoogleString UnicodeHostSpelling(StringPiece url) {
+  size_t begin = 0;
+  StringPiece authority = Authority(url, &begin);
+  const size_t at = authority.rfind('@');
+  if (at != StringPiece::npos) {
+    begin += at + 1;
+    authority.remove_prefix(at + 1);
+  }
+  StringPiece host = authority.substr(0, authority.find(':'));
+  if (host.find("xn--") == StringPiece::npos) {
+    return url.as_string();
+  }
+  const std::string unicode =
+      ada::idna::to_unicode(std::string_view(host.data(), host.size()));
+  if (unicode.empty()) {
+    return url.as_string();
+  }
+  return StrCat(url.substr(0, begin), unicode, url.substr(begin + host.size()));
+}
+
 }  // namespace
 
 bool EveryUrlSpelling(StringPiece url,
@@ -89,13 +130,40 @@ bool EveryUrlSpelling(StringPiece url,
   if (!check(url)) {
     return false;
   }
-  // Most URLs have neither form; skip building a copy for them.
+  // Most URLs have none of the forms; skip building copies for them.
   if (url.find('|') == StringPiece::npos &&
-      url.find("%2") == StringPiece::npos) {
+      url.find("%2") == StringPiece::npos &&
+      url.find("xn--") == StringPiece::npos) {
     return true;
   }
   const GoogleString other = OtherSpelling(url);
-  return other == url || check(other);
+  if (other != url && !check(other)) {
+    return false;
+  }
+  const GoogleString unicode = UnicodeHostSpelling(url);
+  return unicode == url || check(unicode);
+}
+
+void ForEachUrlPatternSpelling(StringPiece pattern,
+                               absl::FunctionRef<void(StringPiece)> add) {
+  add(pattern);
+  size_t begin = 0;
+  const StringPiece authority = Authority(pattern, &begin);
+  if (!HasNonAscii(authority) || authority.find('@') != StringPiece::npos) {
+    return;
+  }
+  StringPiece host = authority;
+  StringPiece port;
+  const size_t colon = authority.rfind(':');
+  if (colon != StringPiece::npos) {
+    host = authority.substr(0, colon);
+    port = authority.substr(colon);
+  }
+  GoogleString ascii;
+  if (ConfiguredHostToAscii(host, &ascii)) {
+    add(StrCat(pattern.substr(0, begin), ascii, port,
+               pattern.substr(begin + authority.size())));
+  }
 }
 
 }  // namespace net_instaweb
