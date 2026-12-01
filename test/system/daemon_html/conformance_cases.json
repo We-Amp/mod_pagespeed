@@ -31527,7 +31527,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -31608,7 +31611,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -31688,7 +31694,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -31768,7 +31777,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -31848,7 +31860,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -31929,7 +31944,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -32013,7 +32031,10 @@
                 }
               ],
               "counters": {
-                "daemon_html_refused_cookie_echo": 0
+                "daemon_html_refused_cookie_echo": 0,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 1,
+                "daemon_html_refused": 0
               }
             }
           }
@@ -32889,7 +32910,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -32970,7 +32994,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -33050,7 +33077,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -33130,7 +33160,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -33210,7 +33243,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -33291,7 +33327,10 @@
             "expect": {
               "calls_exclude": ["ps_cache_write_original_site", "ps_cache_write_headers_sidecar_site"],
               "counters": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               },
               "decision_lines": {
                 "contains": ["\"reason\":\"cookie_echo\"", "\"detail\":\"_ga\""],
@@ -33375,7 +33414,10 @@
                 }
               ],
               "counters": {
-                "daemon_html_refused_cookie_echo": 0
+                "daemon_html_refused_cookie_echo": 0,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 1,
+                "daemon_html_refused": 0
               }
             }
           }
@@ -45276,7 +45318,10 @@
             "expect": {
               "stored": false,
               "counter_delta": {
-                "daemon_html_refused_cookie_echo": 1
+                "daemon_html_refused_cookie_echo": 1,
+                "daemon_html_evaluated": 1,
+                "daemon_html_would_store": 0,
+                "daemon_html_refused": 1
               }
             }
           },

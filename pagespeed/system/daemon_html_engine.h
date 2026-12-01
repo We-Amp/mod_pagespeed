@@ -1100,8 +1100,6 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
               const DaemonHtmlHeaderLines& store_view,
               const std::vector<GoogleString>& age_lines,
               const GoogleString& body, bool agent_request,
-              const std::vector<std::pair<GoogleString, GoogleString>>&
-                  ignorable_cookies,
               uint64 request_stamp);
   void MaybeRemoveOnRefusal(const DaemonHtmlRequestFacts& facts,
                             const GoogleString& url,

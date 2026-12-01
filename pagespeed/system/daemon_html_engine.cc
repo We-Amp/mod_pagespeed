@@ -2599,10 +2599,11 @@ void DaemonHtmlEngine::Report(const DaemonHtmlRecording& r,
                                                  : found->second)
         ->Add(1);
   }
-  // A store is logged when it is written (Commit).  The decision line has
-  // no report-only form of the engine's echo refusal: counted, not logged.
+  // A store is logged when it is written (Commit).  The engine's echo
+  // refusal is logged by the caller with the cookie's name (a serving
+  // line); the decision line has no report-only form of it.
   if (log_ == nullptr || (serve_line && would_store) ||
-      (!serve_line && v.reason == kCookieEchoReason)) {
+      v.reason == kCookieEchoReason) {
     return;
   }
 
@@ -2797,6 +2798,26 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     Report(*r, too_large, true, store_view, final_view, /*serve_line=*/true);
     return;
   }
+  // A page that repeats the value of an ignore-listed cookie means the
+  // origin answered for this visitor: never stored.  Decided before the
+  // page is counted, so it counts refused for cookie_echo, never as a
+  // would-store, exactly as in report-only.
+  if (store_ok && final_ok && store.stores() && fin.stores() &&
+      !r->ignorable_cookies_.empty()) {
+    GoogleString echoed;
+    if (EchoedCookie(r->ignorable_cookies_, r->body_, store_view, &echoed)) {
+      StoreVerdict refused = fin;
+      refused.action = kPsHtmlStoreActionRefuse;
+      refused.reason = kCookieEchoReason;
+      refused.detail.clear();
+      Report(*r, refused, true, store_view, final_view, /*serve_line=*/true);
+      LogServeSide("refuse", kCookieEchoReason, r->facts_.host, r->facts_.path,
+                   r->status_, r->body_.size(),
+                   std::min(store.lifetime_s, fin.lifetime_s), nullptr, -1,
+                   nullptr, echoed);
+      return;
+    }
+  }
   // A store needs both views; the refusal, when there is one, is the view
   // that refused (the store view first).
   Report(*r, store_ok && !store.stores() ? store : fin, store_ok && final_ok,
@@ -2833,13 +2854,13 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     DaemonHtmlRequestFacts facts = r->facts_;
     GoogleString body;
     body.swap(r->body_);
-    r->port_->RunBlocking(DaemonHtmlCommit(
-        [this, facts = std::move(facts), url, hostname, verdict,
-         store_view = std::move(store_view), ages = std::move(ages),
-         body = std::move(body), hold, agent_request,
-         ignorable = r->ignorable_cookies_, stamp = r->request_stamp_] {
+    r->port_->RunBlocking(
+        DaemonHtmlCommit([this, facts = std::move(facts), url, hostname,
+                          verdict, store_view = std::move(store_view),
+                          ages = std::move(ages), body = std::move(body), hold,
+                          agent_request, stamp = r->request_stamp_] {
           Commit(facts, url, hostname, verdict, store_view, ages, body,
-                 agent_request, ignorable, stamp);
+                 agent_request, stamp);
         }));
     return;
   }
@@ -2847,14 +2868,14 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
                        r->port_);
 }
 
-void DaemonHtmlEngine::Commit(
-    const DaemonHtmlRequestFacts& facts, const GoogleString& url,
-    const GoogleString& hostname, const StoreVerdict& verdict,
-    const DaemonHtmlHeaderLines& store_view,
-    const std::vector<GoogleString>& ages, const GoogleString& body,
-    bool agent_request,
-    const std::vector<std::pair<GoogleString, GoogleString>>& ignorable_cookies,
-    uint64 request_stamp) {
+void DaemonHtmlEngine::Commit(const DaemonHtmlRequestFacts& facts,
+                              const GoogleString& url,
+                              const GoogleString& hostname,
+                              const StoreVerdict& verdict,
+                              const DaemonHtmlHeaderLines& store_view,
+                              const std::vector<GoogleString>& ages,
+                              const GoogleString& body, bool agent_request,
+                              uint64 request_stamp) {
   const DaemonAbi* abi = deps_.substrate.abi;
   void* cache = Cache();
   if (cache == nullptr) return;
@@ -3002,20 +3023,6 @@ void DaemonHtmlEngine::Commit(
           return;
         }
       }
-    }
-  }
-
-  // An ignore-listed cookie's value that the page or a stored header
-  // repeats means the origin answered for this visitor: never stored.  Only
-  // a store that writes is checked (a skip writes nothing).
-  if (!ignorable_cookies.empty()) {
-    GoogleString echoed;
-    if (EchoedCookie(ignorable_cookies, body, store_view, &echoed)) {
-      counters_->refused_by_reason[kCookieEchoReason]->Add(1);
-      LogServeSide("refuse", kCookieEchoReason, facts.host, facts.path, 200,
-                   body.size(), verdict.lifetime_s, nullptr, -1, nullptr,
-                   echoed);
-      return;
     }
   }
 
