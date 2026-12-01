@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
@@ -32,11 +33,9 @@ cc_library(
         "content_type.cc",
         "data_url.cc",
         "domain_registry.cc",
-        "google_url.cc",
         "headers.cc",
         "http_names.cc",
         "http_options.cc",
-        "query_params.cc",
         "request_headers.cc",
         "response_headers.cc",
         "response_headers_parser.cc",
@@ -51,11 +50,9 @@ cc_library(
         "content_type.h",
         "data_url.h",
         "domain_registry.h",
-        "google_url.h",
         "headers.h",
         "http_names.h",
         "http_options.h",
-        "query_params.h",
         "request_headers.h",
         "response_headers.h",
         "response_headers_parser.h",
@@ -65,11 +62,104 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":google_url",
         ":http_proto_cc",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/util:util_re2",
-        "@com_googlesource_googleurl//url",
         "@libpsl//:libpsl",
+    ],
+)
+
+# GoogleUrl and the URL parser behind it.  The parser is chosen at build
+# time: --//pagespeed/kernel/http:url_backend=gurl (googleurl, the default)
+# or =ada.  A build links only the backend it selects; tests, benchmarks and
+# fuzzers may link both backend libraries and switch between them
+# (google_url_backend.h).
+string_flag(
+    name = "url_backend",
+    build_setting_default = "gurl",
+    values = [
+        "ada",
+        "gurl",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "url_backend_gurl",
+    flag_values = {":url_backend": "gurl"},
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "url_backend_ada",
+    flag_values = {":url_backend": "ada"},
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "google_url",
+    srcs = [
+        "google_url.cc",
+        "query_params.cc",
+    ],
+    hdrs = [
+        "google_url.h",
+        "query_params.h",
+    ],
+    local_defines = select({
+        ":url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":google_url_backend",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@com_google_absl//absl/strings",
+    ] + select({
+        ":url_backend_ada": [":google_url_ada"],
+        "//conditions:default": [":google_url_gurl"],
+    }),
+)
+
+cc_library(
+    name = "google_url_backend",
+    hdrs = ["google_url_backend.h"],
+    visibility = [
+        "//benchmark/pagespeed/kernel/http:__pkg__",
+        "//pagespeed/kernel/http:__pkg__",
+        "//test/pagespeed/kernel/http:__pkg__",
+    ],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
+cc_library(
+    name = "google_url_gurl",
+    srcs = ["google_url_gurl.cc"],
+    visibility = [
+        "//benchmark/pagespeed/kernel/http:__pkg__",
+        "//pagespeed/kernel/http:__pkg__",
+        "//test/pagespeed/kernel/http:__pkg__",
+    ],
+    deps = [
+        ":google_url_backend",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@com_googlesource_googleurl//url",
+    ],
+)
+
+cc_library(
+    name = "google_url_ada",
+    srcs = ["google_url_ada.cc"],
+    visibility = [
+        "//benchmark/pagespeed/kernel/http:__pkg__",
+        "//pagespeed/kernel/http:__pkg__",
+        "//test/pagespeed/kernel/http:__pkg__",
+    ],
+    deps = [
+        ":google_url_backend",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@ada",
     ],
 )
 
