@@ -221,6 +221,38 @@ TEST_F(DomainAuthorizationTest, FlippedHostFormsAgainstWildcards) {
   EXPECT_FALSE(Authorized("http://example.com.*/a.css"));
 }
 
+// A host written "%2A": ada decodes it to '*', googleurl keeps "%2A" (class
+// pct-star-host).  A URL's host is only ever matched against configured
+// patterns, never used as one, so a decoded '*' never authorizes other hosts,
+// and an entry without a wildcard never matches it.
+TEST_F(DomainAuthorizationTest, EscapedStarHostIsNeverAWildcard) {
+  ASSERT_TRUE(Add("a.example.com"));
+  ASSERT_TRUE(Add("*.example.net"));
+  const char* const kRefused[] = {
+      "http://%2A.example.com/a.css",
+      "http://%2a/a.css",
+      "http://a%2Ab.example.com/a.css",
+      "http://%2A.example.org/a.css",
+      "http://%2A/a.css",
+  };
+  for (const char* spec : kRefused) {
+    EXPECT_FALSE(Authorized(spec)) << spec;
+  }
+  GoogleUrl star("http://%2A.example.com/a.css");
+  ASSERT_TRUE(star.IsWebValid());
+  EXPECT_EQ(UrlBackendIsAda() ? "*.example.com" : "%2A.example.com",
+            star.Host());
+  // A wildcard entry covers the host under either spelling, as it covers a
+  // literal '*'.
+  EXPECT_TRUE(Authorized("http://%2A.example.net/a.css"));
+  // The authorized host is still that URL alone: the entry for a.example.com
+  // and the URL with a decoded '*' never meet.
+  DomainLawyer star_entry;
+  ASSERT_TRUE(star_entry.AddDomain("%2A.example.com", &handler_));
+  GoogleUrl other("http://b.example.com/a.css");
+  EXPECT_FALSE(star_entry.IsDomainAuthorized(page_, other));
+}
+
 // Mapping writes the configured target, and the fetch sees the host that
 // GoogleUrl reports, never a host only another parser would read.
 TEST_F(DomainAuthorizationTest, MappedOriginAndHostHeader) {
@@ -302,6 +334,15 @@ TEST(CspHostSourceTest, StarDotMatchesSubdomainsOnly) {
 
 // A path in a host source is matched component by component; a control byte
 // at the end of a component in the policy keeps the component distinct.
+// Class pct-star-host: a decoded '*' in a URL's host is matched as text and
+// never widens a host source.
+TEST(CspHostSourceTest, EscapedStarHostIsMatchedAsText) {
+  EXPECT_FALSE(CspAllows("img-src a.example.com", "http://%2A.example.com/a"));
+  EXPECT_FALSE(CspAllows("img-src example.com", "http://%2A/a"));
+  EXPECT_TRUE(CspAllows("img-src *.example.com", "http://%2A.example.com/a"));
+  EXPECT_FALSE(CspAllows("img-src *.example.com", "http://%2A/a"));
+}
+
 TEST(CspHostSourceTest, PathComponentsKeepControlBytes) {
   EXPECT_TRUE(CspAllows("img-src example.org/a/b", "http://example.org/a/b"));
   EXPECT_FALSE(
@@ -411,6 +452,19 @@ TEST_F(UrlPatternTest, InvalidationCoversEverySpelling) {
   GoogleUrl fresh("http://example.com/x.z/a.css");
   EXPECT_TRUE(options_->IsUrlCacheValid(fresh.Spec(), 500, true));
   EXPECT_TRUE(options_->IsUrlCacheValid(fresh.Spec(), 2000, true));
+}
+
+// Class invalid-utf8: a byte that is not UTF-8 in a query or fragment is
+// written as U+FFFD by googleurl and kept percent-encoded by ada.  A pattern
+// that names the byte's own escape refuses it on ada; one written against the
+// replacement character names it on googleurl.  Both refuse when the pattern
+// does not depend on the byte.
+TEST_F(UrlPatternTest, InvalidUtf8InQuery) {
+  options_->Disallow("*?secret=*");
+  GoogleUrl url("http://example.com/a.css?secret=\xff");
+  ASSERT_TRUE(url.IsWebValid());
+  EXPECT_FALSE(options_->IsAllowed(url.Spec()));
+  EXPECT_EQ(UrlBackendIsAda() ? "secret=%FF" : "secret=%EF%BF%BD", url.Query());
 }
 
 // --- LoadFromFile -------------------------------------------------------
