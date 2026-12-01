@@ -16,6 +16,7 @@
 #                 fuzz-packs, fuzz-url, fuzz-js
 #   fleet-iis     iis-asan-systest, iis-appverif-matrix (a Windows host with
 #                 IIS; no hosted twin, so they are skipped without the fleet)
+#   hosted arm64  fuzz-url-arm64
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
 #                 pin staleness check and of the image scan mode)
 #
@@ -2533,6 +2534,7 @@ jobs:
     timeout-minutes: 150
     env:
       FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '600' }}
+      URL_FUZZ_ARCH: x64
     steps:
       # libFuzzer reads a non-numeric budget as "no limit" and a budget past
       # the job timeout loses the corpus save, so bound it before anything
@@ -2657,122 +2659,97 @@ jobs:
           cp -f bazel-bin/pagespeed/kernel/http/google_url_fuzz "${RUNNER_TEMP}/url-fuzz-bin/url_diff_fuzz_lf"
           EOS
 
-      - name: Restore the persisted corpus (url-fuzz-corpus)
+      # age encrypts the evidence before upload (see "Encrypt the evidence").
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
+      - name: Restore the persisted corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/url-fuzz-corpus
-          key: url-fuzz-corpus-v1-${{ github.run_id }}
-          restore-keys: url-fuzz-corpus-v1-
+          path: ${{ runner.temp }}/url-fuzz/corpus
+          key: url-fuzz-corpus-v1-x64-${{ github.run_id }}
+          restore-keys: url-fuzz-corpus-v1-x64-
 
-      - name: Seed the corpus from the URL corpus and the harness seeds
+      # Seeds, the seed replay in both modes, libFuzzer in the invariant then
+      # the differential mode, and the corpus scrub (tools/ci/url-fuzz-lane.sh).
+      # Reports and units stay in files; the log gets status lines and counts.
+      - name: Run the lane
         run: |
-          docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
-          set -euo pipefail
-          S="${RUNNER_TEMP}/url-fuzz-seeds"
-          rm -rf "${S}"; mkdir -p "${S}" "${RUNNER_TEMP}/url-fuzz-corpus"
-          python3 tools/url-corpus/fuzz_seeds.py \
-            test/pagespeed/kernel/http/testdata/url-corpus-v1.tsv "${S}"
-          ASAN_OPTIONS=detect_leaks=0 "${RUNNER_TEMP}/url-fuzz-bin/url_fuzz_replay" --dump_corpus="${S}"
-          # Plain files. -n: never overwrite what the persisted cache grew.
-          cp -n "${S}"/* "${RUNNER_TEMP}/url-fuzz-corpus"/
-          EOS
-
-      - name: Run the seed replay (ASan regression floor, both modes)
-        run: |
-          set +e
-          docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
-          export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
-          export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          S="${RUNNER_TEMP}/url-fuzz-seeds"
-          "${RUNNER_TEMP}/url-fuzz-bin/url_fuzz_replay" "${S}"/*
-          INV_RC=$?
-          "${RUNNER_TEMP}/url-fuzz-bin/url_diff_fuzz_replay" "${S}"/*
-          DIFF_RC=$?
-          exit $(( INV_RC != 0 ? INV_RC : DIFF_RC ))
-          EOS
-          echo "REPLAY_RC=$?" >> "$GITHUB_ENV"
-
-      - name: Run libFuzzer (bounded budget, invariants then differential)
-        run: |
-          set +e
           docker exec -i -e FUZZ_SECONDS "${CTR}" bash -s <<'EOS'
-          mkdir -p "${RUNNER_TEMP}/url-fuzz-crashes" "${RUNNER_TEMP}/url-diff-fuzz-crashes"
-          export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
-          export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
-          D=.oss-fuzz/dicts/google_url_fuzzer.dict
-          "${RUNNER_TEMP}/url-fuzz-bin/url_fuzz_lf" "${RUNNER_TEMP}/url-fuzz-corpus" \
-            -max_total_time="${FUZZ_SECONDS}" \
-            -max_len=4096 \
-            -rss_limit_mb=4096 \
-            -dict="${D}" \
-            -artifact_prefix="${RUNNER_TEMP}/url-fuzz-crashes/" \
-            -print_final_stats=1
-          INV_RC=$?
-          "${RUNNER_TEMP}/url-fuzz-bin/url_diff_fuzz_lf" "${RUNNER_TEMP}/url-fuzz-corpus" \
-            -max_total_time="${FUZZ_SECONDS}" \
-            -max_len=4096 \
-            -rss_limit_mb=4096 \
-            -dict="${D}" \
-            -artifact_prefix="${RUNNER_TEMP}/url-diff-fuzz-crashes/" \
-            -print_final_stats=1
-          DIFF_RC=$?
-          exit $(( INV_RC != 0 ? INV_RC : DIFF_RC ))
+          bash tools/ci/url-fuzz-lane.sh "${RUNNER_TEMP}/url-fuzz-bin" "${RUNNER_TEMP}/url-fuzz" "${FUZZ_SECONDS}"
           EOS
-          echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
 
+      # Counts only: a unit is a reproducer and this repository is public, so
+      # no input, report or stack reaches the log, the summary or a cache.
       - name: Gate and write the findings
+        id: gate
         run: |
           set -uo pipefail
-          echo "LANE_RAN=1" >> "$GITHUB_ENV"
-          F="${RUNNER_TEMP}/url-fuzz-crashes/findings.md"
-          mkdir -p "${RUNNER_TEMP}/url-fuzz-crashes"; : > "$F"
-          if [ "${REPLAY_RC:-1}" != "0" ]; then
-            {
-              echo "### Seed replay failed (rc=${REPLAY_RC})"
-              echo
-              echo "The deterministic seed replay (the URL corpus and the harness seeds, both modes) is red; see the run log for the report."
-            } >> "$F"
+          r="${RUNNER_TEMP}/url-fuzz/result"
+          if [ ! -s "$r" ]; then
+            echo "::error::the URL fuzz lane wrote no verdict"
+            echo "### URL fuzz (${URL_FUZZ_x64}): no verdict" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-          if [ "${FUZZ_RC:-1}" != "0" ]; then
-            {
-              echo "### libFuzzer found a failing input (rc=${FUZZ_RC})"
-              echo
-              echo "Reproducers and the corpus: the nightly-url-fuzz-evidence artifact of the run."
-              echo "An invariant violation is under url-fuzz-crashes/, a difference between the"
-              echo "two parsers outside the known classes under url-diff-fuzz-crashes/. Replay"
-              echo "locally with (the differential build prints both parsers' answers):"
-              echo
-              echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/http:google_url_fuzz -- <file>'
-              echo "    bazel run --config=clang-asan -c opt '--per_file_copt=pagespeed/kernel/http/google_url_fuzz[.]cc@-DGOOGLE_URL_FUZZ_DIFFERENTIAL' //pagespeed/kernel/http:google_url_fuzz -- <file>"
-            } >> "$F"
-          fi
-          if [ -s "$F" ]; then
-            cat "$F" >> "$GITHUB_STEP_SUMMARY"
+          cat "$r" >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC1090
+          . "$r"
+          {
+            echo "### URL fuzz (${URL_FUZZ_x64})"
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- seed replay (both modes): $([ "${replay_rc}" = 0 ] && echo clean || echo red)"
+            echo "- libFuzzer exit codes: invariant ${inv_rc}, differential ${diff_rc}; units: ${units}"
+            echo "- corpus inputs that fail on this commit: ${removed}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${replay_rc}" != 0 ] || [ "${inv_rc}" != 0 ] || [ "${diff_rc}" != 0 ] || \
+             [ "${units}" != 0 ] || [ "${removed}" != 0 ]; then
+            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_x64} artifact"
             exit 1
           fi
 
-      # Debugging aid for a failed run, kept briefly. A refused upload
-      # (artifact storage full) must not add a failure of its own.
-      - name: Upload the evidence (crash reproducers and corpus)
+      # The evidence (units and logs) is encrypted to the maintainers' key
+      # (tools/ci/fuzz-evidence-recipient.txt) and only the encrypted file is
+      # uploaded. Fail closed: if the encryption fails, nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
         if: failure()
+        run: |
+          set -euo pipefail
+          ev="${RUNNER_TEMP}/url-fuzz-evidence"
+          rm -rf "${ev}"
+          mkdir -p "${ev}/out"
+          tar -C "${RUNNER_TEMP}/url-fuzz" -cf "${ev}/evidence.tar" \
+            --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
+          [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
+          if ! age -R tools/ci/fuzz-evidence-recipient.txt \
+              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_x64}.tar.age" "${ev}/evidence.tar"; then
+            rm -rf "${ev}"
+            echo "::error::could not encrypt the evidence; nothing is uploaded"
+            exit 1
+          fi
+          rm -f "${ev}/evidence.tar"
+
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: nightly-url-fuzz-evidence
-          path: |
-            ${{ runner.temp }}/url-fuzz-crashes/
-            ${{ runner.temp }}/url-diff-fuzz-crashes/
-            ${{ runner.temp }}/url-fuzz-corpus/
-          if-no-files-found: ignore
-          retention-days: 3
+          name: url-fuzz-evidence-x64
+          path: ${{ runner.temp }}/url-fuzz-evidence/out/url-fuzz-evidence-x64.tar.age
+          if-no-files-found: error
+          retention-days: 7
 
-      # Save even on findings (see fuzz-packs).
-      - name: Persist the corpus (url-fuzz-corpus)
-        if: always() && env.LANE_RAN == '1'
+      # Only a corpus the scrub checked is saved (failing inputs were moved
+      # out of it into the encrypted evidence).
+      - name: Persist the corpus
+        if: always() && steps.gate.outputs.scrub_rc == '0'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/url-fuzz-corpus
-          key: url-fuzz-corpus-v1-${{ github.run_id }}
+          path: ${{ runner.temp }}/url-fuzz/corpus
+          key: url-fuzz-corpus-v1-x64-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Remove the build container
         if: always()
@@ -2785,6 +2762,203 @@ jobs:
             docker exec "${CTR}" bash -c 'sudo chown -R "$(id -u):$(id -g)" /workspace "${RUNNER_TEMP}" 2>/dev/null' >/dev/null 2>&1 || true
             docker rm -f "${CTR}" >/dev/null 2>&1 || true
           fi
+
+  fuzz-url-arm64:
+    permissions:
+      contents: read
+    name: URL parser fuzz (arm64, invariants + differential, libFuzzer)
+    needs: event-guard
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '600' }}
+      URL_FUZZ_ARCH: arm64
+    steps:
+      - name: Validate the fuzz budget
+        run: |
+          if ! [[ "${FUZZ_SECONDS}" =~ ^[0-9]{1,4}$ ]] || [ "$((10#${FUZZ_SECONDS}))" -lt 1 ] || [ "$((10#${FUZZ_SECONDS}))" -gt 1800 ]; then
+            echo "::error::fuzz budget must be a whole number of seconds between 1 and 1800"
+            exit 1
+          fi
+
+      - name: Unlock a previous run's vendored toolchain files
+        run: |
+          [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Stamp GIT_COMMIT
+        run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # As the full tier's hosted arm64 jobs: the vendored tree from
+      # actions/cache, vendored here on a miss.
+      - name: Restore vendored dependencies
+        id: vendor-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor
+          key: mod-pagespeed-vendor-${{ runner.arch }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion', 'bazel/**', 'third_party/**', 'tools/vendor-deps.sh') }}
+          restore-keys: |
+            mod-pagespeed-vendor-${{ runner.arch }}-
+
+      - name: Ensure bazel
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        run: |
+          if command -v bazel >/dev/null 2>&1; then bazel --version; bash tools/ci/check-bazel-version.sh; exit 0; fi
+          npm install -g @bazel/bazelisk@1.28.1 2>/dev/null || sudo npm install -g @bazel/bazelisk@1.28.1
+          bazel --version
+          bash tools/ci/check-bazel-version.sh
+
+      - name: Vendor all dependencies
+        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: "git@github.com:"
+          GIT_TERMINAL_PROMPT: "0"
+        run: bash tools/vendor-deps.sh vendor
+
+      - name: Docker daemon gate
+        run: |
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; echo "docker daemon not ready ($i/30)"; sleep 2; done
+          docker info >/dev/null 2>&1 || { echo "::error::the container daemon is unreachable after 60s"; exit 1; }
+
+      - name: Ensure the dev image
+        run: |
+          CONTENT_IMAGE=$(bash tools/ci/ensure-dev-image.sh arm64 docker)
+          echo "DOCKER_IMAGE=${CONTENT_IMAGE}" >> "$GITHUB_ENV"
+
+      - name: Container identity
+        run: |
+          echo "dev:x:$(id -u):$(id -g)::/workspace:/bin/bash" > "${RUNNER_TEMP}/ci-passwd"
+          cat /etc/passwd >> "${RUNNER_TEMP}/ci-passwd"
+
+      # age encrypts the evidence before upload (see "Encrypt the evidence").
+      - name: Ensure age
+        run: |
+          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          age --version
+
+      # The four harness builds, as in fuzz-url. The modes are defines on the
+      # harness's own source only, so the builds share every other object.
+      - name: Build the replay and libFuzzer binaries
+        run: |
+          mkdir -p "${RUNNER_TEMP}/url-fuzz-bin"
+          docker run --rm --init \
+            --user "$(id -u):$(id -g)" \
+            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
+            -e HOME=/workspace -e USER=dev \
+            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${RUNNER_TEMP}/url-fuzz-bin:/out" \
+            -w /workspace \
+            "${DOCKER_IMAGE}" \
+            bash -c '
+              set -euo pipefail
+              F="--config=vendored --config=clang-libstdcxx13 --cxxopt=-std=c++20 --host_cxxopt=-std=c++20 --define=go_build=disabled --nostamp --config=clang-asan -c opt"
+              LF="--copt=-fsanitize=fuzzer-no-link --linkopt=-fsanitize=fuzzer"
+              H="pagespeed/kernel/http/google_url_fuzz[.]cc"
+              T=//pagespeed/kernel/http:google_url_fuzz
+              B=bazel-bin/pagespeed/kernel/http/google_url_fuzz
+              b() { bazel --output_user_root=/tmp/bazel-out build ${F} "$@" "${T}"; }
+              b && cp -Lf "${B}" /out/url_fuzz_replay
+              b "--per_file_copt=${H}@-DGOOGLE_URL_FUZZ_DIFFERENTIAL" && cp -Lf "${B}" /out/url_diff_fuzz_replay
+              b ${LF} "--per_file_copt=${H}@-DGOOGLE_URL_LIBFUZZER" && cp -Lf "${B}" /out/url_fuzz_lf
+              b ${LF} "--per_file_copt=${H}@-DGOOGLE_URL_LIBFUZZER,-DGOOGLE_URL_FUZZ_DIFFERENTIAL" && cp -Lf "${B}" /out/url_diff_fuzz_lf
+            '
+
+      - name: Restore the persisted corpus
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/url-fuzz/corpus
+          key: url-fuzz-corpus-v1-arm64-${{ github.run_id }}
+          restore-keys: url-fuzz-corpus-v1-arm64-
+
+      - name: Run the lane
+        run: |
+          mkdir -p "${RUNNER_TEMP}/url-fuzz"
+          docker run --rm --init \
+            --user "$(id -u):$(id -g)" \
+            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
+            -e HOME=/workspace -e USER=dev \
+            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${RUNNER_TEMP}/url-fuzz-bin:/url-fuzz-bin:ro" \
+            -v "${RUNNER_TEMP}/url-fuzz:/url-fuzz" \
+            -w /workspace \
+            "${DOCKER_IMAGE}" \
+            bash tools/ci/url-fuzz-lane.sh /url-fuzz-bin /url-fuzz "${FUZZ_SECONDS}"
+
+      # Counts only: a unit is a reproducer and this repository is public, so
+      # no input, report or stack reaches the log, the summary or a cache.
+      - name: Gate and write the findings
+        id: gate
+        run: |
+          set -uo pipefail
+          r="${RUNNER_TEMP}/url-fuzz/result"
+          if [ ! -s "$r" ]; then
+            echo "::error::the URL fuzz lane wrote no verdict"
+            echo "### URL fuzz (${URL_FUZZ_arm64}): no verdict" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          cat "$r" >> "$GITHUB_OUTPUT"
+          # shellcheck disable=SC1090
+          . "$r"
+          {
+            echo "### URL fuzz (${URL_FUZZ_arm64})"
+            echo
+            echo "- commit: \`${GITHUB_SHA}\`"
+            echo "- seed replay (both modes): $([ "${replay_rc}" = 0 ] && echo clean || echo red)"
+            echo "- libFuzzer exit codes: invariant ${inv_rc}, differential ${diff_rc}; units: ${units}"
+            echo "- corpus inputs that fail on this commit: ${removed}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${replay_rc}" != 0 ] || [ "${inv_rc}" != 0 ] || [ "${diff_rc}" != 0 ] || \
+             [ "${units}" != 0 ] || [ "${removed}" != 0 ]; then
+            echo "::error::the URL fuzz lane failed: see the encrypted url-fuzz-evidence-${URL_FUZZ_arm64} artifact"
+            exit 1
+          fi
+
+      # The evidence (units and logs) is encrypted to the maintainers' key
+      # (tools/ci/fuzz-evidence-recipient.txt) and only the encrypted file is
+      # uploaded. Fail closed: if the encryption fails, nothing is uploaded.
+      - name: Encrypt the evidence
+        id: encrypt
+        if: failure()
+        run: |
+          set -euo pipefail
+          ev="${RUNNER_TEMP}/url-fuzz-evidence"
+          rm -rf "${ev}"
+          mkdir -p "${ev}/out"
+          tar -C "${RUNNER_TEMP}/url-fuzz" -cf "${ev}/evidence.tar" \
+            --ignore-failed-read crashes replay.log fuzz.log scrub.log result 2>/dev/null || true
+          [ -s "${ev}/evidence.tar" ] || { echo "::error::no evidence to encrypt"; exit 1; }
+          if ! age -R tools/ci/fuzz-evidence-recipient.txt \
+              -o "${ev}/out/url-fuzz-evidence-${URL_FUZZ_arm64}.tar.age" "${ev}/evidence.tar"; then
+            rm -rf "${ev}"
+            echo "::error::could not encrypt the evidence; nothing is uploaded"
+            exit 1
+          fi
+          rm -f "${ev}/evidence.tar"
+
+      - name: Upload the encrypted evidence
+        if: failure() && steps.encrypt.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: url-fuzz-evidence-arm64
+          path: ${{ runner.temp }}/url-fuzz-evidence/out/url-fuzz-evidence-arm64.tar.age
+          if-no-files-found: error
+          retention-days: 7
+
+      # Only a corpus the scrub checked is saved (failing inputs were moved
+      # out of it into the encrypted evidence).
+      - name: Persist the corpus
+        if: always() && steps.gate.outputs.scrub_rc == '0'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/url-fuzz/corpus
+          key: url-fuzz-corpus-v1-arm64-${{ github.run_id }}-${{ github.run_attempt }}
 
   fuzz-js:
     permissions:

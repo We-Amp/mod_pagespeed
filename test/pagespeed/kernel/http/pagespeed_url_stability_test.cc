@@ -10,14 +10,20 @@
 //   * part 1: the .pagespeed. URLs written in the rewriter tests
 //     (tools/url-corpus/pagespeed_url_candidates.py lists them; a relative
 //     one is resolved against http://test.com/), where they decode;
-//   * part 2: for each corpus input that is a valid http(s) URL, the
-//     .pagespeed. URL a cache-extended copy of it gets, once without and
-//     once with a URL signing key.
+//   * part 2: a sample of the corpus inputs that are valid http(s) URLs (the
+//     first kPart2PerClass of each corpus class) with the .pagespeed. URL a
+//     cache-extended copy of each gets, once without and once with a URL
+//     signing key.
 // Columns: id, part, signed (1: decode with the signing key), source (the
 // test text, or the corpus row id), url, filter, hash, and decoded (the
 // original URLs, space-separated, or "-" when the URL names no resource
 // this server can rebuild).  Fields use the corpus escaping, and a space
 // inside a URL is written \x20.
+//
+// EveryCorpusUrlStillDecodes covers all of the corpus without a frozen
+// file: for every corpus input that is a valid http(s) URL it writes the
+// .pagespeed. URLs on googleurl, in the same binary, and decodes them on the
+// parser under test.
 //
 // On each parser every URL must parse as a valid http(s) URL and decode to
 // the same filter, hash and original URLs; a signed URL's signature must
@@ -71,7 +77,9 @@ constexpr char kSigningKey[] = "helloworld";
 constexpr char kCandidateBase[] = "http://test.com/";
 // The filter whose output names part 2 uses.
 constexpr char kFilterId[] = "ce";
-constexpr int kMaxReported = 100;
+constexpr int kMaxReported = 25;
+// Part 2 of the data file keeps this many corpus inputs of each class.
+constexpr int kPart2PerClass = 6;
 
 struct StabilityRow {
   GoogleString id;
@@ -248,6 +256,51 @@ TEST_P(PagespeedUrlStabilityTest, DataChecksumMatches) {
   url_corpus::ExpectChecksum(kDataName);
 }
 
+// What a .pagespeed. URL decoded to on googleurl.
+struct Expected {
+  GoogleString filter;
+  GoogleString hash;
+  GoogleString decoded;
+};
+
+// Whether got, the decoding of url on the parser under test, is the one
+// expected for a URL of corpus class cls ("-" for none).  *classed is set
+// when the answer is the class's own expectation rather than the same one.
+bool Matches(const Expected& want, const GoogleString& cls, bool ada,
+             bool is_signed, const GoogleUrl& url, const Decoded& got,
+             bool* classed) {
+  *classed = false;
+  if (got.named && got.filter == want.filter && got.hash == want.hash &&
+      got.decoded == want.decoded && (!is_signed || got.resource)) {
+    return true;
+  }
+  if (ada && cls == "space-in-host") {
+    // The URL is invalid on ada: such URLs are no longer rewritten or
+    // served (they fail closed).
+    *classed = true;
+    return !url.IsWebValid() && !got.named && !got.resource;
+  }
+  if (ada && cls == "star-host") {
+    // ada reads %2A in a host as '*': the URL names the same resource under
+    // the host googleurl wrote as %2A, and a signature over the googleurl
+    // spelling is refused (fails closed).
+    *classed = true;
+    GoogleString decoded = want.decoded;
+    GlobalReplaceSubstring("%2A", "*", &decoded);
+    return got.named && got.filter == want.filter && got.hash == want.hash &&
+           got.decoded == decoded && (!is_signed || !got.resource);
+  }
+  return false;
+}
+
+GoogleString Describe(const Expected& want, const Decoded& got,
+                      bool is_signed) {
+  return StrCat("expected ", want.filter, "/", want.hash, " -> ", want.decoded,
+                ", got ", got.named ? "" : "(no name) ", got.filter, "/",
+                got.hash, " -> ", got.decoded,
+                is_signed && !got.resource ? " (signature refused)" : "");
+}
+
 TEST_P(PagespeedUrlStabilityTest, EarlierUrlsStillDecode) {
   const std::vector<StabilityRow> rows = ReadData();
   ASSERT_FALSE(rows.empty());
@@ -261,53 +314,97 @@ TEST_P(PagespeedUrlStabilityTest, EarlierUrlsStillDecode) {
   int part1 = 0;
   int part2 = 0;
   int signed_rows = 0;
-  std::map<GoogleString, int> classed;
+  std::map<GoogleString, int> classed_count;
   for (const StabilityRow& row : rows) {
     (row.part == "1" ? part1 : part2)++;
     signed_rows += row.is_signed;
     GoogleUrl url(row.url);
     const Decoded got = Decode(driver(row.is_signed), url);
-    bool ok = got.named && got.filter == row.filter && got.hash == row.hash &&
-              got.decoded == row.decoded && (!row.is_signed || got.resource);
+    const Expected want{row.filter, row.hash, row.decoded};
     const GoogleString cls = row.part == "2" ? corpus_class[row.source] : "-";
-    if (!ok && ada && cls == "space-in-host") {
-      // The URL is invalid on ada: such URLs are no longer rewritten or
-      // served (they fail closed).
-      ok = !url.IsWebValid() && !got.named && !got.resource;
-    } else if (!ok && ada && cls == "star-host") {
-      // ada reads %2A in a host as '*': the URL names the same resource
-      // under the host googleurl wrote as %2A, and a signature over the
-      // googleurl spelling is refused (fails closed).
-      GoogleString decoded = row.decoded;
-      GlobalReplaceSubstring("%2A", "*", &decoded);
-      ok = got.named && got.filter == row.filter && got.hash == row.hash &&
-           got.decoded == decoded && (!row.is_signed || !got.resource);
-    }
-    if (ok && cls != "-" && cls != "" &&
-        !(got.named && got.decoded == row.decoded &&
-          (!row.is_signed || got.resource))) {
-      ++classed[cls];
-    }
-    if (!ok && ++failures <= kMaxReported) {
-      ADD_FAILURE() << "row " << row.id << " (part " << row.part
-                    << (row.is_signed ? ", signed" : "") << ", "
-                    << url_corpus::Escape(row.source) << ") "
-                    << url_corpus::Escape(row.url) << ": expected "
-                    << row.filter << "/" << row.hash << " -> " << row.decoded
-                    << ", got " << (got.named ? "" : "(no name) ") << got.filter
-                    << "/" << got.hash << " -> " << got.decoded
-                    << (row.is_signed && !got.resource ? " (signature refused)"
-                                                       : "");
+    bool classed = false;
+    if (!Matches(want, cls, ada, row.is_signed, url, got, &classed)) {
+      if (++failures <= kMaxReported) {
+        ADD_FAILURE() << "row " << row.id << " (part " << row.part
+                      << (row.is_signed ? ", signed" : "") << ", "
+                      << url_corpus::Escape(row.source) << ") "
+                      << url_corpus::Escape(row.url) << ": "
+                      << Describe(want, got, row.is_signed);
+      }
+    } else if (classed) {
+      ++classed_count[cls];
     }
   }
   printf(
       "%s: %zu .pagespeed. URLs (part 1: %d, part 2: %d, signed: %d), "
       "%d failures\n",
       GetParam()->name, rows.size(), part1, part2, signed_rows, failures);
-  for (const auto& entry : classed) {
+  for (const auto& entry : classed_count) {
     printf("  decoded as class %s expects: %d\n", entry.first.c_str(),
            entry.second);
   }
+  EXPECT_EQ(0, failures);
+}
+
+TEST_P(PagespeedUrlStabilityTest, EveryCorpusUrlStillDecodes) {
+  const bool ada = GetParam() == &kAdaUrlBackend;
+  int checked = 0;
+  int signed_rows = 0;
+  int failures = 0;
+  std::map<GoogleString, int> classed_count;
+  for (const url_corpus::Row& row : url_corpus::ReadCorpus()) {
+    for (bool is_signed : {false, true}) {
+      GoogleString emitted;
+      Expected want;
+      {
+        // Written and decoded on googleurl, as by the released builds.
+        ScopedUrlBackendForTesting on_googleurl(&kGurlUrlBackend);
+        std::unique_ptr<GoogleUrl> url;
+        if (row.has_base) {
+          GoogleUrl row_base(row.base);
+          url = std::make_unique<GoogleUrl>(row_base, row.input);
+        } else {
+          url = std::make_unique<GoogleUrl>(row.input);
+        }
+        if (!url->IsWebValid()) {
+          break;
+        }
+        emitted = Emit(driver(is_signed), *url);
+        if (emitted.empty()) {
+          continue;
+        }
+        const GoogleUrl emitted_url(emitted);
+        const Decoded d = Decode(driver(is_signed), emitted_url);
+        if (!d.named || !d.resource || emitted_url.Spec() != emitted) {
+          continue;  // googleurl does not decode its own name either.
+        }
+        want = Expected{d.filter, d.hash, d.decoded};
+      }
+      ++checked;
+      signed_rows += is_signed;
+      const GoogleUrl url(emitted);
+      const Decoded got = Decode(driver(is_signed), url);
+      bool classed = false;
+      if (!Matches(want, row.cls, ada, is_signed, url, got, &classed)) {
+        if (++failures <= kMaxReported) {
+          ADD_FAILURE() << "corpus row " << row.id
+                        << (is_signed ? " (signed) " : " ")
+                        << url_corpus::Escape(emitted) << ": "
+                        << Describe(want, got, is_signed);
+        }
+      } else if (classed) {
+        ++classed_count[row.cls];
+      }
+    }
+  }
+  printf("%s: %d .pagespeed. URLs written on googleurl (signed: %d), "
+         "%d failures\n",
+         GetParam()->name, checked, signed_rows, failures);
+  for (const auto& entry : classed_count) {
+    printf("  decoded as class %s expects: %d\n", entry.first.c_str(),
+           entry.second);
+  }
+  EXPECT_LT(8000, checked);
   EXPECT_EQ(0, failures);
 }
 
@@ -364,10 +461,14 @@ TEST_P(PagespeedUrlStabilityTest, WriteData) {
     }
   }
 
-  // Part 2.
+  // Part 2: the first kPart2PerClass inputs of each class that give a URL.
   int skipped = 0;
   int not_emitted = 0;
+  std::map<GoogleString, int> per_class;
   for (const url_corpus::Row& row : url_corpus::ReadCorpus()) {
+    if (per_class[row.cls] >= kPart2PerClass) {
+      continue;
+    }
     std::unique_ptr<GoogleUrl> url;
     if (row.has_base) {
       GoogleUrl row_base(row.base);
@@ -396,6 +497,9 @@ TEST_P(PagespeedUrlStabilityTest, WriteData) {
         continue;
       }
       add("2", is_signed, row.id, emitted, d);
+      if (is_signed) {
+        ++per_class[row.cls];
+      }
     }
   }
 
