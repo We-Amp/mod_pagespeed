@@ -53,7 +53,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "In-place requests the server could not optimize, either because the URL is already known to be unoptimizable or because the lookup failed; the origin bytes are served unchanged.",
 
   daemon_html_evaluated:
-    "HTML responses the HTML cache judged: classified by the policy, or refused by the request policy before that (counted once, at the store). Nothing is stored or served because of the report. Not seen: on Apache, headers set by output filters that run after the report; on nginx built from its config file, expires and header directives.",
+    "HTML responses the HTML cache judged, including requests the request policy refused at the store. Not seen: on Apache, headers set by output filters that run after the report; on nginx built from its config file, expires and header directives.",
   daemon_html_would_store:
     "HTML responses the policy would store if storing were on. Inside the evaluated count.",
   daemon_html_would_store_no_notify:
