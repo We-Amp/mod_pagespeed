@@ -129,6 +129,21 @@ prints the row count per class and source, the number of web-platform-tests
 rows where ada's answer differs from the test's expectation, and, with the
 reference file, the number of rows where the two parsers differ, by class.
 
+## Tests and fuzzing that read the corpus (mod_pagespeed)
+
+- `//test/pagespeed/kernel/http:url_corpus_test` runs every row through
+  `GoogleUrl` on each URL parser: googleurl must give `gurl_valid`/`gurl_href`,
+  ada `valid`/`href`. It also checks that a valid http(s) URL's spec parses
+  again to itself, and that the C++ class rule used by the fuzz harness
+  (`pagespeed/kernel/http/url_difference_class.cc`) gives every row its
+  `class`.
+- `fuzz_seeds.py CORPUS OUT_DIR` writes the rows as seeds for the fuzz harness
+  `//pagespeed/kernel/http:google_url_fuzz`.
+- `pagespeed_url_candidates.py` lists the `.pagespeed.` URLs written in the
+  rewriter tests, the input of part 1 of
+  `test/pagespeed/kernel/http/testdata/pagespeed-url-stability-v1.tsv` (see
+  `pagespeed_url_stability_test.cc` for how that file is written).
+
 ## Versions
 
 A change to the rows is a new version: `url-corpus-v2.tsv` (with its

@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+//
+// Fuzz harness for GoogleUrl on the ada URL parser
+// (pagespeed/kernel/http/google_url_ada.cc), with an optional differential
+// mode against the googleurl parser.
+//
+//     bazel build --config=clang-asan -c opt \
+//         //pagespeed/kernel/http:google_url_fuzz
+//
+// One source, two build modes (as the other harnesses in this tree):
+//   * default                -> deterministic main(): replays the embedded
+//                               seeds, then every file named on the command
+//                               line; `--dump_corpus=DIR` writes the seeds
+//                               into DIR and exits.
+//   * -DGOOGLE_URL_LIBFUZZER -> LLVMFuzzerTestOneInput, for linking with
+//                               -fsanitize=fuzzer.
+//
+// The first input byte picks the shape: low bit clear, the rest is one URL
+// parsed on its own; low bit set, the rest is a base URL, a '\n', and a
+// reference resolved against it (no '\n': the reference is empty).
+//
+// Invariant mode (always on).  On ada, any violation aborts:
+//   1. no crash and no sanitizer report, and every accessor of a valid URL
+//      runs;
+//   2. a valid URL's Spec(), parsed again, is valid and gives the same
+//      Spec() (callers store a Spec() and parse it later: cache keys,
+//      rewritten resource names);
+//   3. IsWebValid() is true exactly for a valid http or https URL;
+//   4. resolving a reference against a valid http(s) base never takes the
+//      host (or port) from the reference unless the reference carries an
+//      authority: it starts, after an optional scheme, with two slashes or
+//      backslashes, or it is itself an absolute URL with that host.
+//
+// Differential mode (-DGOOGLE_URL_FUZZ_DIFFERENTIAL).  The same input also
+// goes through the googleurl parser, in the same binary.  Where the two
+// disagree on validity or on Spec() (or, for an http(s) URL both serialize
+// the same way, on a component), the input must be in one of the known
+// difference classes: a corpus class (url_difference_class.h) or a class
+// fuzzing found that the corpus does not have yet (FuzzFoundClass() below).
+// An unclassified difference prints both parsers' answers and aborts.  Only the nightly fuzz lane builds this mode: the two parsers are
+// expected to differ inside the known classes, and the differential run
+// exists to find differences outside them, which a public fuzzing service
+// would otherwise report as bugs.
+
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <system_error>
+
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/google_url_backend.h"
+#include "pagespeed/kernel/http/url_difference_class.h"
+
+namespace {
+
+using net_instaweb::GoogleUrl;
+using net_instaweb::kAdaUrlBackend;
+using net_instaweb::kGurlUrlBackend;
+using net_instaweb::ScopedUrlBackendForTesting;
+
+// Shape byte first ('\x00': one URL; '\x01': base, '\n', reference).
+const char* const kSeeds[] = {
+    "\x01http://a.example/b/c/d.html\n../x/y.css?v=1#f",
+    "\x01http://a.example/b/c/d.html\n//cdn.example/a.js",
+    "\x01http://a.example/b/c/d.html\n\\\\evil.example/a.js",
+    "\x01https://a.example:8443/b/\n/root?q",
+    "\x01http://a.example/b/\nhttps:other.example/x",
+    "\x01http://a.example/b/\nhttp:same-scheme-relative",
+    "\x01http://a.example/b/\n x.css.pagespeed.ce.0.css",
+    "\x01http://a.example/b/\nA.a.css+b.css,Mcc.0.css.pagespeed.cf.0.css",
+    "\x01http://a.example/b/\n%2e%2e/%2E/c",
+    "\x01http://a.example/b/\na%2eb/c|d",
+    "\x01http://a.example/\n\t/\nx",
+    "\x01http://u:p@a.example/\n?only-query",
+    "\x01http://a.example/a/b\n#frag",
+    "\x00http://a.example/a|b",
+    "\x00http://*.example/",
+    "\x00http://a b.example/",
+    "\x00http://u'v@a.example/",
+    "\x00http://xn--nxasmq6b.example/",
+    "\x00http://\xce\xb1\xce\xb2.example/",
+    "\x00http://%5B::1%5D/",
+    "\x00http://[::1.2.3.04]/",
+    "\x00http://[::1]:8080/x",
+    "\x00http://0x7f.1/",
+    "\x00http://2130706433/",
+    "\x00http://0177.0.0.1/",
+    "\x00http://%31%32%37.0.0.1/",
+    "\x00http://\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.1/",
+    "\x00HTTP://A.EXAMPLE:80/%7e/./../x?%41#%42",
+    "\x00https://a.example:443/",
+    "\x00"
+    "data:text/plain,hello",
+    "\x00"
+    "file:///etc/hosts",
+    "\x00mailto:a@example.com",
+    "\x00"
+    "foo://host/path",
+    "\x00javascript:alert(1)",
+    "\x00http://a.example/\"<>`{}^ '",
+    "\x00http://a.example/%00%ff\x7f",
+    "\x00http:\\\\a.example\\b\\c",
+    "\x00  http://a.example/  ",
+    "\x00http://a.example:65536/",
+    "\x00http://",
+    "\x00",
+};
+
+// Text with every byte outside printable ASCII (and the backslash) as \xHH,
+// the corpus's escaping.
+GoogleString Escaped(std::string_view s) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  GoogleString out;
+  for (const char c : s) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u >= 0x20 && u < 0x7f && c != '\\') {
+      out.push_back(c);
+    } else {
+      out.append("\\x");
+      out.push_back(kHex[u >> 4]);
+      out.push_back(kHex[u & 0x0f]);
+    }
+  }
+  return out;
+}
+
+[[noreturn]] void Fail(const char* what, std::string_view base,
+                       std::string_view input) {
+  std::fprintf(stderr,
+               "google_url_fuzz: %s\n  base:  \"%s\"\n  input: \"%s\"\n", what,
+               Escaped(base).c_str(), Escaped(input).c_str());
+  std::abort();
+}
+
+bool IsHttp(const GoogleUrl& url) {
+  return url.IsAnyValid() && (url.SchemeIs("http") || url.SchemeIs("https"));
+}
+
+// Property 1: every accessor runs.  The sum keeps the calls from being
+// optimized away.
+size_t TouchAccessors(const GoogleUrl& url) {
+  size_t n = url.UncheckedSpec().size() + std::strlen(url.spec_c_str());
+  n += url.has_scheme() + url.has_path() + url.has_query() + url.is_empty();
+  if (!url.IsAnyValid()) {
+    // The component accessors are for valid URLs only (they report a
+    // caller bug otherwise).
+    return n;
+  }
+  n += url.Spec().size();
+  n += url.AllExceptQuery().size() + url.AllAfterQuery().size();
+  n += url.AllExceptLeaf().size() + url.LeafWithQuery().size();
+  n += url.LeafSansQuery().size() + url.PathAndLeaf().size();
+  n += url.PathSansLeaf().size() + url.PathSansQuery().size();
+  n += url.NetPath().size() + url.ExtractFileName().size();
+  n += url.Host().size() + url.HostAndPort().size() + url.Origin().size();
+  n += url.Query().size() + url.Scheme().size();
+  n += static_cast<size_t>(url.IntPort() + url.EffectiveIntPort());
+  if (url.IsWebValid()) {
+    GoogleUrl self(url, "x");
+    n += url.Relativize(net_instaweb::kRelativePath, self).size();
+    n += url.Relativize(net_instaweb::kAbsolutePath, self).size();
+    n += url.Relativize(net_instaweb::kNetPath, self).size();
+  }
+  return n;
+}
+
+// Properties 1 to 3 for one URL on the active parser.
+void CheckUrl(const GoogleUrl& url, std::string_view base,
+              std::string_view input) {
+  static volatile size_t sink = 0;
+  sink = sink + TouchAccessors(url);
+  if (url.IsWebValid() != IsHttp(url)) {
+    Fail("IsWebValid() disagrees with the scheme", base, input);
+  }
+  if (!url.IsAnyValid()) {
+    return;
+  }
+  const GoogleString spec = url.Spec().as_string();
+  GoogleUrl again(spec);
+  if (!again.IsAnyValid() || again.Spec() != spec) {
+    Fail("a valid Spec() does not parse again to itself", base, input);
+  }
+  if (again.IsWebValid() != url.IsWebValid()) {
+    Fail("a Spec() parsed again changes IsWebValid()", base, input);
+  }
+}
+
+// Leading and trailing C0 controls and spaces trimmed, tab and newlines
+// removed: what a URL parser reads.
+GoogleString Stripped(std::string_view s) {
+  size_t begin = 0;
+  size_t end = s.size();
+  while (begin < end && static_cast<unsigned char>(s[begin]) <= 0x20) ++begin;
+  while (end > begin && static_cast<unsigned char>(s[end - 1]) <= 0x20) --end;
+  GoogleString out;
+  for (size_t i = begin; i < end; ++i) {
+    if (s[i] != '\t' && s[i] != '\n' && s[i] != '\r') out.push_back(s[i]);
+  }
+  return out;
+}
+
+// Property 4: does the reference carry the authority the result has?
+bool ReferenceCarriesAuthority(std::string_view ref, const GoogleUrl& result) {
+  const GoogleUrl alone(StringPiece(ref.data(), ref.size()));
+  if (alone.IsAnyValid() && alone.HostAndPort() == result.HostAndPort()) {
+    return true;
+  }
+  const GoogleString s = Stripped(ref);
+  size_t at = 0;
+  if (!s.empty() &&
+      ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))) {
+    size_t i = 1;
+    while (i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) ||
+                            s[i] == '+' || s[i] == '.' || s[i] == '-')) {
+      ++i;
+    }
+    if (i < s.size() && s[i] == ':') at = i + 1;
+  }
+  auto slash = [](char c) { return c == '/' || c == '\\'; };
+  return at + 1 < s.size() && slash(s[at]) && slash(s[at + 1]);
+}
+
+#ifdef GOOGLE_URL_FUZZ_DIFFERENTIAL
+// True when s is not valid UTF-8 (a truncated or overlong sequence, a
+// surrogate, or a byte that cannot start a sequence).
+bool InvalidUtf8(std::string_view s) {
+  size_t i = 0;
+  while (i < s.size()) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    size_t len;
+    uint32_t cp;
+    if (c < 0x80) {
+      ++i;
+      continue;
+    } else if (c >= 0xc2 && c <= 0xdf) {
+      len = 2;
+      cp = c & 0x1f;
+    } else if (c >= 0xe0 && c <= 0xef) {
+      len = 3;
+      cp = c & 0x0f;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+      len = 4;
+      cp = c & 0x07;
+    } else {
+      return true;
+    }
+    if (i + len > s.size()) return true;
+    for (size_t k = 1; k < len; ++k) {
+      const auto cc = static_cast<unsigned char>(s[i + k]);
+      if ((cc & 0xc0) != 0x80) return true;
+      cp = (cp << 6) | (cc & 0x3f);
+    }
+    if ((len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) ||
+        cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      return true;
+    }
+    i += len;
+  }
+  return false;
+}
+
+// True when the authority of s (what follows "scheme:" and any slashes or
+// backslashes, up to the next one or '?' or '#') contains %2A, any case.
+bool PercentStarInAuthority(std::string_view s) {
+  const GoogleString t = Stripped(s);
+  size_t at = 0;
+  const size_t colon = t.find(':');
+  if (colon != GoogleString::npos && t.find_first_of("/\\?#") > colon) {
+    at = colon + 1;
+  } else if (t.size() < 2 || (t[0] != '/' && t[0] != '\\') ||
+             (t[1] != '/' && t[1] != '\\')) {
+    return false;  // A relative reference without an authority.
+  }
+  while (at < t.size() && (t[at] == '/' || t[at] == '\\')) ++at;
+  const size_t end = t.find_first_of("/\\?#", at);
+  GoogleString authority =
+      t.substr(at, end == GoogleString::npos ? GoogleString::npos : end - at);
+  for (char& c : authority) c = std::tolower(static_cast<unsigned char>(c));
+  return authority.find("%2a") != GoogleString::npos;
+}
+
+// Differences outside the corpus classes (url_difference_class.h) that
+// fuzzing has found and that are understood: the input text decides, never
+// either parser's answer.  Each is a candidate for the next corpus
+// version; until then it is listed here.  Returns nullptr for none.
+//   invalid-utf8: the input holds bytes that are not valid UTF-8.  Where
+//     googleurl writes U+FFFD (%EF%BF%BD) for them (userinfo, query,
+//     fragment), ada percent-encodes the bytes as they are.  In a path both
+//     percent-encode the bytes.
+//   pct-star-host: the host holds %2A.  ada decodes it to '*' (as in the
+//     star-host class), googleurl keeps %2A.
+const char* FuzzFoundClass(const std::string_view* base,
+                           std::string_view input) {
+  if (InvalidUtf8(input) || (base != nullptr && InvalidUtf8(*base))) {
+    return "invalid-utf8";
+  }
+  if (PercentStarInAuthority(input) ||
+      (base != nullptr && PercentStarInAuthority(*base))) {
+    return "pct-star-host";
+  }
+  return nullptr;
+}
+
+// The class of an input: a corpus class, else a class found by fuzzing,
+// else "-".
+const char* DifferenceClass(const std::string_view* base,
+                            std::string_view input) {
+  const StringPiece input_sp(input.data(), input.size());
+  const char* cls;
+  if (base == nullptr) {
+    cls = net_instaweb::UrlDifferenceClass(nullptr, input_sp);
+  } else {
+    const StringPiece base_sp(base->data(), base->size());
+    cls = net_instaweb::UrlDifferenceClass(&base_sp, input_sp);
+  }
+  if (std::strcmp(cls, "-") != 0) return cls;
+  const char* found = FuzzFoundClass(base, input);
+  return found != nullptr ? found : "-";
+}
+
+// Components compared when both parsers give an http(s) URL the same Spec().
+bool SameComponents(const GoogleUrl& a, const GoogleUrl& b) {
+  return a.Scheme() == b.Scheme() && a.Host() == b.Host() &&
+         a.HostAndPort() == b.HostAndPort() && a.Origin() == b.Origin() &&
+         a.PathAndLeaf() == b.PathAndLeaf() &&
+         a.PathSansLeaf() == b.PathSansLeaf() && a.Query() == b.Query() &&
+         a.AllExceptLeaf() == b.AllExceptLeaf() &&
+         a.AllExceptQuery() == b.AllExceptQuery() &&
+         a.LeafWithQuery() == b.LeafWithQuery() &&
+         a.ExtractFileName() == b.ExtractFileName() &&
+         a.IntPort() == b.IntPort() &&
+         a.EffectiveIntPort() == b.EffectiveIntPort();
+}
+
+// The two parsers' answers for one URL: same validity, same Spec() and,
+// for http(s), same components; or a known class.
+void Compare(const GoogleUrl& ada, const GoogleUrl& gurl, const char* cls,
+             std::string_view base, std::string_view input) {
+  if (std::strcmp(cls, "-") != 0) {
+    return;
+  }
+  const bool same =
+      ada.IsAnyValid() == gurl.IsAnyValid() &&
+      (!ada.IsAnyValid() ||
+       (ada.Spec() == gurl.Spec() && ada.IsWebValid() == gurl.IsWebValid() &&
+        (!ada.IsWebValid() || SameComponents(ada, gurl))));
+  if (!same) {
+    std::fprintf(stderr, "  ada:       %s \"%s\"\n  googleurl: %s \"%s\"\n",
+                 ada.IsAnyValid() ? "valid" : "invalid",
+                 Escaped(ada.UncheckedSpec()).c_str(),
+                 gurl.IsAnyValid() ? "valid" : "invalid",
+                 Escaped(gurl.UncheckedSpec()).c_str());
+  }
+  if (ada.IsAnyValid() != gurl.IsAnyValid()) {
+    Fail("unclassified difference: validity", base, input);
+  }
+  if (!ada.IsAnyValid()) {
+    return;
+  }
+  if (ada.Spec() != gurl.Spec()) {
+    Fail("unclassified difference: Spec()", base, input);
+  }
+  if (ada.IsWebValid() != gurl.IsWebValid()) {
+    Fail("unclassified difference: IsWebValid()", base, input);
+  }
+  if (ada.IsWebValid() && !SameComponents(ada, gurl)) {
+    Fail("unclassified difference: components", base, input);
+  }
+}
+#endif
+
+void CheckOne(const uint8_t* data, size_t size) {
+  if (size == 0) return;
+  const bool resolve = (data[0] & 1) != 0;
+  std::string_view rest(reinterpret_cast<const char*>(data + 1), size - 1);
+  std::string_view base;
+  std::string_view input = rest;
+  if (resolve) {
+    const size_t nl = rest.find('\n');
+    base = rest.substr(0, nl);
+    input =
+        nl == std::string_view::npos ? std::string_view() : rest.substr(nl + 1);
+  }
+  const StringPiece base_sp(base.data(), base.size());
+  const StringPiece input_sp(input.data(), input.size());
+
+  ScopedUrlBackendForTesting on_ada(&kAdaUrlBackend);
+  if (!resolve) {
+    const GoogleUrl url(input_sp);
+    CheckUrl(url, base, input);
+#ifdef GOOGLE_URL_FUZZ_DIFFERENTIAL
+    ScopedUrlBackendForTesting on_gurl(&kGurlUrlBackend);
+    const GoogleUrl gurl(input_sp);
+    Compare(url, gurl, DifferenceClass(nullptr, input), base, input);
+#endif
+    return;
+  }
+  const GoogleUrl base_url(base_sp);
+  CheckUrl(base_url, base, input);
+  const GoogleUrl url(base_url, input_sp);
+  CheckUrl(url, base, input);
+  if (base_url.IsWebValid() && url.IsWebValid() &&
+      url.HostAndPort() != base_url.HostAndPort() &&
+      !ReferenceCarriesAuthority(input, url)) {
+    Fail("the result's host comes from a reference without an authority", base,
+         input);
+  }
+#ifdef GOOGLE_URL_FUZZ_DIFFERENTIAL
+  ScopedUrlBackendForTesting on_gurl(&kGurlUrlBackend);
+  const GoogleUrl gurl_base(base_sp);
+  const char* base_class = DifferenceClass(nullptr, base);
+  Compare(base_url, gurl_base, base_class, base, input);
+  if (std::strcmp(base_class, "-") != 0 ||
+      base_url.IsAnyValid() != gurl_base.IsAnyValid()) {
+    // A classified base: the resolutions may differ because the bases do.
+    return;
+  }
+  const GoogleUrl gurl(gurl_base, input_sp);
+  Compare(url, gurl, DifferenceClass(&base, input), base, input);
+#endif
+}
+
+void CheckString(std::string_view s) {
+  CheckOne(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+}
+
+// The seeds start with a shape byte that may be NUL.
+size_t SeedSize(const char* seed) {
+  return seed[0] == '\0' ? 1 + std::strlen(seed + 1) : std::strlen(seed);
+}
+
+}  // namespace
+
+#ifdef GOOGLE_URL_LIBFUZZER
+extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
+  CheckOne(data, size);
+  return 0;
+}
+#else
+int main(int argc, char** argv) {
+  if (argc > 1) {
+    const std::string_view arg1(argv[1]);
+    constexpr std::string_view kDumpPrefix = "--dump_corpus=";
+    if (arg1.substr(0, kDumpPrefix.size()) == kDumpPrefix) {
+      const std::string dir(arg1.substr(kDumpPrefix.size()));
+      std::error_code ec;
+      std::filesystem::create_directories(dir, ec);
+      if (ec) {
+        std::fprintf(stderr, "dump_corpus: cannot create %s: %s\n", dir.c_str(),
+                     ec.message().c_str());
+        return 1;
+      }
+      size_t written = 0;
+      for (const char* seed : kSeeds) {
+        char path[4096];
+        std::snprintf(path, sizeof(path), "%s/seed-%02zu", dir.c_str(),
+                      written);
+        FILE* f = std::fopen(path, "wb");
+        if (f == nullptr) {
+          std::fprintf(stderr, "dump_corpus: cannot write %s\n", path);
+          return 1;
+        }
+        const size_t len = SeedSize(seed);
+        const bool short_write = std::fwrite(seed, 1, len, f) != len;
+        if (std::fclose(f) != 0 || short_write) {
+          std::fprintf(stderr, "dump_corpus: write failed on %s\n", path);
+          return 1;
+        }
+        ++written;
+      }
+      std::fprintf(stderr, "dump_corpus: wrote %zu seeds to %s\n", written,
+                   dir.c_str());
+      return 0;
+    }
+  }
+  for (const char* seed : kSeeds) {
+    CheckString(std::string_view(seed, SeedSize(seed)));
+  }
+  size_t files = 0;
+  for (int i = 1; i < argc; ++i) {
+    FILE* f = std::fopen(argv[i], "rb");
+    if (f == nullptr) {
+      std::fprintf(stderr, "skip: cannot read %s\n", argv[i]);
+      continue;
+    }
+    std::string input;
+    char buf[4096];
+    size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
+      input.append(buf, n);
+    }
+    std::fclose(f);
+    CheckString(input);
+    ++files;
+  }
+  std::fprintf(stderr,
+               "google_url fuzz harness (%s): %zu seeds clean; %zu files "
+               "replayed clean\n",
+#ifdef GOOGLE_URL_FUZZ_DIFFERENTIAL
+               "invariants and differential",
+#else
+               "invariants",
+#endif
+               sizeof(kSeeds) / sizeof(kSeeds[0]), files);
+  return 0;
+}
+#endif

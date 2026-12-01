@@ -30,7 +30,9 @@ pagespeed_cc_test(
         exclude = [
             "google_url_test.cc",
             "known_agent_table_test.cc",
+            "pagespeed_url_stability_test.cc",
             "url_corpus_checksum_test.cc",
+            "url_corpus_test.cc",
         ],
     ),
     deps = [
@@ -92,5 +94,50 @@ pagespeed_cc_test(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "@boringssl//:crypto",
+    ],
+)
+
+# Reads the corpus and its googleurl reference for the tests below.
+pagespeed_cc_test_library(
+    name = "url_corpus_test_util",
+    srcs = ["url_corpus_test_util.cc"],
+    hdrs = ["url_corpus_test_util.h"],
+    data = glob(["testdata/url-corpus-v1*"]),
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//test/pagespeed/kernel/base:pagespeed_gtest",
+        "@boringssl//:crypto",
+    ],
+)
+
+# Every corpus row through GoogleUrl on each URL parser, against that
+# parser's expected answer.
+pagespeed_cc_test(
+    name = "url_corpus_test",
+    srcs = ["url_corpus_test.cc"],
+    shard_count = 1,
+    deps = [
+        ":url_corpus_test_util",
+        "//pagespeed/kernel/http:google_url",
+        "//pagespeed/kernel/http:google_url_ada",
+        "//pagespeed/kernel/http:google_url_backend",
+        "//pagespeed/kernel/http:google_url_gurl",
+        "//pagespeed/kernel/http:url_difference_class",
+    ],
+)
+
+# .pagespeed. URLs written by earlier releases still decode, on each URL
+# parser (the test's header describes the data file and how it is written).
+pagespeed_cc_test(
+    name = "pagespeed_url_stability_test",
+    srcs = ["pagespeed_url_stability_test.cc"],
+    data = glob(["testdata/pagespeed-url-stability-v1*"]),
+    shard_count = 1,
+    deps = [
+        ":url_corpus_test_util",
+        "//pagespeed/kernel/http:google_url_ada",
+        "//pagespeed/kernel/http:google_url_backend",
+        "//pagespeed/kernel/http:google_url_gurl",
+        "//test/net/instaweb/rewriter:test_base",
     ],
 )

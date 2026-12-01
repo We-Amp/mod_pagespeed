@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 //
-// GoogleUrl's cost per operation over a URL corpus, on whichever parser the
-// build selected: parsing an absolute URL, resolving a reference against a
-// base, Spec(), Relativize() and AllExceptLeaf().  Each group is timed
-// several times and the median nanoseconds per operation is printed, one
-// "group<TAB>ns/op" line per group, so two builds can be compared line by
-// line.  It uses only GoogleUrl's public API.
+// GoogleUrl's cost per operation over a URL corpus: parsing an absolute URL,
+// resolving a reference against a base, Spec(), Relativize() and
+// AllExceptLeaf().  Each group is timed several times and the median
+// nanoseconds per operation is printed, one "group<TAB>ns/op" line per group,
+// so two builds can be compared line by line.
+//
+// Operations goes through GoogleUrl's public API only, on the parser the build
+// selected.  BothParsers times the same groups on googleurl and on ada in
+// one binary, alternating between the two run by run, and prints the ratio
+// of the medians (ada / googleurl) per group.
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +24,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/google_url_backend.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -118,52 +123,132 @@ void Measure(const char* group, size_t n, Op op) {
          n);
 }
 
-TEST(GoogleUrlSpeedTest, Operations) {
-  Corpus corpus = LoadCorpus();
+// The corpus parsed once, on the parser active when it is built, for the
+// groups that time accessors and resolution.  A URL keeps the parser it was
+// created with.
+struct Parsed {
+  explicit Parsed(const Corpus& corpus) {
+    for (const auto& pair : corpus.relative) {
+      bases.emplace_back(new GoogleUrl(pair.first));
+      resolved.emplace_back(new GoogleUrl(*bases.back(), pair.second));
+    }
+    for (const GoogleString& spec : corpus.absolute) {
+      absolute.emplace_back(new GoogleUrl(spec));
+      if (absolute.back()->IsWebValid()) {
+        web_valid.push_back(absolute.back().get());
+      }
+    }
+    for (size_t i = 0; i < resolved.size(); ++i) {
+      if (resolved[i]->IsWebValid() && bases[i]->IsWebValid()) {
+        web_valid.push_back(resolved[i].get());
+        relativizable.emplace_back(resolved[i].get(), bases[i].get());
+      }
+    }
+  }
 
-  // Parsed once for the groups that time accessors.
   std::vector<std::unique_ptr<GoogleUrl>> bases;
   std::vector<std::unique_ptr<GoogleUrl>> resolved;
-  for (const auto& pair : corpus.relative) {
-    bases.emplace_back(new GoogleUrl(pair.first));
-    resolved.emplace_back(new GoogleUrl(*bases.back(), pair.second));
-  }
+  std::vector<std::unique_ptr<GoogleUrl>> absolute;
   std::vector<const GoogleUrl*> web_valid;
   std::vector<std::pair<const GoogleUrl*, const GoogleUrl*>> relativizable;
-  std::vector<std::unique_ptr<GoogleUrl>> absolute;
-  for (const GoogleString& spec : corpus.absolute) {
-    absolute.emplace_back(new GoogleUrl(spec));
-    if (absolute.back()->IsWebValid()) {
-      web_valid.push_back(absolute.back().get());
-    }
+};
+
+constexpr int kGroups = 5;
+const char* const kGroupNames[kGroups] = {"construct", "resolve", "spec",
+                                          "relativize", "all_except_leaf"};
+
+// Items in group g, and one operation on item i of group g.  Constructing
+// and resolving happen on the parser active at the time of the call.
+size_t GroupSize(int g, const Corpus& corpus, const Parsed& parsed) {
+  switch (g) {
+    case 0:
+      return corpus.absolute.size();
+    case 1:
+      return corpus.relative.size();
+    case 3:
+      return parsed.relativizable.size();
+    default:
+      return parsed.web_valid.size();
   }
-  for (size_t i = 0; i < resolved.size(); ++i) {
-    if (resolved[i]->IsWebValid() && bases[i]->IsWebValid()) {
-      web_valid.push_back(resolved[i].get());
-      relativizable.emplace_back(resolved[i].get(), bases[i].get());
+}
+
+size_t GroupOp(int g, size_t i, const Corpus& corpus, const Parsed& parsed) {
+  switch (g) {
+    case 0: {
+      GoogleUrl url(corpus.absolute[i]);
+      return url.IsWebValid();
     }
+    case 1: {
+      GoogleUrl url(*parsed.bases[i], corpus.relative[i].second);
+      return url.IsWebValid();
+    }
+    case 2:
+      return parsed.web_valid[i]->Spec().size();
+    case 3: {
+      const auto& pair = parsed.relativizable[i];
+      return pair.first->Relativize(kRelativePath, *pair.second).size() +
+             pair.first->Relativize(kAbsolutePath, *pair.second).size();
+    }
+    default:
+      return parsed.web_valid[i]->AllExceptLeaf().size();
   }
+}
+
+TEST(GoogleUrlSpeedTest, Operations) {
+  Corpus corpus = LoadCorpus();
+  Parsed parsed(corpus);
+  printf("parser: %s\n", ActiveUrlBackend().name);
   printf("items: %zu absolute, %zu relative, %zu web-valid\n",
-         corpus.absolute.size(), corpus.relative.size(), web_valid.size());
+         corpus.absolute.size(), corpus.relative.size(),
+         parsed.web_valid.size());
 
   size_t sink = 0;
-  Measure("construct", corpus.absolute.size(), [&](size_t i) {
-    GoogleUrl url(corpus.absolute[i]);
-    sink += url.IsWebValid();
-  });
-  Measure("resolve", corpus.relative.size(), [&](size_t i) {
-    GoogleUrl url(*bases[i], corpus.relative[i].second);
-    sink += url.IsWebValid();
-  });
-  Measure("spec", web_valid.size(),
-          [&](size_t i) { sink += web_valid[i]->Spec().size(); });
-  Measure("relativize", relativizable.size(), [&](size_t i) {
-    const auto& pair = relativizable[i];
-    sink += pair.first->Relativize(kRelativePath, *pair.second).size();
-    sink += pair.first->Relativize(kAbsolutePath, *pair.second).size();
-  });
-  Measure("all_except_leaf", web_valid.size(),
-          [&](size_t i) { sink += web_valid[i]->AllExceptLeaf().size(); });
+  for (int g = 0; g < kGroups; ++g) {
+    Measure(kGroupNames[g], GroupSize(g, corpus, parsed),
+            [&](size_t i) { sink += GroupOp(g, i, corpus, parsed); });
+  }
+  printf("sink %zu\n", sink);
+}
+
+TEST(GoogleUrlSpeedTest, BothParsers) {
+  Corpus corpus = LoadCorpus();
+  const UrlBackendOps* const parsers[2] = {&kGurlUrlBackend, &kAdaUrlBackend};
+  std::unique_ptr<Parsed> parsed[2];
+  for (int p = 0; p < 2; ++p) {
+    ScopedUrlBackendForTesting on(parsers[p]);
+    parsed[p] = std::make_unique<Parsed>(corpus);
+  }
+  printf(
+      "items: %zu absolute, %zu relative, %zu/%zu web-valid "
+      "(googleurl/ada)\n",
+      corpus.absolute.size(), corpus.relative.size(),
+      parsed[0]->web_valid.size(), parsed[1]->web_valid.size());
+
+  size_t sink = 0;
+  printf("group\tgoogleurl ns/op\tada ns/op\tada/googleurl\n");
+  for (int g = 0; g < kGroups; ++g) {
+    std::vector<double> runs[2];
+    for (int rep = -1; rep < kRepetitions; ++rep) {  // -1: warm-up
+      for (int p = 0; p < 2; ++p) {
+        ScopedUrlBackendForTesting on(parsers[p]);
+        const Parsed& data = *parsed[p];
+        const size_t n = GroupSize(g, corpus, data);
+        ASSERT_LT(0u, n) << kGroupNames[g];
+        const double ns =
+            TimeRun(n, [&](size_t i) { sink += GroupOp(g, i, corpus, data); });
+        if (rep >= 0) {
+          runs[p].push_back(ns);
+        }
+      }
+    }
+    double median[2];
+    for (int p = 0; p < 2; ++p) {
+      std::sort(runs[p].begin(), runs[p].end());
+      median[p] = runs[p][runs[p].size() / 2];
+    }
+    printf("%s\t%.1f\t%.1f\t%.2f\n", kGroupNames[g], median[0], median[1],
+           median[1] / median[0]);
+  }
   printf("sink %zu\n", sink);
 }
 

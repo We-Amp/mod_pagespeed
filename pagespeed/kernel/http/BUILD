@@ -1,6 +1,6 @@
 load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 
 licenses(["notice"])  # Apache 2
@@ -160,6 +160,40 @@ cc_library(
         ":google_url_backend",
         "//pagespeed/kernel/base:pagespeed_base",
         "@ada",
+    ],
+)
+
+# The known difference classes between the two URL parsers, decided from
+# the input text (tools/url-corpus/generate.py's rule, in C++).  Tests and
+# fuzzers only.
+cc_library(
+    name = "url_difference_class",
+    srcs = ["url_difference_class.cc"],
+    hdrs = ["url_difference_class.h"],
+    visibility = [
+        "//pagespeed/kernel/http:__pkg__",
+        "//test/pagespeed/kernel/http:__pkg__",
+    ],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
+# Fuzz harness for GoogleUrl on the ada parser (google_url_fuzz.cc): the
+# default build is a deterministic replay; -DGOOGLE_URL_LIBFUZZER exposes
+# LLVMFuzzerTestOneInput for -fsanitize=fuzzer, and
+# -DGOOGLE_URL_FUZZ_DIFFERENTIAL adds the comparison with googleurl.
+#   bazel run --config=clang-asan -c opt \
+#       //pagespeed/kernel/http:google_url_fuzz -- FILES...
+cc_binary(
+    name = "google_url_fuzz",
+    srcs = ["google_url_fuzz.cc"],
+    tags = ["manual"],
+    deps = [
+        ":google_url",
+        ":google_url_ada",
+        ":google_url_backend",
+        ":google_url_gurl",
+        ":url_difference_class",
+        "//pagespeed/kernel/base:pagespeed_base",
     ],
 )
 
