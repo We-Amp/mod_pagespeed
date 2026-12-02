@@ -295,6 +295,39 @@ bool PercentStarInHost(std::string_view s) {
   return host.find("%2a") != GoogleString::npos;
 }
 
+// long-host-span: an upper bound on the host span (google_url_ada.cc's
+// HostSpanTooLong: the authority, any userinfo included) of the URL ada
+// writes for s, over ada's 1 KB limit.  Every byte other than an ASCII
+// letter, digit, '.' or '-' counts as three, the most percent-encoding makes
+// of it, plus room for an IPv4 address written short ("0" is written
+// "0.0.0.0").  ada refuses such a URL, so that every Spec() it gives parses
+// again to itself; googleurl may accept it.  Compare() allows only that
+// difference: ada invalid.  The input text decides, as for the classes below.
+bool MayHaveLongHostSpan(std::string_view s) {
+  const GoogleString t = Stripped(s);
+  size_t at = 0;
+  if (t.size() >= 2 && (t[0] == '/' || t[0] == '\\') &&
+      (t[1] == '/' || t[1] == '\\')) {
+    at = 2;
+  } else {
+    const size_t colon = t.find(':');
+    if (colon == GoogleString::npos || t.find_first_of("/\\?#") < colon) {
+      return false;  // No scheme: a reference without an authority.
+    }
+    at = colon + 1;
+  }
+  while (at < t.size() && (t[at] == '/' || t[at] == '\\')) ++at;
+  size_t bound = 16;
+  for (size_t i = at; i < t.size(); ++i) {
+    const char c = t[i];
+    if (c == '/' || c == '\\' || c == '?' || c == '#') break;
+    const bool kept = std::isalnum(static_cast<unsigned char>(c)) ||
+                      c == '.' || c == '-';
+    bound += kept ? 1 : 3;
+  }
+  return bound > 1024;
+}
+
 // Differences outside the corpus classes (url_difference_class.h) that
 // fuzzing has found and that are understood: the input text decides, never
 // either parser's answer.  Each is a candidate for the next corpus
@@ -308,6 +341,9 @@ bool PercentStarInHost(std::string_view s) {
 //   pct-star-host: the host holds %2A.  ada decodes it to '*' (as in the
 //     star-host class), googleurl keeps %2A.  Compare() still requires the
 //     same URL once googleurl's host is read with %2A as '*'.
+// One more is decided apart, since it holds whatever else the input holds:
+//   long-host-span: the host span ada would write may exceed its 1 KB limit
+//     (MayHaveLongHostSpan()).  Compare() allows only ada invalid for it.
 const char* FuzzFoundClass(const std::string_view* base,
                            std::string_view input) {
   if (InvalidUtf8(input) || (base != nullptr && InvalidUtf8(*base))) {
@@ -405,9 +441,14 @@ GoogleString StarHostSpec(const GoogleUrl& gurl) {
 
 // The two parsers' answers for one URL: same validity, same Spec() and,
 // for http(s), same components; or a known class.  Two fuzz-found classes
-// narrow the comparison instead of skipping it (FuzzFoundClass()).
+// narrow the comparison instead of skipping it (FuzzFoundClass()), and
+// long_host_span allows ada, and only ada, to refuse the URL.
 void Compare(const GoogleUrl& ada, const GoogleUrl& gurl, const char* cls,
-             std::string_view base, std::string_view input) {
+             bool long_host_span, std::string_view base,
+             std::string_view input) {
+  if (long_host_span && !ada.IsAnyValid()) {
+    return;  // long-host-span: ada's limit refused it.
+  }
   const bool invalid_utf8 = std::strcmp(cls, "invalid-utf8") == 0;
   const bool star_host = std::strcmp(cls, "pct-star-host") == 0;
   if (std::strcmp(cls, "-") != 0 && !invalid_utf8 && !star_host) {
@@ -486,7 +527,8 @@ void CheckOne(const uint8_t* data, size_t size) {
 #ifdef GOOGLE_URL_FUZZ_DIFFERENTIAL
     ScopedUrlBackendForTesting on_gurl(&kGurlUrlBackend);
     const GoogleUrl gurl(input_sp);
-    Compare(url, gurl, DifferenceClass(nullptr, input), base, input);
+    Compare(url, gurl, DifferenceClass(nullptr, input),
+            MayHaveLongHostSpan(input), base, input);
 #endif
     return;
   }
@@ -504,14 +546,16 @@ void CheckOne(const uint8_t* data, size_t size) {
   ScopedUrlBackendForTesting on_gurl(&kGurlUrlBackend);
   const GoogleUrl gurl_base(base_sp);
   const char* base_class = DifferenceClass(nullptr, base);
-  Compare(base_url, gurl_base, base_class, base, input);
+  Compare(base_url, gurl_base, base_class, MayHaveLongHostSpan(base), base,
+          input);
   if (std::strcmp(base_class, "-") != 0 ||
       base_url.IsAnyValid() != gurl_base.IsAnyValid()) {
     // A classified base: the resolutions may differ because the bases do.
     return;
   }
   const GoogleUrl gurl(gurl_base, input_sp);
-  Compare(url, gurl, DifferenceClass(&base, input), base, input);
+  Compare(url, gurl, DifferenceClass(&base, input),
+          MayHaveLongHostSpan(input), base, input);
 #endif
 }
 
