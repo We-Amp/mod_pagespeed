@@ -1077,6 +1077,10 @@ TEST_P(GoogleUrlTest, LongHostsAreBounded) {
     expect_reparses(resolved, n);
     EXPECT_EQ(n == 340 || !IsAda(), resolved.IsWebValid()) << n;
   }
+  // 340 bytes and "@hhh" are written as exactly 1024, the limit itself.
+  GoogleUrl at_limit(StrCat("http://", GoogleString(340, '\xff'), "@hhh/"));
+  EXPECT_TRUE(at_limit.IsWebValid());
+  expect_reparses(at_limit, 340);
   // 300 labels of U+00E0: 901 bytes read, 2,400 written ("xn--0ca.").
   // googleurl, built without IDNA, refuses it as well.
   GoogleString labels;
@@ -1095,6 +1099,20 @@ TEST_P(GoogleUrlTest, LongHostsAreBounded) {
       EXPECT_FALSE(GoogleUrl(StrCat("FILE:\\\\", host, "@a/")).IsAnyValid());
       EXPECT_FALSE(GoogleUrl(StrCat("http://", host, "@a/")).IsAnyValid());
     }
+  }
+  // ada writes a file: URL's host "localhost" as no host, so the first path
+  // segment takes the host's place in the written span: 1100 bytes, over the
+  // limit.  The same for a long first segment reached by resolution.
+  const GoogleString segment(1100, 'a');
+  GoogleUrl localhost(StrCat("file://localhost/", segment));
+  expect_reparses(localhost, 1100);
+  EXPECT_EQ(!IsAda(), localhost.IsAnyValid());
+  EXPECT_FALSE(localhost.IsWebValid());
+  GoogleUrl file_root("file:///x.html");
+  for (const GoogleString& ref : {segment, StrCat("/", segment)}) {
+    GoogleUrl resolved(file_root, ref);
+    expect_reparses(resolved, static_cast<int>(ref.size()));
+    EXPECT_EQ(!IsAda(), resolved.IsAnyValid()) << ref.size();
   }
   // A long path, query or opaque URL is not a long host.
   EXPECT_TRUE(GoogleUrl(StrCat("http://a.com/", ascii_long)).IsWebValid());
