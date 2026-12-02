@@ -80,17 +80,14 @@ def sha256_of(data):
     return hashlib.sha256(data).hexdigest()
 
 
-# Attributes that change what is built from the archive, or add a second
-# source of its bytes. The pin admits none of them: an inline BUILD file or a
-# patch the record does not list would make the same record describe different
-# code. Patches go through `patches` (checked files, listed in the record) and
-# `patch_args = ["-p1"]` only.
-FORBIDDEN_ATTRS = (
-    "patch_cmds", "patch_cmds_win", "patch_strip",
-    "patch_tool", "remote_patches", "remote_patch_strip", "build_file_content",
-    "workspace_file", "workspace_file_content", "add_prefix", "integrity",
-    "remote_file_urls", "remote_file_integrity", "remote_module_file_urls",
-    "remote_module_file_integrity",
+# The only attributes the ada http_archive may set: every one of them is read
+# and checked below. Any other attribute (files, strip_components,
+# patch_cmds, build_file_content, integrity, remote_patches, ...) could add or
+# replace bytes the record does not describe, so it fails the check: an
+# allowlist, so an attribute added to http_archive later fails too.
+ALLOWED_ATTRS = (
+    "name", "url", "urls", "sha256", "strip_prefix", "build_file", "patches",
+    "patch_args",
 )
 
 ADA_NAME = re.compile(r'\bname\s*=\s*"ada"')
@@ -181,6 +178,51 @@ def ada_rules(text):
     return found
 
 
+def top_level_arguments(body):
+    """[keyword or None] for each argument of a call, `body` being the text
+    between its parentheses (the closing one included); None marks an
+    argument that is not `identifier = value`. Strings and nested brackets
+    are skipped."""
+    args, depth, i, n = [], 0, 0, len(body)
+    quote, start = None, 0
+
+    def take(end):
+        part = body[start:end].strip()
+        if part:
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", part)
+            args.append(m.group(1) if m else None)
+
+    while i < n:
+        c = body[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if body.startswith(quote, i):
+                i += len(quote)
+                quote = None
+                continue
+            i += 1
+            continue
+        if c in "\"'":
+            quote = c * 3 if body.startswith(c * 3, i) else c
+            i += len(quote)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                take(i)
+                return args
+            depth -= 1
+        elif c == "," and depth == 0:
+            take(i)
+            start = i + 1
+        i += 1
+    take(n)
+    return args
+
+
 def common_block_errors(src, body):
     errors = []
     # A `*args` or `**kwargs` argument can pass any attribute (a patch_cmds,
@@ -188,11 +230,13 @@ def common_block_errors(src, body):
     if re.search(r"(^|[(,])\s*\*", body):
         errors.append(f"{src}: the ada http_archive takes a * or ** argument; "
                       "name every attribute")
-    for attr in FORBIDDEN_ATTRS:
-        if re.search(rf"\b{attr}\s*=", body):
-            errors.append(f"{src}: the ada http_archive sets {attr}; the pin admits no "
-                          "inline BUILD file, second integrity value or patch other "
-                          "than patches + patch_args")
+    for attr in top_level_arguments(body):
+        if attr is None:
+            errors.append(f"{src}: the ada http_archive takes an argument that is not "
+                          "attribute = value")
+        elif attr not in ALLOWED_ATTRS:
+            errors.append(f"{src}: the ada http_archive sets {attr}; it may set only "
+                          f"{', '.join(ALLOWED_ATTRS)}")
     if len(re.findall(r"\bsha256\s*=", body)) != 1:
         errors.append(f"{src}: the ada http_archive must set sha256 exactly once")
     if re.search(r"\burls\s*=", body) and re.search(r"\burl\s*=", body):
@@ -729,6 +773,13 @@ def self_test(root):
          text_edit(insert_in_rule('    patches = ["//third_party:ada.patch"],')), False),
         ("patch_cmds on the ada rule",
          text_edit(insert_in_rule('    patch_cmds = ["true"],')), False),
+        ("files overlay on the ada rule",
+         text_edit(insert_in_rule('    files = {"src/ada_idna.cpp": "//third_party:other.cpp"},')),
+         False),
+        ("strip_components on the ada rule", text_edit(insert_in_rule("    strip_components = 1,")),
+         False),
+        ("unknown attribute on the ada rule",
+         text_edit(insert_in_rule('    some_future_attr = "x",')), False),
         ("**{...} splat in the ada rule",
          text_edit(insert_in_rule('    **{"patch_cmds": ["true"]},')), False),
         ("**NAME splat in the ada rule",
@@ -774,7 +825,38 @@ def self_test(root):
         def strip_patch_attrs(text):
             return re.sub(r"^[ \t]*patch(es|_args)\s*=.*\n", "", text, flags=re.M)
 
+        def bump(data, old, new, old_sha, new_sha):
+            return (data.replace(b'"ada-' + old + b'"', b'"ada-' + new + b'"')
+                    .replace(b"/v" + old + b".tar.gz", b"/v" + new + b".tar.gz")
+                    .replace(b'ADA_VERSION = "' + old + b'"', b'ADA_VERSION = "' + new + b'"')
+                    .replace(old_sha, new_sha))
+
+        def bump_with_patch_kept(tree):
+            # An ada bump in rule and record (and the corpus generator, when
+            # present) that keeps the patch listed: a consistent tree passes.
+            old, new = rec["version"].encode(), b"9.8.7"
+            old_sha, new_sha = rec["sha256"].encode(), b"5" * 64
+            for rel in (pin_file, CORPUS_GENERATOR):
+                path = os.path.join(tree, rel)
+                if os.path.exists(path):
+                    with open(path, "rb") as f:
+                        data = f.read()
+                    bumped = bump(data, old, new, old_sha, new_sha)
+                    assert bumped != data
+                    with open(path, "wb") as f:
+                        f.write(bumped)
+            path = os.path.join(tree, PIN_JSON)
+            with open(path) as f:
+                d = json.load(f)
+            d["version"] = new.decode()
+            d["url"] = ARCHIVE_URL.format(version=new.decode())
+            d["sha256"] = new_sha.decode()
+            assert d["patches"]
+            with open(path, "w") as f:
+                f.write(json.dumps(d, indent=2) + "\n")
+
         cases += [
+            ("ada bump in rule and record, patch kept", bump_with_patch_kept, True),
             ("one-byte edit of the patch file", edit(first, flip_last_byte), False),
             ("patch file missing", remove(first), False),
             ("record names another patch sha256", edit(PIN_JSON, record_patch("sha256", "3" * 64)),

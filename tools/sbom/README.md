@@ -213,7 +213,9 @@ of them fails, and so does one that keeps `third_party/ada.BUILD` or a
 `third_party/ada-*.patch` without a pin the check can read. The name
 `http_archive` must be bound once, to the rule from
 `@bazel_tools//tools/build_defs/repo:http.bzl`, and the ada rule takes no
-`*` or `**` argument. `--self-test` runs the check against broken copies of the tree
+`*` or `**` argument and sets only `name`, `url` or `urls`, `sha256`,
+`strip_prefix`, `build_file`, `patches` and `patch_args` (an allowlist: any
+other attribute, such as `files` or `strip_components`, fails). `--self-test` runs the check against broken copies of the tree
 and fails unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
