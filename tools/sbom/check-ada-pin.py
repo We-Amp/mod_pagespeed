@@ -24,7 +24,10 @@ what the build reads:
     unpatched ada, and the corpus tests check the patched build against it.
 
 A tree with neither an ada pin nor ada-pin.json passes: removing ada removes
-both. A tree with only one of them fails. The build files are read with their
+both, with third_party/ada.BUILD and any third_party/ada-*.patch. A tree with
+only one of them fails, and so does one whose ada BUILD file or patches are
+left without a pin the check can read. The name `http_archive` must be bound
+once, to the rule of @bazel_tools//tools/build_defs/repo:http.bzl. The build files are read with their
 `#` comments removed. The ada rule must be one `http_archive` with exactly one
 sha256 and one URL (the ada-url/ada release archive), no inline BUILD file,
 second integrity value or patch other than `patches` + `patch_args = ["-p1"]`;
@@ -46,6 +49,7 @@ Python standard library only.
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -199,6 +203,55 @@ def common_block_errors(src, body):
     return errors
 
 
+HTTP_BZL = "@bazel_tools//tools/build_defs/repo:http.bzl"
+
+
+def http_archive_binding_errors(src, text):
+    """Errors unless `http_archive` is bound exactly once in comment-free
+    `text`, to the http_archive rule of @bazel_tools' http.bzl: by load()
+    (a .bzl file) or by use_repo_rule() (MODULE.bazel). A rebound name would
+    make every other check here read a rule that is not http_archive."""
+    bindings = []
+    spans = []
+    for call, start, end in calls(text):
+        if call != "load":
+            continue
+        spans.append((start, end))
+        args = text[start + 1:end]
+        m = re.match(r'\s*"([^"]*)"\s*,?(.*)\Z', args, re.S)
+        if not m:
+            if re.search(r"\bhttp_archive\b", args):
+                bindings.append(("load(?)", None))
+            continue
+        label, rest = m.group(1), m.group(2)
+        for positional in re.findall(r'(?:^|,)\s*"([^"]*)"', rest):
+            if positional == "http_archive":
+                bindings.append((label, "http_archive"))
+        for alias, symbol in re.findall(r'(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"',
+                                        rest):
+            if alias == "http_archive":
+                bindings.append((label, symbol))
+    outside = list(text)
+    for start, end in spans:
+        outside[start:end + 1] = " " * (end + 1 - start)
+    outside = "".join(outside)
+    for m in re.finditer(r"^[ \t]*http_archive\s*=(?!=)\s*(.*)$", outside, re.M):
+        rr = re.fullmatch(r'use_repo_rule\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,?\s*\)\s*', m.group(1))
+        bindings.append((rr.group(1), rr.group(2)) if rr else ("assignment", None))
+    if re.search(r"^[ \t]*def\s+http_archive\b", outside, re.M):
+        bindings.append(("def", None))
+    if re.search(r"\bfor\b[^:\n]*\bhttp_archive\b[^:\n]*\bin\b", outside):
+        bindings.append(("for", None))
+    if len(bindings) != 1:
+        return [f"{src}: http_archive must be bound exactly once, to {HTTP_BZL}; "
+                f"found {len(bindings)} binding(s)"]
+    label, symbol = bindings[0]
+    if label != HTTP_BZL or symbol != "http_archive":
+        return [f"{src}: http_archive is bound to {symbol or '?'} from {label}, not to "
+                f"http_archive from {HTTP_BZL}"]
+    return []
+
+
 PATCH_LABEL = r'"//third_party:([A-Za-z0-9][A-Za-z0-9._-]*\.patch)"'
 
 
@@ -261,6 +314,7 @@ def pin_from_module_bazel(text):
         return {"source": MODULE_BAZEL, "version": None, "url": None, "sha256": None,
                 "patches": [], "errors": errors}
     errors.extend(common_block_errors(MODULE_BAZEL, body))
+    errors.extend(http_archive_binding_errors(MODULE_BAZEL, text))
     patches, patch_errors = patches_from_block(MODULE_BAZEL, body, labelled=False)
     errors.extend(patch_errors)
     shas = re.findall(rf'\bsha256\s*=\s*"({HEX64})"\s*[,)]', body)
@@ -312,6 +366,7 @@ def pin_from_repositories_bzl(text):
                           "not http_archive(); this check does not know that form")
         else:
             errors.extend(common_block_errors(src, body))
+            errors.extend(http_archive_binding_errors(src, text))
             patches, patch_errors = patches_from_block(src, body, labelled=True)
             errors.extend(patch_errors)
             if not re.search(rf'\burl\s*=\s*"{RELEASE_URL}%s\.tar\.gz"\s*%\s*ADA_VERSION\s*[,)]',
@@ -440,6 +495,15 @@ def check(root):
     build = read(root, BUILD_FILE)
 
     if not pins and raw is None:
+        stray = ([BUILD_FILE] if build is not None else []) + sorted(
+            os.path.relpath(p, root) for p in
+            glob.glob(os.path.join(root, "third_party", "ada-*.patch")))
+        if stray:
+            errors.append(f"{', '.join(stray)} exist(s), but no ada pin is found in "
+                          "MODULE.bazel or bazel/repositories.bzl (a rule whose name "
+                          "this check cannot read?); remove them with the pin, or "
+                          'name the rule "ada" literally')
+            return errors
         print("ada-pin: no ada pin and no tools/sbom/ada-pin.json; nothing to check.")
         return errors
     if len(pins) > 1:
@@ -609,10 +673,15 @@ def self_test(root):
         ("pin without a record", remove(PIN_JSON), False),
         ("neither a pin nor a record (a revert)",
          both(edit(pin_file, lambda d: strip_pin(d.decode("utf-8")).encode()),
-              remove(PIN_JSON, BUILD_FILE)), True),
+              remove(PIN_JSON, BUILD_FILE, *patches)), True),
         ("neither a pin nor a record, BUILD file left behind",
          both(edit(pin_file, lambda d: strip_pin(d.decode("utf-8")).encode()),
-              remove(PIN_JSON)), True),
+              remove(PIN_JSON, *patches)), False),
+        # The ADA_* constants go too, so only the stray ada files are left.
+        ("computed rule name, record deleted",
+         both(edit(pin_file, lambda d: re.sub(rb"^ADA_(VERSION|SHA)\s*=.*\n", b"", re.sub(
+             rb'name\s*=\s*"ada"', b'name = "a" + "da"', d, count=1), flags=re.M)),
+              remove(PIN_JSON)), False),
     ]
     rec_sha = json.loads(read(root, PIN_JSON))["sha256"]
 
@@ -634,7 +703,23 @@ def self_test(root):
             return out
         return fn
 
+    def rebind_http_archive(text):
+        load_form = f'load("{HTTP_BZL}", "http_archive")'
+        rule_form = f'http_archive = use_repo_rule("{HTTP_BZL}", "http_archive")'
+        if load_form in text:
+            return text.replace(load_form, 'load("//bazel:other.bzl", "http_archive")')
+        assert rule_form in text
+        return text.replace(rule_form,
+                            'http_archive = use_repo_rule("//bazel:other.bzl", "http_archive")')
+
     cases += [
+        ("http_archive rebound to another file", text_edit(rebind_http_archive), False),
+        ("http_archive bound a second time",
+         text_edit(lambda t: t + '\nhttp_archive = use_repo_rule("//bazel:other.bzl", '
+                   '"http_archive")\n'), False),
+        ("http_archive loaded a second time under its name",
+         text_edit(lambda t: 'load("//bazel:other.bzl", http_archive = "my_rule")\n' + t),
+         False),
         ("old hash in a comment above a changed pin", text_edit(comment_old_hash), False),
         ("second sha256 in the ada rule",
          text_edit(insert_in_rule(f'    sha256 = "{rec_sha}",')), False),

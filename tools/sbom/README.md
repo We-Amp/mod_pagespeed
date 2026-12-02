@@ -209,7 +209,11 @@ fails when the record and the tree disagree:
   present.
 
 A tree with neither an ada pin nor `ada-pin.json` passes; one with only one
-of them fails. `--self-test` runs the check against broken copies of the tree
+of them fails, and so does one that keeps `third_party/ada.BUILD` or a
+`third_party/ada-*.patch` without a pin the check can read. The name
+`http_archive` must be bound once, to the rule from
+`@bazel_tools//tools/build_defs/repo:http.bzl`, and the ada rule takes no
+`*` or `**` argument. `--self-test` runs the check against broken copies of the tree
 and fails unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
