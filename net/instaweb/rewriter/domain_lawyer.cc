@@ -851,8 +851,22 @@ bool DomainLawyer::MapDomainHelper(
   if (!IsSchemeSafeToMapTo(to_domain_name, allow_map_to_https)) {
     return false;
   }
-  // Register the domains without authorizing them yet: authorization is
-  // granted only after the mapping has been validated, so that a rejected
+  // Validate the target before registering it, so that a refused mapping
+  // leaves no entry behind.
+  GoogleString to_name = NormalizeDomainName(to_domain_name);
+  if (!Wildcard(to_name).IsSimple()) {
+    handler->Message(kError, "Cannot map to a wildcarded domain: %s",
+                     to_domain_name.as_string().c_str());
+    return false;
+  }
+  GoogleUrl to_url(to_name);
+  if (!to_url.IsAnyValid()) {
+    handler->Message(kWarning, "Cannot map to %s: not a valid domain",
+                     to_domain_name.as_string().c_str());
+    return false;
+  }
+  // Register the target without authorizing it yet: it is authorized only
+  // once at least one source domain has been accepted, so that a refused
   // mapping cannot leave an authorization behind.
   Domain* to_domain = AddDomainHelper(to_domain_name, false,
                                       false /* authorize */, false, handler);
@@ -860,62 +874,62 @@ bool DomainLawyer::MapDomainHelper(
     return false;
   }
 
-  bool ret = false;
+  bool ret = true;
   bool mapped_a_domain = false;
-  GoogleUrl to_url(to_domain->name());
-  if (to_domain->IsWildcarded()) {
-    handler->Message(kError, "Cannot map to a wildcarded domain: %s",
-                     to_domain_name.as_string().c_str());
-  } else if (!to_url.IsAnyValid()) {
-    handler->Message(kWarning, "Cannot map to %s: not a valid domain",
-                     to_domain_name.as_string().c_str());
-  } else {
-    if (authorize_to_domain) {
-      to_domain->set_authorized(true);
+  bool accepted_a_domain = false;
+  StringPieceVector domains;
+  SplitStringPieceToVector(comma_separated_from_domains, ",", &domains, true);
+  for (auto domain_name : domains) {
+    // A wildcarded name is a pattern, not a URL: '?' in it is a wildcard
+    // character, not the start of a query, so it is never parsed as a URL to
+    // compare origins.  Source domains are validated before they are
+    // registered, so that a refused one is not known afterwards.
+    GoogleString from_name = NormalizeDomainName(domain_name);
+    const bool wildcarded = !Wildcard(from_name).IsSimple();
+    GoogleUrl from_url;
+    if (!wildcarded) {
+      from_url.Reset(from_name);
     }
-    StringPieceVector domains;
-    SplitStringPieceToVector(comma_separated_from_domains, ",", &domains, true);
-    ret = true;
-    for (auto domain_name : domains) {
-      Domain* from_domain = AddDomainHelper(
-          domain_name, false, false /* authorize */, false, handler);
-      if (from_domain != nullptr) {
-        // A wildcarded name is a pattern, not a URL: '?' in it is a wildcard
-        // character, not the start of a query, so it is never parsed as a URL
-        // to compare origins.
-        const bool wildcarded = from_domain->IsWildcarded();
-        GoogleUrl from_url;
-        if (!wildcarded) {
-          from_url.Reset(StringPiece(from_domain->name()));
-        }
-        if (wildcarded && !allow_wildcards) {
-          handler->Message(kError, "Cannot map from a wildcarded domain: %s",
-                           domain_name.as_string().c_str());
-          ret = false;
-        } else if (!wildcarded && !from_url.IsAnyValid()) {
-          handler->Message(kWarning, "Cannot map from %s: not a valid domain",
-                           domain_name.as_string().c_str());
-          ret = false;
-        } else if (!wildcarded && to_url.Origin() == from_url.Origin()) {
-          // Ignore requests to map to the same scheme://hostname:port/.
-          from_domain->set_authorized(true);
-        } else {
-          if (domain_name == "*") {
-            authorize_all_domains_ = true;
-          }
-          from_domain->set_authorized(true);
-          bool ok = (from_domain->*set_domain_fn)(to_domain, handler);
-          ret &= ok;
-          mapped_a_domain |= ok;
-        }
+    if (wildcarded && !allow_wildcards) {
+      handler->Message(kError, "Cannot map from a wildcarded domain: %s",
+                       domain_name.as_string().c_str());
+      ret = false;
+      continue;
+    }
+    if (!wildcarded && !from_url.IsAnyValid()) {
+      handler->Message(kWarning, "Cannot map from %s: not a valid domain",
+                       domain_name.as_string().c_str());
+      ret = false;
+      continue;
+    }
+    Domain* from_domain = AddDomainHelper(
+        domain_name, false, false /* authorize */, false, handler);
+    if (from_domain == nullptr) {
+      continue;
+    }
+    if (!wildcarded && to_url.Origin() == from_url.Origin()) {
+      // Ignore requests to map to the same scheme://hostname:port/.
+      from_domain->set_authorized(true);
+      accepted_a_domain = true;
+    } else if ((from_domain->*set_domain_fn)(to_domain, handler)) {
+      if (domain_name == "*") {
+        authorize_all_domains_ = true;
       }
+      from_domain->set_authorized(true);
+      mapped_a_domain = true;
+      accepted_a_domain = true;
+    } else {
+      ret = false;
     }
-    DCHECK(host_header.empty() || !to_domain->is_proxy())
-        << "It makes no sense to specify a host header for a proxy:"
-        << host_header << ", " << to_domain_name;
-    if (mapped_a_domain) {
-      to_domain->set_host_header(host_header);
-    }
+  }
+  if (accepted_a_domain && authorize_to_domain) {
+    to_domain->set_authorized(true);
+  }
+  DCHECK(host_header.empty() || !to_domain->is_proxy())
+      << "It makes no sense to specify a host header for a proxy:"
+      << host_header << ", " << to_domain_name;
+  if (mapped_a_domain) {
+    to_domain->set_host_header(host_header);
   }
   return (ret && mapped_a_domain);
 }

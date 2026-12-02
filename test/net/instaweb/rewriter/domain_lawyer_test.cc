@@ -778,6 +778,10 @@ TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
   EXPECT_FALSE(domain_lawyer_.AddTwoProtocolOriginDomainMapping(
       "a", "a?b.com", "", &message_handler_));
   EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://axb.com/x.css"));
+  // A refused mapping authorizes neither side, and the refused wildcard is not
+  // known as an origin either.
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://a/x.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://axb.com/x.css")));
 
   // Mappings that accept wildcarded source domains map it like any other.
   GoogleUrl context_gurl("http://www.origin.com/index.html");
@@ -800,8 +804,25 @@ TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
   EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", "example.com:99999"));
   EXPECT_FALSE(AddRewriteDomainMapping("example.com:99999", "cdn.com"));
   EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://origin.com/a.css"));
+  // A refused mapping authorizes neither side.
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://cdn.com/a.css"));
   // A mapping with valid domains next to it still works.
   EXPECT_TRUE(AddOriginDomainMapping("origin.com", "www.example.com"));
+}
+
+TEST_F(DomainLawyerTest, MappingAuthorizesOnlyWhatItAccepts) {
+  // Mapping a domain onto itself maps nothing but still authorizes it.
+  AddRewriteDomainMapping("self.com", "self.com");
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://self.com/a.css"));
+
+  // When only some source domains are accepted, the target and the accepted
+  // sources are authorized and the refused source is not.
+  EXPECT_FALSE(AddShard("shard.com", "s1.com,*.s2.com"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://shard.com/a.css"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://s1.com/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://x.s2.com/a.css"));
+  EXPECT_FALSE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://x.s2.com/a.css")));
 }
 
 TEST_F(DomainLawyerTest, MapRewriteDomain) {
