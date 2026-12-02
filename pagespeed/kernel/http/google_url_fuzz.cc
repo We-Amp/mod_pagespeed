@@ -295,14 +295,28 @@ bool PercentStarInHost(std::string_view s) {
   return host.find("%2a") != GoogleString::npos;
 }
 
+// A byte ada percent-encodes in userinfo (ada 4.1.1's
+// USERINFO_PERCENT_ENCODE): C0 controls, space, '"', '#', '/', ':', ';',
+// '<', '=', '>', '?', '@', '[', '\\', ']', '^', '`', '{', '|', '}' and 0x7F
+// and above.
+bool EncodedInUserinfo(unsigned char c) {
+  return c <= 0x20 || c >= 0x7F ||
+         (c != 0 && std::strchr("\"#/:;<=>?@[\\]^`{|}", c) != nullptr);
+}
+
 // long-host-span: an upper bound on the host span (google_url_ada.cc's
 // HostSpanTooLong: the authority, any userinfo included) of the URL ada
-// writes for s, over ada's 1 KB limit.  Every byte other than an ASCII
-// letter, digit, '.' or '-' counts as three, the most percent-encoding makes
-// of it, plus room for an IPv4 address written short ("0" is written
-// "0.0.0.0").  ada refuses such a URL, so that every Spec() it gives parses
-// again to itself; googleurl may accept it.  Compare() allows only that
-// difference: ada invalid.  The input text decides, as for the classes below.
+// writes for s, over ada's 1 KB limit.  A byte ada percent-encodes in
+// userinfo counts as three, every other byte as one, plus 16 for an IP
+// address written longer than it was read ("0" is written "0.0.0.0", at most
+// six more bytes; an IPv6 address at most two more).  It is
+// an upper bound for every class Compare() compares (-, invalid-utf8,
+// pct-star-host), where the scheme is http(s) and the host is ASCII (a host
+// byte, or escape, of 0x80 or above is the idn-host class): ada writes an
+// ASCII host as it is, lowercased, or shorter (escapes decoded).  ada
+// refuses such a URL, so that every Spec() it gives parses again to itself;
+// googleurl may accept it.  Compare() allows only that difference: ada
+// invalid.  The input text decides, as for the classes below.
 bool MayHaveLongHostSpan(std::string_view s) {
   const GoogleString t = Stripped(s);
   size_t at = 0;
@@ -321,9 +335,7 @@ bool MayHaveLongHostSpan(std::string_view s) {
   for (size_t i = at; i < t.size(); ++i) {
     const char c = t[i];
     if (c == '/' || c == '\\' || c == '?' || c == '#') break;
-    const bool kept =
-        std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-';
-    bound += kept ? 1 : 3;
+    bound += EncodedInUserinfo(static_cast<unsigned char>(c)) ? 3 : 1;
   }
   return bound > 1024;
 }
