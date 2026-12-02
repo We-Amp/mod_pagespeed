@@ -332,11 +332,18 @@ GoogleString DomainLawyer::NormalizeDomainName(const StringPiece& domain_name) {
   }
   EnsureEndsInSlash(&domain_name_str);
 
+  GoogleString::size_type origin_start =
+      scheme_delim_start + STATIC_STRLEN(kSchemeDelim);
+  if (domain_name_str.size() <= origin_start) {
+    // Nothing follows the "://", so there is no host.  Terminate the empty
+    // host with a slash like any other, which leaves a name that is not a
+    // valid URL and is refused by the callers that validate it.
+    domain_name_str.push_back('/');
+  }
+
   // Lower-case all characters in the string, up until the "/" that terminates
   // the hostname.  We pass origin_start into the find() call to avoid tripping
   // on the "/" in "http://".
-  GoogleString::size_type origin_start =
-      scheme_delim_start + STATIC_STRLEN(kSchemeDelim);
   GoogleString::size_type slash = domain_name_str.find('/', origin_start);
   DCHECK_NE(GoogleString::npos, slash);
   for (char *p = &(domain_name_str[0]), *e = p + slash; p < e; ++p) {
@@ -849,6 +856,10 @@ bool DomainLawyer::MapDomainHelper(
     bool allow_wildcards, bool allow_map_to_https, bool authorize_to_domain,
     MessageHandler* handler) {
   if (!IsSchemeSafeToMapTo(to_domain_name, allow_map_to_https)) {
+    return false;
+  }
+  if (to_domain_name.empty()) {
+    handler->MessageS(kWarning, "Empty domain passed to AddDomain");
     return false;
   }
   // Validate the target before registering it, so that a refused mapping

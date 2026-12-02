@@ -1284,6 +1284,14 @@ TEST_F(DomainLawyerTest, AddMappingFailures) {
   ASSERT_FALSE(AddRewriteDomainMapping("", "http://origin.com"));
   ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", ""));
   ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", ","));
+  // A domain with nothing after the scheme has no host: refused, not fatal.
+  ASSERT_FALSE(AddRewriteDomainMapping("http://", "http://origin.com"));
+  ASSERT_FALSE(AddRewriteDomainMapping("https://", "http://origin.com"));
+  ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", "http://"));
+  ASSERT_FALSE(AddOriginDomainMapping("http://", "http://origin.com"));
+  ASSERT_FALSE(AddOriginDomainMapping("http://cdn.com", "http://"));
+  ASSERT_FALSE(AddShard("http://", "http://shard.com"));
+  ASSERT_FALSE(AddShard("http://cdn.com", "http://"));
 
   // Ensure that we ignore a mapping of a domain to itself.
   ASSERT_FALSE(
