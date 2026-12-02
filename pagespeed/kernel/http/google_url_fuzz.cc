@@ -53,6 +53,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -114,6 +115,18 @@ const char* const kSeeds[] = {
     "\x00http://",
     "\x00",
 };
+
+// Seeds too long to write out above: long-host-span inputs whose span the
+// product's scan reads with trailing spaces or NULs that ada then trims.
+std::vector<GoogleString> LongSeeds() {
+  const GoogleString one(1, '\x00');
+  return {
+      one + "http://" + GoogleString(1008, 'a') + GoogleString(17, ' '),
+      one + "http://" + GoogleString(1000, 'a') + GoogleString(30, '\0'),
+      "\x01http://base.example/\n//" + GoogleString(1000, 'a') +
+          GoogleString(30, ' '),
+  };
+}
 
 // Text with every byte outside printable ASCII (and the backslash) as \xHH,
 // the corpus's escaping.
@@ -318,7 +331,19 @@ bool EncodedInUserinfo(unsigned char c) {
 // googleurl may accept it.  Compare() allows only that difference: ada
 // invalid.  The input text decides, as for the classes below.
 bool MayHaveLongHostSpan(std::string_view s) {
-  const GoogleString t = Stripped(s);
+  // The text as google_url_ada.cc's scan reads it: tabs and newlines
+  // removed, leading C0 controls and spaces skipped, and the tail kept,
+  // since the scan counts trailing ones in the span.  Every byte counts at
+  // least one, so the bound is never below that span plus 16.
+  GoogleString t;
+  for (const char c : s) {
+    if (c != '\t' && c != '\n' && c != '\r') t.push_back(c);
+  }
+  size_t lead = 0;
+  while (lead < t.size() && static_cast<unsigned char>(t[lead]) <= 0x20) {
+    ++lead;
+  }
+  t.erase(0, lead);
   size_t at = 0;
   if (t.size() >= 2 && (t[0] == '/' || t[0] == '\\') &&
       (t[1] == '/' || t[1] == '\\')) {
@@ -619,6 +644,23 @@ int main(int argc, char** argv) {
         }
         ++written;
       }
+      for (const GoogleString& seed : LongSeeds()) {
+        char path[4096];
+        std::snprintf(path, sizeof(path), "%s/seed-%02zu", dir.c_str(),
+                      written);
+        FILE* f = std::fopen(path, "wb");
+        if (f == nullptr) {
+          std::fprintf(stderr, "dump_corpus: cannot write %s\n", path);
+          return 1;
+        }
+        const bool short_write =
+            std::fwrite(seed.data(), 1, seed.size(), f) != seed.size();
+        if (std::fclose(f) != 0 || short_write) {
+          std::fprintf(stderr, "dump_corpus: write failed on %s\n", path);
+          return 1;
+        }
+        ++written;
+      }
       std::fprintf(stderr, "dump_corpus: wrote %zu seeds to %s\n", written,
                    dir.c_str());
       return 0;
@@ -626,6 +668,10 @@ int main(int argc, char** argv) {
   }
   for (const char* seed : kSeeds) {
     CheckString(std::string_view(seed, SeedSize(seed)));
+  }
+  const std::vector<GoogleString> long_seeds = LongSeeds();
+  for (const GoogleString& seed : long_seeds) {
+    CheckString(seed);
   }
   size_t files = 0;
   for (int i = 1; i < argc; ++i) {
@@ -652,7 +698,7 @@ int main(int argc, char** argv) {
 #else
                "invariants",
 #endif
-               sizeof(kSeeds) / sizeof(kSeeds[0]), files);
+               sizeof(kSeeds) / sizeof(kSeeds[0]) + long_seeds.size(), files);
   return 0;
 }
 #endif
