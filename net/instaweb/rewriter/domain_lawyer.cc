@@ -421,6 +421,9 @@ DomainLawyer::Domain* DomainLawyer::AddDomainHelper(
 // be mapped to a different domain, either for rewriting or for
 // fetching.
 DomainLawyer::Domain* DomainLawyer::FindDomain(const GoogleUrl& gurl) const {
+  if (!gurl.IsWebValid()) {
+    return nullptr;
+  }
   // First do a quick lookup on the domain name only, since that's the most
   // common case. Failing that, try searching for domain + path.
   // TODO(matterbury): see AddDomainHelper for speed issues.
@@ -876,14 +879,10 @@ bool DomainLawyer::MapDomainHelper(
                      to_domain_name.as_string().c_str());
     return false;
   }
-  // Register the target without authorizing it yet: it is authorized only
-  // once at least one source domain has been accepted, so that a refused
-  // mapping cannot leave an authorization behind.
-  Domain* to_domain = AddDomainHelper(to_domain_name, false,
-                                      false /* authorize */, false, handler);
-  if (to_domain == nullptr) {
-    return false;
-  }
+  // The target is registered only once a source domain passes validation,
+  // and authorized only once a source domain has been accepted, so that a
+  // refused mapping leaves neither an entry nor an authorization behind.
+  Domain* to_domain = nullptr;
 
   bool ret = true;
   bool mapped_a_domain = false;
@@ -918,6 +917,13 @@ bool DomainLawyer::MapDomainHelper(
     if (from_domain == nullptr) {
       continue;
     }
+    if (to_domain == nullptr) {
+      to_domain = AddDomainHelper(to_domain_name, false, false /* authorize */,
+                                  false, handler);
+      if (to_domain == nullptr) {
+        return false;
+      }
+    }
     if (!wildcarded && to_url.Origin() == from_url.Origin()) {
       // Ignore requests to map to the same scheme://hostname:port/.
       from_domain->set_authorized(true);
@@ -933,14 +939,16 @@ bool DomainLawyer::MapDomainHelper(
       ret = false;
     }
   }
-  if (accepted_a_domain && authorize_to_domain) {
-    to_domain->set_authorized(true);
-  }
-  DCHECK(host_header.empty() || !to_domain->is_proxy())
-      << "It makes no sense to specify a host header for a proxy:"
-      << host_header << ", " << to_domain_name;
-  if (mapped_a_domain) {
-    to_domain->set_host_header(host_header);
+  if (to_domain != nullptr) {
+    if (accepted_a_domain && authorize_to_domain) {
+      to_domain->set_authorized(true);
+    }
+    DCHECK(host_header.empty() || !to_domain->is_proxy())
+        << "It makes no sense to specify a host header for a proxy:"
+        << host_header << ", " << to_domain_name;
+    if (mapped_a_domain) {
+      to_domain->set_host_header(host_header);
+    }
   }
   return (ret && mapped_a_domain);
 }

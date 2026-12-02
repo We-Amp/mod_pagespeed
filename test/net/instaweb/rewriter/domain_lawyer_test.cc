@@ -782,6 +782,15 @@ TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
   // known as an origin either.
   EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://a/x.css"));
   EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://axb.com/x.css")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://a/x.css")));
+  // The same holds for rewrite and origin mappings whose every source domain
+  // is refused.
+  EXPECT_FALSE(AddRewriteDomainMapping("http://c", "example.com:99999"));
+  EXPECT_FALSE(AddOriginDomainMapping("http://d", "example.com:99999"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://c/x.css"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://d/x.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://c/x.css")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://d/x.css")));
 
   // Mappings that accept wildcarded source domains map it like any other.
   GoogleUrl context_gurl("http://www.origin.com/index.html");
@@ -1292,6 +1301,9 @@ TEST_F(DomainLawyerTest, AddMappingFailures) {
   ASSERT_FALSE(AddOriginDomainMapping("http://cdn.com", "http://"));
   ASSERT_FALSE(AddShard("http://", "http://shard.com"));
   ASSERT_FALSE(AddShard("http://cdn.com", "http://"));
+  GoogleString sharded;
+  EXPECT_FALSE(domain_lawyer_.ShardDomain("http://", 0, &sharded));
+  EXPECT_FALSE(domain_lawyer_.DoDomainsServeSameContent("http://", ""));
 
   // Ensure that we ignore a mapping of a domain to itself.
   ASSERT_FALSE(
