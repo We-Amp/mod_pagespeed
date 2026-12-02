@@ -707,6 +707,133 @@ TEST_F(DomainLawyerTest, VerifyWildcardedPortSpec) {
                          &mapped_domain_name));
 }
 
+TEST_F(DomainLawyerTest, WildcardDomainMatchesHostNotUserinfo) {
+  // A wildcarded domain names a scheme, host and port.  Text in the userinfo
+  // part of a URL is not part of the host and must not take part in the match.
+  ASSERT_TRUE(domain_lawyer_.AddDomain("*.example.com:*", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("example.*", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("www.example.net*", &message_handler_));
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  GoogleString mapped;
+
+  // The hosts the entries name still match.
+  EXPECT_TRUE(
+      MapRequest(context_gurl, "http://cdn.example.com:8080/a.css", &mapped));
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://example.org/a.css"));
+  EXPECT_TRUE(
+      IsDomainAuthorized(context_gurl, "http://www.example.net:81/a.css"));
+  // A matching host keeps matching with userinfo in front of it.
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://u@example.org/a.css"));
+
+  // Another host does not match, whatever the userinfo says.
+  EXPECT_FALSE(MapRequest(context_gurl,
+                          "http://cdn.example.com:x@other.com/a.css", &mapped));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://example.com@other.com/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://www.example.net@other.com/a.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(
+      GoogleUrl("http://cdn.example.com:x@other.com/a.css")));
+
+  // The same holds for https entries.
+  ASSERT_TRUE(
+      domain_lawyer_.AddDomain("https://*.example.org", &message_handler_));
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "https://a.example.org/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "https://a.example.org@other.com/a.css"));
+}
+
+TEST_F(DomainLawyerTest, WildcardOriginMappingMatchesHostNotUserinfo) {
+  ASSERT_TRUE(AddOriginDomainMapping("localhost", "*.example.com"));
+  GoogleString mapped;
+  ASSERT_TRUE(MapOrigin("http://a.example.com/x.css", &mapped));
+  EXPECT_STREQ("http://localhost/x.css", mapped);
+  // A URL on another host is not mapped, whatever its userinfo says.
+  ASSERT_TRUE(MapOrigin("http://a.example.com@other.com/x.css", &mapped));
+  EXPECT_STREQ("http://a.example.com@other.com/x.css", mapped);
+}
+
+TEST_F(DomainLawyerTest, WildcardDomainDoesNotMatchPathText) {
+  ASSERT_TRUE(domain_lawyer_.AddDomain("*.example.com", &message_handler_));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("example.*", &message_handler_));
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  EXPECT_TRUE(IsDomainAuthorized(context_gurl, "http://a.example.com/x/y.css"));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://other.com/.example.com/y.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://other.com/x/.example.com/y.css"));
+  EXPECT_FALSE(
+      IsDomainAuthorized(context_gurl, "http://other.com/example.x/y.css"));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl,
+                                  "http://other.com/y.css?a=/.example.com/"));
+}
+
+TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
+  // A '?' in a domain is a wildcard character, not the start of a query, so
+  // "a?b.com" is a wildcarded domain and not the domain "a".  Mappings that
+  // do not accept wildcarded source domains refuse it.
+  EXPECT_FALSE(AddShard("a", "a?b.com"));
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping("a?b.com", "a", "",
+                                                    &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddTwoProtocolOriginDomainMapping(
+      "a", "a?b.com", "", &message_handler_));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://axb.com/x.css"));
+  // A refused mapping authorizes neither side, and the refused wildcard is not
+  // known as an origin either.
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://a/x.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://axb.com/x.css")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://a/x.css")));
+  // The same holds for rewrite and origin mappings whose every source domain
+  // is refused.
+  EXPECT_FALSE(AddRewriteDomainMapping("http://c", "example.com:99999"));
+  EXPECT_FALSE(AddOriginDomainMapping("http://d", "example.com:99999"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://c/x.css"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://d/x.css"));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://c/x.css")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://d/x.css")));
+
+  // Mappings that accept wildcarded source domains map it like any other.
+  GoogleUrl context_gurl("http://www.origin.com/index.html");
+  GoogleString mapped;
+  ASSERT_TRUE(AddRewriteDomainMapping("http://a", "a?b.com"));
+  EXPECT_TRUE(MapRequest(context_gurl, "http://axb.com/x.css", &mapped));
+  EXPECT_STREQ("http://a/", mapped);
+}
+
+TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
+  // A domain that does not form a valid URL cannot be mapped from or to.
+  const char kNonAsciiDomain[] =
+      "b\xC3\xBC"
+      "cher.example";
+  EXPECT_FALSE(AddOriginDomainMapping("origin.com", kNonAsciiDomain));
+  EXPECT_FALSE(AddOriginDomainMapping(kNonAsciiDomain, "origin.com"));
+  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kNonAsciiDomain));
+  EXPECT_FALSE(AddRewriteDomainMapping(kNonAsciiDomain, "cdn.com"));
+  // A port out of range makes the domain invalid too.
+  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", "example.com:99999"));
+  EXPECT_FALSE(AddRewriteDomainMapping("example.com:99999", "cdn.com"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://origin.com/a.css"));
+  // A refused mapping authorizes neither side.
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://cdn.com/a.css"));
+  // A mapping with valid domains next to it still works.
+  EXPECT_TRUE(AddOriginDomainMapping("origin.com", "www.example.com"));
+}
+
+TEST_F(DomainLawyerTest, MappingAuthorizesOnlyWhatItAccepts) {
+  // Mapping a domain onto itself maps nothing but still authorizes it.
+  AddRewriteDomainMapping("self.com", "self.com");
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://self.com/a.css"));
+
+  // When only some source domains are accepted, the target and the accepted
+  // sources are authorized and the refused source is not.
+  EXPECT_FALSE(AddShard("shard.com", "s1.com,*.s2.com"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://shard.com/a.css"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://s1.com/a.css"));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://x.s2.com/a.css"));
+  EXPECT_FALSE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://x.s2.com/a.css")));
+}
+
 TEST_F(DomainLawyerTest, MapRewriteDomain) {
   GoogleUrl context_gurl("http://www.origin.com/index.html");
   ASSERT_TRUE(domain_lawyer_.AddDomain("http://cdn.com/", &message_handler_));
@@ -1166,6 +1293,17 @@ TEST_F(DomainLawyerTest, AddMappingFailures) {
   ASSERT_FALSE(AddRewriteDomainMapping("", "http://origin.com"));
   ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", ""));
   ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", ","));
+  // A domain with nothing after the scheme has no host: refused, not fatal.
+  ASSERT_FALSE(AddRewriteDomainMapping("http://", "http://origin.com"));
+  ASSERT_FALSE(AddRewriteDomainMapping("https://", "http://origin.com"));
+  ASSERT_FALSE(AddRewriteDomainMapping("http://cdn.com", "http://"));
+  ASSERT_FALSE(AddOriginDomainMapping("http://", "http://origin.com"));
+  ASSERT_FALSE(AddOriginDomainMapping("http://cdn.com", "http://"));
+  ASSERT_FALSE(AddShard("http://", "http://shard.com"));
+  ASSERT_FALSE(AddShard("http://cdn.com", "http://"));
+  GoogleString sharded;
+  EXPECT_FALSE(domain_lawyer_.ShardDomain("http://", 0, &sharded));
+  EXPECT_FALSE(domain_lawyer_.DoDomainsServeSameContent("http://", ""));
 
   // Ensure that we ignore a mapping of a domain to itself.
   ASSERT_FALSE(
