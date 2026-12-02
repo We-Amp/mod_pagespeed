@@ -179,6 +179,11 @@ def ada_rules(text):
 
 def common_block_errors(src, body):
     errors = []
+    # A `*args` or `**kwargs` argument can pass any attribute (a patch_cmds,
+    # a second sha256) without naming it, so the checks below would not see it.
+    if re.search(r"(^|[(,])\s*\*", body):
+        errors.append(f"{src}: the ada http_archive takes a * or ** argument; "
+                      "name every attribute")
     for attr in FORBIDDEN_ATTRS:
         if re.search(rf"\b{attr}\s*=", body):
             errors.append(f"{src}: the ada http_archive sets {attr}; the pin admits no "
@@ -639,6 +644,12 @@ def self_test(root):
          text_edit(insert_in_rule('    patches = ["//third_party:ada.patch"],')), False),
         ("patch_cmds on the ada rule",
          text_edit(insert_in_rule('    patch_cmds = ["true"],')), False),
+        ("**{...} splat in the ada rule",
+         text_edit(insert_in_rule('    **{"patch_cmds": ["true"]},')), False),
+        ("**NAME splat in the ada rule",
+         text_edit(insert_in_rule("    **ADA_KW,")), False),
+        ("*args splat in the ada rule",
+         text_edit(insert_in_rule("    *ADA_ARGS,")), False),
         ("build_file_content on the ada rule",
          text_edit(insert_in_rule('    build_file_content = "",')), False),
         ("ada declared by git_repository",
