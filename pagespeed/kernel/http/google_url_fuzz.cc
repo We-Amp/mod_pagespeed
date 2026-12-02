@@ -321,8 +321,8 @@ bool MayHaveLongHostSpan(std::string_view s) {
   for (size_t i = at; i < t.size(); ++i) {
     const char c = t[i];
     if (c == '/' || c == '\\' || c == '?' || c == '#') break;
-    const bool kept = std::isalnum(static_cast<unsigned char>(c)) ||
-                      c == '.' || c == '-';
+    const bool kept =
+        std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-';
     bound += kept ? 1 : 3;
   }
   return bound > 1024;
@@ -554,8 +554,8 @@ void CheckOne(const uint8_t* data, size_t size) {
     return;
   }
   const GoogleUrl gurl(gurl_base, input_sp);
-  Compare(url, gurl, DifferenceClass(&base, input),
-          MayHaveLongHostSpan(input), base, input);
+  Compare(url, gurl, DifferenceClass(&base, input), MayHaveLongHostSpan(input),
+          base, input);
 #endif
 }
 
