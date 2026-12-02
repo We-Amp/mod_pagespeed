@@ -246,7 +246,7 @@ Carried now:
 - `ada-4.1.1-idna-long-label-perf.patch` (`src/ada_idna.cpp` only): punycode
   encoding and the canonical ordering of combining marks take O(n log n) in
   the label length instead of O(n^2), with the same output. It is the idna
-  library change
-  [We-Amp/idna@8085c16](https://github.com/We-Amp/idna/commit/8085c16737c92cf8c1a49618e0a2e49088b0bf99)
-  applied to ada's copy of idna. Drop it at the first ada release that
+  library change 8085c16, proposed upstream as
+  [ada-url/idna#112](https://github.com/ada-url/idna/pull/112), applied to
+  ada's copy of idna. Drop it at the first ada release that
   contains that change or its upstream equivalent.

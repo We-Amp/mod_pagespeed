@@ -9,7 +9,7 @@
     {
       "path": "third_party/ada-4.1.1-idna-long-label-perf.patch",
       "sha256": "b3ff5f4d616dbee89cabe006192c2f2b9aa28430ad14b490adcb069bdb927385",
-      "upstream": "https://github.com/We-Amp/idna/commit/8085c16737c92cf8c1a49618e0a2e49088b0bf99",
+      "upstream": "https://github.com/ada-url/idna/pull/112",
       "drop_when": "drop at the first ada release that contains idna 8085c16 or its upstream equivalent"
     }
   ]
