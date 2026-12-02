@@ -126,6 +126,15 @@ bool HostSpanTooLongIn(StringPiece input) {
   return false;
 }
 
+// The same limit on a parsed URL's own text.  Percent-encoding (one byte
+// becomes three) and punycode make the serialized span longer than the
+// span of the input it came from, so a URL is refused when its Spec() would
+// be refused: every valid Spec() then parses again to itself.
+bool SerializedHostSpanTooLong(const ada::url_aggregator& url) {
+  const std::string_view href = url.get_href();
+  return HostSpanTooLongIn(StringPiece(href.data(), href.size()));
+}
+
 class AdaBackend : public UrlBackend {
  public:
   // An empty invalid URL.
@@ -149,7 +158,7 @@ class AdaBackend : public UrlBackend {
     }
     ada::result<ada::url_aggregator> parsed =
         ada::parse<ada::url_aggregator>(View(spec));
-    if (!parsed) {
+    if (!parsed || SerializedHostSpanTooLong(*parsed)) {
       return Invalid(spec);
     }
     return new AdaBackend(std::move(*parsed));
@@ -168,7 +177,7 @@ class AdaBackend : public UrlBackend {
     }
     ada::result<ada::url_aggregator> resolved =
         ada::parse<ada::url_aggregator>(View(relative), &*url_);
-    if (!resolved) {
+    if (!resolved || SerializedHostSpanTooLong(*resolved)) {
       return new AdaBackend();
     }
     return new AdaBackend(std::move(*resolved));

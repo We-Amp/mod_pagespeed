@@ -1057,6 +1057,31 @@ TEST_P(GoogleUrlTest, LongHostsAreBounded) {
     GoogleUrl url(base, StrCat(prefix, ascii_long, ".com/"));
     EXPECT_EQ(!IsAda(), url.IsWebValid()) << prefix;
   }
+  // Percent-encoding (one byte becomes three) and punycode make the span ada
+  // writes longer than the span it read.  A URL whose Spec() the limit would
+  // refuse is refused too, so every valid Spec() parses again to itself.
+  // 340 bytes of userinfo are written as 1020 (with "@h", 1022); 341 as 1023
+  // (1025, over the limit).
+  auto expect_reparses = [](const GoogleUrl& url, int n) {
+    if (!url.IsAnyValid()) return;
+    GoogleUrl again(url.Spec());
+    ASSERT_TRUE(again.IsAnyValid()) << n;
+    EXPECT_EQ(url.Spec(), again.Spec()) << n;
+  };
+  for (int n : {340, 341}) {
+    const GoogleString high(n, '\xff');
+    GoogleUrl absolute(StrCat("http://", high, "@h/"));
+    expect_reparses(absolute, n);
+    EXPECT_EQ(n == 340 || !IsAda(), absolute.IsWebValid()) << n;
+    GoogleUrl resolved(base, StrCat("//", high, "@h/"));
+    expect_reparses(resolved, n);
+    EXPECT_EQ(n == 340 || !IsAda(), resolved.IsWebValid()) << n;
+  }
+  // 300 labels of U+00E0: 901 bytes read, 2,400 written ("xn--0ca.").
+  // googleurl, built without IDNA, refuses it as well.
+  GoogleString labels;
+  for (int i = 0; i < 300; ++i) labels.append("\xc3\xa0.");
+  EXPECT_FALSE(GoogleUrl(StrCat("http://", labels, "x/")).IsAnyValid());
   // In a file: URL '@' does not end userinfo, so the whole span up to the
   // first separator is measured, '@' included.
   GoogleUrl file_base("file:///d/x.html");
