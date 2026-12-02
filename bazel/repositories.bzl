@@ -730,12 +730,20 @@ filegroup(
         sha256 = LIBPSL_SHA,
     )
 
+    # One patch on top of the release, recorded in tools/sbom/ada-pin.json:
+    # ada-4.1.1-idna-long-label-perf.patch makes punycode encoding and the
+    # combining-mark sort O(n log n) in the label length instead of O(n^2),
+    # with the same output (the idna library change We-Amp/idna@8085c16,
+    # applied to ada's copy of it). Drop it at the first ada release that
+    # contains that change or its upstream equivalent.
     http_archive(
         name = "ada",
         strip_prefix = "ada-%s" % ADA_VERSION,
         url = "https://github.com/ada-url/ada/archive/refs/tags/v%s.tar.gz" % ADA_VERSION,
         build_file = Label("//third_party:ada.BUILD"),
         sha256 = ADA_SHA,
+        patches = [Label("//third_party:ada-4.1.1-idna-long-label-perf.patch")],
+        patch_args = ["-p1"],
     )
 
     http_archive(
