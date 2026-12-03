@@ -801,14 +801,15 @@ TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
 }
 
 TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
-  // A domain that does not form a valid URL cannot be mapped from or to.
-  const char kNonAsciiDomain[] =
-      "b\xC3\xBC"
-      "cher.example";
-  EXPECT_FALSE(AddOriginDomainMapping("origin.com", kNonAsciiDomain));
-  EXPECT_FALSE(AddOriginDomainMapping(kNonAsciiDomain, "origin.com"));
-  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kNonAsciiDomain));
-  EXPECT_FALSE(AddRewriteDomainMapping(kNonAsciiDomain, "cdn.com"));
+  // A domain that does not form a valid URL cannot be mapped from or to. An
+  // IPv6 literal without its closing bracket is invalid under either URL
+  // parser backend (a non-ASCII name is not a good example: the ada backend
+  // accepts it as an internationalized domain name).
+  const char kInvalidDomain[] = "[::1";
+  EXPECT_FALSE(AddOriginDomainMapping("origin.com", kInvalidDomain));
+  EXPECT_FALSE(AddOriginDomainMapping(kInvalidDomain, "origin.com"));
+  EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kInvalidDomain));
+  EXPECT_FALSE(AddRewriteDomainMapping(kInvalidDomain, "cdn.com"));
   // A port out of range makes the domain invalid too.
   EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", "example.com:99999"));
   EXPECT_FALSE(AddRewriteDomainMapping("example.com:99999", "cdn.com"));
