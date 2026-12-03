@@ -178,8 +178,9 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
             options.daemon_html_cache_credentialed());
   EXPECT_FALSE(options.daemon_html_cache_ignore_cookies());
   EXPECT_EQ("_my_ab _my_prefix*", options.daemon_html_cache_ignore_cookie());
-  // Setting them does not set the mode.
-  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options.daemon_html_cache());
+  // Setting them does not set the mode: it stays at its default.
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheReportOnly,
+            options.daemon_html_cache());
 }
 
 // One custom option for every value and form of the serve-cached-html

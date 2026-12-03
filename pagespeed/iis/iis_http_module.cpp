@@ -2333,8 +2333,13 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 							// before this module changes anything, for the capture
 							// started once the rewriter has it (as on Apache and nginx,
 							// a 200 the module rewrites).
+							// Without an engine (off, or report-only without a
+							// library that publishes the store policy) nothing is
+							// copied.
 							if (innerContext->server_context()->global_options()->daemon_html_cache() !=
-							    net_instaweb::RewriteOptions::kDaemonHtmlCacheOff) {
+							    net_instaweb::RewriteOptions::kDaemonHtmlCacheOff &&
+							    innerContext->server_context()->daemon_html_engine(
+							        innerContext->process_context()->site_id()) != nullptr) {
 								daemon_html_wanted = true;
 								daemon_html_origin = IisResponseHeaderLines(*pResponseStruct);
 							}

@@ -1135,7 +1135,10 @@ TEST_F(RewriteOptionsTest, RulePacksIsOnlyEverOnByName) {
 TEST_F(RewriteOptionsTest, DaemonHtmlCacheOption) {
   GoogleString msg;
   NullMessageHandler handler;
-  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options_.daemon_html_cache());
+  // Report-only is the default; it reports only with a library that
+  // publishes the store policy (DaemonHtmlCacheQuiet).
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheReportOnly,
+            options_.daemon_html_cache());
   EXPECT_EQ(5 * 1024 * 1024, options_.daemon_html_max_bytes());
   const GoogleString signature_before = [this] {
     RewriteOptions copy(&thread_system_);

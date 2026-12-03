@@ -1,4 +1,4 @@
-- **The HTML cache stops serving a site by itself when an invariant check fails
+- **The HTML cache (experimental) stops serving a site by itself when an invariant check fails
   (circuit breaker).** The first time a check that correct code never fails
   moves for a site, the site drops to a safer mode: to `report-only` (nothing
   served from the cache, Markdown copies included, and nothing stored) when a

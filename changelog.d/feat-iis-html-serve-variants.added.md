@@ -1,4 +1,4 @@
-- **`DaemonHtmlCache serve-variants` works on IIS.** With `AgentOptimize on`,
+- **`DaemonHtmlCache serve-variants` (experimental) works on IIS.** With `AgentOptimize on`,
   the IIS module stores the HTML pages it serves and answers an agent that
   asks for `text/markdown` with the page's Markdown copy, as Apache and nginx
   do. Notes for IIS:

@@ -75,10 +75,16 @@ describe("htmlCacheView", () => {
     expect(htmlCacheMode({ config: "", effective_config: listed })).toBe("report-only");
     expect(htmlCacheMode({ config: listed })).toBe("report-only");
     expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)  off\n" })).toBe("off");
-    // Not listed: the option is at its default.
-    expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n" })).toBe("off");
+    // Not listed: the option is at its default, report-only.
+    expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n" })).toBe("report-only");
     expect(htmlCacheMode(null)).toBeNull();
     expect(htmlCacheMode({ status: "busy" })).toBeNull();
+  });
+
+  it("marks the HTML cache experimental and says report-only is quiet without a capable library", () => {
+    expect(HTML_CACHE_TEXT.heading).toContain("experimental");
+    expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.12");
+    expect(HTML_CACHE_TEXT.off).toContain("report-only (the default)");
   });
 
   it("treats malformed counters as zero", () => {

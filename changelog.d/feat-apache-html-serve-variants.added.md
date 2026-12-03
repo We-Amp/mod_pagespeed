@@ -1,4 +1,4 @@
-- **Apache: `DaemonHtmlCache serve-variants` stores pages and serves their
+- **Apache: `DaemonHtmlCache serve-variants` (experimental) stores pages and serves their
   Markdown copy.** With `ModPagespeedDaemonHtmlCache serve-variants`,
   `ModPagespeedAgentOptimize on` and an optimizer worker in a Markdown HTML
   mode with agent-optimize on, Apache now keeps a copy of each HTML page it

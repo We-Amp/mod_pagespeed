@@ -1,4 +1,4 @@
-- **Apache: `DaemonHtmlCache serve-cached-html` answers HTML requests from the
+- **Apache: `DaemonHtmlCache serve-cached-html` (experimental) answers HTML requests from the
   stored page, through the rewriter.** With `ModPagespeedDaemonHtmlCache
   serve-cached-html` and a C API 1.15 optimizer library, Apache now answers an
   HTML request the HTML cache allows (by default a known AI agent's) from the

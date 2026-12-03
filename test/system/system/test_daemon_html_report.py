@@ -13,9 +13,9 @@ PAGESPEED_RULE_PACKS_PORT; all have the optimizer daemon configured):
   daemon-html-variants.example.com  DaemonHtmlCache serve-variants
 
 Report-only must leave every response byte-identical, its headers included, and
-store nothing; only the counters and the decision log may differ. An optimizer
-older than the policy reports "unavailable" instead, which is what the lane's
-pinned optimizer does until the pin reaches it.
+store nothing; only the counters and the decision log may differ. With an
+optimizer older than the policy report-only does nothing at all: it evaluates
+nothing and counts nothing, not even "unavailable".
 
 serve-variants is accepted, and until this server stores and serves it runs
 exactly as report-only: the same bytes as off, a Markdown request included,
@@ -142,7 +142,9 @@ def _policy_available() -> bool:
     site = _site(REPORT_HOST)
     before = _stats(site)
     site.get(f"{FIXTURE_DIR}/plain.html?probe={time.time()}")
-    return _delta(before, _stats(site), "daemon_html_unavailable") == 0
+    # Without the policy report-only builds nothing, so only a report says
+    # the policy is there.
+    return _delta(before, _stats(site), "daemon_html_evaluated") > 0
 
 
 def _decision_lines(host: str) -> List[dict]:

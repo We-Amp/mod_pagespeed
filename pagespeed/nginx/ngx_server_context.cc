@@ -98,7 +98,9 @@ void NgxServerContext::InitDaemonHtmlEngine(
     const RewriteOptions* options = global_options();
     const SystemRewriteOptions* system_options =
         SystemRewriteOptions::DynamicCast(options);
-    if (options->daemon_html_cache() == RewriteOptions::kDaemonHtmlCacheOff ||
+    if (DaemonHtmlCacheQuiet(
+            options->daemon_html_cache(),
+            daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi()) ||
         system_options == nullptr) {
       return;
     }

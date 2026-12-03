@@ -1,4 +1,4 @@
-- **On Apache and IIS, every page in the HTML cache is bound to the target
+- **On Apache and IIS, every page in the HTML cache (experimental) is bound to the target
   the server ran.** With a C API 1.15 library, each stored page records, beside the
   credentialed policy, the target its request ran: on Apache the handler,
   file, path info and query, read once at the module handler's entry; on

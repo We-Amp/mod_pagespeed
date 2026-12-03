@@ -105,7 +105,7 @@
     {#if view.state === "off"}
       <p class="note" data-testid="html-cache-off">{text.off}</p>
     {:else if view.state === "waiting"}
-      <p class="note" data-testid="html-cache-waiting">{text.waiting}</p>
+      <p class="note" data-testid="html-cache-waiting">{view.mode === "report-only" ? text.waitingReportOnly : text.waiting}</p>
       {@render breakerSection()}
     {:else if view.state === "unavailable"}
       <p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>
