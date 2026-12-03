@@ -1,4 +1,4 @@
-- **The HTML cache never stores or answers a script's request.** A request
+- **The HTML cache (experimental) never stores or answers a script's request.** A request
   whose `X-Requested-With` contains `XMLHttpRequest` anywhere in its value
   (compared without regard to case, so also when repeated lines were joined
   into one value), or that carries

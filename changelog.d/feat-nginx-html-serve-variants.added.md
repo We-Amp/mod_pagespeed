@@ -1,6 +1,6 @@
 - **nginx: `DaemonHtmlCache serve-variants` (experimental) stores pages and serves their
   Markdown copies.** With `AgentOptimize on`, an optimizer library that
-  publishes C API 1.14 and an optimizer worker running with
+  publishes C API 1.15 and an optimizer worker running with
   `--html-mode markdown-static` (or `markdown-rendered`) and
   `--agent-optimize`, nginx now stores an HTML page it served under one of
   the server block's exact `server_name` entries, and answers a request that

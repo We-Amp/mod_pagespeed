@@ -1,4 +1,4 @@
-- **Serving from the HTML cache needs optimizer library C API 1.15 or later,
+- **Serving from the HTML cache (experimental) needs optimizer library C API 1.15 or later,
   on every server.** With an older library a vhost in `DaemonHtmlCache
   serve-variants` or `serve-cached-html` runs report-only on Apache, nginx
   and IIS alike: nothing is stored or served from the HTML cache, Markdown

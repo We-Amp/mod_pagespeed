@@ -1512,7 +1512,8 @@ void RewriteOptions::AddProperties() {
   AddBaseProperty(int64{3600}, &RewriteOptions::daemon_html_cache_max_age_,
                   "dhcma", kDaemonHtmlCacheMaxAge, kServerScope,
                   "The longest a page stored by DaemonHtmlCache "
-                  "serve-cached-html is served, in seconds, 0 to 86400 "
+                  "serve-cached-html (experimental) is served, in seconds, 0 "
+                  "to 86400 "
                   "(default 3600; 0 means no cap). It only shortens the "
                   "lifetime the origin gives a page, never extends it. "
                   "Applies to the stored-page answer, which Apache and "
@@ -1523,16 +1524,18 @@ void RewriteOptions::AddProperties() {
   AddBaseProperty(kDaemonHtmlCacheCredentialedAnonymousOnly,
                   &RewriteOptions::daemon_html_cache_credentialed_, "dhccr",
                   kDaemonHtmlCacheCredentialed, kServerScope,
-                  "Whether DaemonHtmlCache stores and serves a page for a "
-                  "request with a cookie: anonymous-only (default) or "
+                  "Whether DaemonHtmlCache (experimental) stores and serves "
+                  "a page for a request with a cookie: anonymous-only "
+                  "(default) or "
                   "explicit-public. Needs optimizer C API 1.15.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
   AddBaseProperty(true, &RewriteOptions::daemon_html_cache_ignore_cookies_,
                   "dhcics", kDaemonHtmlCacheIgnoreCookies, kServerScope,
-                  "Whether DaemonHtmlCache ignores the built-in list of "
-                  "analytics cookies (default on): a request whose every "
+                  "Whether DaemonHtmlCache (experimental) ignores the "
+                  "built-in list of analytics cookies (default on): a "
+                  "request whose every "
                   "cookie is on the list in force is stored and served as "
                   "anonymous. Needs optimizer C API 1.15; with an older "
                   "library every cookie counts as a cookie.",
@@ -1543,7 +1546,8 @@ void RewriteOptions::AddProperties() {
                   &RewriteOptions::daemon_html_cache_ignore_cookie_, "dhcic",
                   kDaemonHtmlCacheIgnoreCookie, kServerScope,
                   "A cookie name, or a prefix ending in *, that "
-                  "DaemonHtmlCache also ignores; one per line, repeatable. "
+                  "DaemonHtmlCache (experimental) also ignores; one per "
+                  "line, repeatable. "
                   "An addition that is * alone, too short a prefix, or a "
                   "session cookie name is refused when the configuration "
                   "is read (on IIS: logged as an error, and the site's "
@@ -1556,8 +1560,9 @@ void RewriteOptions::AddProperties() {
   AddBaseProperty(int64{5} * 1024 * 1024,
                   &RewriteOptions::daemon_html_max_bytes_, "dhmb",
                   kDaemonHtmlMaxBytes, kServerScope,
-                  "Largest HTML body DaemonHtmlCache considers storable, in "
-                  "bytes. Values above 16 MiB count as 16 MiB.",
+                  "Largest HTML body DaemonHtmlCache (experimental) "
+                  "considers storable, in bytes. Values above 16 MiB count "
+                  "as 16 MiB.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);

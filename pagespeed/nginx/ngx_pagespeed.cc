@@ -5604,9 +5604,10 @@ namespace html_rewrite {
 // view was taken at the first header filter, before any of them
 // (ps_daemon_html_take_origin_lines).  A line the configuration added that
 // the cache could not reproduce refuses as headers:<name>, and one that makes
-// the response private, no-store or sets a cookie refuses for that.  With the
-// option off the only thing that runs is the mode check in
-// ps_html_rewrite_header_filter.
+// the response private, no-store or sets a cookie refuses for that.  Without
+// an engine (the option off, or report-only without a library that publishes
+// the store policy: DaemonHtmlCacheQuiet) the only things that run are the
+// mode and engine checks in ps_html_rewrite_header_filter.
 //
 // Returns nullptr when the engine records nothing; `*unavailable` then says
 // whether that is for want of a library that can classify, which the caller
@@ -5783,14 +5784,16 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
   // same responses, and stores those the engine may store.
   // A page the cache answered is never recorded (its facts carry the mark,
   // and the engine would refuse it); the record-hits test seam asks anyway,
-  // to prove that refusal.
+  // to prove that refusal.  Without an engine nothing is recorded, as on
+  // Apache and IIS.
   const bool daemon_html_served = ps_daemon_html_served(ctx);
   const bool daemon_html_report =
       cfg_s->server_context->global_options()->daemon_html_cache() !=
           RewriteOptions::kDaemonHtmlCacheOff &&
       r->headers_out.status == NGX_HTTP_OK &&
       ps_daemon_html_client_method(r, nullptr) != NGX_HTTP_HEAD &&
-      (!daemon_html_served || DaemonHtmlRecordHitsActive());
+      (!daemon_html_served || DaemonHtmlRecordHitsActive()) &&
+      cfg_s->server_context->daemon_html_engine() != nullptr;
   std::unique_ptr<DaemonHtmlRecording> daemon_html_recording;
   bool daemon_html_unavailable = false;
   if (daemon_html_report) {

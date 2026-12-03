@@ -1,4 +1,5 @@
-- **What the cookie and credential policy changes for `serve-variants`.**
+- **What the cookie and credential policy of the HTML cache (experimental)
+  changes for `serve-variants`.**
   With an optimizer library that publishes C API 1.15: a page the origin
   marks `public` is no longer stored for a request with a cookie outside the
   ignore list, and such a request no longer gets the Markdown copy, unless
