@@ -1,13 +1,13 @@
 - **The HTML cache is new and experimental, and off by default.** Set
-  `DaemonHtmlCache report-only` first to see what could be cached: it counts
-  each HTML response the policy would store or refuse and, with an optimizer
-  library that publishes the HTML store policy (C API 1.12 or later), writes
-  a decision log under `LogDir`. It never stores or serves a page, never
-  changes a response or its headers, and sends nothing to the optimizer
-  worker. The serving modes (`serve-variants`, `serve-cached-html`) need a
-  library with C API 1.15 or later. What `report-only` costs once you turn it
-  on, on Apache, nginx and IIS with a 1.12 or later library (without one it
-  does nothing at all, and on Envoy it never reports):
+  `DaemonHtmlCache report-only` first to see what could be cached. With an
+  optimizer library that publishes the HTML store policy (C API 1.12 or
+  later), `report-only` counts each HTML response the policy would store or
+  refuse and writes a decision log under `LogDir`; without one it does
+  nothing. It never stores or serves a page, never changes a response or its
+  headers, and sends nothing to the optimizer worker. The serving modes
+  (`serve-variants`, `serve-cached-html`) need a library with C API 1.15 or
+  later. What `report-only` costs once you turn it on, on Apache, nginx and
+  IIS with a 1.12 or later library (on Envoy it never reports):
   - For every request the module handles, images and stylesheets included:
     the request's `User-Agent` is classified against the built-in list of AI
     agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main

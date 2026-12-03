@@ -391,9 +391,9 @@ NOLIB_HOST = "daemon-html-nolib.example.com"
 class TestTheDefaultMode:
     """A block that sets no DaemonHtmlCache runs off, the default.
 
-    DEFAULT_HOST has the optimizer configured and no mode: it stays quiet
-    whether or not the installed library publishes the store policy, as
-    OFF_HOST does. NOLIB_HOST sets neither the mode nor the optimizer, so it
+    DEFAULT_HOST has the optimizer configured and no mode: where the installed
+    library publishes the store policy (so report-only would report), it
+    stays quiet, as OFF_HOST does. NOLIB_HOST sets neither the mode nor the optimizer, so it
     has no library at all: it must stay quiet whatever the lane installed.
     """
 
@@ -408,6 +408,12 @@ class TestTheDefaultMode:
         assert _decision_lines(NOLIB_HOST) == []
 
     def test_a_block_that_sets_nothing_is_off(self):
+        # Without a library that publishes the store policy, report-only is
+        # quiet too, so this would pass whatever the default is. REPORT_HOST
+        # has the same optimizer: only where it reports does quiet here
+        # prove the default is off.
+        if not _policy_available():
+            pytest.skip("the installed optimizer library predates the HTML cache policy")
         site = _site(DEFAULT_HOST)
         path = f"{FIXTURE_DIR}/plain.html?default-off={time.time()}"
         before = _stats(site)

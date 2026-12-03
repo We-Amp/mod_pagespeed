@@ -18,7 +18,7 @@
 
 export const HTML_CACHE_TEXT = {
   heading: "HTML cache report (experimental)",
-  off: "Off (the default). Set DaemonHtmlCache report-only to see what could be cached: it counts what the policy would store and, with an optimizer library that publishes the HTML store policy (C API 1.12 or newer), writes a decision log under LogDir. Nothing is stored or served. Serving Markdown copies (serve-variants) needs C API 1.15 or newer.",
+  off: "Off (the default). Set DaemonHtmlCache report-only to see what could be cached. With an optimizer library that publishes the HTML store policy (C API 1.12 or newer), report-only counts what the policy would store and writes a decision log under LogDir; without one it does nothing. Nothing is stored or served. Serving Markdown copies (serve-variants) needs C API 1.15 or newer.",
   unavailable:
     "Unavailable: a serving mode is set, but no optimizer is configured, the optimizer library is older than the HTML store policy, or this server (Envoy) has no HTML cache.",
   waiting: "On. No HTML response has been evaluated yet.",

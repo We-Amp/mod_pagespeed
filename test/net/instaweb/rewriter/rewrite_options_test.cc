@@ -1165,17 +1165,21 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheOption) {
                 "DaemonHtmlCache", "serve-variants", &msg, &handler));
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeVariants,
             options_.daemon_html_cache());
+  // An explicit off turns it off again.
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName1("DaemonHtmlCache", "off", &msg,
+                                                &handler));
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options_.daemon_html_cache());
   // Any other value is a configuration error.
   EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
             options_.ParseAndSetOptionFromName1("DaemonHtmlCache", "serve",
                                                 &msg, &handler));
-  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeVariants,
-            options_.daemon_html_cache());
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options_.daemon_html_cache());
   EXPECT_EQ(RewriteOptions::kOptionOk,
             options_.ParseAndSetOptionFromName1("DaemonHtmlMaxBytes", "1000",
                                                 &msg, &handler));
   EXPECT_EQ(1000, options_.daemon_html_max_bytes());
-  // Turning serving on does not re-key cached work.
+  // Turning serving on and off again does not re-key cached work.
   options_.ComputeSignature();
   EXPECT_EQ(signature_before, options_.signature());
 }

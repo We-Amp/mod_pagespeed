@@ -88,6 +88,8 @@ describe("htmlCacheView", () => {
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
     expect(HTML_CACHE_TEXT.off).toContain("Off (the default)");
     expect(HTML_CACHE_TEXT.off).toContain("Set DaemonHtmlCache report-only to see what could be cached");
+    expect(HTML_CACHE_TEXT.off).toContain("(C API 1.12 or newer), report-only counts");
+    expect(HTML_CACHE_TEXT.off).toContain("without one it does nothing");
   });
 
   it("treats malformed counters as zero", () => {
