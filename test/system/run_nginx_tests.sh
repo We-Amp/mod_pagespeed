@@ -1183,8 +1183,8 @@ EOF
     # lists the first two hosts; the third is not in it. The decision log goes to
     # LogDir (generate_nginx_config above), in packs/<pack id>/.
     # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
-    # report-only) and daemon-html-nolib.example.com sets neither the mode nor
-    # the optimizer, so it has no library: it must stay quiet.
+    # off) and daemon-html-nolib.example.com sets neither the mode nor the
+    # optimizer, so it has no library: both must stay quiet.
     if [ -n "$DAEMON_READY" ]; then
         local html_host html_mode html_daemon
         for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do
@@ -1873,8 +1873,8 @@ write_daemon_content() {
 }
 
 # The daemon directives of a server block: nothing where the worker is not up.
-# These blocks are not HTML cache tests, so the HTML cache is off: its default,
-# report-only, would share the decision log and its line budget with the
+# These blocks are not HTML cache tests, so the HTML cache is off (also its
+# default), so they never share the decision log and its line budget with the
 # daemon_html_report and conformance lanes.
 # The daemon serves a stored copy only while the origin's own freshness says it
 # is fresh, and a static file freshly written by the lane has none, so state it

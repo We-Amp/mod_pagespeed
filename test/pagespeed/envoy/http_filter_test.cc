@@ -338,7 +338,7 @@ TEST_F(HttpFilterTest, InPlaceLookupNeedsTheCanonicalPath) {
 
 // DaemonHtmlCache has no recording on this server: the serving modes count
 // each HTML response the report would cover as unavailable and change
-// nothing about it; off and report-only (the default, quiet here as on the
+// nothing about it; off (the default) and report-only (quiet here as on the
 // other servers without a library that can report) count nothing.
 TEST_F(HttpFilterTest, DaemonHtmlCacheModesAreInert) {
   std::vector<SystemServerContext*> server_contexts{server_context_};
@@ -355,6 +355,9 @@ TEST_F(HttpFilterTest, DaemonHtmlCacheModesAreInert) {
       server_context_->statistics()->GetVariable("daemon_html_unavailable");
   ASSERT_NE(nullptr, unavailable);
 
+  // Off is the default.
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff,
+            server_context_->global_options()->daemon_html_cache());
   const struct {
     RewriteOptions::DaemonHtmlCacheMode mode;
     int64 counted;

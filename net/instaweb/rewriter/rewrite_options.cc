@@ -1478,21 +1478,23 @@ void RewriteOptions::AddProperties() {
   // Neither of these changes what the optimizer produces, so they stay out of
   // the configuration signature: turning the report on must not re-key any
   // cached work.
-  AddBaseProperty(kDaemonHtmlCacheReportOnly,
-                  &RewriteOptions::daemon_html_cache_, "dhc", kDaemonHtmlCache,
-                  kServerScope,
-                  "The HTML cache (experimental): report-only (default), "
-                  "which counts and logs whether each HTML response could "
-                  "be stored and changes nothing else, and does nothing at "
-                  "all unless the optimizer library publishes the HTML "
-                  "store policy (C API 1.12); off; serve-variants, which "
+  AddBaseProperty(kDaemonHtmlCacheOff, &RewriteOptions::daemon_html_cache_,
+                  "dhc", kDaemonHtmlCache, kServerScope,
+                  "The HTML cache (experimental): off (default); "
+                  "report-only, the safe first step, which counts and logs "
+                  "whether each HTML response could be stored and changes "
+                  "nothing else, and does nothing at all unless the "
+                  "optimizer library publishes the HTML store policy (C API "
+                  "1.12); serve-variants, which "
                   "stores HTML pages to serve their Markdown copies; or "
                   "serve-cached-html, which also answers HTML requests "
                   "from the stored page on Apache and nginx (on IIS it "
                   "serves the Markdown copies as serve-variants does). "
                   "Both serving modes need an optimizer library with C API "
                   "1.15 and run as report-only with an older one. Envoy "
-                  "has no HTML cache: there every mode changes nothing.",
+                  "has no HTML cache: no mode stores, serves or changes a "
+                  "response there; the serving modes only count "
+                  "daemon_html_unavailable.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);

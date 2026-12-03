@@ -18,12 +18,12 @@
 
 export const HTML_CACHE_TEXT = {
   heading: "HTML cache report (experimental)",
-  off: "Off. Set DaemonHtmlCache to report-only (the default) to see what the policy would store, or to serve-variants to store and serve Markdown.",
+  off: "Off (the default). Set DaemonHtmlCache report-only to see what could be cached. With an optimizer library that publishes the HTML store policy (C API 1.12 or newer), report-only counts what the policy would store and writes a decision log under LogDir; without one it does nothing. Nothing is stored or served. Serving Markdown copies (serve-variants) needs C API 1.15 or newer.",
   unavailable:
     "Unavailable: a serving mode is set, but no optimizer is configured, the optimizer library is older than the HTML store policy, or this server (Envoy) has no HTML cache.",
   waiting: "On. No HTML response has been evaluated yet.",
   waitingReportOnly:
-    "Report-only (the default). No HTML response has been evaluated yet. Report-only reports only on Apache, nginx and IIS, with an optimizer library that publishes the HTML store policy (C API 1.12 or newer). Without such a library, and on Envoy, which has no HTML cache, it does nothing and these counters stay at zero.",
+    "Report-only. No HTML response has been evaluated yet. Report-only reports only on Apache, nginx and IIS, with an optimizer library that publishes the HTML store policy (C API 1.12 or newer). Without such a library, and on Envoy, which has no HTML cache, it does nothing and these counters stay at zero.",
   intro: "Report only: nothing is stored or served because of these numbers.",
   introServe:
     "Serve variants: where this server, the optimizer library (C API 1.15 or newer) and the optimizer support it and AgentOptimize is on, pages the policy allows are stored and requests that prefer Markdown are answered from the stored copy. Whether that is happening shows in the counters below and in the list of reasons serving may be off; otherwise the numbers are the report.",
@@ -276,7 +276,7 @@ const MODE_LINE = /^\s*DaemonHtmlCache \(dhc\)\s+(\S+)\s*$/m;
 
 /**
  * The mode from a GET /config answer: the scope's effective configuration, else
- * the server's. An option left at its default is not listed, which is report-only.
+ * the server's. An option left at its default is not listed, which is off.
  */
 export function htmlCacheMode(config: unknown): HtmlCacheMode {
   if (config === null || typeof config !== "object") return null;
@@ -289,8 +289,7 @@ export function htmlCacheMode(config: unknown): HtmlCacheMode {
         : null;
   if (text === null) return null;
   const value = text.match(MODE_LINE)?.[1];
-  if (value === undefined) return "report-only";
-  if (value === "off") return "off";
+  if (value === undefined || value === "off") return "off";
   // A value this console does not know (a newer server): the mode is unknown, not off.
   return value === "report-only" || value === "serve-variants" || value === "serve-cached-html" ? value : null;
 }

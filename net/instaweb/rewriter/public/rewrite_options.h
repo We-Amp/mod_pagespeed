@@ -284,8 +284,8 @@ class RewriteOptions {
   };
 
   // What the module does with HTML responses on the optimizer daemon path
-  // (the HTML cache, experimental).  Off does nothing.  Report-only (the
-  // default) classifies each HTML response and reports whether the HTML
+  // (the HTML cache, experimental).  Off (the default) does nothing.
+  // Report-only classifies each HTML response and reports whether the HTML
   // cache policy would store it: nothing is stored, nothing is served, and
   // the response is not changed.  Without an optimizer library that
   // publishes the store policy (C API 1.12) report-only builds no engine and

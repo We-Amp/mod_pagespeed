@@ -652,8 +652,8 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
 }
 
-// Report-only is the default, so without a library that publishes the store
-// policy it builds no engine: no per-request work and no warning, not even
+// Report-only, set explicitly, builds no engine without a library that
+// publishes the store policy: no per-request work and no warning, not even
 // for an empty LogDir.  With one it reports.  The serving modes are never
 // quiet: they build an engine that says it cannot serve.
 TEST_F(DaemonHtmlReportTest, ReportOnlyIsQuietWithoutAPolicyLibrary) {
