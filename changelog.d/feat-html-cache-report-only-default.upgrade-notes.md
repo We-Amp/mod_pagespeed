@@ -22,7 +22,9 @@
   - Where `LogDir` is set, a decision log is written to
     `<LogDir>/daemon-html/decisions-YYYY-MM-DD.jsonl`, at most 100 lines per
     second per server process and about 50 MB per day, and 14 days of files
-    are kept; without `LogDir` a warning says the decision log is off.
+    are kept (at most about 700 MB per `LogDir`); without `LogDir` a warning
+    says the decision log is off. Turning the mode off stops new lines but
+    leaves the existing day files in place.
   A server without such a library, and Envoy, pays nothing. To turn it off:
   `ModPagespeedDaemonHtmlCache off` (Apache), `pagespeed DaemonHtmlCache off;`
   (nginx) or `pagespeed DaemonHtmlCache off` (IIS).

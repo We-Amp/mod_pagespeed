@@ -46,8 +46,10 @@ On IIS the notes in the IIS section below apply. Envoy has no HTML cache: in
   - Where `LogDir` is set, a decision log is written to
     `<LogDir>/daemon-html/decisions-YYYY-MM-DD.jsonl` (UTC date), at most 100
     lines per second per server process and about 50 MB per day, and day
-    files are kept for 14 days. Without `LogDir` the server logs a warning
-    that the decision log is off.
+    files are kept for 14 days, so at most about 700 MB per `LogDir`.
+    Turning the mode off stops new lines but leaves the existing day files
+    in place. Without `LogDir` the server logs a warning that the decision
+    log is off.
 - **How to turn it off.** Set `off`:
 
   ```apache
