@@ -27,6 +27,7 @@ pagespeed_cc_test(
     srcs = glob(
         ["*_test.cc"],
         exclude = [
+            "ada_smoke_test.cc",
             "known_agent_table_test.cc",
             "url_corpus_checksum_test.cc",
         ],
@@ -69,5 +70,17 @@ pagespeed_cc_test(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "@boringssl//:crypto",
+    ],
+)
+
+# The ada URL parser as this tree builds it. GoogleUrl is a dependency only for
+# running the same rows through it (see the test's header comment).
+pagespeed_cc_test(
+    name = "ada_smoke_test",
+    srcs = ["ada_smoke_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/http",
+        "@ada",
     ],
 )

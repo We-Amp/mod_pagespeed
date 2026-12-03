@@ -175,6 +175,7 @@ override_repo(envoy_build_config_ext, envoy_build_config = "pagespeed_envoy_buil
 non_bcr_deps = use_extension("//bazel:extensions.bzl", "non_bcr_deps")
 use_repo(
     non_bcr_deps,
+    "ada",
     "aom_src",
     "apr",
     "aprutil",
