@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+#
+# libFuzzer options for google_url_fuzzer: inputs up to 64 KiB, so long
+# hosts, paths and references are tried and an input that takes quadratic
+# time shows up. Served as $OUT/google_url_fuzzer.options by
+# .oss-fuzz/build.sh.
+[libfuzzer]
+max_len = 65536

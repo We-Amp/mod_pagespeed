@@ -81,6 +81,7 @@ REQUIRED=(
   'pr / Vendor Dependencies'
   'pr / Linux Build'
   'pr / Linux Unit Tests'
+  'pr / Linux Unit Tests (ada URL parser)'
   'pr / Lint (clang-tidy + clang-format)'
   'pr / JS Minify Corpus'
   'pr / HTML Parse Corpus Goldens'

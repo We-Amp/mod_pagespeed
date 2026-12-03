@@ -2157,6 +2157,28 @@ ${ca_hits}"
   fi
 fi
 
+# --- (step-vars) the fuzz lanes' shell parses and reads only defined variables
+# A misspelled or never-defined variable fails a step under `set -u` every
+# night; no YAML or action linter reports it. Checked for the jobs below
+# that the workflow has (tools/ci/check-workflow-step-vars.py).
+if [ -f tools/ci/check-workflow-step-vars.py ] && command -v python3 >/dev/null 2>&1; then
+  for sv in "pipeline-nightly.yml fuzz-css fuzz-html fuzz-packs fuzz-url fuzz-url-arm64 fuzz-js" \
+            "pipeline-pr.yml fuzz-smoke"; do
+    read -r sv_wf sv_jobs <<<"${sv}"
+    sv_path=".github/workflows/${sv_wf}"
+    [ -f "${sv_path}" ] || continue
+    sv_present=()
+    for j in ${sv_jobs}; do
+      grep -q "^  ${j}:\$" "${sv_path}" && sv_present+=("${j}")
+    done
+    [ ${#sv_present[@]} -gt 0 ] || continue
+    if ! sv_out="$(python3 -I tools/ci/check-workflow-step-vars.py "${sv_path}" "${sv_present[@]}" 2>&1)"; then
+      err "a fuzz lane step does not parse or reads an undefined variable (step-vars):
+${sv_out}"
+    fi
+  done
+fi
+
 if [ "${status}" -ne 0 ]; then
   echo "::error::workflow-shape gate FAILED -- see the matched paths above" >&2
   exit 1
