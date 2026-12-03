@@ -1,5 +1,5 @@
 - **Apache: pages a front controller's rewrite answers are stored and served
-  from the HTML cache.** A request that a `RewriteRule` in `.htaccess` or a
+  from the HTML cache (experimental).** A request that a `RewriteRule` in `.htaccess` or a
   `<Directory>` block sends to a local script, such as the stock WordPress
   rules, is stored and served under the URL the client asked for. The page is
   bound to the handler, file, path info and query the redirected request ran,

@@ -107,7 +107,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_refused_personalisation_signal:
     "Refusals: the body shows it was rendered for one visitor (a CSRF token, or a login, checkout or cart form).",
   daemon_html_unavailable:
-    "HTML responses under the report that nothing could classify: no optimizer configured, an optimizer library older than the policy, or a server without the report (IIS, Envoy).",
+    "HTML responses under a serving mode that nothing could classify: no optimizer configured, an optimizer library older than the policy, or a server without the HTML cache (Envoy). Report-only counts nothing here: without such a library it does nothing.",
   daemon_html_classify_failed:
     "HTML responses the optimizer library rejected as a malformed call. Expected to stay at zero.",
   daemon_html_log_dropped:

@@ -1,4 +1,5 @@
-- **`serve-cached-html` can answer HTML requests from the stored page (engine).**
+- **`serve-cached-html` (experimental) can answer HTML requests from the
+  stored page (engine).**
   With a C API 1.15 library, the HTML cache engine can now answer a request
   from the stored origin page, for the server to replay through its rewriter.
   It only does so when every one of these holds: the library says the entry is
@@ -17,7 +18,6 @@
   the cache. New counters report pages served by agent class, the agent HTML
   requests evaluated, a sampled estimate of what scope `all` would serve,
   unsafe-request invalidations, and checks that must stay at zero.
-  Apache sends these answers and invalidates on unsafe requests (see its own
-  entry); the nginx and IIS ports start in a later release, and until then no
-  response of theirs changes, and a request without a Markdown preference is
-  counted as before.
+  Apache and nginx send these answers and invalidate on unsafe requests (see
+  their own entries). IIS does not: there no HTML response changes, and a
+  request without a Markdown preference is counted as before.

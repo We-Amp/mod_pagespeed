@@ -283,18 +283,22 @@ class RewriteOptions {
     kRulePackModeEnforce,
   };
 
-  // What the module does with HTML responses on the optimizer daemon path.
-  // Off (the default) does nothing. Report-only classifies each HTML response
-  // and reports whether the HTML cache policy would store it: nothing is
-  // stored, nothing is served, and the response is not changed.
-  // Serve-variants is the mode that stores HTML pages and serves their
-  // Markdown copies to requests that ask for one; a server that does not
-  // store and serve yet runs it exactly as report-only.  Serve-cached-html
-  // is to also serve a stored page itself, within DaemonHtmlCacheServeScope
-  // and DaemonHtmlCacheMaxAge (not built yet: it serves the Markdown copies
-  // as serve-variants does).  Both serving modes need optimizer C API 1.15
-  // and run as report-only with an older library.  The modes are ordered: a
-  // mode at or after serve-variants stores and serves Markdown copies.
+  // What the module does with HTML responses on the optimizer daemon path
+  // (the HTML cache, experimental).  Off does nothing.  Report-only (the
+  // default) classifies each HTML response and reports whether the HTML
+  // cache policy would store it: nothing is stored, nothing is served, and
+  // the response is not changed.  Without an optimizer library that
+  // publishes the store policy (C API 1.12) report-only builds no engine and
+  // does nothing at all (NewDaemonHtmlEngineForPort).  Serve-variants is the
+  // mode that stores HTML pages and serves their Markdown copies to requests
+  // that ask for one; a server that does not store and serve runs it
+  // exactly as report-only.  Serve-cached-html also serves a stored page
+  // itself, within DaemonHtmlCacheServeScope and DaemonHtmlCacheMaxAge, on
+  // the servers that replay it through the rewriter (Apache, nginx); the
+  // others serve the Markdown copies as serve-variants does.  Both serving
+  // modes need optimizer C API 1.15 and run as report-only with an older
+  // library.  The modes are ordered: a mode at or after serve-variants
+  // stores and serves Markdown copies.
   enum DaemonHtmlCacheMode {
     kDaemonHtmlCacheOff,
     kDaemonHtmlCacheReportOnly,

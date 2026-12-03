@@ -4709,11 +4709,18 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
   return false;
 }
 
+bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
+                          const DaemonAbi* abi) {
+  if (mode == RewriteOptions::kDaemonHtmlCacheOff) return true;
+  return mode == RewriteOptions::kDaemonHtmlCacheReportOnly &&
+         (abi == nullptr || !abi->PublishesHtmlStorePolicy());
+}
+
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
     Timer* timer, MessageHandler* handler) {
-  if (mode == RewriteOptions::kDaemonHtmlCacheOff) return nullptr;
+  if (DaemonHtmlCacheQuiet(mode, abi)) return nullptr;
   if (log_dir.empty()) {
     handler->Message(kWarning,
                      "DaemonHtmlCache decision log is off: LogDir is not set");

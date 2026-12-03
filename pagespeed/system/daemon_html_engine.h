@@ -1282,12 +1282,23 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
                                           MessageHandler* handler,
                                           GoogleString* error_out = nullptr);
 
+// Whether a port builds no HTML cache engine for this setting: off, or
+// report-only without an optimizer library that publishes the HTML store
+// policy (C API 1.12; `abi` null or DaemonAbi::PublishesHtmlStorePolicy
+// false).  Report-only is the default, so a server without such a library
+// pays nothing for it: no engine, no per-request work, no warning.  The
+// serving modes are never quiet: an operator who asked for one is told,
+// in the log and the counters, that it cannot serve.
+bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
+                          const DaemonAbi* abi);
+
 // The engine a server port builds from its DaemonHtmlCache settings, or
-// nullptr for off.  Until the port stores and serves, serve-variants runs
-// exactly as report-only: the response is never changed and nothing is
-// written to the volume.  An empty `log_dir` leaves the counters and logs one
-// warning.  `abi` may be null (no optimizer library: every HTML response
-// counts as daemon_html_unavailable).  All pointers must outlive the engine.
+// nullptr when DaemonHtmlCacheQuiet.  Until the port stores and serves,
+// serve-variants runs exactly as report-only: the response is never changed
+// and nothing is written to the volume.  An empty `log_dir` leaves the
+// counters and logs one warning.  `abi` may be null for a serving mode (no
+// optimizer library: every HTML response counts as daemon_html_unavailable).
+// All pointers must outlive the engine.
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,

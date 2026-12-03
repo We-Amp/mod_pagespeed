@@ -1135,13 +1135,27 @@ TEST_F(RewriteOptionsTest, RulePacksIsOnlyEverOnByName) {
 TEST_F(RewriteOptionsTest, DaemonHtmlCacheOption) {
   GoogleString msg;
   NullMessageHandler handler;
-  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options_.daemon_html_cache());
+  // Report-only is the default; it reports only with a library that
+  // publishes the store policy (DaemonHtmlCacheQuiet).
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheReportOnly,
+            options_.daemon_html_cache());
   EXPECT_EQ(5 * 1024 * 1024, options_.daemon_html_max_bytes());
   const GoogleString signature_before = [this] {
     RewriteOptions copy(&thread_system_);
     copy.ComputeSignature();
     return copy.signature();
   }();
+  // Turning the report off, away from the default, does not re-key cached
+  // work either.
+  {
+    RewriteOptions off(&thread_system_);
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              off.ParseAndSetOptionFromName1("DaemonHtmlCache", "off", &msg,
+                                             &handler));
+    EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, off.daemon_html_cache());
+    off.ComputeSignature();
+    EXPECT_EQ(signature_before, off.signature());
+  }
   EXPECT_EQ(RewriteOptions::kOptionOk,
             options_.ParseAndSetOptionFromName1("DaemonHtmlCache",
                                                 "report-only", &msg, &handler));
@@ -1162,7 +1176,7 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheOption) {
             options_.ParseAndSetOptionFromName1("DaemonHtmlMaxBytes", "1000",
                                                 &msg, &handler));
   EXPECT_EQ(1000, options_.daemon_html_max_bytes());
-  // Turning the report on does not re-key cached work.
+  // Turning serving on does not re-key cached work.
   options_.ComputeSignature();
   EXPECT_EQ(signature_before, options_.signature());
 }

@@ -652,5 +652,63 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
 }
 
+// Report-only is the default, so without a library that publishes the store
+// policy it builds no engine: no per-request work and no warning, not even
+// for an empty LogDir.  With one it reports.  The serving modes are never
+// quiet: they build an engine that says it cannot serve.
+TEST_F(DaemonHtmlReportTest, ReportOnlyIsQuietWithoutAPolicyLibrary) {
+  std::unique_ptr<DaemonAbi> old = Load("libdaemon_stub.so");
+  ASSERT_FALSE(old->PublishesHtmlStorePolicy());
+  ASSERT_TRUE(abi_->PublishesHtmlStorePolicy());
+
+  EXPECT_TRUE(
+      DaemonHtmlCacheQuiet(RewriteOptions::kDaemonHtmlCacheOff, abi_.get()));
+  EXPECT_TRUE(DaemonHtmlCacheQuiet(RewriteOptions::kDaemonHtmlCacheReportOnly,
+                                   nullptr));
+  EXPECT_TRUE(DaemonHtmlCacheQuiet(RewriteOptions::kDaemonHtmlCacheReportOnly,
+                                   old.get()));
+  EXPECT_FALSE(DaemonHtmlCacheQuiet(RewriteOptions::kDaemonHtmlCacheReportOnly,
+                                    abi_.get()));
+  for (RewriteOptions::DaemonHtmlCacheMode serving :
+       {RewriteOptions::kDaemonHtmlCacheServeVariants,
+        RewriteOptions::kDaemonHtmlCacheServeCachedHtml}) {
+    EXPECT_FALSE(DaemonHtmlCacheQuiet(serving, nullptr)) << serving;
+    EXPECT_FALSE(DaemonHtmlCacheQuiet(serving, old.get())) << serving;
+    EXPECT_FALSE(DaemonHtmlCacheQuiet(serving, abi_.get())) << serving;
+  }
+
+  EXPECT_EQ(nullptr, NewDaemonHtmlEngineForPort(
+                         RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20,
+                         "", nullptr, &stats_, &timer_, &handler_));
+  EXPECT_EQ(nullptr, NewDaemonHtmlEngineForPort(
+                         RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20,
+                         "", old.get(), &stats_, &timer_, &handler_));
+  EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(0, Count("daemon_html_unavailable"));
+
+  std::unique_ptr<DaemonHtmlEngine> reporting = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20, dir_.string(),
+      abi_.get(), &stats_, &timer_, &handler_);
+  ASSERT_NE(nullptr, reporting);
+  Run(reporting.get());
+  EXPECT_EQ(1, Count("daemon_html_evaluated"));
+  EXPECT_EQ(1u, LogLines().size());
+
+  // A serving mode without a capable library still gets an engine, which
+  // reports every HTML response as unavailable.
+  std::unique_ptr<DaemonHtmlEngine> serving = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
+      old.get(), &stats_, &timer_, &handler_);
+  ASSERT_NE(nullptr, serving);
+  bool unavailable = false;
+  EXPECT_EQ(nullptr,
+            serving->StartRecording(Request("/b.html"), nullptr, &unavailable));
+  EXPECT_TRUE(unavailable);
+  EXPECT_NE(nullptr,
+            NewDaemonHtmlEngineForPort(
+                RewriteOptions::kDaemonHtmlCacheServeCachedHtml, 5 << 20,
+                dir_.string(), nullptr, &stats_, &timer_, &handler_));
+}
+
 }  // namespace
 }  // namespace net_instaweb

@@ -1,4 +1,4 @@
-- **The HTML cache sends the Markdown copy compressed when the client asks
+- **The HTML cache (experimental) sends the Markdown copy compressed when the client asks
   for it** (Apache, nginx and IIS). With an optimizer library that publishes
   C API 1.16, a request for a page's Markdown copy that accepts `br` or
   `gzip` gets the brotli or gzip copy the optimizer stored beside the plain

@@ -1,4 +1,4 @@
-- The admin console's HTML cache panel now covers `DaemonHtmlCache
+- The admin console's HTML cache panel (experimental) now covers `DaemonHtmlCache
   serve-variants`: the mode, entries stored and removed, Markdown answers
   (these count once a server stores and serves), why requests fell through to
   the page, and the reasons the policy refuses a store. It names the states

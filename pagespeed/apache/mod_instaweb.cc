@@ -797,13 +797,16 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
     // serve-variants records the same responses and, until this server
     // stores and serves, only reports them.
     // A page the HTML cache answered (served_from_cache) is never recorded:
-    // its bytes are the stored page's, not the origin's.
+    // its bytes are the stored page's, not the origin's.  Without an engine
+    // (off, or report-only without a library that publishes the store
+    // policy: DaemonHtmlCacheQuiet) nothing is copied or added.
     const bool report = report_context->global_config()->daemon_html_cache() !=
                             RewriteOptions::kDaemonHtmlCacheOff &&
                         !ApacheDaemonHtmlServedFromCache(request) &&
                         request->main == nullptr &&
                         request->status == HTTP_OK && !request->header_only &&
-                        is_html_like(request);
+                        is_html_like(request) &&
+                        report_context->daemon_html_engine() != nullptr;
     // Read before build_context_for_request changes them.
     DaemonHtmlHeaderLines origin;
     if (report) origin = apache_origin_header_lines(request);

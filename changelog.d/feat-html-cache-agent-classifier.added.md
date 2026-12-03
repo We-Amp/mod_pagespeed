@@ -1,4 +1,4 @@
-- **The HTML cache counts requests by agent class.** On a server with
+- **The HTML cache (experimental) counts requests by agent class.** On a server with
   `DaemonHtmlCache` on, each request is classified once, internal redirects
   included: `daemon_html_agent_class_c3` counts a `User-Agent` that names a
   known AI agent product token (from a list compiled into the module, matched

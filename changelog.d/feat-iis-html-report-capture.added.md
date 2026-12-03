@@ -1,4 +1,4 @@
-- **`DaemonHtmlCache report-only` works on IIS.** The IIS module now evaluates
+- **`DaemonHtmlCache report-only` (experimental) works on IIS.** The IIS module now evaluates
   the HTML pages it rewrites, as Apache and nginx do, instead of counting them
   as `daemon_html_unavailable`: the `daemon_html_*` counters count and the
   decision log writes a line for each page. Nothing a client receives changes.

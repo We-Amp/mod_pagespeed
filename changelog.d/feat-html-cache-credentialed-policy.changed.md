@@ -1,4 +1,4 @@
-- **The HTML cache stores and answers anonymous requests only, for the page
+- **The HTML cache (experimental) stores and answers anonymous requests only, for the page
   and its Markdown copy alike.** With an optimizer library that publishes C
   API 1.15, in `DaemonHtmlCache serve-variants` and `serve-cached-html` on
   Apache, nginx and IIS:

@@ -2636,12 +2636,17 @@ stop_daemon_worker() {
 apply_daemon_directives() {
     local conf="$1" routing="${2:-}"
     if [ -z "$DAEMON_READY" ]; then
-        sudo sed -i '/#@@DAEMON@@/d' "$conf"
+        sudo sed -i -e '/#@@DAEMON@@/d' -e '/#@@DAEMON_PATHS@@/d' "$conf"
         return 0
     fi
     local block
     block="$(mktemp)"
     {
+        # Not an HTML cache test: the HTML cache is off. Its default,
+        # report-only, would share the decision log and its line budget with
+        # the daemon_html_report and conformance lanes. A virtual host that
+        # tests the HTML cache sets its mode after this marker.
+        echo "  ModPagespeedDaemonHtmlCache off"
         echo "  ModPagespeedDaemonSocketPath $DAEMON_SOCKET"
         echo "  ModPagespeedDaemonVolumePath $DAEMON_VOLUME"
         echo '  <FilesMatch "\.css$">'
@@ -2656,6 +2661,9 @@ apply_daemon_directives() {
     } > "$block"
     sudo sed -i -e "/#@@DAEMON@@/{r $block" -e 'd}' "$conf"
     rm -f "$block"
+    # The optimizer alone, with no HTML cache setting: the virtual host that
+    # runs the HTML cache at its default.
+    sudo sed -i -e "s|#@@DAEMON_PATHS@@|ModPagespeedDaemonSocketPath $DAEMON_SOCKET\n  ModPagespeedDaemonVolumePath $DAEMON_VOLUME|" "$conf"
 }
 
 # Lane fixture "daemon_arm": the stylesheet the daemon cases fetch. It lives
@@ -2942,7 +2950,18 @@ configure_daemon_vhost() {
 </VirtualHost>
 EOF
     write_daemon_html_content /var/www/html/daemon_html sudo
-    for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants; do
+    # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
+    # report-only) and daemon-html-nolib.example.com sets neither the mode nor
+    # the optimizer, so it has no library: it must stay quiet. The others set
+    # their mode after the daemon directives, which turn the HTML cache off.
+    local html_mode html_daemon
+    for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do
+        html_mode="  ModPagespeedDaemonHtmlCache ${html_host##*:}"
+        html_daemon="  #@@DAEMON@@"
+        case "${html_host##*:}" in
+            default) html_mode=""; html_daemon="  #@@DAEMON_PATHS@@" ;;
+            nolib) html_mode=""; html_daemon="" ;;
+        esac
         sudo tee -a "$conf" > /dev/null << EOF
 
 <VirtualHost *:@@APACHE_SECONDARY_PORT@@>
@@ -2950,7 +2969,6 @@ EOF
   DocumentRoot "/var/www/html"
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeedRewriteLevel CoreFilters
-  ModPagespeedDaemonHtmlCache ${html_host##*:}
   <Files "addheader.html">
     Header set X-Lane-Added "1"
   </Files>
@@ -2969,7 +2987,8 @@ EOF
       ExpiresDefault "access plus 600 seconds"
     </Files>
   </IfModule>
-  #@@DAEMON@@
+$html_daemon
+$html_mode
 </VirtualHost>
 EOF
     done

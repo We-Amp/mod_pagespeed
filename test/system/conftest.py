@@ -132,8 +132,9 @@ KNOWN_LANE_FIXTURES = frozenset({
     # and is probed before the fixture is believed
     "daemon_arm",
     # daemon-html-off.example.com and daemon-html-report.example.com: the two
-    # differ only in DaemonHtmlCache; the decision log is under
-    # PAGESPEED_RULE_PACK_LOG_DIR
+    # differ only in DaemonHtmlCache; daemon-html-default.example.com sets no
+    # mode and daemon-html-nolib.example.com has no optimizer; the decision
+    # log is under PAGESPEED_RULE_PACK_LOG_DIR
     "daemon_html_report",
     # the HTML cache conformance rows' virtual host (www.example.test on port
     # 443), rewritten by pagespeed_test_framework/daemon_html_provider_apache

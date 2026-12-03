@@ -1,4 +1,4 @@
-- **nginx: `DaemonHtmlCache serve-cached-html` answers HTML requests from the
+- **nginx: `DaemonHtmlCache serve-cached-html` (experimental) answers HTML requests from the
   stored page, through the rewriter.** On nginx 1.13.10 and later, with a C API
   1.15 optimizer library, an HTML request the HTML cache allows (by default a
   known AI agent's, see `DaemonHtmlCacheServeScope`) is answered from the

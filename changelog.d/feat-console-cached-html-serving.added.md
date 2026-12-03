@@ -1,4 +1,4 @@
-- The admin console's HTML cache panel now covers `DaemonHtmlCache
+- The admin console's HTML cache panel (experimental) now covers `DaemonHtmlCache
   serve-cached-html`. It shows the mode (the console no longer reads it as an
   unknown value), the scope, the longest a stored page is served, the
   credentialed option, the ignore-list switch and the cookie names added to it;

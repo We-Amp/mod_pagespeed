@@ -1,4 +1,5 @@
-- **`report-only` now counts the same refusals serving would apply.** A page
+- **The HTML cache (experimental): `report-only` now counts the same refusals
+  serving would apply.** A page
   that repeats the value of a listed analytics cookie (such as `_ga`) was
   counted in `daemon_html_would_store`, in `report-only` and, although it was
   never stored, while serving too; in every mode it now counts in

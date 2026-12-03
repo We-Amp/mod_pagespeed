@@ -1,15 +1,67 @@
 # HTML cache: serving Markdown copies (`DaemonHtmlCache serve-variants`)
 
+> **Experimental.** The HTML cache (`DaemonHtmlCache` and the
+> `DaemonHtmlCache*` settings) is experimental: its behaviour, counters and
+> decision log may change between releases.
+
 `DaemonHtmlCache serve-variants` lets Apache, nginx and IIS keep a copy of each
 HTML page they serve and answer a request that prefers `text/markdown` with a
 Markdown copy of that page, at the same URL. Browsers, search engines and every
 request that does not ask for Markdown keep getting the HTML page.
 
-This is an opt-in feature. It does nothing unless every step in "Turn it on"
-is done, and `off` turns it off again at any time.
+Serving is opt-in. Nothing is stored or served unless every step in "Turn it
+on" is done. The default mode, `report-only`, only counts and logs (see "The
+default: report-only" below), and `off` turns the HTML cache off entirely.
 
-On IIS the notes in the IIS section below apply. Envoy counts HTML responses
-as `daemon_html_unavailable` in either mode.
+On IIS the notes in the IIS section below apply. Envoy has no HTML cache: in
+`serve-variants` and `serve-cached-html` it counts HTML responses as
+`daemon_html_unavailable`, and in `report-only` it does nothing.
+
+## The default: report-only
+
+`DaemonHtmlCache report-only` is the default on Apache, nginx, IIS and Envoy.
+
+- **What it does.** With an optimizer library that publishes the HTML store
+  policy (C API 1.12 or later), it judges each HTML response the module
+  rewrites (a `200` with a body, not a `HEAD`) and counts whether the policy
+  would store it (`daemon_html_evaluated`, `daemon_html_would_store`,
+  `daemon_html_refused_<reason>`). It never stores or serves anything, never
+  changes a response or its headers, and sends nothing to the optimizer
+  worker. Without such a library, and on Envoy, it does nothing at all: no
+  per-request work, no counters, no log line.
+- **What it costs** on Apache, nginx and IIS with such a library:
+  - For every request the module handles, images and stylesheets included:
+    the request's `User-Agent` is classified against the built-in list of AI
+    agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
+    request's URL is parsed and its host checked; on Apache the
+    handler, file, path info and query of the request are noted; on IIS
+    the URL the request executes is read.
+  - For each HTML response the module rewrites: the request's facts and the
+    response's header lines are copied (as the origin sent them and as the
+    server sends them; on Apache also a baseline, and a small per-response
+    object is allocated), up to the first 64 KiB of the body is copied, and
+    the library classifies the response. With C API 1.15 or later the request
+    policy (credentials, request headers, path) is also evaluated and the body
+    is scanned for the values of listed analytics cookies the request carries.
+  - Where `LogDir` is set, a decision log is written to
+    `<LogDir>/daemon-html/decisions-YYYY-MM-DD.jsonl` (UTC date), at most 100
+    lines per second per server process and about 50 MB per day, and day
+    files are kept for 14 days, so at most about 700 MB per `LogDir`.
+    Turning the mode off stops new lines but leaves the existing day files
+    in place. Without `LogDir` the server logs a warning that the decision
+    log is off.
+- **How to turn it off.** Set `off`:
+
+  ```apache
+  ModPagespeedDaemonHtmlCache off
+  ```
+
+  ```nginx
+  pagespeed DaemonHtmlCache off;
+  ```
+
+  On IIS, in the configuration file: `pagespeed DaemonHtmlCache off`. On
+  Envoy `report-only` does nothing, so there is nothing to turn off.
 
 ## What you need
 
@@ -91,8 +143,8 @@ Do the steps in this order.
    not use `curl -I` for this check.
 
 `DaemonHtmlMaxBytes` (default 5 MiB) is the largest HTML body that is stored.
-To switch back, set `DaemonHtmlCache off` (the default) and reload; that is the
-kill switch.
+To switch back, set `DaemonHtmlCache report-only` (the default) and reload, or
+`off` to stop the report too; either is the kill switch.
 
 ## What is stored and what is served
 

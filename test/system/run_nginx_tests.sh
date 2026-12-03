@@ -1182,9 +1182,20 @@ EOF
     # install/mod_pagespeed_test/rule_packs/, and no other filter runs. The pack
     # lists the first two hosts; the third is not in it. The decision log goes to
     # LogDir (generate_nginx_config above), in packs/<pack id>/.
+    # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
+    # report-only) and daemon-html-nolib.example.com sets neither the mode nor
+    # the optimizer, so it has no library: it must stay quiet.
     if [ -n "$DAEMON_READY" ]; then
-        local html_host
-        for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants; do
+        local html_host html_mode html_daemon
+        for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do
+            html_mode=""
+            html_daemon="        pagespeed DaemonSocketPath $DAEMON_SOCKET;
+        pagespeed DaemonVolumePath $DAEMON_VOLUME;"
+            case "${html_host##*:}" in
+                default) ;;
+                nolib) html_daemon="" ;;
+                *) html_mode="        pagespeed DaemonHtmlCache ${html_host##*:};" ;;
+            esac
             cat >> "$NGINX_CONFIG_FILE" << EOF
     server {
         listen $NGINX_PORT;
@@ -1193,9 +1204,8 @@ EOF
 
         pagespeed on;
         pagespeed RewriteLevel CoreFilters;
-        pagespeed DaemonHtmlCache ${html_host##*:};
-        pagespeed DaemonSocketPath $DAEMON_SOCKET;
-        pagespeed DaemonVolumePath $DAEMON_VOLUME;
+$html_mode
+$html_daemon
 
         location ~ "^/pagespeed_admin" { }
         location /pagespeed_statistics { }
@@ -1299,6 +1309,7 @@ $(daemon_directives)
         pagespeed on;
         pagespeed RewriteLevel PassThrough;
         pagespeed InPlaceResourceOptimization on;
+        pagespeed DaemonHtmlCache off;
         pagespeed DaemonSocketPath $DAEMON_SOCKET;
         pagespeed DaemonVolumePath $DAEMON_VOLUME;
 
@@ -1330,6 +1341,7 @@ EOF
         pagespeed on;
         pagespeed RewriteLevel PassThrough;
         pagespeed InPlaceResourceOptimization on;
+        pagespeed DaemonHtmlCache off;
         pagespeed DaemonSocketPath $DAEMON_SOCKET;
         pagespeed DaemonVolumePath $DAEMON_VOLUME;
         expires 1h;
@@ -1861,12 +1873,16 @@ write_daemon_content() {
 }
 
 # The daemon directives of a server block: nothing where the worker is not up.
+# These blocks are not HTML cache tests, so the HTML cache is off: its default,
+# report-only, would share the decision log and its line budget with the
+# daemon_html_report and conformance lanes.
 # The daemon serves a stored copy only while the origin's own freshness says it
 # is fresh, and a static file freshly written by the lane has none, so state it
 # for the stylesheets.
 daemon_directives() {
     [ -n "$DAEMON_READY" ] || return 0
     cat << EOF
+        pagespeed DaemonHtmlCache off;
         pagespeed DaemonSocketPath $DAEMON_SOCKET;
         pagespeed DaemonVolumePath $DAEMON_VOLUME;
         location ~ "\\.css(\\.gz)?\$" {

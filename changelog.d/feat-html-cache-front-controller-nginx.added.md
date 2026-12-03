@@ -1,5 +1,5 @@
 - **nginx: pages behind a front controller are stored and served by the HTML
-  cache.** WordPress, Drupal and Laravel pretty URLs reach `index.php` through
+  cache (experimental).** WordPress, Drupal and Laravel pretty URLs reach `index.php` through
   an internal redirect (`try_files $uri $uri/ /index.php?$args;`, or the
   `index` directive for a directory URL). With a C API 1.15 optimizer
   library such a page is now stored and served under the client's URL, for

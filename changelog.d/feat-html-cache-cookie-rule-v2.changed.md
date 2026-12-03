@@ -1,4 +1,5 @@
-- **A session-shaped `DaemonHtmlCacheIgnoreCookie` entry now logs a warning.**
+- **A session-shaped `DaemonHtmlCacheIgnoreCookie` entry now logs a warning
+  (HTML cache, experimental).**
   With the optimizer library released with this release or later, the HTML
   cache treats the exact names `sid`, `auth`, `token` and `jwt` (in any
   case) and session names written with `.` for `_` or the reverse, such as

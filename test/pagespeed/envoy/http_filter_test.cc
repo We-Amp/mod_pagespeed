@@ -336,9 +336,10 @@ TEST_F(HttpFilterTest, InPlaceLookupNeedsTheCanonicalPath) {
   EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
 }
 
-// DaemonHtmlCache has no recording on this server: report-only and
-// serve-variants count each HTML response the report would cover as
-// unavailable and change nothing about it; off counts nothing.
+// DaemonHtmlCache has no recording on this server: the serving modes count
+// each HTML response the report would cover as unavailable and change
+// nothing about it; off and report-only (the default, quiet here as on the
+// other servers without a library that can report) count nothing.
 TEST_F(HttpFilterTest, DaemonHtmlCacheModesAreInert) {
   std::vector<SystemServerContext*> server_contexts{server_context_};
   GoogleString error_message;
@@ -359,8 +360,9 @@ TEST_F(HttpFilterTest, DaemonHtmlCacheModesAreInert) {
     int64 counted;
   } kCases[] = {
       {RewriteOptions::kDaemonHtmlCacheOff, 0},
-      {RewriteOptions::kDaemonHtmlCacheReportOnly, 1},
+      {RewriteOptions::kDaemonHtmlCacheReportOnly, 0},
       {RewriteOptions::kDaemonHtmlCacheServeVariants, 1},
+      {RewriteOptions::kDaemonHtmlCacheServeCachedHtml, 1},
   };
   for (const auto& c : kCases) {
     RewriteOptions* options = server_context_->global_options();
