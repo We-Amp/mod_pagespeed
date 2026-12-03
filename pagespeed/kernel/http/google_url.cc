@@ -22,34 +22,64 @@
 #include "pagespeed/kernel/http/google_url.h"
 
 #include <algorithm>  // for std::find
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>  // for std::swap
 
+#include "absl/strings/ascii.h"
 #include "base/logging.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/http/google_url_backend.h"
 #include "pagespeed/kernel/http/query_params.h"
-#undef DISALLOW_COPY_AND_ASSIGN  // Will be redefined below.
-#include "url/gurl.h"
 
 namespace net_instaweb {
 
+namespace {
+
+// The backend the build selected (--//pagespeed/kernel/http:url_backend).
+#if defined(PAGESPEED_URL_BACKEND_ADA)
+const UrlBackendOps& BuildUrlBackend() { return kAdaUrlBackend; }
+#else
+const UrlBackendOps& BuildUrlBackend() { return kGurlUrlBackend; }
+#endif
+
+// Set only by SetUrlBackendForTesting.
+std::atomic<const UrlBackendOps*> url_backend_for_testing{nullptr};
+
+}  // namespace
+
+const UrlBackendOps& ActiveUrlBackend() {
+  const UrlBackendOps* ops =
+      url_backend_for_testing.load(std::memory_order_relaxed);
+  return ops != nullptr ? *ops : BuildUrlBackend();
+}
+
+void SetUrlBackendForTesting(const UrlBackendOps* ops) {
+  url_backend_for_testing.store(ops, std::memory_order_relaxed);
+}
+
 const size_t GoogleUrl::npos = std::string::npos;
 
-GoogleUrl::GoogleUrl() : gurl_(new GURL()) { Init(); }
+GoogleUrl::GoogleUrl() : backend_(ActiveUrlBackend().new_empty()) { Init(); }
 
-GoogleUrl::GoogleUrl(const GURL& gurl) : gurl_(new GURL(gurl)) { Init(); }
+GoogleUrl::GoogleUrl(UrlBackend* backend) : backend_(backend) { Init(); }
 
-GoogleUrl::GoogleUrl(const GoogleString& spec) : gurl_(new GURL(spec)) {
+GoogleUrl::GoogleUrl(const GoogleString& spec)
+    : backend_(ActiveUrlBackend().parse(spec)) {
   Init();
 }
 
-GoogleUrl::GoogleUrl(StringPiece sp) : gurl_(new GURL(sp.as_string())) {
+GoogleUrl::GoogleUrl(StringPiece sp) : backend_(ActiveUrlBackend().parse(sp)) {
   Init();
 }
 
-GoogleUrl::GoogleUrl(const char* str) : gurl_(new GURL(str)) { Init(); }
+GoogleUrl::GoogleUrl(const char* str)
+    : backend_(ActiveUrlBackend().parse(str)) {
+  Init();
+}
 
 // The following three constructors create a new GoogleUrl by resolving the
 // String(Piece) against the base.
@@ -63,79 +93,73 @@ GoogleUrl::GoogleUrl(const GoogleUrl& base, const char* str) {
   Reset(base, str);
 }
 
-GoogleUrl::~GoogleUrl() { setGurlInternal(nullptr); }
+GoogleUrl::~GoogleUrl() { delete backend_; }
 
 void GoogleUrl::Swap(GoogleUrl* google_url) {
-  gurl_->Swap(google_url->gurl_);
-  bool old_is_web_valid = is_web_valid_;
-  bool old_is_web_or_data_valid = is_web_or_data_valid_;
-  is_web_valid_ = google_url->is_web_valid_;
-  is_web_or_data_valid_ = google_url->is_web_or_data_valid_;
-  google_url->is_web_valid_ = old_is_web_valid;
-  google_url->is_web_or_data_valid_ = old_is_web_or_data_valid;
+  std::swap(backend_, google_url->backend_);
+  std::swap(is_web_valid_, google_url->is_web_valid_);
+  std::swap(is_web_or_data_valid_, google_url->is_web_or_data_valid_);
 }
 
 void GoogleUrl::Init() {
-  if (gurl_ == nullptr) {
+  if (backend_ == nullptr) {
     is_web_valid_ = false;
     is_web_or_data_valid_ = false;
   } else {
     is_web_valid_ =
-        gurl_->is_valid() && (SchemeIs("http") || SchemeIs("https"));
+        backend_->is_valid() && (SchemeIs("http") || SchemeIs("https"));
     is_web_or_data_valid_ =
-        is_web_valid_ || (gurl_->is_valid() && SchemeIs("data"));
+        is_web_valid_ || (backend_->is_valid() && SchemeIs("data"));
   }
 }
 
-bool GoogleUrl::ResolveHelper(const GURL& base, const std::string& url) {
-  setGurlInternal(new GURL(base.Resolve(url)));
-  return gurl_->is_valid();
-}
-
-void GoogleUrl::setGurlInternal(GURL* gurl) {
-  delete gurl_;
-  gurl_ = gurl;
+void GoogleUrl::SetBackend(UrlBackend* backend) {
+  delete backend_;
+  backend_ = backend;
   Init();
 }
 
 bool GoogleUrl::Reset(const GoogleUrl& base, const GoogleString& str) {
-  return ResolveHelper(*base.gurl_, str);
+  SetBackend(base.backend_->Resolve(str));
+  return backend_->is_valid();
 }
 
 bool GoogleUrl::Reset(const GoogleUrl& base, StringPiece sp) {
-  return ResolveHelper(*base.gurl_, sp.as_string());
+  SetBackend(base.backend_->Resolve(sp));
+  return backend_->is_valid();
 }
 
 bool GoogleUrl::Reset(const GoogleUrl& base, const char* str) {
-  return ResolveHelper(*base.gurl_, str);
+  SetBackend(base.backend_->Resolve(str));
+  return backend_->is_valid();
 }
 
 bool GoogleUrl::Reset(StringPiece new_value) {
-  setGurlInternal(new GURL(new_value.as_string()));
-  return gurl_->is_valid();
+  SetBackend(ActiveUrlBackend().parse(new_value));
+  return backend_->is_valid();
 }
 
 bool GoogleUrl::Reset(const GoogleUrl& new_value) {
-  setGurlInternal(new GURL(*new_value.gurl_));
-  return gurl_->is_valid();
+  SetBackend(new_value.backend_->Clone());
+  return backend_->is_valid();
 }
 
-void GoogleUrl::Clear() { setGurlInternal(new GURL()); }
+void GoogleUrl::Clear() { SetBackend(ActiveUrlBackend().new_empty()); }
 
 bool GoogleUrl::IsWebValid() const {
   DCHECK(is_web_valid_ ==
-         (gurl_->is_valid() && (SchemeIs("http") || SchemeIs("https"))));
+         (backend_->is_valid() && (SchemeIs("http") || SchemeIs("https"))));
   return is_web_valid_;
 }
 
 bool GoogleUrl::IsWebOrDataValid() const {
   DCHECK(is_web_or_data_valid_ ==
-         (gurl_->is_valid() &&
+         (backend_->is_valid() &&
           (SchemeIs("http") || SchemeIs("https") || SchemeIs("data"))));
   return is_web_or_data_valid_;
 }
 
-bool GoogleUrl::IsAnyValid() const { return gurl_->is_valid(); }
+bool GoogleUrl::IsAnyValid() const { return backend_->is_valid(); }
 
 GoogleUrl* GoogleUrl::CopyAndAddQueryParam(StringPiece unescaped_name,
                                            StringPiece unescaped_value) const {
@@ -154,14 +178,13 @@ GoogleUrl* GoogleUrl::CopyAndAddEscapedQueryParam(
   query_params.ParseFromUrl(*this);
   query_params.AddEscaped(escaped_name, escaped_value);
   GoogleString query_params_string = query_params.ToEscapedString();
-  GURL::Replacements replace_query;
-  replace_query.SetQueryStr(query_params_string.c_str());
-  GoogleUrl* result = new GoogleUrl(gurl_->ReplaceComponents(replace_query));
-  return result;
+  return new GoogleUrl(backend_->ReplaceQuery(query_params_string));
 }
 
-size_t GoogleUrl::LeafEndPosition(const GURL& gurl) {
-  const url::Parsed& parsed = gurl.parsed_for_possibly_invalid_spec();
+// Returns the offset at which the leaf ends in valid url spec.
+// If there is no path, steps backward until valid end is found.
+size_t GoogleUrl::LeafEndPosition() const {
+  const UrlParts& parsed = backend_->parts();
   if (parsed.path.is_valid()) {
     return parsed.path.end();
   }
@@ -183,30 +206,23 @@ size_t GoogleUrl::LeafEndPosition(const GURL& gurl) {
   return npos;
 }
 
-// Returns the offset at which the leaf ends in valid url spec.
-// If there is no path, steps backward until valid end is found.
-size_t GoogleUrl::LeafEndPosition() const { return LeafEndPosition(*gurl_); }
-
-size_t GoogleUrl::LeafStartPosition(const GURL& gurl) {
-  // The leaf ends where the path ends, so look for its last '/' from there
-  // backward: a '/' inside the query or the fragment is not a path separator
-  // and must not be taken for the start of the leaf.
-  size_t leaf_end = LeafEndPosition(gurl);
-  if (leaf_end == npos) {
-    return npos;
-  }
-  return gurl.possibly_invalid_spec().rfind('/', leaf_end);
-}
-
 // Returns the offset at which the leaf starts in the fully
 // qualified spec.
 size_t GoogleUrl::LeafStartPosition() const {
-  return LeafStartPosition(*gurl_);
+  // The leaf ends where the path ends, so look for its last '/' from there
+  // backward: a '/' inside the query or the fragment is not a path separator
+  // and must not be taken for the start of the leaf.
+  size_t leaf_end = LeafEndPosition();
+  if (leaf_end == npos) {
+    return npos;
+  }
+  return backend_->possibly_invalid_spec().rfind('/', leaf_end);
 }
 
-size_t GoogleUrl::PathStartPosition(const GURL& gurl) {
-  const std::string& spec = gurl.spec();
-  const url::Parsed& parsed = gurl.parsed_for_possibly_invalid_spec();
+// Find the start of the path, includes '/'
+size_t GoogleUrl::PathStartPosition() const {
+  StringPiece spec = backend_->spec();
+  const UrlParts& parsed = backend_->parts();
   size_t origin_size = parsed.path.begin;
   if (!parsed.path.is_valid()) {
     origin_size = spec.size();
@@ -216,18 +232,13 @@ size_t GoogleUrl::PathStartPosition(const GURL& gurl) {
   return origin_size;
 }
 
-// Find the start of the path, includes '/'
-size_t GoogleUrl::PathStartPosition() const {
-  return PathStartPosition(*gurl_);
-}
-
 StringPiece GoogleUrl::AllExceptQuery() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  const std::string& spec = gurl_->possibly_invalid_spec();
+  StringPiece spec = backend_->possibly_invalid_spec();
   size_t leaf_end = LeafEndPosition();
   if (leaf_end == npos) {
     return StringPiece();
@@ -237,15 +248,15 @@ StringPiece GoogleUrl::AllExceptQuery() const {
 }
 
 StringPiece GoogleUrl::AllAfterQuery() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  const std::string& spec = gurl_->possibly_invalid_spec();
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
+  StringPiece spec = backend_->possibly_invalid_spec();
+  const UrlParts& parsed = backend_->parts();
   size_t query_end;
-  if (gurl_->has_query()) {
+  if (has_query()) {
     query_end = parsed.query.end();
   } else {
     query_end = LeafEndPosition();
@@ -263,8 +274,8 @@ StringPiece GoogleUrl::AllAfterQuery() const {
 // it's a ? so I believe this implies that the first ? has to delimit
 // the query string.
 StringPiece GoogleUrl::AllExceptLeaf() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -274,13 +285,13 @@ StringPiece GoogleUrl::AllExceptLeaf() const {
     return StringPiece();
   } else {
     size_t after_last_slash = last_slash + 1;
-    return StringPiece(gurl_->spec().data(), after_last_slash);
+    return StringPiece(backend_->spec().data(), after_last_slash);
   }
 }
 
 StringPiece GoogleUrl::LeafWithQuery() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -290,15 +301,15 @@ StringPiece GoogleUrl::LeafWithQuery() const {
     return StringPiece();
   } else {
     size_t after_last_slash = last_slash + 1;
-    const std::string& spec = gurl_->spec();
+    StringPiece spec = backend_->spec();
     return StringPiece(spec.data() + after_last_slash,
                        spec.size() - after_last_slash);
   }
 }
 
 StringPiece GoogleUrl::LeafSansQuery() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -313,14 +324,14 @@ StringPiece GoogleUrl::LeafSansQuery() const {
   if (leaf_end == npos || leaf_end < after_last_slash) {
     return StringPiece();
   }
-  return StringPiece(gurl_->spec().data() + after_last_slash,
+  return StringPiece(backend_->spec().data() + after_last_slash,
                      leaf_end - after_last_slash);
 }
 
 // For "http://a.com/b/c/d?e=f/g returns "http://a.com" without trailing slash
 StringPiece GoogleUrl::Origin() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -328,14 +339,14 @@ StringPiece GoogleUrl::Origin() const {
   if (origin_size == npos) {
     return StringPiece();
   } else {
-    return StringPiece(gurl_->spec().data(), origin_size);
+    return StringPiece(backend_->spec().data(), origin_size);
   }
 }
 
 // For "http://a.com/b/c/d?e=f/g returns "/b/c/d?e=f/g" including leading slash
 StringPiece GoogleUrl::PathAndLeaf() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -343,7 +354,7 @@ StringPiece GoogleUrl::PathAndLeaf() const {
   if (origin_size == npos) {
     return StringPiece();
   } else {
-    const std::string& spec = gurl_->spec();
+    StringPiece spec = backend_->spec();
     return StringPiece(spec.data() + origin_size, spec.size() - origin_size);
   }
 }
@@ -351,8 +362,8 @@ StringPiece GoogleUrl::PathAndLeaf() const {
 // For "http://a.com/b/c/d/g.html?q=v" returns "/b/c/d/" including leading and
 // trailing slashes.
 StringPiece GoogleUrl::PathSansLeaf() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
@@ -368,21 +379,21 @@ StringPiece GoogleUrl::PathSansLeaf() const {
     // and certainly not one that runs past the spec.
     return StringPiece();
   }
-  return StringPiece(gurl_->spec().data() + path_start,
+  return StringPiece(backend_->spec().data() + path_start,
                      after_last_slash - path_start);
 }
 
 StringPiece GoogleUrl::NetPath() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  if (!gurl_->has_scheme()) {
+  if (!has_scheme()) {
     return Spec();
   }
-  const std::string& spec = gurl_->possibly_invalid_spec();
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
+  StringPiece spec = backend_->possibly_invalid_spec();
+  const UrlParts& parsed = backend_->parts();
   // Just remove scheme and : from beginning of URL.
   return StringPiece(spec.data() + parsed.scheme.end() + 1,
                      spec.size() - parsed.scheme.end() - 1);
@@ -391,97 +402,98 @@ StringPiece GoogleUrl::NetPath() const {
 // Extracts the filename portion of the path and returns it. The filename
 // is everything after the last slash in the path. This may be empty.
 GoogleString GoogleUrl::ExtractFileName() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return "";
   }
 
-  return gurl_->ExtractFileName();
+  return backend_->ExtractFileName();
 }
 
 StringPiece GoogleUrl::Host() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  if (!gurl_->has_host()) {
+  const UrlParts& parsed = backend_->parts();
+  if (!parsed.host.is_nonempty()) {
     return StringPiece();
   }
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
   // Just remove scheme and : from beginning of URL.
-  return StringPiece(gurl_->spec().data() + parsed.host.begin, parsed.host.len);
+  return StringPiece(backend_->spec().data() + parsed.host.begin,
+                     parsed.host.len);
 }
 
 StringPiece GoogleUrl::HostAndPort() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  if (!gurl_->has_host()) {
+  const UrlParts& parsed = backend_->parts();
+  if (!parsed.host.is_nonempty()) {
     return StringPiece();
   }
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
-  return StringPiece(gurl_->spec().data() + parsed.host.begin,
+  return StringPiece(backend_->spec().data() + parsed.host.begin,
                      parsed.host.len + parsed.port.len + 1);  // Yes, it works.
 }
 
 StringPiece GoogleUrl::PathSansQuery() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
+  const UrlParts& parsed = backend_->parts();
   size_t path_start = PathStartPosition();
   if (path_start == npos || !parsed.path.is_valid()) {
     return StringPiece();
   } else {
-    return StringPiece(gurl_->spec().data() + path_start, parsed.path.len);
+    return StringPiece(backend_->spec().data() + path_start, parsed.path.len);
   }
 }
 
 StringPiece GoogleUrl::Query() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  if (!gurl_->has_query()) {
+  if (!has_query()) {
     return StringPiece();
   }
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
-  return StringPiece(gurl_->spec().data() + parsed.query.begin,
+  const UrlParts& parsed = backend_->parts();
+  return StringPiece(backend_->spec().data() + parsed.query.begin,
                      parsed.query.len);
 }
 
 StringPiece GoogleUrl::Scheme() const {
-  if (!gurl_->is_valid()) {
-    LOG(DFATAL) << "Invalid URL: " << gurl_->possibly_invalid_spec();
+  if (!backend_->is_valid()) {
+    LOG(DFATAL) << "Invalid URL: " << backend_->possibly_invalid_spec();
     return StringPiece();
   }
 
-  if (!gurl_->has_scheme()) {
+  if (!has_scheme()) {
     return StringPiece();
   }
-  url::Parsed parsed = gurl_->parsed_for_possibly_invalid_spec();
-  return StringPiece(gurl_->spec().data() + parsed.scheme.begin,
+  const UrlParts& parsed = backend_->parts();
+  return StringPiece(backend_->spec().data() + parsed.scheme.begin,
                      parsed.scheme.len);
 }
 
 StringPiece GoogleUrl::Spec() const {
-  const std::string& spec = gurl_->spec();
+  StringPiece spec = backend_->spec();
   return StringPiece(spec.data(), spec.size());
 }
 
 StringPiece GoogleUrl::UncheckedSpec() const {
-  const std::string& spec = gurl_->possibly_invalid_spec();
+  StringPiece spec = backend_->possibly_invalid_spec();
   return StringPiece(spec.data(), spec.size());
 }
 
 int GoogleUrl::DefaultPortForScheme(StringPiece scheme) {
-  return url::DefaultPortForScheme(scheme.data(), scheme.size());
+  return ActiveUrlBackend().default_port_for_scheme(scheme);
 }
 
 UrlRelativity GoogleUrl::FindRelativity(StringPiece url) {
@@ -675,50 +687,53 @@ GoogleString GoogleUrl::Sanitize(StringPiece url) {
 }
 
 GoogleString GoogleUrl::CanonicalizePath(StringPiece path) {
-  GoogleString buffer;
-  url::StdStringCanonOutput output(&buffer);
-  url::Component in_range, out_range;
-  in_range.begin = 0;
-  in_range.len = path.size();
-
-  url::CanonicalizePath(
-      path.data(), in_range, &output,
-      &out_range);  // NOLINT(bugprone-suspicious-stringview-data-usage)
-  output.Complete();
-  return buffer.substr(out_range.begin, out_range.len);
+  return ActiveUrlBackend().canonicalize_path(path);
 }
 
 const char* GoogleUrl::spec_c_str() const {
-  return gurl_->possibly_invalid_spec().c_str();
+  return backend_->possibly_invalid_spec_c_str();
 }
 
-int GoogleUrl::IntPort() const { return gurl_->IntPort(); }
+int GoogleUrl::IntPort() const { return backend_->IntPort(); }
 
-int GoogleUrl::EffectiveIntPort() const { return gurl_->EffectiveIntPort(); }
+int GoogleUrl::EffectiveIntPort() const { return backend_->EffectiveIntPort(); }
 
-bool GoogleUrl::is_empty() const { return gurl_->is_empty(); }
-bool GoogleUrl::has_scheme() const { return gurl_->has_scheme(); }
-bool GoogleUrl::has_path() const { return gurl_->has_path(); }
-bool GoogleUrl::has_query() const { return gurl_->has_query(); }
+bool GoogleUrl::is_empty() const {
+  return backend_->possibly_invalid_spec().empty();
+}
+bool GoogleUrl::has_scheme() const {
+  return backend_->parts().scheme.is_valid();
+}
+bool GoogleUrl::has_path() const { return backend_->parts().path.is_valid(); }
+bool GoogleUrl::has_query() const { return backend_->parts().query.is_valid(); }
 
 bool GoogleUrl::SchemeIs(const char* lower_ascii_scheme) const {
-  return gurl_->SchemeIs(lower_ascii_scheme);
+  return SchemeIs(StringPiece(lower_ascii_scheme));
 }
 bool GoogleUrl::SchemeIs(StringPiece lower_ascii_scheme) const {
-  return gurl_->SchemeIs(lower_ascii_scheme.as_string().c_str());
+  DCHECK(std::none_of(lower_ascii_scheme.begin(), lower_ascii_scheme.end(),
+                      [](char c) { return absl::ascii_isupper(c); }));
+  if (!has_scheme()) {
+    return lower_ascii_scheme.empty();
+  }
+  const UrlParts& parsed = backend_->parts();
+  return backend_->possibly_invalid_spec().substr(
+             parsed.scheme.begin, parsed.scheme.len) == lower_ascii_scheme;
 }
 
+// As GURL's: two URLs are equal when their texts are, valid or not.
 bool GoogleUrl::operator==(const GoogleUrl& other) const {
-  return *gurl_ == *other.gurl_;
+  return backend_->possibly_invalid_spec() ==
+         other.backend_->possibly_invalid_spec();
 }
 bool GoogleUrl::operator!=(const GoogleUrl& other) const {
-  return *gurl_ != *other.gurl_;
+  return !(*this == other);
 }
 
 bool GoogleUrl::isPortGurlUnspecified(int port) {
-  return port == url::PORT_UNSPECIFIED;
+  return port == kUrlPortUnspecified;
 }
 
-int GoogleUrl::getGurlUnspecifiedPortNumber() { return url::PORT_UNSPECIFIED; }
+int GoogleUrl::getGurlUnspecifiedPortNumber() { return kUrlPortUnspecified; }
 
 }  // namespace net_instaweb

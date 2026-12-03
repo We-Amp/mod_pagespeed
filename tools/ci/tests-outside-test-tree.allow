@@ -18,6 +18,7 @@
 # the default CI build/test set by design; microbenchmarks, not unit tests, run
 # on demand. Their srcs are named *_speed_test.cc. ---
 benchmark/pagespeed/kernel/cache/disk_cache_speed_test.cc
+benchmark/pagespeed/kernel/http/google_url_speed_test.cc
 benchmark/pagespeed/system/daemon_html_agent_class_speed_test.cc
 
 # --- vendored upstream css_parser (third_party): carried verbatim from the

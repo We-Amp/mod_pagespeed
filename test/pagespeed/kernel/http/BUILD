@@ -3,6 +3,7 @@ load(
     "pagespeed_cc_test",
     "pagespeed_cc_test_library",
 )
+load(":url_backend_deps_test.bzl", "url_backend_deps_test")
 
 licenses(["notice"])  # Apache 2
 
@@ -28,6 +29,7 @@ pagespeed_cc_test(
         ["*_test.cc"],
         exclude = [
             "ada_smoke_test.cc",
+            "google_url_test.cc",
             "known_agent_table_test.cc",
             "url_corpus_checksum_test.cc",
         ],
@@ -35,6 +37,27 @@ pagespeed_cc_test(
     deps = [
         "//test/pagespeed/kernel/http:http_test_base",
     ],
+)
+
+# GoogleUrl on each URL parser: the test links both and runs every case on
+# each (google_url_backend.h).
+pagespeed_cc_test(
+    name = "google_url_test",
+    srcs = ["google_url_test.cc"],
+    deps = [
+        ":http_test_base",
+        "//pagespeed/kernel/http:google_url",
+        "//pagespeed/kernel/http:google_url_ada",
+        "//pagespeed/kernel/http:google_url_backend",
+        "//pagespeed/kernel/http:google_url_gurl",
+    ],
+)
+
+# The default build links googleurl into GoogleUrl and never ada; with
+# --//pagespeed/kernel/http:url_backend=ada it is the other way round.
+url_backend_deps_test(
+    name = "google_url_backend_deps_test",
+    target = "//pagespeed/kernel/http:google_url",
 )
 
 # The shared known-agent vectors (test/system/daemon_html/agent_vectors.txt)
