@@ -459,6 +459,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `envoy-filter` | fleet-heavy, fleet only | builds the Envoy filter against Envoy 1.40 and runs its four unit tests (`tools/ci/envoy-filter-build.sh`), every night. The filter is an experimental port that no package ships and its build is long, so this is its only CI job (not in the PR or full tier). No hosted twin; it fetches into a per-runner repository cache, pruned at job start. A cold run is about an hour on 8 cores |
 | `nvd-scan` | hosted | rebuilds the vendored-dependency CVE snapshot from the live feed and uploads it with the report; no API key, so a rate-limited run skips instead of failing |
 | `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
+| `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
 
 **Where the pin staleness check lives.** The blocking dependency gate of the
 pull request tier scans against the pinned grype database in

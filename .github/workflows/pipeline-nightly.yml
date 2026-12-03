@@ -17,7 +17,8 @@
 #   fleet-iis     iis-asan-systest, iis-appverif-matrix (a Windows host with
 #                 IIS; no hosted twin, so they are skipped without the fleet)
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
-#                 pin staleness check and of the image scan mode)
+#                 pin staleness check and of the image scan mode),
+#                 url-corpus-check (regenerates the shared URL corpus)
 #
 # The ASP.NET Core sidecar's native pair is not here: the scheduled nightly
 # also calls the full tier (nightly.yml, job `full`), which builds the pair
@@ -3765,6 +3766,37 @@ jobs:
           path: sbom/scan/
           if-no-files-found: warn
           retention-days: 3
+
+  # ---------------------------------------------------------------------
+  # URL corpus check. Downloads the pinned ada release, the googleurl
+  # snapshot, abseil and the web-platform-tests data again (SHA-256
+  # verified), rebuilds both corpus drivers and regenerates
+  # test/pagespeed/kernel/http/testdata/url-corpus-v1.tsv and its googleurl
+  # reference file; the job fails unless every byte matches the committed
+  # files. A changed upstream archive or a corpus that drifted from its
+  # generator shows up within a day. Builds nothing of the product; findings
+  # are a red job.
+  # ---------------------------------------------------------------------
+  url-corpus-check:
+    permissions:
+      contents: read
+    name: URL corpus regenerates byte for byte
+    needs: event-guard
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Regenerate the URL corpus from fresh pinned downloads and compare
+        env:
+          CXX: g++
+        run: |
+          set -euo pipefail
+          "${CXX}" --version | head -n1
+          python3 tools/url-corpus/generate.py --check --work "${RUNNER_TEMP}/url-corpus"
 
   # ---------------------------------------------------------------------
   # The Envoy filter (pagespeed/envoy) against Envoy 1.40, every night, and
