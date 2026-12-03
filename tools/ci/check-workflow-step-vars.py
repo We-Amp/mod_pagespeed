@@ -39,7 +39,9 @@ REF = re.compile(r"\$\{(#?)([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}")
 ASSIGN = re.compile(r"(?:^|[\s;&|(`])(?:export\s+|local\s+|declare\s+(?:-\w+\s+)*|readonly\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=")
 FOR = re.compile(r"\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b")
 FOR_C = re.compile(r"\bfor\s*\(\(\s*([A-Za-z_][A-Za-z0-9_]*)")
-READ = re.compile(r"\bread\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*([A-Za-z_][A-Za-z0-9_ ]*)")
+# An option argument never starts with "-", so each token reads one way
+# only (no backtracking blow-up on a long run of flags).
+READ = re.compile(r"\bread\s+(?:-[a-zA-Z]+\s+(?:[^\s-]\S*\s+)?)*([A-Za-z_][A-Za-z0-9_ ]*)")
 DOCKER_E = re.compile(r"-e\s+\"?([A-Za-z_][A-Za-z0-9_]*)\b")
 EXPORT = re.compile(r"\bexport\s+([A-Za-z_][A-Za-z0-9_]*)")
 GITHUB_ENV = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=[^\n]*>>\s*\"?\$GITHUB_ENV")
