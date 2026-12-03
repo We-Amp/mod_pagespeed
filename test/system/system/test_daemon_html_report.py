@@ -4,13 +4,16 @@
 
 """DaemonHtmlCache report-only against a live server.
 
-The lane serves three name-based virtual hosts that differ only in that
+The lane serves five name-based virtual hosts that differ only in that
 directive (lane fixture "daemon_html_report", on the port named by
-PAGESPEED_RULE_PACKS_PORT; all have the optimizer daemon configured):
+PAGESPEED_RULE_PACKS_PORT; all but the last have the optimizer daemon
+configured):
 
   daemon-html-off.example.com       DaemonHtmlCache off
   daemon-html-report.example.com    DaemonHtmlCache report-only
   daemon-html-variants.example.com  DaemonHtmlCache serve-variants
+  daemon-html-default.example.com   no DaemonHtmlCache (the default, report-only)
+  daemon-html-nolib.example.com     neither DaemonHtmlCache nor the optimizer
 
 Report-only must leave every response byte-identical, its headers included, and
 store nothing; only the counters and the decision log may differ. With an
@@ -378,6 +381,51 @@ class TestDecisions:
         entry = _wait_for_line(REPORT_HOST, path)
         assert "x-lane-added" in entry["vhost_added"].split(","), entry
         assert "1" not in entry.get("vhost_added", "").split(","), entry
+
+
+DEFAULT_HOST = "daemon-html-default.example.com"
+NOLIB_HOST = "daemon-html-nolib.example.com"
+
+
+@pytest.mark.requires_fixture("daemon_html_report")
+class TestTheDefaultMode:
+    """A block that sets no DaemonHtmlCache runs report-only, the default.
+
+    DEFAULT_HOST has the optimizer configured and no mode: it reports as
+    REPORT_HOST does when the installed library publishes the store policy,
+    and does nothing otherwise. NOLIB_HOST sets neither the mode nor the
+    optimizer, so it has no library at all: it must stay quiet whatever the
+    lane installed.
+    """
+
+    def test_a_block_without_a_library_is_quiet(self):
+        site = _site(NOLIB_HOST)
+        path = f"{FIXTURE_DIR}/plain.html?default-nolib={time.time()}"
+        before = _stats(site)
+        assert site.get(path).status == 200
+        after = _stats(site)
+        for name in ("daemon_html_evaluated", "daemon_html_unavailable", "daemon_html_refused"):
+            assert _delta(before, after, name) == 0, name
+        assert _decision_lines(NOLIB_HOST) == []
+
+    def test_a_block_that_sets_nothing_reports_with_the_policy(self):
+        site = _site(DEFAULT_HOST)
+        path = f"{FIXTURE_DIR}/plain.html"
+        before = _stats(site)
+        assert site.get(path).status == 200
+        after = _stats(site)
+        assert _delta(before, after, "daemon_html_unavailable") == 0
+        assert _delta(before, after, "daemon_html_stored") == 0
+        if not _policy_available():
+            # Quiet: no engine without a library that publishes the policy.
+            assert _delta(before, after, "daemon_html_evaluated") == 0
+            assert _decision_lines(DEFAULT_HOST) == []
+            return
+        assert _delta(before, after, "daemon_html_evaluated") == 1
+        assert _delta(before, after, "daemon_html_would_store") == 1, after
+        entry = _wait_for_line(DEFAULT_HOST, path)
+        assert entry["mode"] == "report-only"
+        assert entry["action"] == "would_store"
 
 
 if __name__ == "__main__":
