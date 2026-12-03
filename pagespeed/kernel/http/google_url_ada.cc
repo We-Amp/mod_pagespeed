@@ -57,6 +57,84 @@ int DefaultPortForScheme(StringPiece scheme) {
   return kUrlPortUnspecified;
 }
 
+// The longest host (authority) span a URL may have on this backend.  Host
+// conversion (IDNA) does work that grows faster than the host's length, so a
+// URL with a longer host is refused before it is parsed.  No host name in DNS
+// comes near it.
+constexpr size_t kMaxHostSpan = 1024;
+
+bool IsSpecialScheme(StringPiece scheme) {
+  return StringCaseEqual(scheme, "http") || StringCaseEqual(scheme, "https") ||
+         StringCaseEqual(scheme, "ws") || StringCaseEqual(scheme, "wss") ||
+         StringCaseEqual(scheme, "ftp") || StringCaseEqual(scheme, "file");
+}
+
+bool IsSlash(char c) { return c == '/' || c == '\\'; }
+
+// A linear scan for the host span of input, as an absolute URL or a
+// reference: what follows "scheme:" (for a scheme with hosts) or a leading
+// "//", up to the first '/', '\\', '?' or '#'.  True when it is longer than
+// kMaxHostSpan.  The parser removes tabs and newlines anywhere before it
+// reads the input, so the scan reads the input without them too.
+bool HostSpanTooLongIn(StringPiece input);
+
+bool HostSpanTooLong(StringPiece input) {
+  if (input.find_first_of("\t\n\r") == StringPiece::npos) {
+    return HostSpanTooLongIn(input);
+  }
+  GoogleString stripped;
+  stripped.reserve(input.size());
+  for (const char c : input) {
+    if (c != '\t' && c != '\n' && c != '\r') {
+      stripped.push_back(c);
+    }
+  }
+  return HostSpanTooLongIn(stripped);
+}
+
+bool HostSpanTooLongIn(StringPiece input) {
+  size_t i = 0;
+  while (i < input.size() && static_cast<unsigned char>(input[i]) <= 0x20) {
+    ++i;
+  }
+  if (i + 1 < input.size() && IsSlash(input[i]) && IsSlash(input[i + 1])) {
+    // A network-path reference.
+  } else {
+    size_t j = i;
+    while (j < input.size() &&
+           (IsAsciiAlphaNumeric(input[j]) || input[j] == '+' ||
+            input[j] == '-' || input[j] == '.')) {
+      ++j;
+    }
+    if (j == i || j >= input.size() || input[j] != ':' ||
+        !IsSpecialScheme(input.substr(i, j - i))) {
+      return false;
+    }
+    i = j + 1;
+  }
+  while (i < input.size() && IsSlash(input[i])) {
+    ++i;
+  }
+  size_t end = i;
+  while (end < input.size() && !IsSlash(input[end]) && input[end] != '?' &&
+         input[end] != '#') {
+    ++end;
+    if (end - i > kMaxHostSpan) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The same limit on a parsed URL's own text.  Percent-encoding (one byte
+// becomes three) and punycode make the serialized span longer than the
+// span of the input it came from, so a URL is refused when its Spec() would
+// be refused: every valid Spec() then parses again to itself.
+bool SerializedHostSpanTooLong(const ada::url_aggregator& url) {
+  const std::string_view href = url.get_href();
+  return HostSpanTooLongIn(StringPiece(href.data(), href.size()));
+}
+
 class AdaBackend : public UrlBackend {
  public:
   // An empty invalid URL.
@@ -75,9 +153,12 @@ class AdaBackend : public UrlBackend {
   }
 
   static AdaBackend* Parse(StringPiece spec) {
+    if (HostSpanTooLong(spec)) {
+      return Invalid(spec);
+    }
     ada::result<ada::url_aggregator> parsed =
         ada::parse<ada::url_aggregator>(View(spec));
-    if (!parsed) {
+    if (!parsed || SerializedHostSpanTooLong(*parsed)) {
       return Invalid(spec);
     }
     return new AdaBackend(std::move(*parsed));
@@ -91,12 +172,12 @@ class AdaBackend : public UrlBackend {
   }
 
   UrlBackend* Resolve(StringPiece relative) const override {
-    if (!is_valid_) {
+    if (!is_valid_ || HostSpanTooLong(relative)) {
       return new AdaBackend();
     }
     ada::result<ada::url_aggregator> resolved =
         ada::parse<ada::url_aggregator>(View(relative), &*url_);
-    if (!resolved) {
+    if (!resolved || SerializedHostSpanTooLong(*resolved)) {
       return new AdaBackend();
     }
     return new AdaBackend(std::move(*resolved));
@@ -156,7 +237,9 @@ class AdaBackend : public UrlBackend {
   }
 
  protected:
-  // Silent: googleurl reports nothing here either.
+  // Silent.  The googleurl build this repository pins compiles its own
+  // report of such an access out, so neither backend reports it today;
+  // callers must not rely on a report from either.
   void ReportInvalidSpecAccess() const override {}
 
  private:
@@ -239,16 +322,25 @@ GoogleString CanonicalizePath(StringPiece path) {
   // ada has no path canonicalizer of its own, so parse the path under a
   // placeholder origin and take the pathname back.  googleurl treats the
   // whole input as path, so a '?' or '#' in it is escaped first rather than
-  // read as the start of a query or fragment.
+  // read as the start of a query or fragment.  A URL parse also drops tabs and
+  // newlines anywhere and trims control characters and spaces from the ends,
+  // which googleurl's path canonicalizer does not: it escapes them.  Escaping
+  // them here first keeps every such byte, as googleurl does.
   GoogleString url = "http://h";
   if (path.empty() || (path[0] != '/' && path[0] != '\\')) {
     url.push_back('/');
   }
   for (char c : path) {
+    const unsigned char byte = static_cast<unsigned char>(c);
     if (c == '?') {
       url.append("%3F");
     } else if (c == '#') {
       url.append("%23");
+    } else if (byte <= 0x20) {
+      static const char kHex[] = "0123456789ABCDEF";
+      url.push_back('%');
+      url.push_back(kHex[byte >> 4]);
+      url.push_back(kHex[byte & 0xF]);
     } else {
       url.push_back(c);
     }

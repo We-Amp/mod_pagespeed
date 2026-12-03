@@ -29,6 +29,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/url_spellings.h"
 #include "pagespeed/kernel/util/re2.h"
 
 namespace net_instaweb {
@@ -71,7 +72,12 @@ bool FileLoadPolicy::ShouldLoadFromFileHelper(const GoogleUrl& url,
   }
 
   const StringPiece url_string = url.AllExceptQuery();
-  if (!url_string.empty()) {
+  // A file is named after the URL's path, so a URL whose path may be spelled
+  // more than one way (url_spellings.h) is left to the server, which reads it.
+  const StringPiece path = url.PathSansQuery();
+  const bool one_spelling = EveryUrlPathSpelling(
+      path, [path](StringPiece spelling) { return spelling == path; });
+  if (one_spelling && !url_string.empty()) {
     // TODO(sligocki): Consider layering a cache over this lookup.
     // Note: Later associations take precedence over earlier ones.
     for (auto file_load_mapping :

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "base/logging.h"
+#include "net/instaweb/rewriter/public/domain_lawyer_host.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/stl_util.h"
@@ -386,6 +387,9 @@ DomainLawyer::Domain* DomainLawyer::AddDomainHelper(
   //    match just the domain name.
   // 2) Use a better lookup structure for wildcard searching.
   GoogleString domain_name_str = NormalizeDomainName(domain_name);
+  if (!CanonicalizeConfiguredDomainHost(&domain_name_str, handler)) {
+    return nullptr;
+  }
   Domain* domain = nullptr;
   std::pair<DomainMap::iterator, bool> p =
       domain_map_.insert(DomainMap::value_type(domain_name_str, domain));

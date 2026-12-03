@@ -349,6 +349,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
         "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
 

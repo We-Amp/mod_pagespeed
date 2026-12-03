@@ -360,12 +360,15 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":domain_lawyer_host",
+        ":refused_base_policy",
         ":rewriter_protos_cc",
         "//net/instaweb:net_instaweb_lib",
         "//net/instaweb/http",
         "//net/instaweb/util",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/http:url_spellings",
         "//pagespeed/kernel/packs:signature_format",
         "//third_party/css_parser",
         # option_context.cc signs the canonical option-context payload with
@@ -377,6 +380,39 @@ cc_library(
         "@com_google_absl//absl/flags:flag",
         "@com_google_absl//absl/flags:parse",
     ],
+)
+
+# What a <base> the URL parser refuses means for the page's base URL
+# (public/refused_base_policy.h); it depends on the URL parser the build uses.
+cc_library(
+    name = "refused_base_policy",
+    srcs = select({
+        "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
+        "//conditions:default": ["refused_base_policy_gurl.cc"],
+    }),
+    hdrs = ["public/refused_base_policy.h"],
+    visibility = ["//visibility:public"],
+)
+
+# How DomainLawyer writes a configured host so that it compares equal to a
+# URL's host (public/domain_lawyer_host.h); it depends on the URL parser the
+# build uses (//pagespeed/kernel/http:url_backend).
+cc_library(
+    name = "domain_lawyer_host",
+    srcs = select({
+        "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
+        "//conditions:default": ["domain_lawyer_host_gurl.cc"],
+    }),
+    hdrs = ["public/domain_lawyer_host.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+    ] + select({
+        "//pagespeed/kernel/http:url_backend_ada": [
+            "//pagespeed/kernel/http:configured_host_ada",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The rule_packs filter on a RewriteDriver: the PackHost over the driver, the

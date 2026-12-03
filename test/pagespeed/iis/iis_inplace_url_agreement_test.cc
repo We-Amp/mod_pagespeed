@@ -20,6 +20,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/http/url_backend_testing.h"
 
 namespace net_instaweb {
 namespace {
@@ -145,6 +146,37 @@ TEST(IisInPlaceRequestAgreesTest, AnotherSpellingOfThePathIsLeftToIis) {
   // And IIS's own reading still has to agree.
   EXPECT_FALSE(
       RequestAgrees("/other.js", "/app.js", "http://localhost/app.js"));
+}
+
+// The spellings whose canonical form differs between the two URL parsers
+// (pipe-in-path, pct2e-in-segment).  HTTP.sys decodes the target before the
+// module parses it, so an escaped dot never reaches the parser as one; the
+// target must still be byte for byte the module's path.
+TEST(IisInPlaceRequestAgreesTest, ParserDependentSpellings) {
+  const struct {
+    const char* iis_path;
+    const char* raw_target;
+    const char* decoded_full_url;
+    bool in_place_on_gurl;
+    bool in_place_on_ada;
+  } kRows[] = {
+      {"/a|b.js", "/a|b.js", "http://localhost/a|b.js", false, true},
+      {"/a|b.js", "/a%7Cb.js", "http://localhost/a|b.js", true, false},
+      {"/app.js", "/app%2Ejs", "http://localhost/app.js", false, false},
+      {"/app.js", "/app%2ejs", "http://localhost/app.js", false, false},
+      {"/a%2eb.js", "/a%252eb.js", "http://localhost/a%2eb.js", false, false},
+      {"/app.js", "/x/%2E%2E/app.js", "http://localhost/app.js", false, false},
+      {"/app.js", "/x/../app.js", "http://localhost/app.js", false, false},
+      {"/a/b.js", "/a\\b.js", "http://localhost/a/b.js", false, false},
+      {"/app.js", "/app.js", "http://localhost/app.js", true, true},
+  };
+  for (const auto& row : kRows) {
+    const bool want =
+        UrlBackendIsAda() ? row.in_place_on_ada : row.in_place_on_gurl;
+    EXPECT_EQ(want, RequestAgrees(row.iis_path, row.raw_target,
+                                  row.decoded_full_url))
+        << row.raw_target;
+  }
 }
 
 // A URL Rewrite rule that sends the request to another path, or keeps the

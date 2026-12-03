@@ -163,6 +163,42 @@ cc_library(
     ],
 )
 
+# The host of a configured domain or pattern in the ASCII form ada reports
+# (configured_host_ada.h); ada builds only.
+cc_library(
+    name = "configured_host_ada",
+    srcs = ["configured_host_ada.cc"],
+    hdrs = ["configured_host_ada.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@ada",
+    ],
+)
+
+# The spellings of a URL that operator patterns are matched against
+# (url_spellings.h): one with googleurl, a second for the few forms the ada
+# parser writes differently.
+cc_library(
+    name = "url_spellings",
+    srcs = select({
+        ":url_backend_ada": ["url_spellings_ada.cc"],
+        "//conditions:default": ["url_spellings_gurl.cc"],
+    }),
+    hdrs = ["url_spellings.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@com_google_absl//absl/functional:function_ref",
+    ] + select({
+        ":url_backend_ada": [
+            ":configured_host_ada",
+            "@ada",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
 # The known AI agent table (a build-time snapshot, known_agent_table.inc,
 # written by tools/gen_known_agent_table.py) and its User-Agent matcher.
 cc_library(

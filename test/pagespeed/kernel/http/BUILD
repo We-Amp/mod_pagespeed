@@ -23,6 +23,25 @@ pagespeed_cc_test_library(
     ],
 )
 
+# The shared URL corpus, for tests in other packages.
+filegroup(
+    name = "url_corpus",
+    srcs = ["testdata/url-corpus-v1.tsv"],
+    visibility = ["//visibility:public"],
+)
+
+# The URL parser this build's GoogleUrl uses, for expectations that depend
+# on it.
+pagespeed_cc_test_library(
+    name = "url_backend_testing",
+    srcs = ["url_backend_testing.cc"],
+    hdrs = ["url_backend_testing.h"],
+    local_defines = select({
+        "//pagespeed/kernel/http:url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
+        "//conditions:default": [],
+    }),
+)
+
 pagespeed_cc_test(
     name = "http",
     srcs = glob(
@@ -32,10 +51,22 @@ pagespeed_cc_test(
             "google_url_test.cc",
             "known_agent_table_test.cc",
             "url_corpus_checksum_test.cc",
+            "url_spellings_test.cc",
         ],
     ),
     deps = [
         "//test/pagespeed/kernel/http:http_test_base",
+    ],
+)
+
+# The spellings patterns and URLs are compared in, on the build's parser.
+pagespeed_cc_test(
+    name = "url_spellings_test",
+    srcs = ["url_spellings_test.cc"],
+    deps = [
+        ":url_backend_testing",
+        "//pagespeed/kernel/http:url_spellings",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 

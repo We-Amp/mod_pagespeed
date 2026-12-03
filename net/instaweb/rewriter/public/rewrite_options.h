@@ -52,6 +52,7 @@
 #include "pagespeed/kernel/base/wildcard.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/semantic_type.h"
+#include "pagespeed/kernel/http/url_spellings.h"
 #include "pagespeed/kernel/http/user_agent_matcher.h"
 #include "pagespeed/kernel/packs/signature_format.h"
 #include "pagespeed/kernel/util/copy_on_write.h"
@@ -3055,20 +3056,26 @@ class RewriteOptions {
   // previous Disallow wildcards.
   void Allow(StringPiece wildcard_pattern) {
     Modify();
-    allow_resources_.MakeWriteable()->Allow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_resources_.MakeWriteable()->Allow(spelling);
+    });
   }
 
   // Registers a wildcard pattern for to be disallowed, potentially overriding
   // previous Allow wildcards.
   void Disallow(StringPiece wildcard_pattern) {
     Modify();
-    allow_resources_.MakeWriteable()->Disallow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_resources_.MakeWriteable()->Disallow(spelling);
+    });
   }
 
   // Like Allow().  See IsAllowedWhenInlining().
   void AllowWhenInlining(StringPiece wildcard_pattern) {
     Modify();
-    allow_when_inlining_resources_.MakeWriteable()->Allow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_when_inlining_resources_.MakeWriteable()->Allow(spelling);
+    });
   }
 
   // Helper function to Disallow something except when inlining.  Useful for
@@ -3082,7 +3089,9 @@ class RewriteOptions {
   // Like Disallow().  See IsAllowedWhenInlining().
   void DisallowWhenInlining(StringPiece wildcard_pattern) {
     Modify();
-    allow_when_inlining_resources_.MakeWriteable()->Disallow(wildcard_pattern);
+    ForEachUrlPatternSpelling(wildcard_pattern, [this](StringPiece spelling) {
+      allow_when_inlining_resources_.MakeWriteable()->Disallow(spelling);
+    });
   }
 
   // Blacklist of javascript files that don't like their names changed.
@@ -3125,7 +3134,9 @@ class RewriteOptions {
   // Determines, based on the sequence of Allow/Disallow calls above, whether
   // a url is allowed.
   bool IsAllowed(StringPiece url) const {
-    return allow_resources_->Match(url, true /* default allow */);
+    return EveryUrlSpelling(url, [this](StringPiece spelling) {
+      return allow_resources_->Match(spelling, true /* default allow */);
+    });
   }
 
   // Call this when:
@@ -3136,8 +3147,10 @@ class RewriteOptions {
   // If it returns true, it's ok to fetch, rewrite, and inline this resource as
   // if IsAllowed() had returned true.
   bool IsAllowedWhenInlining(StringPiece url) const {
-    return allow_when_inlining_resources_->Match(url,
-                                                 false /* default disallow */);
+    return EveryUrlSpelling(url, [this](StringPiece spelling) {
+      return allow_when_inlining_resources_->Match(
+          spelling, false /* default disallow */);
+    });
   }
 
   // Adds a new comment wildcard pattern to be retained.
@@ -4079,6 +4092,10 @@ class RewriteOptions {
   // about that, then we would keep the bools in a bitmask.  But since
   // we don't really care we'll try to keep the code structured better.
   Option<RewriteLevel> level_;
+
+  // IsUrlCacheValid for one spelling of the URL (url_spellings.h).
+  bool IsUrlSpellingCacheValid(StringPiece url, int64 time_ms,
+                               bool search_wildcards) const;
 
   // List of URL wildcard patterns and timestamp for which it should be
   // invalidated.  In increasing order of timestamp.
