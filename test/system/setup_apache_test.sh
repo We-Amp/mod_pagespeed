@@ -2642,10 +2642,10 @@ apply_daemon_directives() {
     local block
     block="$(mktemp)"
     {
-        # Not an HTML cache test: the HTML cache is off. Its default,
-        # report-only, would share the decision log and its line budget with
-        # the daemon_html_report and conformance lanes. A virtual host that
-        # tests the HTML cache sets its mode after this marker.
+        # Not an HTML cache test: the HTML cache is off (also its default),
+        # so it never shares the decision log and its line budget with the
+        # daemon_html_report and conformance lanes. A virtual host that tests
+        # the HTML cache sets its mode after this marker.
         echo "  ModPagespeedDaemonHtmlCache off"
         echo "  ModPagespeedDaemonSocketPath $DAEMON_SOCKET"
         echo "  ModPagespeedDaemonVolumePath $DAEMON_VOLUME"
@@ -2951,8 +2951,8 @@ configure_daemon_vhost() {
 EOF
     write_daemon_html_content /var/www/html/daemon_html sudo
     # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
-    # report-only) and daemon-html-nolib.example.com sets neither the mode nor
-    # the optimizer, so it has no library: it must stay quiet. The others set
+    # off) and daemon-html-nolib.example.com sets neither the mode nor the
+    # optimizer, so it has no library: both must stay quiet. The others set
     # their mode after the daemon directives, which turn the HTML cache off.
     local html_mode html_daemon
     for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do

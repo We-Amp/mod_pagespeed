@@ -394,8 +394,7 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
   EXPECT_FALSE(rwo.daemon_html_cache_ignore_cookies());
   EXPECT_EQ("_my_ab _my_prefix*", rwo.daemon_html_cache_ignore_cookie());
   // Setting them does not set the mode: it stays at its default.
-  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheReportOnly,
-            rwo.daemon_html_cache());
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, rwo.daemon_html_cache());
 }
 
 // One line for every value and form of the serve-cached-html directives that

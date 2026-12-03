@@ -1,10 +1,13 @@
-- **`DaemonHtmlCache report-only` is now on by default (HTML cache,
-  experimental).** A server that never set `DaemonHtmlCache` and has an
-  optimizer library that publishes the HTML store policy (C API 1.12 or later)
-  now reports on its HTML pages. It counts and logs decisions only: it never
-  stores or serves a page, never changes a response or its headers, and sends
-  nothing to the optimizer worker. What it costs on Apache, nginx and IIS with
-  such a library:
+- **The HTML cache is new and experimental, and off by default.** Set
+  `DaemonHtmlCache report-only` first to see what could be cached: it counts
+  each HTML response the policy would store or refuse and, with an optimizer
+  library that publishes the HTML store policy (C API 1.12 or later), writes
+  a decision log under `LogDir`. It never stores or serves a page, never
+  changes a response or its headers, and sends nothing to the optimizer
+  worker. The serving modes (`serve-variants`, `serve-cached-html`) need a
+  library with C API 1.15 or later. What `report-only` costs once you turn it
+  on, on Apache, nginx and IIS with a 1.12 or later library (without one it
+  does nothing at all, and on Envoy it never reports):
   - For every request the module handles, images and stylesheets included:
     the request's `User-Agent` is classified against the built-in list of AI
     agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
@@ -23,8 +26,5 @@
     `<LogDir>/daemon-html/decisions-YYYY-MM-DD.jsonl`, at most 100 lines per
     second per server process and about 50 MB per day, and 14 days of files
     are kept (at most about 700 MB per `LogDir`); without `LogDir` a warning
-    says the decision log is off. Turning the mode off stops new lines but
-    leaves the existing day files in place.
-  A server without such a library, and Envoy, pays nothing. To turn it off:
-  `ModPagespeedDaemonHtmlCache off` (Apache), `pagespeed DaemonHtmlCache off;`
-  (nginx) or `pagespeed DaemonHtmlCache off` (IIS).
+    says the decision log is off. Setting the mode back to `off` stops new
+    lines but leaves the existing day files in place.

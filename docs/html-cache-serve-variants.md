@@ -9,17 +9,29 @@ HTML page they serve and answer a request that prefers `text/markdown` with a
 Markdown copy of that page, at the same URL. Browsers, search engines and every
 request that does not ask for Markdown keep getting the HTML page.
 
-Serving is opt-in. Nothing is stored or served unless every step in "Turn it
-on" is done. The default mode, `report-only`, only counts and logs (see "The
-default: report-only" below), and `off` turns the HTML cache off entirely.
+The HTML cache is off by default, and serving is opt-in: nothing is stored or
+served unless every step in "Turn it on" is done. The safe first step is
+`report-only`, which only counts and logs (see "First step: report-only"
+below), and `off` turns the HTML cache off entirely.
 
 On IIS the notes in the IIS section below apply. Envoy has no HTML cache: in
 `serve-variants` and `serve-cached-html` it counts HTML responses as
 `daemon_html_unavailable`, and in `report-only` it does nothing.
 
-## The default: report-only
+## First step: report-only
 
-`DaemonHtmlCache report-only` is the default on Apache, nginx, IIS and Envoy.
+`DaemonHtmlCache` is `off` by default on Apache, nginx, IIS and Envoy. Set
+`report-only` first to see what could be cached:
+
+```apache
+ModPagespeedDaemonHtmlCache report-only
+```
+
+```nginx
+pagespeed DaemonHtmlCache report-only;
+```
+
+On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
 
 - **What it does.** With an optimizer library that publishes the HTML store
   policy (C API 1.12 or later), it judges each HTML response the module
@@ -29,7 +41,8 @@ On IIS the notes in the IIS section below apply. Envoy has no HTML cache: in
   changes a response or its headers, and sends nothing to the optimizer
   worker. Without such a library, and on Envoy, it does nothing at all: no
   per-request work, no counters, no log line.
-- **What it costs** on Apache, nginx and IIS with such a library:
+- **What it costs** once turned on, on Apache, nginx and IIS with such a
+  library:
   - For every request the module handles, images and stylesheets included:
     the request's `User-Agent` is classified against the built-in list of AI
     agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
@@ -50,18 +63,8 @@ On IIS the notes in the IIS section below apply. Envoy has no HTML cache: in
     Turning the mode off stops new lines but leaves the existing day files
     in place. Without `LogDir` the server logs a warning that the decision
     log is off.
-- **How to turn it off.** Set `off`:
-
-  ```apache
-  ModPagespeedDaemonHtmlCache off
-  ```
-
-  ```nginx
-  pagespeed DaemonHtmlCache off;
-  ```
-
-  On IIS, in the configuration file: `pagespeed DaemonHtmlCache off`. On
-  Envoy `report-only` does nothing, so there is nothing to turn off.
+- **Serving** (`serve-variants`, `serve-cached-html`) needs an optimizer
+  library with C API 1.15 or later; see "What you need" below.
 
 ## What you need
 
@@ -143,8 +146,8 @@ Do the steps in this order.
    not use `curl -I` for this check.
 
 `DaemonHtmlMaxBytes` (default 5 MiB) is the largest HTML body that is stored.
-To switch back, set `DaemonHtmlCache report-only` (the default) and reload, or
-`off` to stop the report too; either is the kill switch.
+To switch back, set `DaemonHtmlCache report-only` and reload, or `off` (the
+default) to stop the report too; either is the kill switch.
 
 ## What is stored and what is served
 

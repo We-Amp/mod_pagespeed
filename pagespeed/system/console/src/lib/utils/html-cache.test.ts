@@ -75,8 +75,8 @@ describe("htmlCacheView", () => {
     expect(htmlCacheMode({ config: "", effective_config: listed })).toBe("report-only");
     expect(htmlCacheMode({ config: listed })).toBe("report-only");
     expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)  off\n" })).toBe("off");
-    // Not listed: the option is at its default, report-only.
-    expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n" })).toBe("report-only");
+    // Not listed: the option is at its default, off.
+    expect(htmlCacheMode({ config: "Version: 14: on\n\nOptions\n" })).toBe("off");
     expect(htmlCacheMode(null)).toBeNull();
     expect(htmlCacheMode({ status: "busy" })).toBeNull();
   });
@@ -86,7 +86,8 @@ describe("htmlCacheView", () => {
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("C API 1.12");
     // The panel cannot tell which server it runs in: Envoy, which never reports, is named.
     expect(HTML_CACHE_TEXT.waitingReportOnly).toContain("on Envoy, which has no HTML cache, it does nothing");
-    expect(HTML_CACHE_TEXT.off).toContain("report-only (the default)");
+    expect(HTML_CACHE_TEXT.off).toContain("Off (the default)");
+    expect(HTML_CACHE_TEXT.off).toContain("Set DaemonHtmlCache report-only to see what could be cached");
   });
 
   it("treats malformed counters as zero", () => {

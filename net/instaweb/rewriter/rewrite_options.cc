@@ -1478,14 +1478,14 @@ void RewriteOptions::AddProperties() {
   // Neither of these changes what the optimizer produces, so they stay out of
   // the configuration signature: turning the report on must not re-key any
   // cached work.
-  AddBaseProperty(kDaemonHtmlCacheReportOnly,
-                  &RewriteOptions::daemon_html_cache_, "dhc", kDaemonHtmlCache,
-                  kServerScope,
-                  "The HTML cache (experimental): report-only (default), "
-                  "which counts and logs whether each HTML response could "
-                  "be stored and changes nothing else, and does nothing at "
-                  "all unless the optimizer library publishes the HTML "
-                  "store policy (C API 1.12); off; serve-variants, which "
+  AddBaseProperty(kDaemonHtmlCacheOff, &RewriteOptions::daemon_html_cache_,
+                  "dhc", kDaemonHtmlCache, kServerScope,
+                  "The HTML cache (experimental): off (default); "
+                  "report-only, the safe first step, which counts and logs "
+                  "whether each HTML response could be stored and changes "
+                  "nothing else, and does nothing at all unless the "
+                  "optimizer library publishes the HTML store policy (C API "
+                  "1.12); serve-variants, which "
                   "stores HTML pages to serve their Markdown copies; or "
                   "serve-cached-html, which also answers HTML requests "
                   "from the stored page on Apache and nginx (on IIS it "

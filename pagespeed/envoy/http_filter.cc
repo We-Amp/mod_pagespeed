@@ -1157,8 +1157,8 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
     // DaemonHtmlCache has no capture on this server, so the serving modes
     // say so for each response the report would cover: a 200 of an HTML
     // type, to a request other than HEAD, as on Apache and nginx.
-    // Report-only, the default, stays quiet, as it does on the other servers
-    // without a library that can report.  Nothing else changes.
+    // Report-only stays quiet, as it does on the other servers without a
+    // library that can report.  Nothing else changes.
     if (is_html && status_code == 200 &&
         client_method_ != net_instaweb::RequestHeaders::kHead &&
         options_->daemon_html_cache() >=

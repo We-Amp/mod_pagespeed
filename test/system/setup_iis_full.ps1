@@ -1017,8 +1017,7 @@ function New-DaemonSite {
     $daemonSocket = if ($env:PAGESPEED_OPTIMIZER_SOCKET) { $env:PAGESPEED_OPTIMIZER_SOCKET } else { "pagespeed-optimizer" }
     # The directives go first: the base configuration ends in host: sections,
     # and a line after them would belong to the last one.
-    # Not an HTML cache test: the HTML cache is off rather than at its
-    # default, report-only.
+    # Not an HTML cache test: the HTML cache is off (also its default).
     $daemonConfig = @"
 pagespeed DaemonSocketPath $daemonSocket
 pagespeed DaemonVolumePath "$($env:PAGESPEED_OPTIMIZER_VOLUME)"

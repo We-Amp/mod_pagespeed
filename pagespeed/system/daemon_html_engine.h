@@ -1285,8 +1285,8 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
 // Whether a port builds no HTML cache engine for this setting: off, or
 // report-only without an optimizer library that publishes the HTML store
 // policy (C API 1.12; `abi` null or DaemonAbi::PublishesHtmlStorePolicy
-// false).  Report-only is the default, so a server without such a library
-// pays nothing for it: no engine, no per-request work, no warning.  The
+// false).  A server without such a library pays nothing for report-only:
+// no engine, no per-request work, no warning.  The
 // serving modes are never quiet: an operator who asked for one is told,
 // in the log and the counters, that it cannot serve.
 bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
