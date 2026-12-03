@@ -801,11 +801,11 @@ TEST_F(DomainLawyerTest, WildcardFromDomainIsNotParsedAsUrl) {
 }
 
 TEST_F(DomainLawyerTest, MappingWithInvalidDomainIsRefused) {
-  // A domain that does not form a valid URL cannot be mapped from or to. A
-  // space is not allowed in a host under either URL parser backend (a
-  // non-ASCII name is not a good example: the ada backend accepts it as an
-  // internationalized domain name).
-  const char kInvalidDomain[] = "bad host.example";
+  // A domain that does not form a valid URL cannot be mapped from or to. An
+  // IPv6 literal without its closing bracket is invalid under either URL
+  // parser backend (a non-ASCII name is not a good example: the ada backend
+  // accepts it as an internationalized domain name).
+  const char kInvalidDomain[] = "[::1";
   EXPECT_FALSE(AddOriginDomainMapping("origin.com", kInvalidDomain));
   EXPECT_FALSE(AddOriginDomainMapping(kInvalidDomain, "origin.com"));
   EXPECT_FALSE(AddRewriteDomainMapping("cdn.com", kInvalidDomain));
