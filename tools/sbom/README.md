@@ -203,11 +203,19 @@ fails when the record and the tree disagree:
   `MODULE.bazel`; mod_pagespeed: `ADA_VERSION` and `ADA_SHA` in
   `bazel/repositories.bzl`);
 - the SHA-256 of `third_party/ada.BUILD` (a one-byte edit fails);
+- the patches applied on top of the release, if any (see "Patches on top of
+  the release" below);
 - the archive `tools/url-corpus/generate.py` downloads, when that file is
   present.
 
 A tree with neither an ada pin nor `ada-pin.json` passes; one with only one
-of them fails. `--self-test` runs the check against broken copies of the tree
+of them fails, and so does one that keeps `third_party/ada.BUILD` or a
+`third_party/ada-*.patch` without a pin the check can read. The name
+`http_archive` must be bound once, to the rule from
+`@bazel_tools//tools/build_defs/repo:http.bzl`, and the ada rule takes no
+`*` or `**` argument and sets only `name`, `url` or `urls`, `sha256`,
+`strip_prefix`, `build_file`, `patches` and `patch_args` (an allowlist: any
+other attribute, such as `files` or `strip_components`, fails). `--self-test` runs the check against broken copies of the tree
 and fails unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
@@ -218,3 +226,33 @@ repository's SBOM and THIRD-PARTY-NOTICES (with the CPE
 `cpe:2.3:a:ada-url:ada:<version>:*:*:*:*:*:*:*`, which is what grype matches
 C and C++ advisories against) once a shipped build links it; from then on a
 bump regenerates those too.
+
+### Patches on top of the release
+
+A change we need before ada releases it is carried as a patch file in
+`third_party/`, named in the `ada` `http_archive`'s `patches` with
+`patch_args = ["-p1"]` (no other patch attribute is accepted). The record
+lists each patch with four fields:
+
+- `path` and `sha256`: checked against the file, so a one-byte edit fails;
+- `upstream`: a link to the change the patch carries;
+- `drop_when`: when to remove it, normally the first ada release that
+  contains the change.
+
+`--print` derives `path` and `sha256` from the tree and copies `upstream` and
+`drop_when` from the committed record; write those two by hand for a new
+patch. The corpus generator builds the release without the patches, on
+purpose: the corpus is then an answer key from unpatched ada, and the corpus
+tests check the patched build against it. Both repositories carry the same
+patch files and the same record. To drop a patch: remove the file, its
+`patches` entry and its record entry together, in both repositories.
+
+Carried now:
+
+- `ada-4.1.1-idna-long-label-perf.patch` (`src/ada_idna.cpp` only): punycode
+  encoding and the canonical ordering of combining marks take O(n log n) in
+  the label length instead of O(n^2), with the same output. It is the idna
+  library change 8085c16, proposed upstream as
+  [ada-url/idna#112](https://github.com/ada-url/idna/pull/112), applied to
+  ada's copy of idna. Drop it at the first ada release that
+  contains that change or its upstream equivalent.

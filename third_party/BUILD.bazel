@@ -3,4 +3,7 @@
 
 # BUILD files for repositories declared in bazel/repositories.bzl. They are
 # read by the repository rules, not built here.
-exports_files(["ada.BUILD"])
+exports_files([
+    "ada.BUILD",
+    "ada-4.1.1-idna-long-label-perf.patch",
+])

@@ -14,14 +14,24 @@ what the build reads:
     (mod_pagespeed): version and archive SHA-256;
   * the SHA-256 of third_party/ada.BUILD, so any edit to the BUILD file has
     to be made on purpose, in both repositories, with the record updated;
+  * the patches applied on top of the release, if any: each one is a file in
+    third_party/ named in the rule's `patches` (with `patch_args = ["-p1"]`),
+    and the record lists its path and SHA-256 (a one-byte edit fails), with
+    the upstream change it carries and when to drop it;
   * when tools/url-corpus/generate.py is present, the ada archive it
-    downloads to write the URL corpus.
+    downloads to write the URL corpus. The generator builds the release
+    without the patches, on purpose: the corpus is then an answer key from
+    unpatched ada, and the corpus tests check the patched build against it.
 
 A tree with neither an ada pin nor ada-pin.json passes: removing ada removes
-both. A tree with only one of them fails. The build files are read with their
+both, with third_party/ada.BUILD and any third_party/ada-*.patch. A tree with
+only one of them fails, and so does one whose ada BUILD file or patches are
+left without a pin the check can read. The name `http_archive` must be bound
+once, to the rule of @bazel_tools//tools/build_defs/repo:http.bzl. The build files are read with their
 `#` comments removed. The ada rule must be one `http_archive` with exactly one
-sha256 and one URL (the ada-url/ada release archive) and no patch, inline BUILD
-file or second integrity value; any other rule named "ada" fails the check.
+sha256 and one URL (the ada-url/ada release archive), no inline BUILD file,
+second integrity value or patch other than `patches` + `patch_args = ["-p1"]`;
+any other rule named "ada" fails the check.
 
 The same file is carried, byte for byte, by both repositories.
 
@@ -29,7 +39,9 @@ Usage:
     tools/sbom/check-ada-pin.py               # check this repository
     tools/sbom/check-ada-pin.py --root DIR    # check another tree
     tools/sbom/check-ada-pin.py --print       # print only the record the tree implies
-                                              # (JSON on stdout, exit 0; no check)
+                                              # (JSON on stdout, exit 0; no check;
+                                              # a patch's upstream and drop_when are
+                                              # copied from the committed record)
     tools/sbom/check-ada-pin.py --self-test   # prove the check fails where it should
 
 Exit status: 0 on a match (or no ada at all), 1 on any mismatch.
@@ -37,6 +49,7 @@ Python standard library only.
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -67,15 +80,14 @@ def sha256_of(data):
     return hashlib.sha256(data).hexdigest()
 
 
-# Attributes that change what is built from the archive, or add a second
-# source of its bytes. The pin admits none of them: a patch or an inline BUILD
-# file would make the same record describe different code.
-FORBIDDEN_ATTRS = (
-    "patches", "patch_args", "patch_cmds", "patch_cmds_win", "patch_strip",
-    "patch_tool", "remote_patches", "remote_patch_strip", "build_file_content",
-    "workspace_file", "workspace_file_content", "add_prefix", "integrity",
-    "remote_file_urls", "remote_file_integrity", "remote_module_file_urls",
-    "remote_module_file_integrity",
+# The only attributes the ada http_archive may set: every one of them is read
+# and checked below. Any other attribute (files, strip_components,
+# patch_cmds, build_file_content, integrity, remote_patches, ...) could add or
+# replace bytes the record does not describe, so it fails the check: an
+# allowlist, so an attribute added to http_archive later fails too.
+ALLOWED_ATTRS = (
+    "name", "url", "urls", "sha256", "strip_prefix", "build_file", "patches",
+    "patch_args",
 )
 
 ADA_NAME = re.compile(r'\bname\s*=\s*"ada"')
@@ -166,12 +178,65 @@ def ada_rules(text):
     return found
 
 
+def top_level_arguments(body):
+    """[keyword or None] for each argument of a call, `body` being the text
+    between its parentheses (the closing one included); None marks an
+    argument that is not `identifier = value`. Strings and nested brackets
+    are skipped."""
+    args, depth, i, n = [], 0, 0, len(body)
+    quote, start = None, 0
+
+    def take(end):
+        part = body[start:end].strip()
+        if part:
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*=(?!=)", part)
+            args.append(m.group(1) if m else None)
+
+    while i < n:
+        c = body[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if body.startswith(quote, i):
+                i += len(quote)
+                quote = None
+                continue
+            i += 1
+            continue
+        if c in "\"'":
+            quote = c * 3 if body.startswith(c * 3, i) else c
+            i += len(quote)
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                take(i)
+                return args
+            depth -= 1
+        elif c == "," and depth == 0:
+            take(i)
+            start = i + 1
+        i += 1
+    take(n)
+    return args
+
+
 def common_block_errors(src, body):
     errors = []
-    for attr in FORBIDDEN_ATTRS:
-        if re.search(rf"\b{attr}\s*=", body):
-            errors.append(f"{src}: the ada http_archive sets {attr}; the pin admits no "
-                          "patch, inline BUILD file or second integrity value")
+    # A `*args` or `**kwargs` argument can pass any attribute (a patch_cmds,
+    # a second sha256) without naming it, so the checks below would not see it.
+    if re.search(r"(^|[(,])\s*\*", body):
+        errors.append(f"{src}: the ada http_archive takes a * or ** argument; "
+                      "name every attribute")
+    for attr in top_level_arguments(body):
+        if attr is None:
+            errors.append(f"{src}: the ada http_archive takes an argument that is not "
+                          "attribute = value")
+        elif attr not in ALLOWED_ATTRS:
+            errors.append(f"{src}: the ada http_archive sets {attr}; it may set only "
+                          f"{', '.join(ALLOWED_ATTRS)}")
     if len(re.findall(r"\bsha256\s*=", body)) != 1:
         errors.append(f"{src}: the ada http_archive must set sha256 exactly once")
     if re.search(r"\burls\s*=", body) and re.search(r"\burl\s*=", body):
@@ -180,6 +245,101 @@ def common_block_errors(src, body):
         errors.append(f"{src}: the ada http_archive must name exactly one URL, the "
                       "ada-url/ada release archive")
     return errors
+
+
+HTTP_BZL = "@bazel_tools//tools/build_defs/repo:http.bzl"
+
+
+def http_archive_binding_errors(src, text):
+    """Errors unless `http_archive` is bound exactly once in comment-free
+    `text`, to the http_archive rule of @bazel_tools' http.bzl: by load()
+    (a .bzl file) or by use_repo_rule() (MODULE.bazel). A rebound name would
+    make every other check here read a rule that is not http_archive."""
+    bindings = []
+    spans = []
+    for call, start, end in calls(text):
+        if call != "load":
+            continue
+        spans.append((start, end))
+        args = text[start + 1:end]
+        m = re.match(r'\s*"([^"]*)"\s*,?(.*)\Z', args, re.S)
+        if not m:
+            if re.search(r"\bhttp_archive\b", args):
+                bindings.append(("load(?)", None))
+            continue
+        label, rest = m.group(1), m.group(2)
+        for positional in re.findall(r'(?:^|,)\s*"([^"]*)"', rest):
+            if positional == "http_archive":
+                bindings.append((label, "http_archive"))
+        for alias, symbol in re.findall(r'(?:^|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"',
+                                        rest):
+            if alias == "http_archive":
+                bindings.append((label, symbol))
+    outside = list(text)
+    for start, end in spans:
+        outside[start:end + 1] = " " * (end + 1 - start)
+    outside = "".join(outside)
+    for m in re.finditer(r"^[ \t]*http_archive\s*=(?!=)\s*(.*)$", outside, re.M):
+        rr = re.fullmatch(r'use_repo_rule\(\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,?\s*\)\s*', m.group(1))
+        bindings.append((rr.group(1), rr.group(2)) if rr else ("assignment", None))
+    if re.search(r"^[ \t]*def\s+http_archive\b", outside, re.M):
+        bindings.append(("def", None))
+    if re.search(r"\bfor\b[^:\n]*\bhttp_archive\b[^:\n]*\bin\b", outside):
+        bindings.append(("for", None))
+    if len(bindings) != 1:
+        return [f"{src}: http_archive must be bound exactly once, to {HTTP_BZL}; "
+                f"found {len(bindings)} binding(s)"]
+    label, symbol = bindings[0]
+    if label != HTTP_BZL or symbol != "http_archive":
+        return [f"{src}: http_archive is bound to {symbol or '?'} from {label}, not to "
+                f"http_archive from {HTTP_BZL}"]
+    return []
+
+
+PATCH_LABEL = r'"//third_party:([A-Za-z0-9][A-Za-z0-9._-]*\.patch)"'
+
+
+def patches_from_block(src, body, labelled):
+    """(paths, errors): the patch files the ada rule applies, as repo-relative
+    paths. `labelled` is the module form, `[Label("//third_party:x.patch")]`;
+    otherwise the list holds the label strings."""
+    errors = []
+    n_patches = len(re.findall(r"\bpatches\s*=", body))
+    n_args = len(re.findall(r"\bpatch_args\s*=", body))
+    if n_patches == 0:
+        if n_args:
+            errors.append(f"{src}: the ada http_archive sets patch_args without patches")
+        return [], errors
+    if n_patches > 1 or n_args > 1:
+        errors.append(f"{src}: the ada http_archive must set patches and patch_args "
+                      "at most once each")
+        return [], errors
+    m = re.search(r"\bpatches\s*=\s*\[([^\]]*)\]\s*[,)]", body)
+    if not m:
+        errors.append(f"{src}: the ada http_archive's patches is not a literal list")
+        return [], errors
+    item = rf"Label\(\s*{PATCH_LABEL}\s*\)" if labelled else PATCH_LABEL
+    items = m.group(1).strip()
+    if items.endswith(","):
+        items = items[:-1].rstrip()
+    names = []
+    for part in [x.strip() for x in items.split(",")] if items else []:
+        im = re.fullmatch(item, part)
+        if not im:
+            names = None
+            break
+        names.append(im.group(1))
+    form = '[Label("//third_party:<name>.patch"), ...]' if labelled else \
+        '["//third_party:<name>.patch", ...]'
+    if not names:
+        errors.append(f"{src}: the ada http_archive's patches must be a non-empty {form}")
+        return [], errors
+    if len(set(names)) != len(names):
+        errors.append(f"{src}: the ada http_archive lists a patch twice")
+    if not re.search(r'\bpatch_args\s*=\s*\[\s*"-p1"\s*,?\s*\]\s*[,)]', body):
+        errors.append(f'{src}: the ada http_archive applies patches without '
+                      'patch_args = ["-p1"]')
+    return ["third_party/" + name for name in names], errors
 
 
 def pin_from_module_bazel(text):
@@ -196,8 +356,11 @@ def pin_from_module_bazel(text):
         errors.append(f"{MODULE_BAZEL}: ada is declared by {rule or 'an unknown rule'}"
                       "(), not http_archive(); this check does not know that form")
         return {"source": MODULE_BAZEL, "version": None, "url": None, "sha256": None,
-                "errors": errors}
+                "patches": [], "errors": errors}
     errors.extend(common_block_errors(MODULE_BAZEL, body))
+    errors.extend(http_archive_binding_errors(MODULE_BAZEL, text))
+    patches, patch_errors = patches_from_block(MODULE_BAZEL, body, labelled=False)
+    errors.extend(patch_errors)
     shas = re.findall(rf'\bsha256\s*=\s*"({HEX64})"\s*[,)]', body)
     urls = re.findall(rf'"({RELEASE_URL}([^"/]+)\.tar\.gz)"', body)
     prefix = re.findall(r'\bstrip_prefix\s*=\s*"ada-([^"]+)"\s*[,)]', body)
@@ -217,6 +380,7 @@ def pin_from_module_bazel(text):
         "version": urls[0][1] if len(urls) == 1 else None,
         "url": urls[0][0] if len(urls) == 1 else None,
         "sha256": shas[0] if len(shas) == 1 else None,
+        "patches": patches,
         "errors": errors,
     }
 
@@ -232,6 +396,7 @@ def pin_from_repositories_bzl(text):
         return None
     src = REPOSITORIES_BZL
     errors = []
+    patches = []
     if len(versions) != 1 or assigned.count("ADA_VERSION") != 1:
         errors.append(f'{src}: needs exactly one ADA_VERSION = "<version>"')
     if len(shas) != 1 or assigned.count("ADA_SHA") != 1:
@@ -245,6 +410,9 @@ def pin_from_repositories_bzl(text):
                           "not http_archive(); this check does not know that form")
         else:
             errors.extend(common_block_errors(src, body))
+            errors.extend(http_archive_binding_errors(src, text))
+            patches, patch_errors = patches_from_block(src, body, labelled=True)
+            errors.extend(patch_errors)
             if not re.search(rf'\burl\s*=\s*"{RELEASE_URL}%s\.tar\.gz"\s*%\s*ADA_VERSION\s*[,)]',
                              body):
                 errors.append(f"{src}: the ada http_archive does not fetch the "
@@ -263,6 +431,7 @@ def pin_from_repositories_bzl(text):
         "version": v,
         "url": ARCHIVE_URL.format(version=v) if v else None,
         "sha256": shas[0] if len(shas) == 1 else None,
+        "patches": patches,
         "errors": errors,
     }
 
@@ -295,8 +464,27 @@ def build_pin(root):
     return pins
 
 
-def implied_record(pin, build):
-    return {
+# Per-patch fields the tree cannot imply: written by hand into the record and
+# carried over by --print.
+PATCH_NOTES = ("upstream", "drop_when")
+
+
+def recorded_patches(root):
+    """{path: entry} of the patches in the committed record (for --print)."""
+    raw = read(root, PIN_JSON)
+    try:
+        entries = json.loads(raw).get("patches", []) if raw is not None else []
+    except (ValueError, AttributeError):
+        return {}
+    if not isinstance(entries, list):
+        return {}
+    return {e["path"]: e for e in entries if isinstance(e, dict) and "path" in e}
+
+
+def implied_record(pin, build, root, notes=None):
+    """The record the tree implies. A patch's notes (upstream, drop_when) come
+    from `notes` ({path: entry}), or are None when absent there."""
+    record = {
         "name": "ada",
         "version": pin["version"],
         "url": pin["url"],
@@ -304,6 +492,22 @@ def implied_record(pin, build):
         "build_file": BUILD_FILE.replace(os.sep, "/"),
         "build_file_sha256": sha256_of(build) if build is not None else None,
     }
+    # A record without patches keeps its original six keys.
+    if pin.get("patches"):
+        notes = notes or {}
+        record["patches"] = []
+        for path in pin["patches"]:
+            data = read(root, path)
+            entry = {"path": path, "sha256": sha256_of(data) if data is not None else None}
+            for key in PATCH_NOTES:
+                entry[key] = notes.get(path, {}).get(key)
+            record["patches"].append(entry)
+    return record
+
+
+def patch_file_errors(pin, root):
+    return [f"{pin['source']} applies {path} to ada but the file is missing"
+            for path in pin.get("patches", []) if read(root, path) is None]
 
 
 def record_for(root):
@@ -317,7 +521,15 @@ def record_for(root):
     build = read(root, BUILD_FILE)
     if build is None:
         errors.append(f"{pin['source']} pins ada but {BUILD_FILE} is missing")
-    return implied_record(pin, build), errors
+    errors.extend(patch_file_errors(pin, root))
+    record = implied_record(pin, build, root, recorded_patches(root))
+    for entry in record.get("patches", []):
+        for key in PATCH_NOTES:
+            if entry[key] is None:
+                entry[key] = ""
+                print(f"WARNING: {PIN_JSON} has no {key} for {entry['path']}; "
+                      "fill it in by hand", file=sys.stderr)
+    return record, errors
 
 
 def check(root):
@@ -327,6 +539,15 @@ def check(root):
     build = read(root, BUILD_FILE)
 
     if not pins and raw is None:
+        stray = ([BUILD_FILE] if build is not None else []) + sorted(
+            os.path.relpath(p, root) for p in
+            glob.glob(os.path.join(root, "third_party", "ada-*.patch")))
+        if stray:
+            errors.append(f"{', '.join(stray)} exist(s), but no ada pin is found in "
+                          "MODULE.bazel or bazel/repositories.bzl (a rule whose name "
+                          "this check cannot read?); remove them with the pin, or "
+                          'name the rule "ada" literally')
+            return errors
         print("ada-pin: no ada pin and no tools/sbom/ada-pin.json; nothing to check.")
         return errors
     if len(pins) > 1:
@@ -342,7 +563,8 @@ def check(root):
     errors.extend(pin["errors"])
     if build is None:
         errors.append(f"{pin['source']} pins ada but {BUILD_FILE} is missing")
-    record = implied_record(pin, build)
+    errors.extend(patch_file_errors(pin, root))
+    record = implied_record(pin, build, root)
     if raw is None:
         errors.append(f"{pin['source']} pins ada {pin['version']} but {PIN_JSON} is "
                       "missing; write it with --print")
@@ -359,6 +581,9 @@ def check(root):
 
     for key, want in record.items():
         got = recorded.get(key)
+        if key == "patches":
+            errors.extend(patch_record_errors(got, want, pin["source"]))
+            continue
         if got != want:
             where = {
                 "version": pin["source"],
@@ -367,7 +592,9 @@ def check(root):
                 "build_file_sha256": BUILD_FILE,
             }.get(key, "the expected record")
             errors.append(f"{PIN_JSON}: {key} is {got!r}, {where} implies {want!r}")
-    extra = sorted(set(recorded) - set(record))
+    if "patches" in recorded and "patches" not in record:
+        errors.append(f"{PIN_JSON}: lists patches, but {pin['source']} applies none to ada")
+    extra = sorted(set(recorded) - set(record) - {"patches"})
     if extra:
         errors.append(f"{PIN_JSON}: unknown keys {extra}")
 
@@ -385,9 +612,36 @@ def check(root):
                               f"the build pins {record['sha256']!r}")
 
     if not errors:
-        print(f"ada-pin: {PIN_JSON} matches {pin['source']} (ada {pin['version']}) "
-              f"and {BUILD_FILE}"
+        print(f"ada-pin: {PIN_JSON} matches {pin['source']} (ada {pin['version']}"
+              + (f" + {len(pin['patches'])} patch(es)" if pin["patches"] else "")
+              + f") and {BUILD_FILE}"
               + (f", and {CORPUS_GENERATOR}" if generator is not None else ""))
+    return errors
+
+
+def patch_record_errors(got, want, source):
+    """Errors for the record's "patches" list against the tree's patches."""
+    if not isinstance(got, list):
+        return [f"{PIN_JSON}: patches is {got!r}; {source} applies "
+                f"{[w['path'] for w in want]!r} (write it with --print)"]
+    errors = []
+    got_paths = [g.get("path") if isinstance(g, dict) else None for g in got]
+    want_paths = [w["path"] for w in want]
+    if got_paths != want_paths:
+        return [f"{PIN_JSON}: patches lists {got_paths!r}, {source} applies {want_paths!r}"]
+    for g, w in zip(got, want):
+        if g.get("sha256") != w["sha256"]:
+            errors.append(f"{PIN_JSON}: patch {w['path']} sha256 is {g.get('sha256')!r}, "
+                          f"the file is {w['sha256']!r}")
+        upstream = g.get("upstream")
+        if not (isinstance(upstream, str) and upstream.startswith("https://")):
+            errors.append(f"{PIN_JSON}: patch {w['path']} needs an https upstream link")
+        drop = g.get("drop_when")
+        if not (isinstance(drop, str) and drop.strip()):
+            errors.append(f"{PIN_JSON}: patch {w['path']} needs a drop_when condition")
+        extra = sorted(set(g) - {"path", "sha256"} - set(PATCH_NOTES))
+        if extra:
+            errors.append(f"{PIN_JSON}: patch {w['path']} has unknown keys {extra}")
     return errors
 
 
@@ -404,6 +658,8 @@ def self_test(root):
     on a tree with neither a pin nor a record."""
     files = [PIN_JSON, BUILD_FILE, MODULE_BAZEL, REPOSITORIES_BZL, CORPUS_GENERATOR]
     pins = build_pin(root)
+    patches = pins[0]["patches"] if len(pins) == 1 else []
+    files += patches
     if read(root, PIN_JSON) is None or len(pins) != 1:
         print("ada-pin self-test: this tree has no single ada pin with a record; "
               "nothing to prove.")
@@ -461,10 +717,15 @@ def self_test(root):
         ("pin without a record", remove(PIN_JSON), False),
         ("neither a pin nor a record (a revert)",
          both(edit(pin_file, lambda d: strip_pin(d.decode("utf-8")).encode()),
-              remove(PIN_JSON, BUILD_FILE)), True),
+              remove(PIN_JSON, BUILD_FILE, *patches)), True),
         ("neither a pin nor a record, BUILD file left behind",
          both(edit(pin_file, lambda d: strip_pin(d.decode("utf-8")).encode()),
-              remove(PIN_JSON)), True),
+              remove(PIN_JSON, *patches)), False),
+        # The ADA_* constants go too, so only the stray ada files are left.
+        ("computed rule name, record deleted",
+         both(edit(pin_file, lambda d: re.sub(rb"^ADA_(VERSION|SHA)\s*=.*\n", b"", re.sub(
+             rb'name\s*=\s*"ada"', b'name = "a" + "da"', d, count=1), flags=re.M)),
+              remove(PIN_JSON)), False),
     ]
     rec_sha = json.loads(read(root, PIN_JSON))["sha256"]
 
@@ -486,7 +747,23 @@ def self_test(root):
             return out
         return fn
 
+    def rebind_http_archive(text):
+        load_form = f'load("{HTTP_BZL}", "http_archive")'
+        rule_form = f'http_archive = use_repo_rule("{HTTP_BZL}", "http_archive")'
+        if load_form in text:
+            return text.replace(load_form, 'load("//bazel:other.bzl", "http_archive")')
+        assert rule_form in text
+        return text.replace(rule_form,
+                            'http_archive = use_repo_rule("//bazel:other.bzl", "http_archive")')
+
     cases += [
+        ("http_archive rebound to another file", text_edit(rebind_http_archive), False),
+        ("http_archive bound a second time",
+         text_edit(lambda t: t + '\nhttp_archive = use_repo_rule("//bazel:other.bzl", '
+                   '"http_archive")\n'), False),
+        ("http_archive loaded a second time under its name",
+         text_edit(lambda t: 'load("//bazel:other.bzl", http_archive = "my_rule")\n' + t),
+         False),
         ("old hash in a comment above a changed pin", text_edit(comment_old_hash), False),
         ("second sha256 in the ada rule",
          text_edit(insert_in_rule(f'    sha256 = "{rec_sha}",')), False),
@@ -496,6 +773,19 @@ def self_test(root):
          text_edit(insert_in_rule('    patches = ["//third_party:ada.patch"],')), False),
         ("patch_cmds on the ada rule",
          text_edit(insert_in_rule('    patch_cmds = ["true"],')), False),
+        ("files overlay on the ada rule",
+         text_edit(insert_in_rule('    files = {"src/ada_idna.cpp": "//third_party:other.cpp"},')),
+         False),
+        ("strip_components on the ada rule", text_edit(insert_in_rule("    strip_components = 1,")),
+         False),
+        ("unknown attribute on the ada rule",
+         text_edit(insert_in_rule('    some_future_attr = "x",')), False),
+        ("**{...} splat in the ada rule",
+         text_edit(insert_in_rule('    **{"patch_cmds": ["true"]},')), False),
+        ("**NAME splat in the ada rule",
+         text_edit(insert_in_rule("    **ADA_KW,")), False),
+        ("*args splat in the ada rule",
+         text_edit(insert_in_rule("    *ADA_ARGS,")), False),
         ("build_file_content on the ada rule",
          text_edit(insert_in_rule('    build_file_content = "",')), False),
         ("ada declared by git_repository",
@@ -515,6 +805,77 @@ def self_test(root):
              text_edit(lambda t: re.sub(r'(\burl\s*=\s*"[^"]*")\s*%\s*ADA_VERSION\b',
                                         r"\1 % ADA_VERSION_NEXT", t)
                        + '\nADA_VERSION_NEXT = "9.9.9"\n'), False),
+        ]
+    if patches:
+        rec = json.loads(read(root, PIN_JSON))
+        first = patches[0]
+
+        def record_patch(key, value):
+            def fn(data):
+                d = json.loads(data)
+                d["patches"][0][key] = value
+                return (json.dumps(d, indent=2) + "\n").encode()
+            return fn
+
+        def drop_record_patches(data):
+            d = json.loads(data)
+            del d["patches"]
+            return (json.dumps(d, indent=2) + "\n").encode()
+
+        def strip_patch_attrs(text):
+            return re.sub(r"^[ \t]*patch(es|_args)\s*=.*\n", "", text, flags=re.M)
+
+        def bump(data, old, new, old_sha, new_sha):
+            return (data.replace(b'"ada-' + old + b'"', b'"ada-' + new + b'"')
+                    .replace(b"/v" + old + b".tar.gz", b"/v" + new + b".tar.gz")
+                    .replace(b'ADA_VERSION = "' + old + b'"', b'ADA_VERSION = "' + new + b'"')
+                    .replace(old_sha, new_sha))
+
+        def bump_with_patch_kept(tree):
+            # An ada bump in rule and record (and the corpus generator, when
+            # present) that keeps the patch listed: a consistent tree passes.
+            old, new = rec["version"].encode(), b"9.8.7"
+            old_sha, new_sha = rec["sha256"].encode(), b"5" * 64
+            for rel in (pin_file, CORPUS_GENERATOR):
+                path = os.path.join(tree, rel)
+                if os.path.exists(path):
+                    with open(path, "rb") as f:
+                        data = f.read()
+                    bumped = bump(data, old, new, old_sha, new_sha)
+                    assert bumped != data
+                    with open(path, "wb") as f:
+                        f.write(bumped)
+            path = os.path.join(tree, PIN_JSON)
+            with open(path) as f:
+                d = json.load(f)
+            d["version"] = new.decode()
+            d["url"] = ARCHIVE_URL.format(version=new.decode())
+            d["sha256"] = new_sha.decode()
+            assert d["patches"]
+            with open(path, "w") as f:
+                f.write(json.dumps(d, indent=2) + "\n")
+
+        cases += [
+            ("ada bump in rule and record, patch kept", bump_with_patch_kept, True),
+            ("one-byte edit of the patch file", edit(first, flip_last_byte), False),
+            ("patch file missing", remove(first), False),
+            ("record names another patch sha256", edit(PIN_JSON, record_patch("sha256", "3" * 64)),
+             False),
+            ("record names another patch path",
+             edit(PIN_JSON, record_patch("path", "third_party/other.patch")), False),
+            ("record without its patches", edit(PIN_JSON, drop_record_patches), False),
+            ("record patch without an upstream link", edit(PIN_JSON, record_patch("upstream", "")),
+             False),
+            ("record patch without a drop condition",
+             edit(PIN_JSON, record_patch("drop_when", " ")), False),
+            ("record lists patches the build does not apply", text_edit(strip_patch_attrs), False),
+            ("patches without patch_args",
+             text_edit(lambda t: re.sub(r"^[ \t]*patch_args\s*=.*\n", "", t, flags=re.M)), False),
+            ("patch_args -p0",
+             text_edit(lambda t: t.replace('patch_args = ["-p1"]', 'patch_args = ["-p0"]')), False),
+            ("patch from outside third_party",
+             text_edit(lambda t: t.replace("//third_party:" + first[len("third_party/"):],
+                                           "//bazel:" + first[len("third_party/"):])), False),
         ]
     if read(root, CORPUS_GENERATOR) is not None:
         cases.append(("corpus generator downloads another archive",

@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "ZIu/FOMfXioq5+2Yokx0AMkB5RlnaPqKyQUozvd1rP8=",
+        "bzlTransitiveDigest": "NZ5g0570tV9st5SByKjdudMSBNQpYpjeUsQ93RcGHWo=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -900,7 +900,13 @@
               "strip_prefix": "ada-4.1.1",
               "url": "https://github.com/ada-url/ada/archive/refs/tags/v4.1.1.tar.gz",
               "build_file": "@@//third_party:ada.BUILD",
-              "sha256": "ed818cfe260ec063e1f1d93fdafca4d158162ba515369bef085adc366a03a41c"
+              "sha256": "ed818cfe260ec063e1f1d93fdafca4d158162ba515369bef085adc366a03a41c",
+              "patches": [
+                "@@//third_party:ada-4.1.1-idna-long-label-perf.patch"
+              ],
+              "patch_args": [
+                "-p1"
+              ]
             }
           },
           "giflib": {
