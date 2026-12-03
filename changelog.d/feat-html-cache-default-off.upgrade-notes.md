@@ -1,9 +1,11 @@
-- **The HTML cache is new and experimental, and off by default.** Set
+- **The HTML cache is experimental and off by default.** Set
   `DaemonHtmlCache report-only` first to see what could be cached. With an
   optimizer library that publishes the HTML store policy (C API 1.12 or
   later), `report-only` counts each HTML response the policy would store or
   refuse and writes a decision log under `LogDir`; without one it does
-  nothing. It never stores or serves a page, never changes a response or its
+  nothing. An explicit `report-only` without such a library is now silent:
+  it no longer counts `daemon_html_unavailable` or warns that `LogDir` is not
+  set. It never stores or serves a page, never changes a response or its
   headers, and sends nothing to the optimizer worker. The serving modes
   (`serve-variants`, `serve-cached-html`) need a library with C API 1.15 or
   later. What `report-only` costs once you turn it on, on Apache, nginx and
