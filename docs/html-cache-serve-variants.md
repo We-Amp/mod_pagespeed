@@ -63,6 +63,15 @@ On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
     Turning the mode off stops new lines but leaves the existing day files
     in place. Without `LogDir` the server logs a warning that the decision
     log is off.
+  - The daily cap is shared by every server process and virtual host that
+    writes to that `LogDir`. A burst of traffic can reach it early in the
+    day, and that day's later decisions are then dropped: disk use stays
+    bounded, and the drops (like those over the per-second limit) count in
+    `daemon_html_log_dropped`.
+  - Each decision line records the request's host and path. The path is cut
+    at the query string, a fragment or `;` parameters, which are never
+    written, but it is still a record of what was requested: treat the
+    decision log like an access log.
 - **Serving** (`serve-variants`, `serve-cached-html`) needs an optimizer
   library with C API 1.15 or later; see "What you need" below.
 

@@ -29,4 +29,11 @@
     second per server process and about 50 MB per day, and 14 days of files
     are kept (at most about 700 MB per `LogDir`); without `LogDir` a warning
     says the decision log is off. Setting the mode back to `off` stops new
-    lines but leaves the existing day files in place.
+    lines but leaves the existing day files in place. The daily cap is
+    shared by every server process and virtual host that writes to that
+    `LogDir`: a burst of traffic can reach it early, and the day's later
+    decisions are then dropped (disk use stays bounded; the drops, like those
+    over the per-second limit, count in `daemon_html_log_dropped`). Each line
+    records the request's host and path (cut at the query string, fragment or
+    `;` parameters, which are never written), so treat the log like an access
+    log.
