@@ -1305,6 +1305,10 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
   ApacheRewriteDriverFactory* factory =
       apache_process_context.factory(server_list);
 
+  // httpd has sorted its hooks by now: read where the in-place mapping
+  // hooks ended up among the fixups.
+  InstawebHandler::NoteInPlaceTargetHookOrder();
+
   // Which server records state a ServerName in the configuration just read
   // (rather than carry one httpd derived), read once from httpd's parsed
   // configuration while it and the records belong to the same configuration;
@@ -1552,13 +1556,9 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
 
   // The file and handler the request is mapped to, before any fixup moves
   // it: in-place optimization records only a response httpd answered from
-  // that mapping.  After mod_proxy's fixup, which puts the target of a
-  // ProxyPass into its final form (query, port, escaping), and before
-  // mod_rewrite's per-directory rules.
-  static const char* const kAfterProxyFixup[] = {"mod_proxy.c", nullptr};
-  static const char* const kBeforeRewriteFixup[] = {"mod_rewrite.c", nullptr};
-  ap_hook_fixups(InstawebHandler::save_in_place_target_hook, kAfterProxyFixup,
-                 kBeforeRewriteFixup, APR_HOOK_FIRST);
+  // that mapping.  Saved before mod_rewrite's per-directory rules and, where
+  // httpd runs mod_proxy's fixup first, after it.
+  InstawebHandler::RegisterInPlaceTargetHooks();
 
   // Try to provide more accurate IP information for requests we create.
   // After mod_remoteip, which would otherwise replace the address given to

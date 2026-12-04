@@ -2074,6 +2074,64 @@ int InstawebHandler::save_in_place_target_hook(request_rec* request) {
   return DECLINED;
 }
 
+namespace {
+
+const char kModProxyName[] = "mod_proxy.c";
+const char kModRewriteName[] = "mod_rewrite.c";
+
+// Set in post_config, before httpd starts any child, from the order httpd
+// sorted the fixups hooks into; read-only while requests are served.
+bool proxied_target_hook_precedes_rewrite = false;
+
+}  // namespace
+
+/* static */
+int InstawebHandler::save_in_place_proxied_target_hook(request_rec* request) {
+  if (proxied_target_hook_precedes_rewrite) {
+    InstawebContext::SaveInPlaceTarget(request);
+  }
+  return DECLINED;
+}
+
+/* static */
+void InstawebHandler::RegisterInPlaceTargetHooks() {
+  // Before mod_rewrite's fixup, which applies the per-directory rules, on
+  // every httpd.  Nothing orders mod_rewrite before this hook, so this
+  // cannot close a cycle.
+  static const char* const kBeforeRewriteFixup[] = {kModRewriteName, nullptr};
+  ap_hook_fixups(save_in_place_target_hook, nullptr, kBeforeRewriteFixup,
+                 APR_HOOK_FIRST);
+  // After mod_proxy's fixup, which puts the target of a ProxyPass into its
+  // final form (query, port, escaping).  Ahead of the other APR_HOOK_FIRST
+  // fixups, so that where mod_proxy's fixup runs before mod_rewrite's (httpd
+  // up to 2.4.62) this one does too.
+  static const char* const kAfterProxyFixup[] = {kModProxyName, nullptr};
+  ap_hook_fixups(save_in_place_proxied_target_hook, kAfterProxyFixup, nullptr,
+                 APR_HOOK_FIRST - 1);
+}
+
+/* static */
+bool InstawebHandler::ProxiedTargetHookPrecedesRewrite(
+    const apr_array_header_t* fixups) {
+  if (fixups == nullptr) return false;
+  const ap_LINK_fixups_t* links =
+      reinterpret_cast<const ap_LINK_fixups_t*>(fixups->elts);
+  for (int i = 0; i < fixups->nelts; ++i) {
+    if (links[i].pFunc == &save_in_place_proxied_target_hook) return true;
+    if (links[i].szName != nullptr &&
+        strcmp(links[i].szName, kModRewriteName) == 0) {
+      return false;
+    }
+  }
+  return false;
+}
+
+/* static */
+void InstawebHandler::NoteInPlaceTargetHookOrder() {
+  proxied_target_hook_precedes_rewrite =
+      ProxiedTargetHookPrecedesRewrite(ap_hook_get_fixups());
+}
+
 /* static */
 apr_status_t InstawebHandler::save_url_hook(request_rec* request) {
   ApacheServerContext* server_context =

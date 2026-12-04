@@ -60,9 +60,10 @@ const char kPagespeedInPlaceUrlAgreement[] =
 // (see InstawebContext::InPlaceTargetKept).
 const char kPagespeedInPlaceUri[] = "mod_pagespeed_in_place_uri";
 
-// Saved beside it, in the fixups phase after mod_proxy's fixup: the file and
-// handler httpd mapped the request to before any later fixup (a
-// per-directory rewrite, a [P] rule, an alias in an <If>) could move it (see
+// Saved beside it, in the fixups phase before mod_rewrite's fixup (and after
+// mod_proxy's where httpd runs that one first): the file and handler httpd
+// mapped the request to before any later fixup (a per-directory rewrite, a
+// [P] rule, an alias in an <If>) could move it (see
 // InstawebContext::SaveInPlaceTarget).
 const char kPagespeedInPlaceFilename[] = "mod_pagespeed_in_place_filename";
 const char kPagespeedInPlaceHandler[] = "mod_pagespeed_in_place_handler";
@@ -199,7 +200,8 @@ class InstawebContext {
   static bool InPlaceTargetKept(const request_rec* request);
 
   // Saves the file and handler the request is mapped to, in the fixups
-  // phase after mod_proxy and before mod_rewrite, for InPlaceTargetKept.
+  // phase before mod_rewrite (see InstawebHandler::RegisterInPlaceTargetHooks),
+  // for InPlaceTargetKept.
   static void SaveInPlaceTarget(request_rec* request);
 
   // Saves the method of the request the client sent, at translate_name
