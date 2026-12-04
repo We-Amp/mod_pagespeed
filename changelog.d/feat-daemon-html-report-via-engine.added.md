@@ -5,10 +5,12 @@
   optimizer worker derives from it; every other request gets the HTML page,
   unchanged. It needs `AgentOptimize on`, an optimizer library that publishes
   C API 1.15 and a worker started with `--html-mode markdown-static` (or
-  `markdown-rendered`) and `--agent-optimize`; restart the optimizer before
-  reloading the web server. Start with `report-only` and read its counters and
-  decision log first. Without those conditions the mode runs as `report-only`
-  and logs why when the state changes. IIS serves Markdown copies too (see its
+  `markdown-rendered`) and `--agent-optimize`. After upgrading, stop the web
+  server and the pagespeed-optimizer service, then start the optimizer and
+  then the web server. A graceful reload is not enough. Start with
+  `report-only` and read its counters and decision log first. Without those
+  conditions the mode runs as `report-only` and logs why when the state
+  changes. IIS serves Markdown copies too (see its
   own entry). On Envoy, which has no HTML cache, each HTML response is counted
   as `daemon_html_unavailable`. The Apache and nginx entries in this section
   list what each server stores and serves, and the guide in
