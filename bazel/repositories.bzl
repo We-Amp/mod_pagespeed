@@ -584,7 +584,17 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # No on-disk format or shared-mapping change, no new source file, define or
 # link flag; //bazel:cyclone.bzl needs no change.  The other 11 commits are
 # tests, CI and documentation only.  Windows builds are unaffected.
-CYCLONE_COMMIT = "2d4db3015c5de022cfd1bd7b40af7771b6d96664"
+# Bumped to cyclone bd2a0d9 (6 commits past 2d4db30).  The shared volume
+# mapping is no longer advised MADV_HUGEPAGE: on filesystems with large
+# page-cache folios each small in-place store (hit count, directory entry)
+# dirtied a 2 MiB folio, so a low request rate could saturate a small disk.
+# The fsync after each hit-count flush cycle becomes opt-in
+# (CacheConfig::fsync_after_hit_flush, default off); this build leaves the
+# default.  Cold reads now fault in only the pages they touch instead of the
+# 2 MiB around them.  No on-disk format change, no new source file, define
+# or link flag; //bazel:cyclone.bzl needs no change.  The other 5 commits
+# are tests and documentation only.
+CYCLONE_COMMIT = "bd2a0d9ed676183212e3d998800fa1429ea4921c"
 
 # Libevent - cross-platform event notification library
 # Used by LibeventDispatcher for standalone event loop (Apache deployments)

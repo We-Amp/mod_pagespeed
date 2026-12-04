@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-11-23T15:48:00Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-04T12:43:13Z",
   "creationInfo": {
-    "created": "2026-11-23T15:48:00Z",
+    "created": "2026-12-04T12:43:13Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -499,7 +499,7 @@
     {
       "SPDXID": "SPDXRef-Package-cyclone",
       "name": "cyclone",
-      "versionInfo": "2d4db3015c5de022cfd1bd7b40af7771b6d96664",
+      "versionInfo": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
       "supplier": "Organization: We-Amp B.V.",
       "downloadLocation": "https://github.com/We-Amp/cyclone-cache",
       "filesAnalyzed": false,
@@ -510,7 +510,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/We-Amp/cyclone-cache@2d4db3015c5de022cfd1bd7b40af7771b6d96664"
+          "referenceLocator": "pkg:github/We-Amp/cyclone-cache@bd2a0d9ed676183212e3d998800fa1429ea4921c"
         }
       ]
     },
