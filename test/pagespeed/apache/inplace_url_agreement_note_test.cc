@@ -97,8 +97,8 @@ TEST_F(InPlaceUrlAgreementNoteTest, OnlyTheCanonicalSpellingIsInPlace) {
     const char* sent;  // the request target on the request line
     const char* uri;   // httpd's reading of it
   } kOther[] = {
-      {"/x/../app.js", "/app.js"}, {"/x/%2e%2e/app.js", "/app.js"},
-      {"/./app.js", "/app.js"},    {"/app.js#frag", "/app.js"},
+      {"/x/../app.js", "/app.js"},      {"/x/%2e%2e/app.js", "/app.js"},
+      {"/./app.js", "/app.js"},         {"/app.js#frag", "/app.js"},
       {"/app.js?cb=a#frag", "/app.js"},
   };
   for (const auto& spelling : kOther) {
@@ -548,18 +548,23 @@ TEST(InPlaceUrlAgreementWiringTest, EveryInPlacePathRequiresTheVerdict) {
   }
 }
 
-// The mapping is saved after mod_proxy's fixup has put a ProxyPass target
-// into its final form, and before mod_rewrite's per-directory rules move it.
-TEST(InPlaceUrlAgreementWiringTest, TheMappingIsSavedBetweenProxyAndRewrite) {
+// The module registers the mapping hooks, and reads where httpd sorted them
+// once it has (post_config, which needs a live httpd to run).  Their order
+// among other modules' fixups is tested in apache_fixups_order_test.cc.
+TEST(InPlaceUrlAgreementWiringTest, TheMappingHooksAreRegisteredAndPlaced) {
   const GoogleString cc =
       ReadStrippedSource("pagespeed/apache/mod_instaweb.cc");
+  const size_t hooks =
+      cc.find("voidmod_pagespeed_register_hooks(apr_pool_t*pool){");
+  ASSERT_NE(GoogleString::npos, hooks);
   EXPECT_NE(GoogleString::npos,
-            cc.find("kAfterProxyFixup[]={\"mod_proxy.c\",nullptr};"));
-  EXPECT_NE(GoogleString::npos,
-            cc.find("kBeforeRewriteFixup[]={\"mod_rewrite.c\",nullptr};"));
-  EXPECT_NE(GoogleString::npos,
-            cc.find("ap_hook_fixups(InstawebHandler::save_in_place_target_hook,"
-                    "kAfterProxyFixup,kBeforeRewriteFixup,APR_HOOK_FIRST);"));
+            cc.find("InstawebHandler::RegisterInPlaceTargetHooks();", hooks));
+  const size_t post_config =
+      cc.find("intpagespeed_post_config(apr_pool_t*pool,");
+  ASSERT_NE(GoogleString::npos, post_config);
+  EXPECT_NE(
+      GoogleString::npos,
+      cc.find("InstawebHandler::NoteInPlaceTargetHookOrder();", post_config));
 }
 
 TEST(InPlaceUrlAgreementWiringTest, BothRecordersRequireAnUnrewrittenTarget) {

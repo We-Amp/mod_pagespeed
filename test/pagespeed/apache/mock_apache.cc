@@ -401,6 +401,41 @@ void ap_hook_map_to_storage(ap_HOOK_map_to_storage_t* pf,
   // Do nothing - mock for testing.
 }
 
+// The fixups hook, as APR_IMPLEMENT_EXTERNAL_HOOK_RUN_ALL implements it (its
+// macros are C, not C++): registering adds to a hook list that
+// apr_hook_sort_all() sorts as httpd does, for tests of hook order
+// (apache_fixups_order_test.cc).  Registering needs apr_hook_global_pool.
+static apr_array_header_t* fixups_hooks = nullptr;
+
+void ap_hook_fixups(ap_HOOK_fixups_t* pf, const char* const* aszPre,
+                    const char* const* aszSucc, int nOrder) {
+  if (fixups_hooks == nullptr) {
+    fixups_hooks =
+        apr_array_make(apr_hook_global_pool, 1, sizeof(ap_LINK_fixups_t));
+    apr_hook_sort_register("fixups", &fixups_hooks);
+  }
+  ap_LINK_fixups_t* hook =
+      static_cast<ap_LINK_fixups_t*>(apr_array_push(fixups_hooks));
+  hook->pFunc = pf;
+  hook->aszPredecessors = aszPre;
+  hook->aszSuccessors = aszSucc;
+  hook->nOrder = nOrder;
+  hook->szName = apr_hook_debug_current;
+}
+
+apr_array_header_t* ap_hook_get_fixups(void) { return fixups_hooks; }
+
+int ap_run_fixups(request_rec* r) {
+  if (fixups_hooks == nullptr) return APACHE_OK;
+  const ap_LINK_fixups_t* hooks =
+      reinterpret_cast<const ap_LINK_fixups_t*>(fixups_hooks->elts);
+  for (int i = 0; i < fixups_hooks->nelts; ++i) {
+    const int rv = hooks[i].pFunc(r);
+    if (rv != APACHE_OK && rv != DECLINED) return rv;
+  }
+  return APACHE_OK;
+}
+
 void ap_hook_optional_fn_retrieve(ap_HOOK_optional_fn_retrieve_t* pf,
                                   const char* const* aszPre,
                                   const char* const* aszSucc, int nOrder) {

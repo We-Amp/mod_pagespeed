@@ -98,6 +98,31 @@ pagespeed_cc_test(
     ],
 )
 
+# Where the in-place mapping hooks land among mod_proxy's and mod_rewrite's
+# fixups, sorted by APR's hook sort for both orders httpd has shipped.  Its
+# own binary: each case forks, and the hook lists are process global.
+pagespeed_cc_test(
+    name = "apache_fixups_order_test",
+    srcs = ["apache_fixups_order_test.cc"],
+    copts = [
+        "-I/usr/include/apache2/",
+    ] + select({
+        "//bazel:linux_arm64": [
+            "-Ithird_party/aprutil/gen/arch/linux/arm64/include/",
+            "-Ithird_party/apr/gen/arch/linux/arm64/include/",
+        ],
+        "//conditions:default": [
+            "-Ithird_party/aprutil/gen/arch/linux/x64/include/",
+            "-Ithird_party/apr/gen/arch/linux/x64/include/",
+        ],
+    }),
+    shard_count = 1,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//test/pagespeed/apache:test_base",
+    ],
+)
+
 # The static asset name lookup: both readings of the request path must agree
 # and name a file directly under the static asset prefix.
 pagespeed_cc_test(

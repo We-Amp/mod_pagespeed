@@ -24,7 +24,8 @@
 
 #include <memory>
 
-#include "apr_pools.h"  // for apr_status_t
+#include "apr_pools.h"   // for apr_status_t
+#include "apr_tables.h"  // for apr_array_header_t
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -179,10 +180,36 @@ class InstawebHandler {
   // prevent instaweb_handler from being able to decode the resource.
   static apr_status_t save_url_hook(request_rec* request);
 
-  // A fixups hook after mod_proxy's and before mod_rewrite's: saves the file
-  // and handler the request is mapped to
-  // (InstawebContext::SaveInPlaceTarget).  Always declines.
+  // A fixups hook before mod_rewrite's: saves the file and handler the
+  // request is mapped to (InstawebContext::SaveInPlaceTarget).  Always
+  // declines.
   static int save_in_place_target_hook(request_rec* request);
+
+  // A fixups hook after mod_proxy's: saves the mapping too, once mod_proxy
+  // has put a ProxyPass target into its final form, but only where httpd
+  // runs it before mod_rewrite's fixups (see NoteInPlaceTargetHookOrder).
+  // The later of the two saves stands; where this one saves, both run
+  // before mod_rewrite's fixup and the later one runs after mod_proxy's.
+  // Always declines.
+  static int save_in_place_proxied_target_hook(request_rec* request);
+
+  // Registers the two fixups hooks above.  The mapping must be saved before
+  // mod_rewrite's fixup and, for a ProxyPass, after mod_proxy's; httpd up
+  // to 2.4.62 runs mod_proxy's fixup first and 2.4.63 and later run
+  // mod_rewrite's first, so no single hook can name both without closing a
+  // cycle in httpd's hook sort, which then never ends.  Each hook names one
+  // of them.
+  static void RegisterInPlaceTargetHooks();
+
+  // Whether, in the sorted fixups hooks `fixups` (ap_hook_get_fixups()),
+  // save_in_place_proxied_target_hook runs before every mod_rewrite fixup.
+  static bool ProxiedTargetHookPrecedesRewrite(
+      const apr_array_header_t* fixups);
+
+  // Reads the sorted fixups hooks once httpd has sorted them (post_config)
+  // and lets save_in_place_proxied_target_hook save only when it precedes
+  // mod_rewrite's fixups.
+  static void NoteInPlaceTargetHookOrder();
 
   // Implementation of the Apache 'translate_name' hook. Used by the actual hook
   // 'save_url_hook' and directly when we already have the server context.
