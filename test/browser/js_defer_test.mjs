@@ -38,6 +38,7 @@
 // Run via run_browser_tests.sh (installs playwright + chromium on demand).
 
 import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,11 +51,18 @@ const deferJs = loadCompiledAsset(
          'js_defer_opt.cc'));
 
 // JsDisableFilter::kElementOnloadCode, read from its definition so the
-// markup here is what the filter writes.
+// markup here is what the filter writes.  A sparse checkout may leave the
+// source out; then it is read from the checked-out commit.
 const ELEMENT_ONLOAD = (() => {
-  const cc = readFileSync(
-      join(repoRoot, 'net', 'instaweb', 'rewriter', 'js_disable_filter.cc'),
-      'utf8');
+  const rel = 'net/instaweb/rewriter/js_disable_filter.cc';
+  let cc;
+  try {
+    cc = readFileSync(join(repoRoot, rel), 'utf8');
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    cc = execFileSync('git', ['-C', repoRoot, 'show', 'HEAD:' + rel],
+                      { encoding: 'utf8' });
+  }
   const m = cc.match(/kElementOnloadCode\[\] =((?:\s*"(?:[^"\\]|\\.)*")+)\s*;/);
   if (!m) throw new Error('kElementOnloadCode not found');
   return [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)]
