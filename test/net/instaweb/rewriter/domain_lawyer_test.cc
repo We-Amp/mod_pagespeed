@@ -835,6 +835,156 @@ TEST_F(DomainLawyerTest, MappingAuthorizesOnlyWhatItAccepts) {
       domain_lawyer_.IsOriginKnown(GoogleUrl("http://x.s2.com/a.css")));
 }
 
+TEST_F(DomainLawyerTest, RefusedMappingLeavesNoPartialState) {
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin.com", "", &message_handler_));
+  ASSERT_TRUE(AddOriginDomainMapping("http://origin1.com", "http://x.com"));
+  ASSERT_TRUE(AddShard("http://a.com", "http://s.com"));
+  const GoogleString signature = domain_lawyer_.Signature();
+
+  // proxy.com/origin already has an origin, so it cannot proxy origin1.com.
+  // The refusal must not turn origin1.com into a proxied origin.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin1.com", "", &message_handler_));
+  // origin.com already has a proxy, so proxy2.com/origin cannot proxy it.
+  // The refusal must not leave proxy2.com/origin mapped to origin.com.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy2.com/origin", "http://origin.com", "", &message_handler_));
+  // s.com is already a shard of a.com; the refusal must not leave b.com
+  // known.
+  EXPECT_FALSE(AddShard("http://b.com", "http://s.com"));
+
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+  GoogleString out;
+  EXPECT_TRUE(MapOrigin("http://x.com/y", &out));
+  EXPECT_STREQ("http://origin1.com/y", out);
+  EXPECT_FALSE(MapProxy("http://proxy2.com/origin/y", &out));
+  EXPECT_FALSE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://proxy2.com/origin/y")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://b.com/y")));
+  EXPECT_TRUE(MapProxy("http://proxy.com/origin/y", &out));
+  EXPECT_STREQ("http://origin.com/y", out);
+}
+
+TEST_F(DomainLawyerTest, RefusedProxyMappingToCdnAppliesNothing) {
+  // An invalid origin refuses the whole mapping: proxy.com/external must not
+  // be mapped or authorized for cdn.com either.  "[::1" is invalid under
+  // either URL parser backend.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/external", "[::1", "http://cdn.com/external",
+      &message_handler_));
+  EXPECT_EQ("", domain_lawyer_.Signature());
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  EXPECT_FALSE(
+      MapRequest(context_gurl, "http://proxy.com/external/a.css", &mapped));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl, "http://cdn.com/external/a"));
+
+  // The same holds when the mapping conflicts with an earlier one.
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin.com", "", &message_handler_));
+  const GoogleString signature = domain_lawyer_.Signature();
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy2.com/origin", "http://origin.com", "http://cdn.com/o",
+      &message_handler_));
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+
+  // A valid mapping is still applied in full.
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy3.com/external", "http://origin3.com/static",
+      "http://cdn3.com/external", &message_handler_));
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://proxy3.com/external/a.css", &mapped));
+  EXPECT_STREQ("http://cdn3.com/external/", mapped);
+}
+
+TEST_F(DomainLawyerTest, RefusedProxyMappingToCdnUsesTheLiveOrigins) {
+  // r.com gets its origin from both s.com and a.com; the later one, o1.com,
+  // wins.  A proxy mapping that needs r.com's origin to be o2.com is refused
+  // as a whole, and changes nothing.
+  ASSERT_TRUE(AddRewriteDomainMapping("http://r.com", "http://s.com"));
+  ASSERT_TRUE(AddOriginDomainMapping("http://o2.com", "http://s.com"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://r.com", "http://a.com"));
+  ASSERT_TRUE(AddOriginDomainMapping("http://o1.com", "http://a.com"));
+  GoogleString out;
+  ASSERT_TRUE(MapOrigin("http://r.com/x", &out));
+  ASSERT_STREQ("http://o1.com/x", out);
+  const GoogleString signature = domain_lawyer_.Signature();
+
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/x", "http://o2.com", "http://r.com",
+      &message_handler_));
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+  EXPECT_TRUE(MapOrigin("http://r.com/x", &out));
+  EXPECT_STREQ("http://o1.com/x", out);
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://proxy.com/x/y")));
+  EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://proxy.com/x/y"));
+}
+
+TEST_F(DomainLawyerTest, RefusalKeepsEarlierConfiguration) {
+  // A domain configured before a refused mapping keeps its configuration.
+  ASSERT_TRUE(domain_lawyer_.AddDomain("http://b.com", &message_handler_));
+  ASSERT_TRUE(AddShard("http://a.com", "http://s.com"));
+  EXPECT_FALSE(AddShard("http://b.com", "http://s.com"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://b.com/y"));
+  EXPECT_TRUE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://b.com/y")));
+
+  // So do the rewrite domain and the proxy path of a refused proxy mapping.
+  ASSERT_TRUE(
+      domain_lawyer_.AddDomain("http://cdn.com/external", &message_handler_));
+  ASSERT_TRUE(
+      domain_lawyer_.AddDomain("http://proxy.com/external", &message_handler_));
+  const GoogleString signature = domain_lawyer_.Signature();
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/external", "[::1", "http://cdn.com/external",
+      &message_handler_));
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://cdn.com/external/a"));
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "http://proxy.com/external/a"));
+  EXPECT_TRUE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://cdn.com/external/a")));
+  EXPECT_TRUE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://proxy.com/external/a")));
+}
+
+TEST_F(DomainLawyerTest, DomainWithoutHostIsRefused) {
+  EXPECT_FALSE(domain_lawyer_.AddDomain("http://", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddDomain("https://", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddKnownDomain("http://", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddDomain("http://:8080", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddDomain("https://:443", &message_handler_));
+  EXPECT_EQ("", domain_lawyer_.Signature());
+}
+
+TEST_F(DomainLawyerTest, WildcardSourceMapsTheWholePath) {
+  // A wildcarded source matches a URL on its scheme, host and port, so the
+  // URL's whole path is kept under the target, whether or not the pattern
+  // itself parses as a URL.
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  GoogleUrl resolved;
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "[*]"));
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://[::1]/b/a.css", &mapped, &resolved));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  EXPECT_STREQ("http://cdn.com/b/a.css", resolved.Spec());
+
+  ASSERT_TRUE(AddOriginDomainMapping("http://localhost", "*.example.com:*"));
+  ASSERT_TRUE(MapOrigin("http://a.example.com:81/a.css", &mapped));
+  EXPECT_STREQ("http://localhost/a.css", mapped);
+
+  ASSERT_TRUE(
+      AddRewriteDomainMapping("http://cdn2.com", "http*://example.net"));
+  ASSERT_TRUE(MapRequest(context_gurl, "https://example.net/b/c.css", &mapped,
+                         &resolved));
+  EXPECT_STREQ("http://cdn2.com/b/c.css", resolved.Spec());
+
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn3.com/sub", "*.example.org"));
+  ASSERT_TRUE(MapRequest(context_gurl, "http://a.example.org/b/c.css", &mapped,
+                         &resolved));
+  EXPECT_STREQ("http://cdn3.com/sub/b/c.css", resolved.Spec());
+}
+
 TEST_F(DomainLawyerTest, MapRewriteDomain) {
   GoogleUrl context_gurl("http://www.origin.com/index.html");
   ASSERT_TRUE(domain_lawyer_.AddDomain("http://cdn.com/", &message_handler_));
