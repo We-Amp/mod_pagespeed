@@ -835,6 +835,115 @@ TEST_F(DomainLawyerTest, MappingAuthorizesOnlyWhatItAccepts) {
       domain_lawyer_.IsOriginKnown(GoogleUrl("http://x.s2.com/a.css")));
 }
 
+TEST_F(DomainLawyerTest, RefusedMappingLeavesNoPartialState) {
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin.com", "", &message_handler_));
+  ASSERT_TRUE(AddOriginDomainMapping("http://origin1.com", "http://x.com"));
+  ASSERT_TRUE(AddShard("http://a.com", "http://s.com"));
+  const GoogleString signature = domain_lawyer_.Signature();
+
+  // proxy.com/origin already has an origin, so it cannot proxy origin1.com.
+  // The refusal must not turn origin1.com into a proxied origin.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin1.com", "", &message_handler_));
+  // origin.com already has a proxy, so proxy2.com/origin cannot proxy it.
+  // The refusal must not leave proxy2.com/origin mapped to origin.com.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy2.com/origin", "http://origin.com", "", &message_handler_));
+  // s.com is already a shard of a.com; the refusal must not leave b.com
+  // known.
+  EXPECT_FALSE(AddShard("http://b.com", "http://s.com"));
+
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+  GoogleString out;
+  EXPECT_TRUE(MapOrigin("http://x.com/y", &out));
+  EXPECT_STREQ("http://origin1.com/y", out);
+  EXPECT_FALSE(MapProxy("http://proxy2.com/origin/y", &out));
+  EXPECT_FALSE(
+      domain_lawyer_.IsOriginKnown(GoogleUrl("http://proxy2.com/origin/y")));
+  EXPECT_FALSE(domain_lawyer_.IsOriginKnown(GoogleUrl("http://b.com/y")));
+  EXPECT_TRUE(MapProxy("http://proxy.com/origin/y", &out));
+  EXPECT_STREQ("http://origin.com/y", out);
+}
+
+TEST_F(DomainLawyerTest, RefusedProxyMappingToCdnAppliesNothing) {
+  // An invalid origin refuses the whole mapping: proxy.com/external must not
+  // be mapped or authorized for cdn.com either.  "[::1" is invalid under
+  // either URL parser backend.
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/external", "[::1", "http://cdn.com/external",
+      &message_handler_));
+  EXPECT_EQ("", domain_lawyer_.Signature());
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  EXPECT_FALSE(
+      MapRequest(context_gurl, "http://proxy.com/external/a.css", &mapped));
+  EXPECT_FALSE(IsDomainAuthorized(context_gurl, "http://cdn.com/external/a"));
+
+  // The same holds when the mapping conflicts with an earlier one.
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/origin", "http://origin.com", "", &message_handler_));
+  const GoogleString signature = domain_lawyer_.Signature();
+  EXPECT_FALSE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy2.com/origin", "http://origin.com", "http://cdn.com/o",
+      &message_handler_));
+  EXPECT_EQ(signature, domain_lawyer_.Signature());
+
+  // A valid mapping is still applied in full.
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy3.com/external", "http://origin3.com/static",
+      "http://cdn3.com/external", &message_handler_));
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://proxy3.com/external/a.css", &mapped));
+  EXPECT_STREQ("http://cdn3.com/external/", mapped);
+}
+
+TEST_F(DomainLawyerTest, DomainWithoutHostIsRefused) {
+  EXPECT_FALSE(domain_lawyer_.AddDomain("http://", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddDomain("https://", &message_handler_));
+  EXPECT_FALSE(domain_lawyer_.AddKnownDomain("http://", &message_handler_));
+  EXPECT_EQ("", domain_lawyer_.Signature());
+}
+
+TEST_F(DomainLawyerTest, WildcardSourceThatIsNotAUrlIsRefused) {
+  // "[*]" is a wildcard pattern that does not parse as a URL.  It would
+  // match an IPv6 literal, so it is refused as a mapping source.
+  EXPECT_FALSE(AddRewriteDomainMapping("http://cdn.com", "[*]"));
+  EXPECT_FALSE(AddOriginDomainMapping("http://localhost", "[*]"));
+  // So is a wildcarded port: the source's name cannot be parsed to map the
+  // URLs it matches.  A Domain entry with a wildcarded port still works, see
+  // WildcardDomainMatchesHostNotUserinfo.
+  EXPECT_FALSE(AddRewriteDomainMapping("http://cdn.com", "*.example.com:*"));
+  EXPECT_EQ("", domain_lawyer_.Signature());
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  EXPECT_FALSE(MapRequest(context_gurl, "http://[::1]/a.css", &mapped));
+  ASSERT_TRUE(MapOrigin("http://[::1]/a.css", &mapped));
+  EXPECT_STREQ("http://[::1]/a.css", mapped);
+
+  // Wildcarded sources that do parse as URLs are still mapped.
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "*.example.com"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "example.*"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "www.example.net*"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "*.example.org:8080"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "[::1]"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com", "[::2]:8080"));
+  ASSERT_TRUE(MapRequest(context_gurl, "http://a.example.com/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  ASSERT_TRUE(MapRequest(context_gurl, "http://example.io/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://www.example.net:81/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://a.example.org:8080/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  ASSERT_TRUE(MapRequest(context_gurl, "http://[::1]/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+  ASSERT_TRUE(MapRequest(context_gurl, "http://[::2]:8080/a.css", &mapped));
+  EXPECT_STREQ("http://cdn.com/", mapped);
+}
+
 TEST_F(DomainLawyerTest, MapRewriteDomain) {
   GoogleUrl context_gurl("http://www.origin.com/index.html");
   ASSERT_TRUE(domain_lawyer_.AddDomain("http://cdn.com/", &message_handler_));
