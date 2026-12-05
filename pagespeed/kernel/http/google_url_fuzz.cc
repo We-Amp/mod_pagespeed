@@ -117,7 +117,9 @@ const char* const kSeeds[] = {
 };
 
 // Seeds too long to write out above: long-host-span inputs whose span the
-// product's scan reads with trailing spaces or NULs that ada then trims.
+// product's scan reads with trailing spaces or NULs that ada then trims, and
+// two that stay under the limit once those count one byte each (so both
+// parsers must agree on them).
 std::vector<GoogleString> LongSeeds() {
   const GoogleString one(1, '\x00');
   return {
@@ -125,6 +127,9 @@ std::vector<GoogleString> LongSeeds() {
       one + "http://" + GoogleString(1000, 'a') + GoogleString(30, '\0'),
       "\x01http://base.example/\n//" + GoogleString(1000, 'a') +
           GoogleString(30, ' '),
+      one + "http://" + GoogleString(600, 'a') + GoogleString(150, ' '),
+      "\x01http://base.example/\n//" + GoogleString(600, 'a') +
+          GoogleString(150, '\0'),
   };
 }
 
@@ -356,11 +361,19 @@ bool MayHaveLongHostSpan(std::string_view s) {
     at = colon + 1;
   }
   while (at < t.size() && (t[at] == '/' || t[at] == '\\')) ++at;
+  // Trailing C0 controls and spaces: the scan counts them, but ada trims
+  // them before it parses, so they are never written.  They count one each,
+  // not three.
+  size_t tail = t.size();
+  while (tail > at && static_cast<unsigned char>(t[tail - 1]) <= 0x20) {
+    --tail;
+  }
   size_t bound = 16;
   for (size_t i = at; i < t.size(); ++i) {
     const char c = t[i];
     if (c == '/' || c == '\\' || c == '?' || c == '#') break;
-    bound += EncodedInUserinfo(static_cast<unsigned char>(c)) ? 3 : 1;
+    bound +=
+        i < tail && EncodedInUserinfo(static_cast<unsigned char>(c)) ? 3 : 1;
   }
   return bound > 1024;
 }
