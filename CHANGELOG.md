@@ -7,6 +7,1333 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-05
+
+### Security
+
+- Security: fixed cross-site scripting issues in HTML parsing and rewriting.
+  Affected: 2.10.0 and earlier. Update recommended.
+- Security: fixed shared-cache issues that could serve a response meant for
+  one visitor to other visitors. Affected: 2.10.0 and earlier. Update
+  recommended.
+- Security: fixed access-control issues. Affected: 2.10.0 and earlier.
+  Update recommended.
+- Security: request options from a URL, a request header or a cookie now
+  enable core filters only, unless the operator allows more. Affected: 2.10.0
+  and earlier. Update recommended.
+- Security: fixed issues that let a request crash a server process or use
+  excessive memory or CPU time. Affected: 2.10.0 and earlier. Update
+  recommended.
+- Security: fixed URL-handling issues that could store, serve or authorize a
+  resource under the wrong URL or host. Affected: 2.10.0 and earlier. Update
+  recommended.
+- Security: fixed an information disclosure issue in PNG optimization.
+  Affected: 2.10.0 and earlier. Update recommended.
+- Security: Discovered by Anthropic's OSS Scanner, as vulnerabilities
+  ANT-2026-0BSV75LX, ANT-2026-1XD4C6Z1, ANT-2026-2EPGM69B, ANT-2026-2I0OHOGW,
+  ANT-2026-2PE7TWS9, ANT-2026-3QIHG437, ANT-2026-4TRX91MO, ANT-2026-72MKDU8X,
+  ANT-2026-BDLBOTGK, ANT-2026-BQDBKGBC, ANT-2026-CMGZOLUM, ANT-2026-D3KBRI6P,
+  ANT-2026-DDNMEDDY, ANT-2026-E7H0RROW, ANT-2026-ENSCJ6SY, ANT-2026-EVVR95IL,
+  ANT-2026-FBIMSEPS, ANT-2026-FJU4VV9W, ANT-2026-IFBOMZNK, ANT-2026-IU1TBCM8,
+  ANT-2026-IUQWR1FC, ANT-2026-JHWOIOWR, ANT-2026-K9LWMH2C, ANT-2026-KD2446DW,
+  ANT-2026-LISMB5J7, ANT-2026-MTHMPWVK, ANT-2026-O92QBKJP, ANT-2026-OGSG48WY,
+  ANT-2026-OJ9CMNVH, ANT-2026-RR42K3M2, ANT-2026-TU4SHQ74, ANT-2026-U6QDC7K7,
+  ANT-2026-VO9984CK, ANT-2026-VZV1HJ12, ANT-2026-W711QMY5, ANT-2026-W7M7VA8A,
+  ANT-2026-YNB53YIM, and ANT-2026-ZQHDCVCU. We thank the scanner team for the
+  reports. The scanner also reported ANT-2026-3Z0ZEM0D, which this release
+  fixes as a bug.
+
+### Added
+
+- **Statistics for optimized responses served from cache.** New variables on
+  the statistics page count the sizes of optimized images, stylesheets and
+  scripts each time one is sent on a rewritten URL, from the cache as well:
+  `image_served_original_bytes` and `image_served_optimized_bytes`, and the same
+  pair for `css` and `javascript`. They keep counting after the server is
+  reloaded, or restarted with its cache kept, when every optimized resource is
+  answered from the cache. The existing `*_total_bytes_saved` counters keep
+  their meaning: bytes saved at the time a resource is optimized, once per
+  resource. The admin console describes the new variables.
+  Limits: the sizes in these variables are before compression. HEAD, range and
+  conditional (304) requests are excluded. A response answered by a browser
+  cache or by a cache in front of the server never reaches these counters.
+  Combined stylesheets and scripts are usually not counted yet. Responses
+  answered from the optimizer cache are counted in variables of their own,
+  `ipro_daemon_served_*_bytes`.
+- **Served-size statistics also count resources optimized in place.** The
+  `image_served_*_bytes`, `css_served_*_bytes` and `javascript_served_*_bytes`
+  variables now grow as well when an image, stylesheet or script is sent
+  optimized under its own URL (in-place optimization), and when a rewritten URL
+  that names an outdated hash is answered with the current optimized content.
+  Responses that fall back to the unoptimized resource, because the optimized
+  version was not ready in time or the resource could not be improved, are not
+  counted.
+  For a stylesheet whose URLs are corrected on the way out, the optimized size
+  is that of the body sent.
+- **Served-size statistics count combined scripts and stylesheets that were minified first.**
+  A combined script or stylesheet made from files that were minified before
+  being combined now counts in `javascript_served_*_bytes` or
+  `css_served_*_bytes` with the size of the files it started from, each time it
+  is sent. Before, such a response was measured against its already-minified
+  parts, so its saving was understated, and a combined script was usually not
+  counted at all. The same holds for any optimized resource made from another
+  optimized resource. A combination of files that were not optimized first is
+  still not counted, because combining saves requests, not bytes; the exception
+  is a combined script when JavaScript minification is on, since the combiner
+  then minifies the scripts itself.
+- **Served-size statistics for responses answered from the optimizer cache.**
+  When an optimized image, stylesheet or script is answered from the optimizer
+  cache, its sizes are now counted each time it is sent, in six new variables on
+  the statistics page: `ipro_daemon_served_image_original_bytes` and
+  `ipro_daemon_served_image_optimized_bytes`, and the same pair for `css` and
+  `js`. Before, such a response moved `ipro_daemon_served_image` (or `_css`,
+  `_js`) and no size variable. They are a family of their own next to
+  `image_served_*_bytes`, `css_served_*_bytes` and `javascript_served_*_bytes`:
+  a request is answered either by the server's own rewriting or from the
+  optimizer cache, never both, so no response is counted twice.
+  Limits: HEAD, range and conditional (304) requests are excluded. A response
+  sent uncompressed is measured against the uncompressed original. A stored
+  compressed copy (`DaemonServeStoredEncodings`) is measured against the
+  original in that same compression when the cache entry records that size, and
+  is not counted when it does not, so with that option on these figures can be
+  sizes after compression, and the original's compressed size is approximate.
+  Applies to nginx, Apache and IIS.
+- **The admin console shows delivered savings.** The Savings page opens with a
+  new card, Delivered savings: per type (images, CSS, JavaScript) the size of
+  the originals, the size sent and how much smaller that was, counted each time
+  an optimized response is sent, from the cache as well. Responses the server
+  optimized itself and responses answered from the optimizer cache are shown
+  side by side and never added together; the second can be in sizes after
+  compression, and the card says so. A type sent larger than its originals shows
+  as a negative saving. Before, the page showed only what was saved at the
+  moment a resource was optimized, which stands still on a warm cache and read
+  as little or no savings while the site served optimized resources all day.
+  That figure is still there, now titled "Saved at rewrite time" and described
+  for what it counts.
+  After a restart or reload the counters start again from zero: the card then
+  says that nothing was sent yet instead of showing 0%, and holds back
+  percentages for the first 15 minutes. With statistics logging on
+  (`StatisticsLogging on` and a `LogDir`), it also shows the same figures over
+  the history the statistics log holds, restarts included; with logging off it
+  says which settings turn it on. The Overview's first tile and its status
+  sentence state what the server's own rewriting saved in delivery once an
+  optimized response was sent, and the Savings chart draws that as a third
+  line, which goes below zero while responses go out larger than their
+  originals.
+- **Releases carry SLSA build provenance.** Each module release, and each
+  nginx.org package release, now includes `multiple.intoto.jsonl`, an SLSA
+  build provenance statement for its files that `slsa-verifier` checks;
+  SECURITY.md has the command.
+- **`DaemonHtmlCache serve-variants` (experimental) stores HTML pages and
+  serves their Markdown copies on Apache and nginx.** In this mode the server keeps a copy
+  of each HTML page that its headers allow a shared cache to keep, and answers
+  a request that prefers `text/markdown` with the Markdown copy that the
+  optimizer worker derives from it; every other request gets the HTML page,
+  unchanged. It needs `AgentOptimize on`, an optimizer library that publishes
+  C API 1.15 and a worker started with `--html-mode markdown-static` (or
+  `markdown-rendered`) and `--agent-optimize`. After upgrading, stop the web
+  server and the pagespeed-optimizer service, then start the optimizer and
+  then the web server. A graceful reload is not enough. Start with
+  `report-only` and read its counters and decision log first. Without those
+  conditions the mode runs as `report-only` and logs why when the state
+  changes. IIS serves Markdown copies too (see its
+  own entry). On Envoy, which has no HTML cache, each HTML response is counted
+  as `daemon_html_unavailable`. The Apache and nginx entries in this section
+  list what each server stores and serves, and the guide in
+  `docs/html-cache-serve-variants.md` covers the steps and the limits.
+  `serve-cached-html` is a mode of its own (see its entries).
+- **The HTML cache decision log names what the server configuration added.**
+  With an optimizer library that publishes C API 1.14, a report-only line on
+  Apache carries `vhost_added`: the names (never the values) of the response
+  headers that the server's own configuration, such as `mod_headers` or
+  `mod_expires`, added or changed after the module recorded the response.
+  nginx reads a single header view, so its lines carry no `vhost_added`.
+- The admin console's HTML cache panel (experimental) now covers `DaemonHtmlCache
+  serve-variants`: the mode, entries stored and removed, Markdown answers
+  (these count once a server stores and serves), why requests fell through to
+  the page, and the reasons the policy refuses a store. It names the states
+  in which serving is not active (optimizer library below 1.15, the
+  optimizer not in a markdown mode, the optimizer's agent-optimize off) and
+  shows the counters that should stay at zero as warnings. Every new counter
+  is described on the statistics page.
+- **`DaemonHtmlCache report-only` (experimental) works on IIS.** The IIS module now evaluates
+  the HTML pages it rewrites, as Apache and nginx do, instead of counting them
+  as `daemon_html_unavailable`: the `daemon_html_*` counters count and the
+  decision log writes a line for each page. Nothing a client receives changes.
+  The evaluation reads the response twice: as the page's handler produced it,
+  and as IIS sends it, after the site's `customHeaders` and dynamic
+  compression, so an operator `Cache-Control: no-store` set in `customHeaders`
+  is seen. A page that static compression served compressed is evaluated on
+  its decoded bytes.
+- **Apache: `DaemonHtmlCache serve-variants` (experimental) stores pages and serves their
+  Markdown copy.** With `ModPagespeedDaemonHtmlCache serve-variants`,
+  `ModPagespeedAgentOptimize on` and an optimizer worker in a Markdown HTML
+  mode with agent-optimize on, Apache now keeps a copy of each HTML page it
+  serves that its headers allow a shared cache to keep, and answers a
+  request that prefers `text/markdown` with the Markdown copy the worker
+  derives from it. What an operator can rely on:
+  - Only pages requested under one of the virtual host's own configured
+    names (`ServerName` or an exact `ServerAlias`) are stored or served;
+    wildcard aliases and requests that reach the default host are not.
+  - Headers your configuration adds after the page leaves the origin
+    (`Header set Cache-Control no-store`, `private`, `Vary: Cookie`, a
+    shorter `max-age`) are honoured: the page is refused, or kept for the
+    shorter lifetime. Those headers never become part of the stored copy.
+  - Access, authentication and authorization run before any Markdown
+    answer; a request with cookies, credentials, `Range`, `If-Range` or
+    `Origin` gets the HTML page.
+  - The Markdown answer carries exactly `Content-Type`, `Content-Length`,
+    `Cache-Control: private`, one `Vary` line, `X-Robots-Tag: noindex`,
+    `Age` and a weak `ETag`, and is never compressed or rewritten by another
+    output filter. Headers your configuration adds to every response
+    (`Header always set`, including `Strict-Transport-Security`) are not
+    sent with it. A matching `If-None-Match` gets a `304`, also for a page
+    served through `DirectoryIndex`.
+  - A URL purge (the purge method or `?purge=`), a global purge and a touch
+    of `cache.flush` remove or fence the stored copy; a URL purge that cannot
+    remove it fails.
+  - Markdown is served with in-place optimization off, and never under a
+    location where PageSpeed is off.
+  - A site whose server configuration adds `CDN-Cache-Control` or
+    `Surrogate-Control` to every HTML response gets no HTML cache: its pages
+    are not stored.
+  Without a worker in a Markdown mode, or with an optimizer library that
+  does not publish the HTML serve set, the mode stays report-only and logs
+  why when the state changes.
+- **nginx: `DaemonHtmlCache serve-variants` (experimental) stores pages and serves their
+  Markdown copies.** With `AgentOptimize on`, an optimizer library that
+  publishes C API 1.15 and an optimizer worker running with
+  `--html-mode markdown-static` (or `markdown-rendered`) and
+  `--agent-optimize`, nginx now stores an HTML page it served under one of
+  the server block's exact `server_name` entries, and answers a request that
+  prefers `text/markdown` with the page's Markdown copy once the worker has
+  derived it. A page is stored only when both the response as the origin sent
+  it and the response after the server's own header configuration
+  (`add_header`, `expires`) allow it. An `add_header Cache-Control` adds a
+  second `Cache-Control` line beside the origin's, and two different `max-age`
+  values leave the page with no lifetime, so it gets no Markdown copy: set the
+  lifetime at the origin. `proxy_hide_header` does not hide a `Set-Cookie`,
+  `Cache-Control`, `Vary` or `Pragma` from that decision. The Markdown answer
+  carries exactly
+  `Content-Type`, `Content-Length` (when no body filter changed the body),
+  `Cache-Control: private`, one `Vary` line, `X-Robots-Tag: noindex`, `Age` and
+  an `ETag`, whatever `add_header ... always`, `expires` or another filter
+  adds, and is never compressed. Access rules and authentication run before
+  it. A URL purge removes the stored page and its copy; a global purge, by
+  the admin page or `cache.flush`, fences everything stored before it, on
+  every worker. A static file nginx serves without an upstream
+  `Cache-Control` has no lifetime of its own (`expires` is applied after the
+  store decision) and is not stored. Only a request nginx answers on a first
+  pass, under the URL exactly as sent, is stored or served: a page reached
+  through an internal redirect (`index`, `try_files` to another file or a
+  named location, `error_page`, `X-Accel-Redirect`), a percent-escaped path,
+  a path with a dot segment or merged slashes, and a request line naming
+  another host than `Host` are neither. The Markdown serve needs nginx
+  1.13.10 or later. A 304 nginx answers for a page carries no `Vary: Accept`; a
+  cache keeps the `Vary` of the 200 it revalidates.
+- **nginx: the HTML cache decision log names what the server configuration
+  added.** With C API 1.14, nginx's report-only lines now carry `vhost_added`
+  as Apache's do: the names of the response headers `add_header` or
+  `expires` added or changed.
+- **`DaemonHtmlCache serve-variants` (experimental) works on IIS.** With `AgentOptimize on`,
+  the IIS module stores the HTML pages it serves and answers an agent that
+  asks for `text/markdown` with the page's Markdown copy, as Apache and nginx
+  do. Notes for IIS:
+  - A page is stored and served only for a host name one of the site's
+    bindings names. A binding with an empty host name (`*:80:` or an address
+    only) vouches for no name.
+  - Only the plain spelling of a URL path is stored or served: lowercase
+    ASCII, without percent-escapes, merged or doubled slashes,
+    dot segments, 8.3 short names, a trailing dot, `;` parameters, `::$DATA`
+    or path info after the file. IIS reads all of these as the same file, so
+    a purge of one spelling could otherwise leave another serving. A site
+    whose URLs carry capitals or non-ASCII characters gets no Markdown copy
+    for them.
+  - The Markdown answer carries only its own header set: the site's
+    `customHeaders` (for example `Strict-Transport-Security` and
+    `X-Content-Type-Options`) are not on it. IIS never compresses it: a
+    brotli or gzip copy is sent as the optimizer stored it.
+  - The answer is sent by the `PageSpeedFinalView` module entry, which the
+    installer lists first. Each worker process serves Markdown for a site
+    only after it has seen that entry run for one of the site's responses;
+    a site without it gets HTML. Where another module replaces the answer
+    first (a custom error page with `existingResponse="Replace"`) or a
+    compressor encodes it, that request gets the error and every later one
+    the page's HTML (logged once). Never a Markdown answer with the site's
+    own headers on it.
+  - Every HTML response of such a site is kept out of IIS's kernel and
+    output caches, so an agent is never answered with cached HTML.
+  - Each worker process reads the site's bindings once: a binding added or
+    removed takes effect when the application pool recycles. An HTML page
+    IIS cached before the option was turned on is answered from that cache
+    until it expires; recycle the pool after turning it on.
+  - On a site with inbound URL Rewrite rules, a `PURGE` request may be
+    answered by the site itself and purge nothing; use the admin purge
+    (`/pagespeed_admin/cache?purge=<url>`), which works there.
+  - A `Range` or `If-Range` request is answered by IIS, never from a copy;
+    one that asks for Markdown counts `daemon_markdown_fallthrough_range`.
+  - `Vary: Accept` is added to the HTML pages the module rewrites; a page it
+    passes through unchanged (a HEAD, an AJAX request, a disallowed URL)
+    does not get it.
+- **The cached HTML mode's settings (experimental) are accepted on every
+  server.**
+  `DaemonHtmlCacheServeScope agents|all`, `DaemonHtmlCacheMaxAge` (0 to 86400
+  seconds, default 3600; it only ever shortens the lifetime the origin gives
+  a page), `DaemonHtmlCacheCredentialed anonymous-only|explicit-public`,
+  `DaemonHtmlCacheIgnoreCookies on|off` and the repeatable
+  `DaemonHtmlCacheIgnoreCookie <name|prefix*>` (one name or prefix per line;
+  on Envoy, where a virtual host option is set once, a comma-separated list)
+  are accepted on Apache, nginx, IIS and Envoy. `DaemonHtmlCacheCredentialed`
+  and the two ignore-cookie settings take effect in this release with an
+  optimizer library that publishes C API 1.15. `DaemonHtmlCacheServeScope`
+  and `DaemonHtmlCacheMaxAge` apply to the stored-page answer of
+  `DaemonHtmlCache serve-cached-html`, which Apache and nginx give.
+  An invalid value is refused, as for any other directive: a configuration
+  error on Apache and nginx, a logged and skipped line on IIS and Envoy.
+- **The HTML cache (experimental) counts requests by agent class.** On a server with
+  `DaemonHtmlCache` on, each request is classified once, internal redirects
+  included: `daemon_html_agent_class_c3` counts a `User-Agent` that names a
+  known AI agent product token (from a list compiled into the module, matched
+  as whole tokens, case-insensitively), `daemon_html_agent_class_c1` a request
+  with a valid Web Bot Auth signature (nginx with `WebBotAuth on`), and
+  `daemon_html_agent_class_c4` every other request.
+  `daemon_html_agent_class_c1_not_ready` and
+  `daemon_html_agent_class_signature_failed` count requests whose signature
+  verdict was not available or did not verify; they get their `User-Agent`'s
+  class. The class is what the client claims and changes nothing in this
+  release; it is the input of the upcoming serve scope.
+- **`DaemonHtmlCache serve-cached-html` (experimental) is a mode of its
+  own.** With an optimizer library that publishes C API 1.15 the mode serves
+  the Markdown copies of stored pages exactly as `serve-variants` does and, on
+  Apache and nginx, also answers HTML requests from the stored page (see their
+  entries). On IIS it serves the Markdown copies only: an HTML request goes to
+  the origin, as with `serve-variants`. `DaemonHtmlCacheCredentialed` takes
+  effect with a 1.15 library, in `serve-variants` and in `serve-cached-html`.
+  `DaemonHtmlCacheServeScope` and `DaemonHtmlCacheMaxAge` are passed to the
+  library and apply to the stored-page answer on Apache and nginx; on IIS they
+  change nothing. `DaemonHtmlCacheIgnoreCookies`
+  and `DaemonHtmlCacheIgnoreCookie` take effect with a 1.15 library too (see
+  the cookie and credential policy entry). The same lines load as before, and
+  a line that failed to load still fails.
+- **The HTML cache (experimental) sends the Markdown copy compressed when the client asks
+  for it** (Apache, nginx and IIS). With an optimizer library that publishes
+  C API 1.16, a request for a page's Markdown copy that accepts `br` or
+  `gzip` gets the brotli or gzip copy the optimizer stored beside the plain
+  one, chosen by the request's `Accept-Encoding` (q-values honoured,
+  `identity;q=0` and `*` included). The copy is compressed once by the
+  optimizer, never per request, and the server's own compression
+  (`mod_deflate`, `mod_brotli`, nginx `gzip` and `brotli`, IIS dynamic
+  compression) never compresses it again. A coded answer carries
+  `Content-Encoding`, the coded length and an entity tag of its own, so a
+  `304` is answered for the coding the client holds; every Markdown answer
+  now lists `Accept-Encoding` in its `Vary` line. A page whose plain copy
+  was stored before the optimizer wrote coded copies gets them after its
+  first Markdown request: the module asks the optimizer once per page. A
+  request that accepts no coding the copy exists in goes to the origin. New
+  counters: `daemon_markdown_served_br`, `daemon_markdown_served_gzip`,
+  `daemon_markdown_served_identity`, `daemon_markdown_encoded_copy_missing`,
+  `daemon_markdown_encoded_copy_unbound`,
+  `daemon_markdown_compress_demand_sent`, `daemon_markdown_coded_fallback`
+  (nginx sent the plain copy because a body filter such as `sub_filter`
+  would have rewritten the compressed one) and
+  `daemon_markdown_fallthrough_no_acceptable_encoding`. With an older
+  optimizer library the plain copy is sent exactly as before.
+- **`serve-cached-html` (experimental) can answer HTML requests from the
+  stored page (engine).**
+  With a C API 1.15 library, the HTML cache engine can now answer a request
+  from the stored origin page, for the server to replay through its rewriter.
+  It only does so when every one of these holds: the library says the entry is
+  fresh, under the `DaemonHtmlCacheMaxAge` cap and never past the origin's own
+  lifetime; it is never revalidated, and a conditional request always goes to
+  the origin. The entry was recorded anonymously under the current credential
+  policy, and that is checked again before the answer is sent. The answer never
+  carries `Set-Cookie`, `ETag` or `Last-Modified`. A served page is never
+  recorded or stored again. Under the default scope `agents`, a request from an
+  unknown agent with no Markdown preference reads nothing from the cache. A
+  Markdown request whose copy cannot be served may get the page instead. A
+  `POST`, `PUT`, `DELETE` or other unsafe request answered with a success or
+  redirect status at once fences the page in this process, plus up to two
+  same-host targets that its `Location` and `Content-Location` lines name
+  (relative references resolved against the request), and removes them from
+  the cache. New counters report pages served by agent class, the agent HTML
+  requests evaluated, a sampled estimate of what scope `all` would serve,
+  unsafe-request invalidations, and checks that must stay at zero.
+  Apache and nginx send these answers and invalidate on unsafe requests (see
+  their own entries). IIS does not: there no HTML response changes, and a
+  request without a Markdown preference is counted as before.
+- The admin console's HTML cache panel (experimental) now covers `DaemonHtmlCache
+  serve-cached-html`. It shows the mode (the console no longer reads it as an
+  unknown value), the scope, the longest a stored page is served, the
+  credentialed option, the ignore-list switch and the cookie names added to it;
+  the stored pages served by class of request, the agent HTML request count and
+  the share served from the stored page; the shadow sample with its size, the
+  share scope `all` would serve and the pages whose origin body then differed; the
+  new fall-through and refusal reasons; unsafe-method invalidations; and the
+  counters that must stay at zero as warnings. With an optimizer library below
+  C API 1.15 it says that nothing is stored or served. Every new counter is
+  described on the statistics page. No page body, cookie value, client address
+  or user agent is shown.
+- **The HTML cache (experimental) stops serving a site by itself when an invariant check fails
+  (circuit breaker).** The first time a check that correct code never fails
+  moves for a site, the site drops to a safer mode: to `report-only` (nothing
+  served from the cache, Markdown copies included, and nothing stored) when a
+  stored page could have reached another client, or to `serve-variants`
+  (Markdown copies still served) when the path that answers with stored pages
+  misbehaved. The trip applies at once in the server process that saw it, and
+  every other process serving the site reads it again before it decides its
+  first request more than five seconds (the purge-poll interval when shorter, at
+  least one second) after its last read. It is kept in a small file beside the
+  optimizer's volume, so restarts, configuration reloads and package upgrades do
+  not clear it; a file that cannot be read counts as tripped. One error line is
+  logged per trip, and the HTML cache panel of the admin console shows what
+  tripped, when, the mode it dropped to, and a re-arm action. Re-arming names
+  the trip it clears and is refused if a newer one landed since; re-arming the
+  stronger class also purges the site's stored pages. A purge request can re-arm
+  as well (`rearm=<generation>:<trip time>`). Deleting the trip file or changing
+  the volume path starts from not tripped. New counters report trips by class,
+  re-arms made and refused, unreadable records and failed writes.
+- **On Apache and IIS, every page in the HTML cache (experimental) is bound to the target
+  the server ran.** With a C API 1.15 library, each stored page records, beside the
+  credentialed policy, the target its request ran: on Apache the handler,
+  file, path info and query, read once at the module handler's entry; on
+  IIS the URL the request executes after URL Rewrite. A page, and its
+  Markdown copy, are only ever served to a request the server sends to the
+  same target. A rewrite rule that sends some visitors to another target
+  never hands them that target's page; a rule that changes the answer
+  without changing the target, such as an environment variable a script
+  reads, is not covered and stays with the pages that personalise without
+  `Vary`. On Apache the method the cache checks is the client's own. A
+  request whose target cannot be bound is never looked up or stored, and on
+  IIS a response whose URL another module changed after the target was read
+  is never stored; both are counted in `daemon_html_internal_refused` with
+  the cause in the decision log. New counters report pages stored and served for
+  rewritten requests (`daemon_html_internal_stored`,
+  `daemon_html_internal_served_html`, `daemon_markdown_internal_served`)
+  and stores that replaced a page recorded for another target or under
+  other settings (`daemon_html_restored_stamp_mismatch`).
+- **Apache: `DaemonHtmlCache serve-cached-html` (experimental) answers HTML requests from the
+  stored page, through the rewriter.** With `ModPagespeedDaemonHtmlCache
+  serve-cached-html` and a C API 1.15 optimizer library, Apache now answers an
+  HTML request the HTML cache allows (by default a known AI agent's) from the
+  stored origin page instead of the origin. What an operator can rely on:
+  - The answer runs after httpd's access, authentication and authorization
+    checks, so access control added after a page was stored still applies.
+    It also runs ahead of `mod_proxy`, so a proxied origin is served from the
+    cache too. A request with a TLS client certificate (read from `mod_ssl`) is
+    treated like an authenticated one: it is never stored or answered from the cache.
+  - The stored page enters the response where the origin's page met the
+    module's HTML rewriter: the page is rewritten again, and `mod_expires`,
+    `mod_headers` (`Header add`), `mod_deflate` and any other stage after the
+    rewriter run as they do for the origin's answer, so the response carries
+    the same headers and the same compression. Stages configured ahead of the
+    rewriter (for example SSI with `INCLUDES`, `Substitute` or
+    `mod_proxy_html`) are not run again on their own output. A stored page is
+    answered with `Age` and the origin's `Cache-Control` and `Expires` lines,
+    and never with a stored `Set-Cookie`, `ETag` or `Last-Modified`.
+  - The rewriter must be in the request's filter chain under its own name
+    (added with `AddOutputFilterByType MOD_PAGESPEED_OUTPUT_FILTER ...` or
+    `SetOutputFilter`). When it is not, for example when it sits inside a
+    filter chain you declared yourself, the request goes to the origin as
+    before (`daemon_html_fallthrough_no_rewriter_filter`).
+  - A page answered from the cache is never recorded or stored again, so
+    its lifetime ends on time. A page whose origin sends
+    `Cache-Control: no-transform` is never stored on Apache, because that
+    line turns the rewriter off for the page.
+  - A `POST`, `PUT`, `DELETE` or other unsafe request answered with a success
+    or redirect status invalidates the stored page of its URL and of up to
+    two same-host `Location` and `Content-Location` targets, including
+    redirects answered by `mod_alias`, `mod_rewrite` and CGI scripts. It takes
+    effect at once in the server process that answered the request, and in
+    the other server processes within the cache's maximum age
+    (`DaemonHtmlCacheMaxAge`, or the page's own lifetime when shorter). This
+    invalidation also applies with `serve-variants` on Apache, where it
+    removes the page's Markdown copy with it.
+- **nginx: `DaemonHtmlCache serve-cached-html` (experimental) answers HTML requests from the
+  stored page, through the rewriter.** On nginx 1.13.10 and later, with a C API
+  1.15 optimizer library, an HTML request the HTML cache allows (by default a
+  known AI agent's, see `DaemonHtmlCacheServeScope`) is answered from the
+  stored origin page instead of the origin. What an operator can rely on:
+  - The answer runs after nginx's access phases (`allow`/`deny`,
+    `auth_basic`, `auth_request`), so access control added after a page was
+    stored still applies. A request with a TLS client certificate is treated
+    like an authenticated one: it is never stored or answered from the cache.
+  - The stored page enters the response where the origin's page met the
+    module's HTML rewriter: the page is rewritten again, and `add_header`,
+    `expires`, `gzip` and every other stage after the rewriter run as they do
+    for the origin's answer, so the response carries the same caching headers
+    and the same compression as a miss. Body filters nginx runs ahead of the
+    module (`sub_filter`, SSI) are not run again on their own output. A page
+    whose output includes a subrequest's (SSI `include`, `add_before_body`,
+    `add_after_body`) is never stored, since the included part's own caching
+    rules would not be respected (`daemon_html_refused_subrequest_output`).
+    Output that a scripting module composes before the response header is
+    sent cannot be told apart from the page's own and is the operator's
+    responsibility. A stored page is never answered with a stored
+    `Set-Cookie`, `ETag` or `Last-Modified`.
+  - A page answered from the cache is never recorded or stored again, so its
+    lifetime ends on time. A page whose origin sends
+    `Cache-Control: no-transform` is never stored, because that line turns
+    the rewriter off for the page. A page nginx answered from its own cache
+    (`proxy_cache`, `fastcgi_cache`) as a stale, updating or revalidated copy
+    is never stored (`daemon_html_refused_upstream_cache`).
+  - The cache reads for a serve, Markdown copies included, no longer run on
+    nginx's event thread: they run on a queue of their own. A request whose
+    read cannot be queued (64 pending in one worker) goes to the origin
+    (`daemon_html_fallthrough_serve_queue_full`); a client that goes away
+    while its read is pending is let go once the read finished.
+  - A `POST`, `PUT`, `DELETE` or other unsafe request answered with a success
+    or redirect status invalidates the stored page of its URL and of up to
+    two same-host `Location` and `Content-Location` targets. It takes effect
+    at once in the worker that answered the request, and in the other
+    workers within the cache's maximum age (`DaemonHtmlCacheMaxAge`, or the
+    page's own lifetime when shorter). This invalidation also applies with
+    `serve-variants` on nginx, where it removes the page's Markdown copy with
+    it.
+  - In `serve-cached-html` a request the cache's request checks refuse (an
+    AJAX marker, a header the cache key does not contain, a credential) is
+    evaluated at the serve and again when its answer is recorded, and the
+    `daemon_html_refused_*` counters count each evaluation.
+  - Before nginx 1.13.10 nothing is served from the cache, and each worker
+    logs one warning.
+- **Apache: pages a front controller's rewrite answers are stored and served
+  from the HTML cache (experimental).** A request that a `RewriteRule` in `.htaccess` or a
+  `<Directory>` block sends to a local script, such as the stock WordPress
+  rules, is stored and served under the URL the client asked for. The page is
+  bound to the handler, file, path info and query the redirected request ran,
+  and is answered only after that request's own access, authentication and
+  authorization checks ran; a user the server authenticated on any pass of
+  the request counts as a credential. A rule that sends some visitors to
+  another script never hands them the other script's page. Requests that go
+  through more than one internal redirect, an `ErrorDocument`, or a redirect
+  another handler made (an `Action` handler, a CGI script's local
+  `Location`) are never stored or served. Each is counted in
+  `daemon_html_internal_refused` once, when its response would otherwise be
+  stored, with the cause in the decision log; a HEAD, a 304, a response that
+  is not a 200 HTML page and a subrequest are refused but not counted. An unsafe request (`POST`, `PUT`, `DELETE`, ...) that ends
+  in an internal redirect invalidates the client's URL once, with the
+  client's method, also where the server rewrote the method of the
+  redirected request. With `mod_expires` loaded, a page whose script sends
+  its own `Cache-Control` gets a second one from `mod_expires` and is not
+  stored; a script that sends none gets its lifetime from `mod_expires`.
+- **nginx: pages behind a front controller are stored and served by the HTML
+  cache (experimental).** WordPress, Drupal and Laravel pretty URLs reach `index.php` through
+  an internal redirect (`try_files $uri $uri/ /index.php?$args;`, or the
+  `index` directive for a directory URL). With a C API 1.15 optimizer
+  library such a page is now stored and served under the client's URL, for
+  both the HTML page and its Markdown copy. What an operator can rely on:
+  - The page is bound to the URI the redirect sends the request to, its
+    arguments and the file that URI maps to under the location's `root` or
+    `alias`: a rule that sends some visitors elsewhere (a `map` or `geo`
+    value in the `try_files` fallback, or a document root chosen per
+    request) never hands them another target's page. A value that reaches
+    the application without changing that URI or file, such as a header or
+    a `geo` value passed in a `fastcgi_param` or to a `proxy_pass` upstream,
+    is not covered: such pages share one entry, like pages that personalise
+    without `Vary`.
+  - A redirect a script makes in the content phase without an upstream
+    (Lua `ngx.exec`, njs `r.internalRedirect`) is treated as one hop: the
+    script runs on every request before the cached answer is given.
+  - The cached answer is given in the target's location, after its access
+    phase: `allow`/`deny`, `auth_basic` and `auth_request` there apply to a
+    stored page as they do to the origin's.
+  - Only one redirect from the client URL qualifies, and only one that the
+    module saw start from the client's own request. `error_page` (except
+    `error_page 404 = /index.php` with `recursive_error_pages on`, which nginx
+    makes indistinguishable from `try_files`), `X-Accel-Redirect`, named
+    locations, a `rewrite` ahead of the redirect and a second redirect are
+    never stored or served (`error_page 404 =200` included). Each is counted
+    once in `daemon_html_internal_refused`, with the cause in the decision
+    log, when its response would otherwise be stored; a HEAD, a 304, a
+    response other than a 200 HTML page and a subrequest are refused without
+    being counted.
+  - Every check reads the client's own method: a `POST` that `error_page`
+    sends on as a `GET` is never answered from the cache, and invalidates the
+    stored page of its URL once. A `POST` that a `rewrite` sends elsewhere
+    before the cache's serve point invalidates its URL too.
+  - With an older library nothing internally redirected is stored or served;
+    pages nginx answers without a redirect are unchanged.
+- **nginx: nothing is stored in the HTML cache before nginx 1.13.10**, where
+  nothing is served from it either, so an upgrade never serves a page stored
+  there. The warning about this is logged only when the HTML cache serves.
+- **Source builds can try an alternative, standards-based (WHATWG) URL parser**
+  with the Bazel flag `--//pagespeed/kernel/http:url_backend=ada`. It is
+  experimental and meant for testing. Default builds and all published packages
+  are unchanged.
+
+### Changed
+
+- **The in-place recorder no longer holds HTML responses in memory.** With the
+  optimizer service in use, Apache, nginx and IIS used to accumulate each HTML
+  response they passed through the in-place recorder before refusing it, since
+  HTML is never recorded there. The recorder now decides from the response
+  headers and holds none of the page. Recording of stylesheets, scripts and
+  images is unchanged.
+- **Apache and nginx no longer read through responses the in-place recorder
+  will not keep.** With the optimizer service in use, an HTML page, a response
+  past the recording size limit, or one whose recording has already failed is
+  now passed on without its body being read for the recorder: Apache no longer
+  pulls a static file into memory for it, and nginx finishes it at once without
+  taking room in its recording queue. Under load, HTML traffic can therefore no
+  longer crowd out the recording of stylesheets, scripts and images
+  (`ipro_daemon_record_dropped`). What is recorded is unchanged.
+- **Validators the module issues itself never reach the origin.** When a
+  request's `If-None-Match` names an entity tag reserved for the module (one
+  whose opaque tag starts with `psh-` or `psm-`, weak or strong), the module
+  now removes `If-None-Match` and `If-Modified-Since` from the request before
+  any handler evaluates them or any proxy forwards them, on Apache, nginx, IIS
+  and Envoy, whatever the configuration. Every other validator is forwarded
+  unchanged.
+- **`Vary: Accept` on every HTML response in serve-variants mode.** With
+  AgentOptimize on and `DaemonHtmlCache` at `serve-variants`, every rewritten
+  HTML response now carries `Vary: Accept`, not only one to a request that
+  asks for Markdown.
+- **The HTML cache (experimental) stores and answers anonymous requests only, for the page
+  and its Markdown copy alike.** With an optimizer library that publishes C
+  API 1.15, in `DaemonHtmlCache serve-variants` and `serve-cached-html` on
+  Apache, nginx and IIS:
+  a request with `Authorization`, `Proxy-Authorization` or an authenticated
+  user is never stored and never looked up. A request with a cookie is stored
+  and looked up only when every cookie is on the ignore list in force: the
+  built-in list of analytics cookies (`DaemonHtmlCacheIgnoreCookies on`, the
+  default: `_ga`, `_ga_*`, `_gid`, `_gat`, `_gat_*`, `_gcl_*`, `__utma`,
+  `__utmb`, `__utmc`, `__utmt`, `__utmt_*`, `__utmv`, `__utmz`, `_fbp`,
+  `_fbc`, `_hjid`, `_hjSession_*`, `_hjSessionUser_*`, `_hjFirstSeen`,
+  `_hjAbsoluteSessionInProgress`, `_hjIncludedInPageviewSample`,
+  `_hjIncludedInSessionSample`, `_hjTLDTest`, `_hjLocalStorageTest`,
+  `_hjSessionStorageTest`, `_hjCookieTest`, `_hjViewportId`,
+  `_hjRecordingEnabled`, `_hjRecordingLastActivity`, `_hjUserAttributesHash`,
+  `_hjClosedSurveyInvites`, `_hjDonePolls`, `_clck`, `_clsk`, `_pk_id.*`,
+  `_pk_ses.*`, `_pk_ref.*`, `_uetsid`, `_uetvid`, `_uetmsclkid`) and the
+  `DaemonHtmlCacheIgnoreCookie` additions. Any other cookie, a session
+  cookie whatever the additions say, a cookie line that does not parse, a
+  `Cookie2` line, or more listed cookies than the cache can check sends the
+  request to the origin. `DaemonHtmlCacheCredentialed explicit-public` lets a request with
+  other cookies be stored and answered when the origin marks the page
+  `public` or gives it an `s-maxage`, as before. A page that repeats the
+  value of a listed cookie is not stored. A request that carries a header the
+  cache key does not contain (`X-Forwarded-Host`, `X-Host`,
+  `X-Original-Host`, `X-Original-URL`, `X-Rewrite-URL`, `X-Forwarded-Port`,
+  `X-Forwarded-Scheme`, `X-Forwarded-Prefix`, `X-HTTP-Method-Override`,
+  `X-Method-Override`, `Forwarded`, `X-Forwarded-Ssl`, `Front-End-Https`,
+  `X-HTTP-Method`, `X-Forwarded-Protocol`, `X-Url-Scheme`,
+  `X-Forwarded-Server`, `X-Original-URI`, `X-Forwarded-Uri`, in either
+  spelling with `-` or `_`), an AJAX marker, or an `X-Forwarded-Proto` other
+  than the scheme the server keys on, or whose path has a `;` parameter, an
+  encoded slash or backslash, a dot segment or a static-asset extension, is
+  neither stored nor answered. `X-Original-URL` passes when every value of
+  it equals the request target the page is keyed on, byte for byte, as IIS
+  URL Rewrite sends on a rewritten request; any other value is refused. Each
+  stored page records whether it came from an anonymous request and under
+  which of these settings; a page stored under other settings, or by an
+  earlier release, is never answered and is stored again on its next miss.
+  The refusals are counted in
+  `daemon_html_refused_auth`, `daemon_html_refused_cookie_request`,
+  `daemon_html_refused_cookie_echo`, `daemon_html_refused_request_header`
+  and `daemon_html_refused_path` (once at the store and, for a Markdown
+  request, once at the lookup; an `Authorization` request now counts in
+  `daemon_html_refused_auth` instead of `daemon_html_refused_auth_request`),
+  the decision log names the cookie or header (never its value), and
+  `daemon_html_upgrade_restores` counts pages stored again after an
+  upgrade. `report-only` applies the same request policy, so its report
+  says what serving would do. Every port counts both `Authorization` and
+  `Proxy-Authorization`. With an older optimizer library every cookie counts
+  as a cookie, as before.
+- **A session-shaped `DaemonHtmlCacheIgnoreCookie` entry now logs a warning
+  (HTML cache, experimental).**
+  With the optimizer library released with this release or later, the HTML
+  cache treats the exact names `sid`, `auth`, `token` and `jwt` (in any
+  case) and session names written with `.` for `_` or the reverse, such as
+  `connect_sid`, `laravel.session` or `wordpress.logged_in_<hash>`, as
+  session cookies, which are never ignored. A `DaemonHtmlCacheIgnoreCookie`
+  entry naming such a cookie is still accepted, so the configuration keeps
+  loading, but it has no effect: on Apache, nginx and IIS the server logs
+  one warning naming the entry when a worker or child process sets up its
+  HTML cache (not during `nginx -t` or `apachectl -t`). A prefix entry
+  (ending in `*`) logs an informational note, since it may match
+  session-shaped names, which are never ignored; it keeps working for the
+  names that are not. With an older optimizer library such entries are
+  accepted silently and still take effect. An entry that was refused before
+  is refused as before. The first time a server runs this release with that
+  optimizer library, each stored page is recorded again once before it is
+  served (twice if the module and the library are upgraded separately).
+- **In-place optimization and the HTML cache use only the canonical request
+  path.** In-place resource optimization and the HTML cache now only store or
+  serve a response when the request path is already in its canonical form, on
+  every port; any other spelling of a path (a dot segment, a backslash, a
+  fragment anywhere in the target, query included) is passed to the server or
+  origin as before, without being optimized or cached. On Envoy, set
+  `normalize_path: true` on the HTTP connection manager, as the sample
+  `pagespeed-envoy.yaml` now does, so such requests are normalized and
+  optimized too.
+- **The Apache HTML cache no longer stores pages under escaped or non-ASCII
+  paths, or under paths with runs of slashes.** A page is stored or served
+  only when the path as sent is exactly the path httpd decoded it to, as on
+  nginx; other pages are served by the origin as before.
+- **A response the server took from another file is no longer recorded in
+  place.** On nginx, when `rewrite ... break` or `try_files` answers a request
+  from another file, or with another query, without an internal redirect,
+  in-place resource optimization does not record that response under the
+  requested URL. On Apache, a request that `mod_rewrite` rewrote (including a
+  `[P]` rule in a directory), that a fixup mapped to another file or handler,
+  or that was redirected internally is still looked up, but not recorded. On
+  IIS, a request that a URL Rewrite rule sent to another path or query is not
+  recorded. As a result, static assets that are only reachable through such a
+  rewrite are no longer optimized in place; serve them under their own URL to
+  keep that.
+- **The HTML cache is marked experimental, and `DaemonHtmlCache report-only`
+  does nothing without a library that can report.** The directive's help, the
+  guide in `docs/html-cache-serve-variants.md` and the admin console's HTML
+  cache panel say the HTML cache is experimental: its behaviour, counters and
+  decision log may change between releases. `DaemonHtmlCache` stays `off` by
+  default on Apache, nginx, IIS and Envoy. `report-only` reports only with an
+  optimizer library that publishes the HTML store policy (C API 1.12 or
+  later); without one it now does nothing at all: no per-request work, no
+  counters and no warning (before, it counted each HTML response in
+  `daemon_html_unavailable`). On Envoy, which has no HTML cache,
+  `report-only` does nothing, and only `serve-variants` and
+  `serve-cached-html` count `daemon_html_unavailable`. The serving modes are
+  unchanged. The admin console's panel, when the HTML cache is off, suggests
+  `DaemonHtmlCache report-only` as the first step.
+- **Much lower disk write load on recent Linux kernels.** The shared cache
+  volume was mapped with a huge-page hint, so on filesystems with large
+  page-cache folios (xfs, and ext4 on recent kernels) every small cache
+  update, such as a hit count, dirtied and wrote 2 MiB, and a low request rate
+  could saturate a small disk. The hint is gone, and hit counts are no longer
+  followed by an fsync of the whole volume every second. Cold reads now read
+  only the pages they touch instead of the 2 MiB around them.
+- **A request may enable core filters only, unless the operator allows
+  more.** By default the PageSpeed query parameters, request headers and
+  cookies of a request may still switch PageSpeed off or on where the
+  configuration allows (`PageSpeed=off|on|noscript`), disable any filter
+  (`PageSpeedFilters=-combine_css`) and enable filters of the
+  `CoreFilters` set. A request to enable any other filter (for example
+  `PageSpeedFilters=+debug`) or to set any other option (for example
+  `PageSpeedJsInlineMaxBytes`, `PageSpeedEnrollExperiment`) is ignored:
+  the parameter is still removed, the rest of the request applies, and the
+  page is served normally instead of being refused. The new option
+  `AllowAllRequestOptions on` (server, virtual host or directory scope;
+  never settable from a request) restores the earlier behaviour. A request
+  that carries the configured `RequestOptionOverride` token may still enable
+  every filter and set every option, and option headers sent by the origin
+  in its response are not limited.
+- Apache: a request the server answers with a local error page
+  (`ErrorDocument`) is left to Apache: the visitor gets the error page, not
+  an optimized resource, in-place optimized content or proxied content. A
+  request that a rewrite or an internal redirect sends to another file or
+  server is served as Apache serves it, without in-place optimization.
+- **`.pagespeed.` URLs longer than PageSpeed writes are no longer rebuilt.**
+  PageSpeed never writes a rewritten URL whose path is longer than
+  `MaxUrlSize` or whose last segment is longer than `MaxSegmentLength`. A
+  requested URL over either limit now gets the usual not-found response, and
+  the filters that turn rewritten URLs in a page back into their originals
+  leave it as it is. Only the path is measured, so URLs written for a
+  rewrite or shard domain are still served under a longer origin host name.
+  A combined stylesheet or script that would be larger than the largest
+  response the cache stores is no longer built, and the page keeps its
+  separate links. In-place optimization is not affected.
+- A conditional request for an optimized resource whose original response
+  cannot be shared between visitors now gets a plain 304 with no caching
+  headers, as an original sent with no-store already did.
+- **WebP conversion has a 5 second timeout by default.** `WebpTimeoutMs`
+  defaults to 5000 instead of no timeout, as `AvifTimeoutMs` already does. An
+  image whose conversion takes longer is served in its own format.
+- **In-place optimization: requests with an unusual `Host` header are now
+  handled consistently.** With Apache `UseCanonicalName On`, in-place
+  optimization applies to the `ServerName` only, not to a `ServerAlias`. A
+  request with PageSpeed query parameters is still answered from the in-place
+  entry of the URL without them, but no longer creates that entry: such a
+  resource is optimized once its plain URL has been requested.
+- nginx: the module answers its own URLs (optimized resources with
+  `.pagespeed.` in the name, `MapProxyDomain` paths and cache purge
+  requests) only for the request as the client sent it, not after nginx
+  sends the request elsewhere with an internal redirect (`error_page`,
+  `try_files`, `index`, a named location). Pages reached that way are still
+  optimized. In a location configured `pagespeed off` or
+  `pagespeed EnableRewriting off`, a request's `PageSpeed=on` (query
+  parameter, header or cookie) no longer turns the module on. A request's
+  `PageSpeed=unplugged` acts as `off`.
+- On Apache, Envoy and IIS, a request's PageSpeed=on no longer enables the module
+  where the configuration turns it off, matching nginx.
+- Requests the module proxies for `MapProxyDomain` no longer pass on the
+  visitor's client-address headers to the mapped origin, as they already do
+  not pass on cookies and credentials. `X-Forwarded-Proto`,
+  `X-Forwarded-Host` and `Via` are still passed on.
+- When a filter removes or moves an element in text that is not well-formed
+  HTML, an empty comment (`<!---->`) can now take the element's place.
+- **In-place optimization no longer optimizes responses that set a cookie, and
+  adds its shared-cache lifetime (`InPlaceSMaxAgeSec`) only to responses a
+  shared cache may keep for other visitors.** A response with `Set-Cookie` is
+  served as the origin sent it. The `s-maxage` is added only to a successful
+  response that a shared cache may keep for other visitors under the origin's
+  own caching headers. An optimized resource whose options came from request
+  headers or cookies is served with `private` and no longer than the implicit
+  cache lifetime. When the module proxies resources (for example through
+  `MapProxyDomain`), a response that sets a cookie is fetched from the origin
+  for every request. On nginx and Apache, a stylesheet, script or image that
+  states no cache lifetime and is requested with a cookie is not optimized in
+  place; give such resources a `max-age` or `Expires` to have them optimized
+  for all visitors. The HTTP cache starts empty after the upgrade.
+
+### Fixed
+
+- **IIS no longer falls back to a time-based key for beacon nonces.** When the
+  system random number generator is unavailable, nonce generation now fails
+  closed instead of using a key derived from the clock.
+- **`FetchWithGzip on` now works for compressed resources.** On ports that
+  fetch with the libcurl-based fetcher (Apache, IIS, Envoy, and nginx when it
+  uses that fetcher), a resource the origin served gzip- or deflate-compressed
+  was decoded twice. Where the module itself needed the content, the fetch
+  failed and the resource was not rewritten. Where the request accepted gzip,
+  the fetch succeeded but handed on the decoded body still labelled as
+  compressed, and that response could be stored in the cache, so clients that
+  accept gzip could receive a body they cannot decode. This happened with
+  per-virtual-host statistics on or off. The body is now decoded exactly once,
+  and a request that accepts gzip gets the compressed bytes as the origin sent
+  them.
+- **A URL purge matches the URL however its host is spelled.** A purge of
+  one URL, from the admin console or the PURGE method, now also purges the
+  URL with its host in lowercase and a default port (`:80` for http, `:443`
+  for https) removed, so purging `http://Example.com:80/page` also covers
+  `http://example.com/page`. An already normal URL still takes one entry in
+  the purge set.
+- **The portable nginx module tarball names the right nginx.** Its README said
+  the module was built for nginx 1.30.3 while the module is built for the
+  nginx the release bundles (1.30.7 in 2.10.0). The README now names that
+  version, and the release checks that the README, the module and the build
+  agree on both architectures. The nginx.org install docs name 1.30.7 too.
+- **The HTML cache (experimental) never stores or answers a script's request.** A request
+  whose `X-Requested-With` contains `XMLHttpRequest` anywhere in its value
+  (compared without regard to case, so also when repeated lines were joined
+  into one value), or that carries
+  a non-empty `X-MicrosoftAjax` or `X-Prototype-Version` header, is no longer
+  stored by `DaemonHtmlCache serve-variants` on Apache and nginx. A page
+  fragment an origin returns to such a request can therefore no longer be
+  kept under the page's address or become the source of its Markdown copy.
+  On Apache, nginx and IIS, such a request is also never answered with the
+  Markdown copy; it goes to the origin. Another `X-Requested-With` value,
+  such as the application name an Android WebView sends, is not affected.
+  Each refusal is counted in `daemon_html_refused_request_header` at the
+  store and, for a Markdown request, in
+  `daemon_markdown_fallthrough_request_header` (with optimizer C API 1.15 also
+  in `daemon_html_refused_request_header`) at the lookup. In
+  `report-only` these requests are no longer evaluated: they are left out of
+  `daemon_html_evaluated` and the report's refusal reasons, and count only in
+  `daemon_html_refused_request_header`.
+- **Quieter, more accurate log messages.** A slow file operation (over
+  `SlowFileLatencyUs`) is now logged once, as a warning rather than an error,
+  without the trailing newline that added an empty entry to the message
+  history. `DaemonHtmlCache` no longer reports "serving is unavailable ()"
+  with an empty reason. The per-request filter-setup and resource-fetch
+  success lines are now debug output. On Apache, a request whose last path
+  segment names an admin handler (`mod_pagespeed_statistics` and similar),
+  on a path with no such handler configured or where the matching
+  `*Domains` setting refuses access, is answered 404 instead of 403, as on
+  nginx and IIS, without the "AH00132 ... (null)" error line.
+- **Apache: module log lines reach the error log and the console again.** After
+  Apache started or did a graceful restart, its children wrote mod_pagespeed
+  warnings and other log lines raw to standard error: without a timestamp,
+  ignoring `LogLevel`, and missing from the console's message history. They
+  go through the Apache error log again. nginx and IIS were not affected.
+- **Expected misses no longer look like errors in the log.** A request for a
+  `.pagespeed.` URL whose original the origin answers 404 or 410 for (common
+  for old URLs that crawlers keep requesting) no longer logs three warnings.
+  It logs "serving 404: original of <url> no longer exists" at info, and on
+  Apache the `resource_404_count` line, which keeps the exact request path,
+  is logged at info too. Any other answer for the original still logs a
+  warning: a different 4xx (such as 401, 403 or 429) with its status, and a
+  failed fetch (a 5xx, a connection error, a timeout) as before. A
+  cache-extended URL whose input already has a long lifetime logs "not
+  cache-extended: already has a long lifetime" at info instead of a "failed
+  while fetching" warning.
+- **A fetch cancelled at shutdown is no longer logged as a failure.** When a
+  server process exits while a background fetch is still queued or in flight,
+  the log now says "Fetch cancelled: fetcher shutting down: <url>" at info,
+  instead of a "Fetch failed (Operation was aborted by an application
+  callback)" warning. These cancellations are now counted in
+  `curl_fetch_cancel_count`.
+- **An end tag inside a `<template>` no longer closes elements outside it.**
+  A stray end tag in template content, such as a `</div>` with no open `<div>`
+  inside the template, used to end the template and the outer element early
+  in the parsed page, which filters then saw. Such a tag now stays inside the
+  template, as browsers treat it. The HTML written out is unchanged.
+- **Stylesheets inside `<template>` and declarative shadow DOM stay where they
+  are.** `move_css_to_head` and `move_css_above_scripts` no longer move a
+  `<style>` or `<link rel="stylesheet">` out of a `<template>` (including
+  `<template shadowrootmode>`), and no longer use a `<script>` or `</head>`
+  inside one as the place to move page styles to. `combine_css` does not
+  combine a stylesheet inside a template with others, `prioritize_critical_css`
+  leaves stylesheets inside templates alone, and `combine_heads` no longer
+  merges a `<head>` found inside a template into the page's head. Styles
+  outside templates are optimized as before. (#1013)
+- **A stylesheet with a parent-scoped `@scope` rule keeps its place.** An
+  `@scope { ... }` rule without a scope-start selector applies to the subtree
+  of the parent element of its `<style>` or `<link>`. `move_css_to_head` and
+  `move_css_above_scripts` leave such an inline `<style>` in place, `combine_css`
+  no longer appends such a stylesheet to a combination that starts at another
+  link, and `prioritize_critical_css` leaves such a stylesheet as it is. A
+  linked stylesheet is still moved by `move_css_to_head`, whose decision is
+  made before the stylesheet's content is known. (#1013)
+- **`</template>` now closes a template from inside SVG or MathML HTML content.**
+  When an HTML element was left open inside SVG `<foreignObject>` or a MathML
+  text integration point within a `<template>`, the `</template>` end tag did
+  not close the template, so the rest of the page was parsed as template
+  content and filters skipped it. The template now ends at `</template>`, as
+  browsers treat it. The HTML written out is unchanged.
+- **Scripts, images and iframes inside `<template>` and declarative shadow DOM
+  are left as they are.** `combine_javascript` no longer combines a script
+  inside a `<template>` (including `<template shadowrootmode>`) with page
+  scripts or across a template. `defer_javascript` no longer defers scripts or
+  rewrites `onload` handlers inside templates. `lazyload_images` (in both
+  modes), `dedup_inlined_images`, `defer_iframe` and `inline_preview_images`
+  leave images and iframes inside templates untouched. None of these filters
+  inserts its helper script inside a template any more: before, a helper
+  placed in a plain template never ran, which could stop the feature from
+  working for the whole page. Content outside templates is optimized as
+  before. Scripts in a declarative shadow root run while the page is parsed,
+  so with `defer_javascript` they now run before the page's deferred scripts;
+  such a script must not depend on a deferred script. (#1014)
+- **Lower memory use when checking very large inline styles for `@scope`.**
+  The check that keeps a stylesheet with a parent-scoped `@scope` rule in
+  place now uses at most 1 MiB, however large the style and however many
+  comments it holds. A style that would need more is treated as having such
+  a rule, so it stays where it is.
+- **Filters that add content to the page's `<head>` or `<body>` no longer pick
+  one inside a `<template>`.** `insert_dns_prefetch`, `insert_amp_link`, the
+  noscript redirect handling (`handle_noscript_redirect` and the redirect
+  `<noscript>` added for script-dependent filters) put their tags into the
+  page's own `<head>` or `<body>`, not into a `<head>` or `<body>` inside a
+  template (including `<template shadowrootmode>`), where they had no effect.
+  An `amphtml` or canonical link inside a template no longer counts as the
+  page's own. `critical_images_beacon` leaves images inside templates as they
+  are and no longer inserts its script before such an image. The redirect
+  added when a page exceeds the HTML size limit is placed after the template
+  instead of inside it. (#1024)
+- **An end tag omitted at end of input is written when content is added after it.**
+  When a page ended inside an open element such as `<template>`, `<textarea>`,
+  `<title>`, `<noscript>` or `<math>`, a script that a filter added at the end
+  of `<body>` was written after it with no end tag in between, so browsers
+  read the script as part of that element instead of running it. The missing end
+  tags are now written before the added content. Pages that get nothing added
+  after such an element are written out unchanged.
+- **Table end tags now close the cell, row or table from inside SVG or
+  MathML HTML content.** When an HTML element was left open inside SVG
+  `<foreignObject>` or a MathML text integration point within a table cell,
+  `</td>`, `</th>`, `</tr>`, `</tbody>`, `</thead>`, `</tfoot>`, `</caption>`
+  and `</table>` did not close the cell, so the rest of the page was parsed
+  as SVG or MathML content and a following `<template>` was not treated as a
+  template. Browsers close the cell there; the parser now does too. The HTML
+  written out is unchanged, apart from the spelling of the end tags that
+  close: they are written from the start tag's name, as for every other end
+  tag.
+- **Table end tags and `</template>` inside `<noscript>`, `<noembed>`,
+  `<noframes>` or `<plaintext>` are now kept as text.** Browsers parse the
+  content of these elements as text, so such an end tag does not close a
+  cell or template around them; the parser no longer does either. The
+  handling of `</noscript>`, `</noembed>` and `</noframes>` is unchanged.
+- **A `<base>` inside `<template>`, `<noscript>`, `<noembed>` or `<noframes>`,
+  or after a `<plaintext>`, no longer sets the page's base URL.** Browsers
+  ignore a `<base>` in a template's content, and a browser that runs scripts
+  reads the content of `<noscript>`, `<noembed>` and `<noframes>` as text, as it
+  does everything after a `<plaintext>` start tag. Relative URLs after such a
+  `<base>` are now resolved against the page URL, as browsers do. Because a
+  browser that runs no scripts may still use a `<base>` inside one of the last
+  three (or after a `<plaintext>` inside a `<noscript>`), such a page is now
+  handled as having a base URL that cannot be checked: relative URLs are left as
+  written, URLs are not trimmed, and URLs in CSS in the page, and in CSS inlined
+  into it, are written absolute.
+- **`<template/>`, `<title/>`, `<script/>`, `<style/>`, `<textarea/>`,
+  `<xmp/>`, `<iframe/>`, `<noscript/>`, `<noembed/>` and `<noframes/>` keep
+  their content.** Browsers ignore the slash on these start tags, so the
+  element stays open up to its end tag. The parser closed it at once and
+  treated what followed as markup of the page; it now keeps it open, as
+  browsers do. The slash is written back, so the HTML written out is
+  unchanged, except that a space before `/>` is dropped and one is added
+  after a last attribute that has no value or no quotes (`<template a/>` is
+  written `<template a />`). In XHTML served as XML, and in SVG and MathML,
+  the slash still closes the element. Other elements, such as `<div/>`, are
+  unchanged.
+- **A cell or row end tag in a template's content now closes the cell or row
+  from inside SVG or MathML content.** Browsers create a `<td>`, `<th>` or
+  `<tr>` directly in a template's content (or in rows and sections there) and
+  close it on its end tag, as in a table. The parser kept that end tag as text,
+  so what followed stayed SVG or MathML content and a later `</template>`
+  could end the outer template. Under another element in a template, where
+  browsers drop the cell, nothing changes.
+- **End tags with attributes, and tag names with characters such as `&` or
+  `.`, are read as browsers read them.** Browsers ignore attributes after an
+  end tag's name (`</p class="x">` ends the paragraph), and a tag name runs to
+  whitespace, `/` or `>` (a NUL byte is part of it). The parser read such an
+  end tag, or a start tag such as `<a&`, as text and parsed what followed it
+  as markup. The HTML written out is unchanged.
+- **XHTML pages served as XML are parsed as XML on nginx, Envoy and other
+  servers that rewrite through the proxy path.** Before, only Apache passed
+  the response's content type to the parser, so elsewhere an XHTML page was
+  parsed by HTML rules, where `<script src="a.js"/>` would take the rest of
+  the page as script text.
+- **`<![CDATA[` in HTML content is read as browsers read it.** Outside SVG and
+  MathML content, and outside XML documents, browsers do not honor a CDATA
+  section: `<![CDATA[` starts a comment-like run that ends at the first `>`,
+  and what follows is markup. The parser read up to `]]>`; it now does as
+  browsers do. CDATA in SVG, MathML and XML is unchanged, and the HTML written
+  out is unchanged.
+- **A block-level start tag now closes an open paragraph through inline
+  elements, as browsers do.** In `<p><span><div>`, the parser kept the
+  paragraph and the `<span>` open around the `<div>`, so a later `</span>`
+  could close an element that browsers still have open, such as an
+  `<svg>`, and what followed was parsed in the wrong context, where filters
+  skipped it. The `<div>` (and the other block-level elements that close a
+  paragraph) now closes the `<p>` and the inline elements inside it; their
+  end tags later in the page are kept as text. A formatting element such as
+  `<b>` or `<a>` in between, and `<table>` in quirks mode, keep the
+  paragraph open as before; where browsers have closed that paragraph, a
+  later `</p>` or block start tag no longer closes the elements opened
+  after it. The HTML written out is unchanged.
+- **HTML inside inline SVG and MathML is now read as browsers read it, or
+  left as it is.** Inside the HTML part of an SVG or MathML element, such as
+  `<foreignObject>`, a start tag written as `<div/>` or `<span/>` now leaves
+  the element open, as browsers do (they ignore the slash on these
+  elements), and the slash is written back. `<plaintext/>` stays open
+  everywhere. While SVG or MathML content is open, the rest of the page is
+  now served as it came in from markup that browsers may build a different
+  structure from: an end tag that closes nothing, or that closes the SVG or
+  MathML element through an HTML element's end tag; a start tag that
+  browsers ignore or handle apart there, such as a nested `<button>`,
+  `<form>` or `<table>`, or `<body>`; and an element closed by another
+  tag where browsers keep it open or reopen it, such as `<b>` or `<q>` at a
+  `<li>`.
+  The same holds when a `<noscript>`, `<noembed>`, `<noframes>` or
+  `<plaintext>` is open together with SVG or MathML. Well-formed inline
+  SVG and MathML, and well-formed HTML inside `<foreignObject>`, are
+  optimized as before; on pages without SVG or MathML only `<plaintext/>`
+  changes.
+- **Filters leave the content of `<noscript>`, `<noembed>` and `<noframes>`
+  in place.** Browsers read that content as text (`<noscript>` when scripts
+  are enabled). `combine_heads` no longer merges a `<head>` found there into
+  the page head, `move_css_to_head` and `move_css_above_scripts` no longer
+  move a `<style>` or stylesheet link out of a `<noembed>` or `<noframes>`
+  (nor use a `</head>` or `<script>` inside one of the three as the place to
+  move styles to), and `combine_css` and `combine_javascript` treat a
+  stylesheet or script inside a `<noembed>` or `<noframes>` as a barrier, as
+  they already did for `<noscript>`. Meta tags, resource URLs and inlined
+  images inside a `<noembed>` or `<noframes>` likewise no longer set response
+  headers (`convert_meta_tags`), feed DNS prefetch or preload hints, or serve
+  as the source for deduplicated images. A page whose first lazy-loaded
+  image sits inside a `<noembed>` or `<noframes>` no longer leaves its other
+  images unloaded: `lazyload_images`, `inline_preview_images` and
+  `defer_iframe` leave images and iframes there as they are and add their
+  scripts outside, and `prioritize_critical_css` and its beacon skip
+  stylesheets there, as they did for `<noscript>`. The critical images beacon,
+  `prioritize_critical_images` and the redirect added when a page exceeds the
+  HTML size limit likewise leave the content of all three elements alone, so
+  critical image data is collected when the page's first image sits inside a
+  `<noembed>` or `<noframes>`.
+- **The parser now serves the rest of a page as received where it would
+  read a `<noscript>`, `<noembed>` or `<noframes>` differently from
+  browsers.** Browsers that run scripts end a `<noscript>` (and every
+  browser ends a `<noembed>` or `<noframes>`) at the first matching end tag
+  in its raw text. Where that end tag is not one the parser reads as such,
+  or where the parser would end the element at a different end tag, the
+  parser serves the rest of the page as received, from the markup that
+  holds that end tag on, and treats the page's base URL as not known, as
+  for a `<base>` inside a `<noscript>`. The same now holds for the rest of
+  a page past the parse size limit or the nesting limit, unless the page's
+  `<base>` comes before that point.
+- **A `<style>` or an HTML comment inside a `<noscript>`, `<noembed>` or
+  `<noframes>` is now left as written.** `rewrite_css` no longer minifies
+  such a `<style>`, `outline_css` no longer moves it to an external file,
+  and `remove_comments` no longer removes such a comment, as for scripts
+  there. Images and links inside these elements are optimized as before.
+- **A `<base>` that comes after a `<table>`, `<select>` or `<frameset>` in the
+  page no longer sets the page's base URL; the base URL is treated as not
+  known.** Browsers may move or drop a `<base>` after these tags, or close an
+  element there that the parser keeps open, so which `<base>` they use is not
+  certain. The same holds for a `<base>` followed by a `<frameset>`. Such a
+  page is now handled like one with a `<base>` inside a `<noscript>`:
+  relative URLs are left as written, URLs are not trimmed, URLs in CSS in the
+  page are written absolute, and rule packs skip a page where such a `<base>`
+  comes before the end of the head. A `<base>` that comes before any table or
+  select is used as before, unless a `<frameset>` follows it.
+- **The HTML cache (experimental): `report-only` now counts the same refusals
+  serving would apply.** A page
+  that repeats the value of a listed analytics cookie (such as `_ga`) was
+  counted in `daemon_html_would_store`, in `report-only` and, although it was
+  never stored, while serving too; in every mode it now counts in
+  `daemon_html_refused` and `daemon_html_refused_cookie_echo` instead, also
+  when the value comes late in a large page. A request the request policy
+  refuses at the store, for example for a forwarding header such as
+  `X-Forwarded-Host`, for its path or, while serving, for its credentials, now
+  also counts once in `daemon_html_evaluated` and `daemon_html_refused`, as
+  every other refusal does; a lookup's refusal still counts only in its
+  reason's counter. The would-store numbers of `report-only` now match what
+  serving keeps. The check of a page for listed cookie values now costs time
+  in proportion to the page, whatever values a request sends; a request whose
+  listed cookie values are more than 4 KiB long together (with their
+  percent-decoded forms) is now treated as carrying a cookie outside the
+  ignore list, as one with more than 32 such values already was.
+- **Wildcard domain entries match on scheme, host and port only.** An entry
+  with `*` or `?` in `Domain`, `MapRewriteDomain` or `MapOriginDomain`, such
+  as `*.example.com`, `example.*` or `www.example.com*`, now matches a URL
+  by its scheme, host and port alone; userinfo text (`user:password@` in
+  front of the host) no longer takes part in the match. A `?` in the source
+  domain of a mapping is now always a wildcard character, so
+  `MapRewriteDomain http://a a?b.com` maps hosts such as `axb.com` to `a`.
+- **An in-place optimized resource expires with the file it was made from.**
+  After the origin replaces a stylesheet or script, the new file is optimized
+  in its place once the old one has expired.
+- **A stylesheet keeps its `@import` when the imported file cannot be
+  flattened under load.** The file is flattened by a later request.
+- **The inline preview of an image uses the image conversion limits.** The
+  preview applies `AvifTimeoutMs`, `WebpTimeoutMs` and
+  `ImageMaxAnimatedFrames` like the image itself, and is never an animated
+  AVIF.
+
+### Documentation
+
+- **The savings statistics are documented.** `docs/operations-monitoring.md`
+  has a new section that explains the two kinds of savings numbers: saved at
+  rewrite time (`*_total_bytes_saved`, once per resource) and delivered
+  (`*_served_*_bytes` and `ipro_daemon_served_*_bytes`, each time an optimized
+  response is sent). It covers when the optimizer-cache figures are in sizes
+  after compression, which requests and responses are not counted, that the
+  counters start from zero at a restart and how the admin console shows that,
+  the two settings statistics logging needs, and that the module's cache starts
+  empty after upgrading.
+- **An operator guide for the HTML cache (experimental).**
+  `docs/html-cache-serve-variants.md` describes `report-only`, the first step
+  (what it does and what it costs once turned on), and gives the opt-in steps for
+  `DaemonHtmlCache serve-variants` (optimizer first,
+  `report-only` before `serve-variants`), what is stored and served on Apache
+  and nginx, the headers on the Markdown answer, purging, limits and the
+  counters to watch.
+
+### Upgrade Notes
+
+- **The optimization cache starts empty after upgrading to this version.**
+  Entries written by earlier versions are no longer used: every resource is
+  fetched and optimized again once, the first time it is needed, and the old
+  entries age out of the cache on their own. Expect more fetches from the
+  origin and more optimization work for a while after the upgrade. Nothing
+  needs to be done. The entries of the previous version are no longer used but
+  keep occupying cache space, within the configured cache size limit, until
+  normal eviction removes them; to get the space back at once, clear the
+  PageSpeed cache directory while the server is stopped. Servers of this
+  version and of an earlier one that share a cache no longer read each other's
+  entries.
+- **Servers that ran with `FetchWithGzip on`: do not reuse their cache after a
+  rollback.** Earlier versions could store responses whose body was not
+  compressed although they were labelled gzip (see the fix for
+  `FetchWithGzip on`). This version does not read cache entries written by
+  earlier versions, so nothing needs to be done when upgrading. If you go back
+  to an earlier version, clear the PageSpeed cache first, because that version
+  reads its old entries again.
+- **IIS: the installer adds a second module entry, `PageSpeedFinalView`.** It
+  loads the same `pagespeed_iis.dll` and only reads the response as IIS sends
+  it; the HTML cache needs it to see headers that IIS adds after the module
+  has run, such as `customHeaders`. The installer registers it as a global
+  module and puts it first in `system.webServer/modules`; an upgrade and an
+  uninstall handle both entries. If you register the module by hand, add it
+  the same way, first in the list:
+  `appcmd install module /name:PageSpeedFinalView /image:<path to pagespeed_iis.dll> /add:false`
+  then
+  `appcmd set config -section:system.webServer/modules "/+[@start,name='PageSpeedFinalView']" /commit:apphost`.
+  A site that removes the entry from its module list keeps working; its HTML
+  cache report then reads only the headers the module received, and the
+  module logs that once.
+- **IIS with Shared Configuration: upgrade every server together.** The
+  installer writes the `PageSpeedFinalView` entry into `applicationHost.config`,
+  so with a shared configuration every server sees it at once. A server still
+  running an earlier version of the module loads that version for both
+  entries and runs it twice per request. Upgrade all servers that share the
+  configuration together, or take the servers not yet upgraded out of
+  rotation until they are.
+- **The cached HTML mode and the credentialed policy of the HTML cache
+  (experimental) need optimizer C API 1.15.** With an older optimizer library neither `serve-variants` nor
+  `serve-cached-html` stores or serves anything (see the entry on serving
+  from the HTML cache), and `DaemonHtmlCacheCredentialed`,
+  `DaemonHtmlCacheIgnoreCookies` and `DaemonHtmlCacheIgnoreCookie` have no
+  effect. Upgrade the optimizer first, then the module.
+- **What the cookie and credential policy of the HTML cache (experimental)
+  changes for `serve-variants`.**
+  With an optimizer library that publishes C API 1.15: a page the origin
+  marks `public` is no longer stored for a request with a cookie outside the
+  ignore list, and such a request no longer gets the Markdown copy, unless
+  you set `DaemonHtmlCacheCredentialed explicit-public`. A request that
+  carries only listed analytics cookies is now stored and answered without
+  `public`. A page stored before the upgrade is not answered as Markdown
+  until its next miss stores it again. Behind a TLS-terminating proxy, set
+  `RespectXForwardedProto on` (Apache, nginx and IIS key the page on the
+  forwarded scheme then), but only where every request reaches the server
+  through that proxy and the proxy sets the header itself; otherwise the
+  forwarded scheme differs from the one the server keys on, nothing is
+  stored or answered on that virtual host or site, and the server logs one
+  warning saying so. `report-only` applies the same request policy, so its
+  numbers change with a 1.15 library too: a request that carries only
+  listed analytics cookies counts as one that would be stored, and a request
+  the policy refuses for a request header, its path or a mismatched
+  `X-Forwarded-Proto` is no longer evaluated (it counts in
+  `daemon_html_refused_request_header` or `daemon_html_refused_path`
+  instead of `daemon_html_evaluated`). On IIS, URL Rewrite adds
+  `X-Original-URL` to a rewritten request, holding the request target as the
+  client sent it; such a request is stored and answered as before. A request
+  whose `X-Original-URL` differs from its target (another path or query,
+  another case or percent-encoding, a second value that differs) is neither
+  stored nor answered, and the site logs one warning saying so. A
+  `DaemonHtmlCacheIgnoreCookie` addition that is `*` alone, has fewer than 3
+  characters before its `*`, or matches or covers a session cookie name
+  fails the configuration on Apache and nginx (the
+  configuration test included); on IIS it is written to the event log as
+  an error, whatever `UseEventLog` says, and the site's HTML cache stores
+  and answers nothing. A configuration test on a server without the
+  optimizer library does not check the additions; the server then checks
+  them when it starts with the library. If you roll the module back
+  past this release, purge each site's HTML cache after the rollback.
+- **Apache and IIS bind every stored page to its target.** On Apache, a
+  deploy that changes the document root or the handler stores every page
+  once more, and servers that share a cache volume with different document
+  roots or handlers replace each other's pages.
+- **Serving from the HTML cache (experimental) needs optimizer library C API 1.15 or later,
+  on every server.** With an older library a vhost in `DaemonHtmlCache
+  serve-variants` or `serve-cached-html` runs report-only on Apache, nginx
+  and IIS alike: nothing is stored or served from the HTML cache, Markdown
+  copies included, one warning names the library's version, and requests
+  and responses are counted in `daemon_html_serve_unavailable`
+  (`serve-variants`) or `daemon_html_serve_cached_html_unavailable`
+  (`serve-cached-html`). Upgrade the optimizer first, then the module.
+- **Some domain mappings are now refused.** `ShardDomain`, `MapProxyDomain`
+  and the alternate origin domains of an `ExperimentSpec` refuse a source
+  domain with a wildcard (`*` or `?`) in it. This changes behaviour for a
+  `?` source domain whose text before the `?` names the target's own origin,
+  such as `ShardDomain a a?b.com`: before, it was accepted and authorized
+  without being mapped; other wildcarded source domains were already
+  refused. A domain mapping whose source or target domain is not a valid
+  URL, for example a host name with non-ASCII characters (write it in its
+  `xn--` form) or a port above 65535, is refused as well. A refused mapping
+  is logged and authorizes nothing; the other domains of the same directive
+  are still mapped. Check the server log for "Cannot map" messages after
+  upgrading.
+- **A source domain that is not mapped is no longer authorized.** A source
+  domain whose mapping fails on a shard or proxy conflict is no longer
+  authorized; it is logged with a "conflicting" message rather than "Cannot
+  map". A mapping that accepts none of its source domains no longer
+  authorizes its target domain.
+- **The HTML cache is experimental and off by default.** Set
+  `DaemonHtmlCache report-only` first to see what could be cached. With an
+  optimizer library that publishes the HTML store policy (C API 1.12 or
+  later), `report-only` counts each HTML response the policy would store or
+  refuse and writes a decision log under `LogDir`; without one it does
+  nothing. An explicit `report-only` without such a library is now silent:
+  it no longer counts `daemon_html_unavailable` or warns that `LogDir` is not
+  set. It never stores or serves a page, never changes a response or its
+  headers, and sends nothing to the optimizer worker. The serving modes
+  (`serve-variants`, `serve-cached-html`) need a library with C API 1.15 or
+  later. What `report-only` costs once you turn it on, on Apache, nginx and
+  IIS with a 1.12 or later library (on Envoy it never reports):
+  - For every request the module handles, images and stylesheets included:
+    the request's `User-Agent` is classified against the built-in list of AI
+    agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
+    request's URL is parsed and its host checked; on Apache the
+    handler, file, path info and query of the request are noted; on IIS
+    the URL the request executes is read.
+  - For each HTML response the module rewrites (a `200` with a body, not a
+    `HEAD`): the request's facts and the response's header lines are copied
+    (as the origin sent them and as the server sends them; on Apache also a
+    baseline, and a small per-response object is allocated), up to the first
+    64 KiB of the body is copied, and the library classifies the response.
+    With C API 1.15 or later the request policy (credentials, request headers,
+    path) is also evaluated and the body is scanned for the values of listed
+    analytics cookies the request carries.
+  - Where `LogDir` is set, a decision log is written to
+    `<LogDir>/daemon-html/decisions-YYYY-MM-DD.jsonl`, at most 100 lines per
+    second per server process and about 50 MB per day, and 14 days of files
+    are kept (at most about 700 MB per `LogDir`); without `LogDir` a warning
+    says the decision log is off. Setting the mode back to `off` stops new
+    lines but leaves the existing day files in place. The daily cap is
+    shared by every server process and virtual host that writes to that
+    `LogDir`: a burst of traffic can reach it early, and the day's later
+    decisions are then dropped (disk use stays bounded; the drops, like those
+    over the per-second limit, count in `daemon_html_log_dropped`). Each line
+    records the request's host and path (cut at the query string, fragment or
+    `;` parameters, which are never written), so treat the log like an access
+    log.
+- **Restart fully after upgrading to get the lower disk write load.** After
+  upgrading, stop the web server and the pagespeed-optimizer service, then
+  start the optimizer and then the web server. A graceful reload is not
+  enough. No cache action is needed on upgrade. For the lower disk write load
+  to take full effect, clear the operating system's page cache or reboot after
+  the restart.
+- **Debug links and test setups that enable non-core filters per request
+  need a setting.** If you use `?PageSpeedFilters=+debug` or enable other
+  non-core filters or options from a URL, a header or a cookie, either
+  configure a `RequestOptionOverride` token and add
+  `PageSpeedRequestOptionOverride=<token>` to those requests (recommended
+  on production sites), or set `AllowAllRequestOptions on` where requests
+  should keep full control, for example on a test server
+  (`ModPagespeedAllowAllRequestOptions on`, `pagespeed AllowAllRequestOptions
+  on;`, `pagespeed AllowAllRequestOptions on` in IIS `pagespeed.config`, or
+  `custom_options: {AllowAllRequestOptions: "on"}` in an Envoy virtual
+  host). Without either, such requests are served with the configured
+  filters.
+- Apache: on a site that refuses or answers as not found requests for
+  files that are not on disk before mod_pagespeed handles them, and that
+  has a local `ErrorDocument` for that status, URLs of optimized resources
+  (names containing `.pagespeed.`) and the module's own paths under those
+  locations now get the error page instead of the optimized resource. To
+  check, look for rules that return 403 or 404 for paths missing on disk,
+  such as `RewriteCond %{REQUEST_FILENAME} !-f` with `[R=404]` or `[F]`, in
+  places that also set a local `ErrorDocument`, and request a page's
+  optimized resources after the upgrade. To fix, exempt those URLs from the
+  rule, for example with `RewriteCond %{REQUEST_URI} !\.pagespeed\.`.
+- If images need more than 5 seconds to convert to WebP, raise `WebpTimeoutMs`;
+  a negative value turns the timeout off.
+- nginx: on a site whose configuration answers requests before
+  mod_pagespeed does and passes them on through an internal redirect (for
+  example a `return` combined with `error_page ... = @name`), URLs of
+  optimized resources (names containing `.pagespeed.`) and `MapProxyDomain`
+  paths reached that way now get the server's own response instead of the
+  module's. To check, look for `return` that applies to those
+  URLs together with an `error_page` that sends them to another location,
+  and request a page's optimized resources after the upgrade. To fix,
+  exempt those URLs from the rule, for example with a
+  `location ~ "\.pagespeed\."` that does not return.
+- nginx: where a location that URLs of optimized resources fall under has
+  `pagespeed off` and passes requests on to another location where the
+  module is on (with `try_files`, or with `error_page` and a bare `=`),
+  those URLs now get the other location's own response, so the pages lose
+  their optimized stylesheets, scripts and images. To fix, use
+  `pagespeed standby` instead of `pagespeed off` in the first location: it
+  serves optimized resources and rewrites nothing.
+- Apache: with `ModPagespeed off`, a request's `PageSpeed=on` no longer
+  turns the module on. Sites that relied on this should use
+  `ModPagespeed standby`.
+- Envoy: on a virtual host with `enabled: false`, a request's
+  `PageSpeed=on` no longer turns the module on. Sites that relied on this
+  should use `custom_options: { EnableRewriting: "standby" }` instead.
+- IIS: with `pagespeed off`, a request's `PageSpeed=on` no longer turns the
+  module on. Sites that relied on this should use
+  `pagespeed EnableRewriting standby`.
+- Apache and IIS: where the configuration turns the module off, an
+  application's own `PageSpeed: on` response header no longer turns it on,
+  as on nginx. Use standby there too.
+- Pages that use defer_javascript and are held in a downstream cache, such as a
+  CDN or proxy cache, must be refreshed after the upgrade: until then their
+  element onload handlers do not run.
+- A client-address header added to the module's own fetches with
+  `CustomFetchHeader` is now honoured by mod_remoteip (Apache) and realip
+  (nginx) for those fetches, so access rules judge them by that address.
+- If a front proxy on the same host passes the client address to this
+  server, use a standard client-address header such as `X-Forwarded-For` or
+  `X-Real-IP` for `RemoteIPHeader` (Apache) or `real_ip_header` (nginx).
+- If you run mod_pagespeed with the pagespeed-optimizer worker, upgrade the
+  worker to the release of the same version: it stores everything under new
+  cache keys, so resources recorded by earlier versions are fetched again. No
+  purge is needed.
+
+### Known Issues
+
+- nginx: with the realip module, set `set_real_ip_from` and
+  `real_ip_header` at `http` or `server` level; the module takes the client
+  address from the server-level realip configuration.
+
 ## [2.10.0] - 2026-11-23
 
 ### Security
