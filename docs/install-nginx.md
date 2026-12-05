@@ -396,6 +396,9 @@ them only when they are next optimized.
   and later requests use the refreshed copy. With an external cache
   (memcached or redis) the module still waits, and nginx logs a warning
   about the combination at startup.
+- With nginx's realip module, set `set_real_ip_from` and `real_ip_header` at
+  `http` or `server` level: the module takes the client address from the
+  server-level realip configuration.
 - Lazyload images filter may time out
 - Inline preview images filter may time out
 - Canonicalize JS libraries filter may time out

@@ -60,6 +60,10 @@ const HtmlName::Keyword kImplicitlyClosedHtmlTags[] = {
     HtmlName::kParam, HtmlName::kSource, HtmlName::kTrack, HtmlName::kWbr,
 };
 
+// Void HTML elements that have no HtmlName keyword.  Like the elements above,
+// they never have content: what follows the start tag is their sibling.
+const char* const kKeywordlessVoidHtmlTags[] = {"basefont", "bgsound"};
+
 // These tags cannot be closed using the brief syntax; they must
 // be closed by using an explicit </TAG>.
 const HtmlName::Keyword kNonBriefTerminatedTags[] = {
@@ -141,9 +145,10 @@ bool IsInSet(const HtmlName::Keyword* keywords, int num,
 
 // Whether name, compared ASCII case-insensitively, is in names, which holds
 // lowercase strings in strcmp order.
+// A name with a NUL byte in it is in none of the sets.
 bool NameIsOneOf(StringPiece name, const char* const* names, size_t num) {
   char lower[32];
-  if (name.size() >= sizeof(lower)) {
+  if (name.size() >= sizeof(lower) || name.find('\0') != StringPiece::npos) {
     return false;
   }
   for (size_t i = 0; i < name.size(); ++i) {
@@ -396,6 +401,7 @@ HtmlLexer::HtmlLexer(HtmlParse* html_parse)
   CHECK_KEYWORD_SET_ORDERING(kNonBriefTerminatedTags);
   CHECK_KEYWORD_SET_ORDERING(kLiteralTags);
   CHECK_KEYWORD_SET_ORDERING(kSometimesLiteralTags);
+  CHECK_NAME_SET_ORDERING(kKeywordlessVoidHtmlTags);
   CHECK_NAME_SET_ORDERING(kForeignBreakoutStartTags);
   CHECK_NAME_SET_ORDERING(kForeignBreakoutFontAttributes);
   CHECK_NAME_SET_ORDERING(kForeignBreakoutEndTags);
@@ -1281,7 +1287,10 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     state_ = START;
   }
 
-  if (allow_implicit_close && IsImplicitlyClosedTag(element_->keyword())) {
+  if (allow_implicit_close &&
+      (IsImplicitlyClosedTag(element_->keyword()) ||
+       (ns == ElementNamespace::kHtml &&
+        NAME_IS_ONE_OF(element_->name_str(), kKeywordlessVoidHtmlTags)))) {
     token_.assign(element_->name_str().data(), element_->name_str().size());
     EmitTagClose(HtmlElement::IMPLICIT_CLOSE);
   }
@@ -1925,6 +1934,7 @@ bool HtmlLexer::StartTagSlashIsIgnored(const HtmlElement& element) const {
   return top >= kStartStack && element_stack_[top] == &element &&
          open_element_info_[top].ns == ElementNamespace::kHtml &&
          !IsImplicitlyClosedTag(element.keyword()) &&
+         !NAME_IS_ONE_OF(element.name_str(), kKeywordlessVoidHtmlTags) &&
          ForeignElementBelow(top, /*stop_at_template=*/true);
 }
 

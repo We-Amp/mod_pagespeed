@@ -9,7 +9,10 @@
 // the POST_READ phase and so before any access rule runs, to a reserved
 // address no client connects from; the original address is put back when
 // the request ends.  The relabel and the restore work on any connection type
-// with nginx's field names, so they are unit-tested without nginx.
+// with nginx's field names, so they are unit-tested without nginx.  The
+// address tested is the one realip settled on in POST_READ: a visitor that a
+// proxy on this host forwarded is not this server, whatever its request
+// headers.
 //
 // Known gap: a fetch that leaves from another of the host's addresses than
 // the one it connects to (neither loopback nor the arrival address, as on a
@@ -36,6 +39,14 @@ extern const char kNgxSelfFetchLabelText[];
 // loopback test; a null `peer` is never this server.
 bool NgxSelfFetchPeerIsThisServer(const struct sockaddr* peer,
                                   const struct sockaddr* local);
+
+// Whether a marked request whose client address (as realip settled it) is
+// neither loopback nor its arrival address still comes from this server: its
+// connection's own peer `tcp_peer` is this server and `settled` is another
+// address of this host, as a proxy on this host reports the module's fetch.
+bool NgxSelfFetchSettledOnThisHost(const struct sockaddr* tcp_peer,
+                                   const struct sockaddr* local,
+                                   const struct sockaddr* settled);
 
 // Storage for the label, owned by whoever owns the request (the request
 // pool, in the module), so it outlives every use of the relabeled address.

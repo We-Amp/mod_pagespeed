@@ -76,6 +76,7 @@ class DeferIframeFilter : public CommonFilter {
   void StartDocumentImpl() override;
   void StartElementImpl(HtmlElement* element) override;
   void EndElementImpl(HtmlElement* element) override;
+  void CharactersImpl(HtmlCharactersNode* characters) override;
   void DetermineEnabled(GoogleString* disabled_reason) override;
 
   // See RewriteDriver::SkipJsDeferralOnHydratedPage().

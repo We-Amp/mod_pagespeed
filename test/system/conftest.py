@@ -94,6 +94,11 @@ KNOWN_LANE_FIXTURES = frozenset({
     "doc_root_scratch",
     # the named VirtualHosts on the secondary port
     "secondary_vhosts",
+    # pagespeed-off.example.com (the module off) and
+    # pagespeed-standby.example.com (on standby), both with collapse_whitespace
+    # enabled, reached by name on PAGESPEED_MODE_VHOSTS_PORT
+    # (system/test_pagespeed_modes.py)
+    "mode_vhosts",
     # local stand-ins for selfsigned.modpagespeed.com, www.gstatic.com and
     # (https) www.modpagespeed.com
     "external_origin",

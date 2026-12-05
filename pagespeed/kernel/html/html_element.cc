@@ -84,6 +84,27 @@ HtmlElement::QuoteStyle QuoteStyleForEscapedValue(HtmlElement::QuoteStyle style,
   return style;
 }
 
+// Attribute values are stored as NUL-terminated strings, so a NUL byte cannot
+// be stored as itself.  An HTML tokenizer reads a NUL in an attribute value as
+// U+FFFD, so that character is stored in its place, as a numeric character
+// reference so that it does not depend on the charset.  Unescape() reports a
+// decoding error for it, as for every code point above 255, so filters leave
+// the attribute alone.
+const char kEscapedNulReplacement[] = "&#65533;";
+
+bool HasNul(const StringPiece& value) {
+  return value.find('\0') != StringPiece::npos;
+}
+
+StringPiece ReplaceNuls(const StringPiece& escaped_value, GoogleString* buf) {
+  if (!HasNul(escaped_value)) {
+    return escaped_value;
+  }
+  buf->assign(escaped_value.data(), escaped_value.size());
+  GlobalReplaceSubstring(StringPiece("\0", 1), kEscapedNulReplacement, buf);
+  return StringPiece(*buf);
+}
+
 }  // namespace
 
 HtmlElement::HtmlElement(HtmlElement* parent, const HtmlName& name,
@@ -268,9 +289,14 @@ void HtmlElement::AddAttribute(const HtmlName& name,
   GoogleString buf;
   Attribute* attr = new Attribute(
       name, HtmlKeywords::Escape(decoded_value, &buf), quote_style);
-  attr->decoded_value_computed_ = true;
-  attr->decoding_error_ = false;
-  Attribute::CopyValue(decoded_value, &attr->decoded_value_);
+  // A decoded value with a NUL in it is not stored as the decoded value:
+  // Escape() writes the NUL as "&#00;", for which ComputeDecodedValue()
+  // reports a decoding error.
+  if (!HasNul(decoded_value)) {
+    attr->decoded_value_computed_ = true;
+    attr->decoding_error_ = false;
+    Attribute::CopyValue(decoded_value, &attr->decoded_value_);
+  }
   data_->attributes_.Append(attr);
 }
 
@@ -302,7 +328,8 @@ HtmlElement::Attribute::Attribute(const HtmlName& name,
       quote_style_(quote_style),
       decoding_error_(false),
       decoded_value_computed_(false) {
-  CopyValue(escaped_value, &escaped_value_);
+  GoogleString buf;
+  CopyValue(ReplaceNuls(escaped_value, &buf), &escaped_value_);
 }
 
 // Modify value of attribute (eg to rewrite dest of src or href).
@@ -324,8 +351,15 @@ void HtmlElement::Attribute::SetValue(const StringPiece& decoded_value) {
                                   decoded_value.data()))
       << "Setting unescaped value from substring of escaped value.";
   CopyValue(HtmlKeywords::Escape(decoded_value, &buf), &escaped_value_);
-  CopyValue(decoded_value, &decoded_value_);
-  decoded_value_computed_ = true;
+  if (HasNul(decoded_value)) {
+    // As in AddAttribute(): left to ComputeDecodedValue(), which reports a
+    // decoding error for the "&#00;" in the escaped value.
+    decoded_value_.reset();
+    decoded_value_computed_ = false;
+  } else {
+    CopyValue(decoded_value, &decoded_value_);
+    decoded_value_computed_ = true;
+  }
   decoding_error_ = false;
   quote_style_ = QuoteStyleForEscapedValue(quote_style_, escaped_value_.get());
 }
@@ -345,7 +379,8 @@ void HtmlElement::Attribute::SetEscapedValue(const StringPiece& escaped_value) {
   decoding_error_ = false;
   decoded_value_computed_ = false;
 
-  CopyValue(escaped_value, &escaped_value_);
+  GoogleString buf;
+  CopyValue(ReplaceNuls(escaped_value, &buf), &escaped_value_);
   quote_style_ = QuoteStyleForEscapedValue(quote_style_, escaped_value_.get());
 }
 

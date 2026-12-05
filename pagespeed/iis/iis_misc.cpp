@@ -230,21 +230,6 @@ namespace net_instaweb
 	  // of the global options as part of the configuration process.
 	  //net_instaweb::RewriteOptions* directory_options = cfg_l->options;
 
-	  // Request-specific options, nearly always null.  If set they need to be
-	  // rebased on the directory options or the global options.
-	  net_instaweb::RewriteOptions* request_options = 
-		  ps_determine_request_options(ctx, nullptr, request_headers, response_headers, request_context,
-		  server_context, url, pagespeed_query_params, pagespeed_option_cookie);
-
-	  // Because the caller takes memory ownership of any options we return, the
-	  // only situation in which we can avoid allocating a new RewriteOptions is if
-	  // the global options are ok as are.
-	  if (/*directory_options == NULL*/ request_options == nullptr &&
-		  !global_options->running_experiment()) {
-		//*options = NULL;
-		//return true;
-	  }
-
 	  // Config resolution: the SAME shared precedence
 	  // chain the factory and the engage gate use — %ProgramData% base
 	  // (tiers 1/2, canonical-first) then the per-site override (tier 3),
@@ -278,8 +263,14 @@ namespace net_instaweb
 	  else
 		  *options = global_options->Clone(); // get global options
 
-	  //delete [] wFileName;
-	  
+	  // Request-specific options, nearly always null.  They are read with the
+	  // options of this request's site and match blocks deciding what a request
+	  // may change (AllowAllRequestOptions, RequestOptionOverride,
+	  // AllowOptionsToBeSetByCookies), as on the other ports.
+	  net_instaweb::RewriteOptions* request_options =
+		  ps_determine_request_options(ctx, *options, request_headers, response_headers, request_context,
+		  server_context, url, pagespeed_query_params, pagespeed_option_cookie);
+
 
 	  // Modify our options in response to request options or experiment settings,
 	  // if we need to.  If there are request options then ignore the experiment
@@ -287,7 +278,7 @@ namespace net_instaweb
 	  // settings.
 	  bool ok = true;
 	  if (request_options != nullptr) {
-		(*options)->Merge(*request_options);
+		(*options)->MergeRequestOptions(*request_options);
 		delete request_options;
 		request_options=nullptr;
 	  } else if ((*options)->running_experiment()) {

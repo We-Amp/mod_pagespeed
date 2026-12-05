@@ -221,6 +221,89 @@ TEST_F(JsDisableFilterTest, CspAllowsInlineScript) {
   ValidateExpected("csp_unsafe_inline", input_html, expected);
 }
 
+TEST_F(JsDisableFilterTest, MovedOnloadIsTheOnlyDataPagespeedOnload) {
+  // The moved onload handler is the element's only data-pagespeed-onload,
+  // whatever the letter case of the page's attributes.
+  const GoogleString input_html =
+      "<body>"
+      "<img data-pagespeed-onload=\"bar1()\" src=\"abc.jpg\""
+      " onload=\"foo1();\" DATA-PageSpeed-Onload=\"bar2()\">"
+      "</body>";
+  const GoogleString expected = StrCat(
+      "<body>"
+      "<img src=\"abc.jpg\" data-pagespeed-onload=\"foo1();\" onload=\"",
+      JsDisableFilter::kElementOnloadCode, "\"></body>");
+  ValidateExpected("page_data_pagespeed_onload", input_html, expected);
+}
+
+TEST_F(JsDisableFilterTest, OnloadCodeMarksTheElementWithoutAnAttribute) {
+  // The replacement onload handler records its run without writing an
+  // attribute.
+  EXPECT_EQ(
+      StringPiece::npos,
+      StringPiece(JsDisableFilter::kElementOnloadCode).find("setAttribute"));
+}
+
+TEST_F(JsDisableFilterTest, OnloadIsMovedOnceWithDeferJavascriptToo) {
+  // With defer_javascript and disable_javascript both enabled, an element's
+  // own onload handler is still the one data-pagespeed-onload holds.
+  options()->EnableFilter(RewriteOptions::kDeferJavascript);
+  Parse("both_filters",
+        "<body><img src=\"abc.jpg\" onload=\"foo1();\"></body>");
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find(
+                StrCat("<img src=\"abc.jpg\" data-pagespeed-onload=\"foo1();\" "
+                       "onload=\"",
+                       JsDisableFilter::kElementOnloadCode, "\">")))
+      << output_buffer_;
+  EXPECT_EQ(output_buffer_.find("data-pagespeed-onload"),
+            output_buffer_.rfind("data-pagespeed-onload"))
+      << output_buffer_;
+}
+
+TEST_F(JsDisableFilterTest, PageOnloadEqualToTheReplacementIsMoved) {
+  // An onload the page wrote is moved even when it reads like the
+  // replacement, and the page's own data-pagespeed-onload is dropped.
+  const GoogleString input_html =
+      StrCat("<body><img src=\"abc.jpg\" onload=\"",
+             JsDisableFilter::kElementOnloadCode,
+             "\" data-pagespeed-onload=\"bar1()\"></body>");
+  const GoogleString expected =
+      StrCat("<body><img src=\"abc.jpg\" data-pagespeed-onload=\"",
+             JsDisableFilter::kElementOnloadCode, "\" onload=\"",
+             JsDisableFilter::kElementOnloadCode, "\"></body>");
+  ValidateExpected("page_replacement_onload", input_html, expected);
+}
+
+TEST_F(JsDisableFilterTest,
+       PageOnloadEqualToTheReplacementIsMovedWithDeferJavascriptToo) {
+  // The same with defer_javascript and disable_javascript both enabled.
+  options()->EnableFilter(RewriteOptions::kDeferJavascript);
+  Parse("both_filters_page_replacement",
+        StrCat("<body><img src=\"abc.jpg\" onload=\"",
+               JsDisableFilter::kElementOnloadCode,
+               "\" data-pagespeed-onload=\"bar1()\"></body>"));
+  EXPECT_NE(GoogleString::npos,
+            output_buffer_.find(
+                StrCat("<img src=\"abc.jpg\" data-pagespeed-onload=\"",
+                       JsDisableFilter::kElementOnloadCode, "\" onload=\"",
+                       JsDisableFilter::kElementOnloadCode, "\">")))
+      << output_buffer_;
+  EXPECT_EQ(GoogleString::npos, output_buffer_.find("bar1()"))
+      << output_buffer_;
+}
+
+TEST_F(JsDisableFilterTest, OnloadCodeIsTheTextTheRuntimeAccepts) {
+  // The deferJs runtime runs a moved handler only for an element whose onload
+  // is exactly this text (js_defer.js, ELEMENT_ONLOAD_CODE), and the handler
+  // of <body> marks the element found by an element lookup.
+  EXPECT_STREQ(
+      "var elem=this;"
+      "if (this==window) elem=document.querySelector('body');"
+      "elem.pagespeedLoaded=true",
+      JsDisableFilter::kElementOnloadCode);
+}
+
 TEST_F(JsDisableFilterTest, InvalidUserAgent) {
   SetCurrentUserAgent("BlackListUserAgent");
   const char script[] =

@@ -97,6 +97,7 @@
   deferJsNs.DeferJs.PSA_ORIG_SRC = "data-pagespeed-orig-src";
   deferJsNs.DeferJs.PSA_ORIG_INDEX = "data-pagespeed-orig-index";
   deferJsNs.DeferJs.PAGESPEED_ONLOAD = "data-pagespeed-onload";
+  deferJsNs.DeferJs.ELEMENT_ONLOAD_CODE = "var elem=this;if (this==window) elem=document.querySelector('body');elem.pagespeedLoaded=true";
   deferJsNs.DeferJs.prototype.log = function(line, opt_exception) {
     if (this.logs) {
       this.logs.push("" + line);
@@ -668,11 +669,14 @@
     var onloadDeferredElements;
     if (document.querySelectorAll) {
       onloadDeferredElements = document.querySelectorAll(
-        "[" + deferJsNs.DeferJs.PAGESPEED_ONLOAD + "][data-pagespeed-loaded]"
+        "[" + deferJsNs.DeferJs.PAGESPEED_ONLOAD + "]"
       );
     }
     for (var i = 0; i < onloadDeferredElements.length; i++) {
       var elem = onloadDeferredElements.item(i);
+      if (elem["pagespeedLoaded"] !== true || elem.getAttribute("onload") !== deferJsNs.DeferJs.ELEMENT_ONLOAD_CODE) {
+        continue;
+      }
       var handlerStr = elem.getAttribute(deferJsNs.DeferJs.PAGESPEED_ONLOAD);
       var functionStr = "var psaFunc=function() {" + handlerStr + "};";
       window["eval"].call(window, functionStr);

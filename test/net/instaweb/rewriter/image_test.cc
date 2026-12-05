@@ -2519,6 +2519,34 @@ TEST_F(ImageTest, AnimatedGifToWebpTest) {
                               true);
 }
 
+// An animated GIF conversion that is still encoding frames when the default
+// WebP timeout passes is abandoned, and the GIF is left unconverted.
+TEST_F(ImageTest, AnimatedGifToWebpTimesOutAtDefaultTimeout) {
+  ASSERT_LT(0, RewriteOptions::kDefaultImageWebpTimeoutMs);
+  Image::CompressionOptions* options = new Image::CompressionOptions;
+  ConversionVarChecker conversion_var_checker(options);
+  options->webp_animated_quality = 25;
+  options->allow_webp_animated = true;
+  options->preferred_webp = WEBP_ANIMATED;
+  options->webp_conversion_timeout_ms =
+      RewriteOptions::kDefaultImageWebpTimeoutMs;
+
+  GoogleString buffer;
+  ImagePtr image(ReadFromFileWithOptions(kCradle, &buffer, options));
+  timer_.SetTimeDeltaUs(1);  // When creating the timeout handler
+  timer_.SetTimeDeltaUs(1);  // When setting deadline
+  timer_.SetTimeDeltaUs(     // During conversion
+      1000 * options->webp_conversion_timeout_ms + 1);
+  image->output_size();
+  EXPECT_EQ(ContentType::kGif, image->content_type()->type());
+  EXPECT_EQ(buffer, image->Contents());
+  conversion_var_checker.Test(0, 0, 0,  // gif
+                              0, 0, 0,  // png
+                              0, 0, 0,  // jpeg
+                              1, 0, 0,  // gif animated
+                              true);
+}
+
 // kCradle has 36 frames. An animation over the frame cap is left unconverted;
 // one at the cap is still converted.
 TEST_F(ImageTest, AnimatedGifOverFrameCapNotConverted) {
@@ -2561,6 +2589,27 @@ TEST_F(ImageTest, AnimatedGifOverFrameCapNotConvertedToAvif) {
   EXPECT_EQ(0, conversion_var_checker.AvifSuccesses(
                    Image::ConversionVariables::FROM_GIF_ANIMATED));
   EXPECT_EQ(0, conversion_var_checker.AvifTimeouts(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+}
+
+// A low-resolution preview is never an animation, so the animated AVIF
+// conversion is not attempted for it.
+TEST_F(ImageTest, AnimatedGifLowResNotConvertedToAvif) {
+  Image::CompressionOptions* options = new Image::CompressionOptions;
+  ConversionVarChecker conversion_var_checker(options);
+  options->preferred_avif = pagespeed::image_compression::LIBAVIF_ANIMATED;
+  options->allow_avif_animated = true;
+  options->avif_animated_quality = 50;
+
+  GoogleString buffer;
+  ImagePtr image(ReadFromFileWithOptions(kCradle, &buffer, options));
+  image->SetTransformToLowRes();
+  image->output_size();
+  EXPECT_EQ(ContentType::kGif, image->content_type()->type());
+  EXPECT_EQ(buffer, image->Contents());
+  EXPECT_EQ(0, conversion_var_checker.AvifFailures(
+                   Image::ConversionVariables::FROM_GIF_ANIMATED));
+  EXPECT_EQ(0, conversion_var_checker.AvifSuccesses(
                    Image::ConversionVariables::FROM_GIF_ANIMATED));
 }
 

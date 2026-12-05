@@ -31,14 +31,20 @@ namespace net_instaweb {
 
 namespace {
 
+// ASCII whitespace, which CSP parsing strips and splits on
+// (https://w3c.github.io/webappsec-csp/#parse-serialized-policy).
+const char kCspWhitespace[] = " \t\n\f\r";
+
+inline bool IsCspWhitespace(char ch) {
+  return StringPiece(kCspWhitespace).find(ch) != StringPiece::npos;
+}
+
 void TrimCspWhitespace(StringPiece* input) {
-  // AKA RWS in HTTP spec, which of course isn't the HTML notion of whitespace
-  // that TrimWhitespace uses.
-  while (!input->empty() && ((*input)[0] == ' ' || (*input)[0] == '\t')) {
+  while (!input->empty() && IsCspWhitespace((*input)[0])) {
     input->remove_prefix(1);
   }
 
-  while (input->ends_with(" ") || input->ends_with("\t")) {
+  while (!input->empty() && IsCspWhitespace((*input)[input->size() - 1])) {
     input->remove_suffix(1);
   }
 }
@@ -410,7 +416,7 @@ std::unique_ptr<CspSourceList> CspSourceList::Parse(StringPiece input) {
 
   TrimCspWhitespace(&input);
   StringPieceVector tokens;
-  SplitStringPieceToVector(input, " ", &tokens, true);
+  SplitStringPieceToVector(input, kCspWhitespace, &tokens, true);
 
   // A single token of 'none' is equivalent to an empty list, and means reject.
   //
@@ -500,10 +506,8 @@ std::unique_ptr<CspPolicy> CspPolicy::Parse(StringPiece input) {
   policy = std::make_unique<CspPolicy>();
   for (StringPiece token : tokens) {
     TrimCspWhitespace(&token);
-    // Directive name and value are separated by required whitespace,
-    // which per the grammar is SP or HTAB. Splitting on ' ' alone would
-    // drop a tab-separated directive entirely (fail-open).
-    StringPiece::size_type pos = token.find_first_of(" \t");
+    // Directive name and value are separated by ASCII whitespace.
+    StringPiece::size_type pos = token.find_first_of(kCspWhitespace);
     if (pos != StringPiece::npos) {
       StringPiece name = token.substr(0, pos);
       StringPiece value = token.substr(pos + 1);

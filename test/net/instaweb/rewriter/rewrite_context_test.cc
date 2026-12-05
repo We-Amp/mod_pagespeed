@@ -1687,6 +1687,34 @@ TEST_F(RewriteContextTest, DoNotModifyReferencesToUncacheableResources) {
   EXPECT_EQ(0, counting_url_async_fetcher()->fetch_count());
 }
 
+// A fetch of a rewritten URL whose input is not cacheable is answered, and
+// pages that reference the input are still left alone.
+TEST_F(RewriteContextTest, FetchOfUncacheableInputWritesNoMetadata) {
+  InitTrimFilters(kRewrittenResource);
+  InitResources();
+  GoogleString input_html(CssLinkHref("a_private.css"));
+
+  GoogleString content;
+  EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                            "a_private.css", "css", &content));
+  EXPECT_EQ("a", content);
+  ValidateNoChanges("trimmable_but_private", input_html);
+  ValidateNoChanges("trimmable_but_private", input_html);
+
+  // The same for an input that varies on the cookie.
+  ResponseHeaders vary_cookie_header;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &vary_cookie_header);
+  vary_cookie_header.Add(HttpAttributes::kVary, HttpAttributes::kCookie);
+  SetFetchResponse(AbsolutifyUrl("a_vary_cookie.css"), vary_cookie_header,
+                   " a ");
+  EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceRewriter::kFilterId,
+                            "a_vary_cookie.css", "css", &content));
+  EXPECT_EQ("a", content);
+  input_html = CssLinkHref("a_vary_cookie.css");
+  ValidateNoChanges("trimmable_but_vary_cookie", input_html);
+  ValidateNoChanges("trimmable_but_vary_cookie", input_html);
+}
+
 // Verifies that when an HTML document references an uncacheable resource, that
 // reference does get modified if cache ttl overriding is enabled.
 TEST_F(RewriteContextTest, CacheTtlOverridingForPrivateResources) {
@@ -1838,13 +1866,13 @@ TEST_F(RewriteContextTest, FetchUncacheableWithRewritesInLineOfServing) {
   GoogleString content;
 
   // The first time we serve the resource, we insert a memo that it is
-  // uncacheable, and a name mapping.
+  // uncacheable.  No name mapping is stored for an uncacheable input.
   EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceSyncFilter::kFilterId,
                             "a_private.css", "css", &content));
   EXPECT_EQ("a", content);
   EXPECT_EQ(0, lru_cache()->num_hits());
-  EXPECT_EQ(2, lru_cache()->num_misses());
-  EXPECT_EQ(2, lru_cache()->num_inserts());  // name mapping & uncacheable memo
+  EXPECT_EQ(1, lru_cache()->num_misses());
+  EXPECT_EQ(1, lru_cache()->num_inserts());  // uncacheable memo
   EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
 
   // Each subsequent time we serve the resource, we should experience a cache
@@ -1855,7 +1883,7 @@ TEST_F(RewriteContextTest, FetchUncacheableWithRewritesInLineOfServing) {
     EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceSyncFilter::kFilterId,
                               "a_private.css", "css", &content));
     EXPECT_EQ("a", content);
-    EXPECT_EQ(2, lru_cache()->num_hits());
+    EXPECT_EQ(1, lru_cache()->num_hits());
     EXPECT_EQ(0, lru_cache()->num_misses());
     EXPECT_EQ(0, lru_cache()->num_inserts());
     EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
@@ -1879,22 +1907,22 @@ TEST_F(RewriteContextTest, FetchUncacheableWithRewritesInLineOfServing) {
     EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceSyncFilter::kFilterId,
                               "a_private.css", "css", &content));
     EXPECT_EQ("b", content);
-    EXPECT_EQ(2, lru_cache()->num_hits());
+    EXPECT_EQ(1, lru_cache()->num_hits());
     EXPECT_EQ(0, lru_cache()->num_misses());
     EXPECT_EQ(0, lru_cache()->num_inserts());
     EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
   }
   ClearStats();
 
-  // After advancing the time, we should see new cache inserts.  Note that we
-  // also get a cache hit because the out-of-date entries are still there.
+  // After advancing the time, we should see a new cache insert.  Note that we
+  // also get a cache hit because the out-of-date entry is still there.
   AdvanceTimeMs(Timer::kMinuteMs * 50);
   EXPECT_TRUE(FetchResource(kTestDomain, TrimWhitespaceSyncFilter::kFilterId,
                             "a_private.css", "css", &content));
   EXPECT_EQ("b", content);
-  EXPECT_EQ(2, lru_cache()->num_hits());
+  EXPECT_EQ(1, lru_cache()->num_hits());
   EXPECT_EQ(0, lru_cache()->num_misses());
-  EXPECT_EQ(2, lru_cache()->num_inserts());
+  EXPECT_EQ(1, lru_cache()->num_inserts());
   EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
 }
 
@@ -2212,7 +2240,7 @@ TEST_F(RewriteContextTest, NotModifiedHasCacheControlOfFullResponse) {
   EXPECT_EQ(0, counting_url_async_fetcher()->fetch_count());
 }
 
-TEST_F(RewriteContextTest, NotModifiedKeepsPrivateInput) {
+TEST_F(RewriteContextTest, NotModifiedForPrivateInputIsBare) {
   InitTrimFiltersSync(kOnTheFlyResource);
   InitResources();
 
@@ -2225,12 +2253,9 @@ TEST_F(RewriteContextTest, NotModifiedKeepsPrivateInput) {
   ConditionalFetch(Encode(kTestDomain, TrimWhitespaceSyncFilter::kFilterId, "0",
                           "a_private.css", "css"),
                    &headers);
-  EXPECT_STREQ(full.LookupJoined(HttpAttributes::kCacheControl),
-               headers.LookupJoined(HttpAttributes::kCacheControl));
-  EXPECT_TRUE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
-  EXPECT_FALSE(headers.HasValue(HttpAttributes::kCacheControl, "public"));
-  EXPECT_FALSE(headers.HasValue(HttpAttributes::kCacheControl, "immutable"));
-  EXPECT_FALSE(headers.Has(HttpAttributes::kEtag));
+  EXPECT_TRUE(full.HasValue(HttpAttributes::kCacheControl, "private"));
+  // No record is stored for a private input, so the 304 is bare.
+  ExpectBareNotModified(headers);
 }
 
 TEST_F(RewriteContextTest, NotModifiedKeepsNoStoreInput) {

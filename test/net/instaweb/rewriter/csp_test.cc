@@ -548,6 +548,31 @@ TEST(CspParseTest, TabSeparated) {
                                   GoogleUrl("http://www.example.com/a.js")));
 }
 
+TEST(CspParseTest, LineBreakSeparated) {
+  // Directives and sources separated or surrounded by any ASCII whitespace,
+  // line breaks included, are all read.
+  std::unique_ptr<CspPolicy> policy(
+      CspPolicy::Parse("\n  default-src 'none';\r\n  script-src\n    'self'\n"
+                       "    'unsafe-inline';\f  img-src\rhttps:\n"));
+  ASSERT_TRUE(policy != nullptr);
+  const CspSourceList* default_src =
+      policy->SourceListFor(CspDirective::kDefaultSrc);
+  ASSERT_TRUE(default_src != nullptr);
+  EXPECT_TRUE(default_src->expressions().empty());
+  const CspSourceList* script_src =
+      policy->SourceListFor(CspDirective::kScriptSrc);
+  ASSERT_TRUE(script_src != nullptr);
+  ASSERT_EQ(1, script_src->expressions().size());
+  EXPECT_EQ(CspSourceExpression::kSelf, script_src->expressions()[0].kind());
+  EXPECT_TRUE(script_src->saw_unsafe_inline());
+  const CspSourceList* img_src = policy->SourceListFor(CspDirective::kImgSrc);
+  ASSERT_TRUE(img_src != nullptr);
+  ASSERT_EQ(1, img_src->expressions().size());
+  EXPECT_EQ(CspSourceExpression::kSchemeSource,
+            img_src->expressions()[0].kind());
+  EXPECT_FALSE(policy->PermitsInlineStyle());
+}
+
 TEST(CspParseTest, Repeated) {
   // Repeating within same policy doesn't do anything.
   std::unique_ptr<CspPolicy> policy(CspPolicy::Parse(

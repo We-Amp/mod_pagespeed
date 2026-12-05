@@ -41,6 +41,11 @@ bool IisInPlaceRequestAgrees(StringPiece iis_path, StringPiece raw_target,
          InPlaceRawPathIsCanonical(raw_target, module_path);
 }
 
+bool IisInPlaceHostAgrees(const char* host_header, StringPiece module_host) {
+  return host_header != nullptr &&
+         InPlaceHostHeaderAgrees(host_header, module_host);
+}
+
 bool IisPristineQuery(const wchar_t* value, size_t length,
                       std::wstring* query) {
   query->clear();

@@ -30,13 +30,17 @@
 #include "gtest/gtest.h"
 #include "net/instaweb/rewriter/public/process_context.h"
 #include "pagespeed/envoy/envoy_admin_fetch.h"
+#include "pagespeed/envoy/envoy_base_fetch.h"
 #include "pagespeed/envoy/envoy_rewrite_driver_factory.h"
 #include "pagespeed/envoy/envoy_rewrite_options.h"
 #include "pagespeed/envoy/envoy_server_context.h"
 #include "pagespeed/envoy/header_utils.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/time_util.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
 #include "source/common/stats/isolated_store_impl.h"
@@ -268,6 +272,83 @@ TEST_F(HttpFilterTest, InPlaceLookupServesOnlyGetAndHead) {
   EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
 }
 
+// A recorded response is stored only when its own Cache-Control lets a
+// shared cache keep it; a value with several directives is judged whole.
+TEST_F(HttpFilterTest, InPlaceRecordingHonoursEveryCacheControlDirective) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+
+  Statistics* stats = server_context_->statistics();
+  struct Case {
+    const char* path;
+    const char* cache_control;
+    bool stored;
+  };
+  const Case kCases[] = {
+      {"/private.css", "private, max-age=600", false},
+      {"/no-store.css", "no-store, max-age=0", false},
+      {"/no-cache.css", "no-cache, must-revalidate", false},
+      {"/shared.css", "public, max-age=600", true},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.cache_control);
+    const int64 inserted_before =
+        stats->GetVariable("ipro_recorder_inserted_into_cache")->Get();
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"}, {":path", c.path}, {":authority", "example.com"}};
+    ASSERT_EQ(FilterHeadersStatus::StopIteration,
+              filter->decodeHeaders(request, true));
+    for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0;
+         ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+    fake_dispatcher.runAllPendingCallbacks();
+
+    GoogleString date;
+    ASSERT_TRUE(ConvertTimeToString(server_context_->timer()->NowMs(), &date));
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"},
+        {"content-type", "text/css"},
+        {"date", date},
+        {"cache-control", c.cache_control}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->encodeHeaders(response, false));
+    Envoy::Buffer::OwnedImpl body("a{color:red}");
+    EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
+              filter->encodeData(body, true));
+    EXPECT_EQ(c.stored ? 1 : 0,
+              stats->GetVariable("ipro_recorder_inserted_into_cache")->Get() -
+                  inserted_before);
+  }
+}
+
 // Envoy routes on and forwards the path header as sent; the cache is keyed
 // on the module's canonical parse of it.  A path header that is not already
 // that canonical form is neither looked up nor recorded, and is passed on to
@@ -334,6 +415,181 @@ TEST_F(HttpFilterTest, InPlaceLookupNeedsTheCanonicalPath) {
   EXPECT_EQ(1u, fake_dispatcher.pendingCallbackCount());
   fake_dispatcher.runAllPendingCallbacks();
   EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
+}
+
+// Where the configuration has the module off, a request's PageSpeed=on does
+// not turn it on: an in-place eligible URL is passed on untouched, with no
+// cache lookup.  On standby the same request still turns it on.
+TEST_F(HttpFilterTest, RequestCannotTurnConfiguredOffBackOn) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOff);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+  auto new_filter = [&]() {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    return filter;
+  };
+
+  auto off_filter = new_filter();
+  Envoy::Http::TestRequestHeaderMapImpl off_headers{
+      {":method", "GET"},
+      {":path", "/a.css?PageSpeed=on"},
+      {":authority", "example.com"}};
+  EXPECT_EQ(FilterHeadersStatus::Continue,
+            off_filter->decodeHeaders(off_headers, true));
+  EXPECT_EQ(0u, fake_dispatcher.pendingCallbackCount());
+  EXPECT_EQ(0, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
+
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledStandby);
+  server_context_->ComputeSignature(options);
+  auto standby_filter = new_filter();
+  Envoy::Http::TestRequestHeaderMapImpl standby_headers{
+      {":method", "GET"},
+      {":path", "/a.css?PageSpeed=on"},
+      {":authority", "example.com"}};
+  EXPECT_EQ(FilterHeadersStatus::StopIteration,
+            standby_filter->decodeHeaders(standby_headers, true));
+  for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+  fake_dispatcher.runAllPendingCallbacks();
+  EXPECT_EQ(1, server_context_->rewrite_stats()->ipro_not_in_cache()->Get());
+}
+
+// A request with its own options (here from a query parameter) keeps them
+// for the whole request: the response after an in-place lookup miss is
+// handled with them.
+TEST_F(HttpFilterTest, RequestOptionsLastPastTheInPlaceLookup) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+
+  for (int i = 0; i < 3; ++i) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"},
+        {":path", "/static/a.css?PageSpeedFilters=-combine_css"},
+        {":authority", "example.com"}};
+    EXPECT_EQ(FilterHeadersStatus::StopIteration,
+              filter->decodeHeaders(request, true));
+    for (int j = 0; j < 500 && fake_dispatcher.pendingCallbackCount() == 0;
+         ++j) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+    fake_dispatcher.runAllPendingCallbacks();
+
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"}, {"content-type", "text/css"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->encodeHeaders(response, true));
+  }
+}
+
+// The fetch of a request with its own options keeps those options after the
+// filter is gone: a cached response is still checked against them.
+TEST_F(HttpFilterTest, InPlaceLookupOutlivesTheFilter) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+
+  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, nullptr /* proxy_fetch_factory */);
+  filter->setDecoderFilterCallbacks(decoder_callbacks_);
+  Envoy::Http::TestRequestHeaderMapImpl request{
+      {":method", "GET"},
+      {":path", "/static/a.css?PageSpeedFilters=-combine_css"},
+      {":authority", "example.com"}};
+  EXPECT_EQ(FilterHeadersStatus::StopIteration,
+            filter->decodeHeaders(request, true));
+  EnvoyBaseFetch* fetch = filter->base_fetch_for_testing();
+  ASSERT_NE(nullptr, fetch);
+  fetch->IncrementRefCount();  // As a pending cache callback holds it.
+  filter.reset();
+
+  ResponseHeaders cached;
+  cached.SetStatusAndReason(HttpStatus::kOK);
+  cached.Add(HttpAttributes::kContentType, "text/css");
+  cached.SetDateAndCaching(server_context_->timer()->NowMs(), 300 * 1000);
+  cached.ComputeCaching();
+  EXPECT_TRUE(fetch->IsCachedResultValid(cached));
+
+  for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  fake_dispatcher.runAllPendingCallbacks();
+  fetch->DecrementRefCount();
 }
 
 // DaemonHtmlCache has no recording on this server: the serving modes count

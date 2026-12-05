@@ -37,6 +37,13 @@ bool NgxSelfFetchPeerIsThisServer(const struct sockaddr* peer,
   return false;
 }
 
+bool NgxSelfFetchSettledOnThisHost(const struct sockaddr* tcp_peer,
+                                   const struct sockaddr* local,
+                                   const struct sockaddr* settled) {
+  return NgxSelfFetchPeerIsThisServer(tcp_peer, local) && settled != nullptr &&
+         LoopbackRouteFetcher::IsAddressOfThisHost(settled);
+}
+
 void NgxInitSelfFetchLabel(NgxSelfFetchLabel* label) {
   memset(label, 0, sizeof(*label));
   label->addr.sin_family = AF_INET;

@@ -23,6 +23,7 @@
 
 #include "http_request.h"  // NOLINT
 #include "pagespeed/kernel/base/callback.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
@@ -327,6 +328,26 @@ TEST_F(HeaderUtilTest, DisableCachingRelatedHeadersInErrHeaders) {
 // single merged header behind.
 class InPlaceSMaxAgeTest : public HeaderUtilTest {
  protected:
+  // An ordinary stylesheet response, as the stamp sees it.
+  void SetUp() override {
+    HeaderUtilTest::SetUp();
+    request_.status = HttpStatus::kOK;
+    request_.proto_num = 1001;
+    request_.content_type = "text/css";
+  }
+
+  // Whether the stamp is applied to a response with this Cache-Control.
+  bool Stamps(const char* cache_control) {
+    SetCacheControl(cache_control);
+    bool had = false;
+    GoogleString original;
+    const bool stamped = ApplyInPlaceSMaxAge(&request_, 10, &had, &original);
+    EXPECT_EQ(stamped ? StrCat(cache_control, ", s-maxage=10")
+                      : GoogleString(cache_control),
+              GetCacheControl());
+    return stamped;
+  }
+
   int CountCacheControl(apr_table_t* table) {
     int count = 0;
     apr_table_do(
@@ -449,6 +470,48 @@ TEST_F(InPlaceSMaxAgeTest, AuthenticatedUserIsNotStamped) {
   EXPECT_FALSE(ApplyInPlaceSMaxAge(&request_, 10, &had, &original));
   EXPECT_STREQ("max-age=600", GetCacheControl());
   EXPECT_EQ(1, CountCacheControl(request_.headers_out));
+}
+
+// Only a response ResponseHeaders::MayAddSMaxAgeForRequest allows gets the
+// s-maxage; any other goes out with the origin's Cache-Control as sent.
+TEST_F(InPlaceSMaxAgeTest, OnlyAResponseOthersMayShareIsStamped) {
+  EXPECT_TRUE(Stamps("max-age=600"));
+}
+
+TEST_F(InPlaceSMaxAgeTest, AnErrorOrARedirectIsNotStamped) {
+  for (int status : {HttpStatus::kNotFound, HttpStatus::kInternalServerError,
+                     HttpStatus::kMovedPermanently, HttpStatus::kNotModified}) {
+    SCOPED_TRACE(status);
+    request_.status = status;
+    EXPECT_FALSE(Stamps("max-age=600"));
+  }
+}
+
+TEST_F(InPlaceSMaxAgeTest, AResponseThatSetsACookieIsNotStamped) {
+  apr_table_set(request_.headers_out, HttpAttributes::kSetCookie, "session=1");
+  EXPECT_FALSE(Stamps("public, max-age=600"));
+  apr_table_unset(request_.headers_out, HttpAttributes::kSetCookie);
+  apr_table_set(request_.err_headers_out, HttpAttributes::kSetCookie,
+                "session=1");
+  EXPECT_FALSE(Stamps("public, max-age=600"));
+}
+
+TEST_F(InPlaceSMaxAgeTest, AResponseNoCacheMayStoreIsNotStamped) {
+  EXPECT_FALSE(Stamps("no-cache"));
+  EXPECT_FALSE(Stamps("no-store"));
+}
+
+TEST_F(InPlaceSMaxAgeTest, AResponseVaryingOnTheRequestIsNotStamped) {
+  apr_table_set(request_.headers_out, HttpAttributes::kVary,
+                HttpAttributes::kUserAgent);
+  EXPECT_FALSE(Stamps("max-age=600"));
+}
+
+TEST_F(InPlaceSMaxAgeTest, ACookieRequestIsStampedOnlyWhenMarkedShareable) {
+  apr_table_set(request_.headers_in, HttpAttributes::kCookie, "session=1");
+  request_.content_type = "application/json";
+  EXPECT_FALSE(Stamps("max-age=600"));
+  EXPECT_TRUE(Stamps("public, max-age=600"));
 }
 
 TEST_F(HeaderUtilTest, SelectiveRequestHeaders) {

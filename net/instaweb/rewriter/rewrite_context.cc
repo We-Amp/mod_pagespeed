@@ -311,6 +311,11 @@ class RewriteContext::OutputCacheCallback : public CacheInterface::Callback {
     // has been moved to cache_result_->revalidate or local_cache_ok and
     // stale_rewrite is true.
     if (use_partitions) {
+      if (local_cache_ok) {
+        // A candidate that is ok has nothing to revalidate, so the list
+        // always describes the partitions kept below.
+        cache_result_->revalidate.clear();
+      }
       cache_result_->partitions.reset(
           candidate_cache_result.partitions.release());
       // Remember that the cache contents are useable if needed. Also remember
@@ -2395,6 +2400,12 @@ bool RewriteContext::FetchWritesPartition() const {
   if (input.get() == nullptr || !input->is_authorized_domain()) {
     return false;
   }
+  // A result is stored only for an input that is cacheable, as for an HTML
+  // rewrite.
+  if (input->loaded() && input->HttpStatusOk() &&
+      !input->IsValidAndCacheable()) {
+    return false;
+  }
   // The output an HTML rewrite of this input creates, through the same
   // domain mapping (RewriteDriver::CreateOutputResourceFromResource).
   GoogleString failure_reason;
@@ -3306,6 +3317,16 @@ bool RewriteContext::PrepareFetch(const OutputResourcePtr& output_resource,
     message_handler->Message(kInfo,
                              "Rejected resource URL %s: segment too long",
                              output_resource->UrlEvenIfHashNotSet().c_str());
+    return false;
+  }
+  // Nor does it produce a URL whose path and leaf together are longer than
+  // max_url_size(), so refuse those too. (An in-place fetch has no hash and
+  // is for the URL that was requested, whatever its length.)
+  if (output_resource->has_hash() &&
+      !driver->WithinGeneratedUrlLimits(output_resource->full_name(),
+                                        output_resource->resolved_base(),
+                                        Options())) {
+    message_handler->Message(kInfo, "Rejected resource URL: URL too long");
     return false;
   }
   if (DecodeFetchUrls(output_resource, message_handler, &url_vector)) {

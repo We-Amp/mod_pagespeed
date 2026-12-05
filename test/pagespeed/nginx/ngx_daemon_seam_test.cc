@@ -528,12 +528,12 @@ TEST_F(NgxDaemonSeamTest, TheInPlaceBlockIsEnteredForGetAndHeadOnly) {
       "if(options->in_place_rewriting_enabled()&&options->"
       "enabled()&&options->IsAllowed(url.Spec())&&(r->method&"
       "(NGX_HTTP_GET|NGX_HTTP_HEAD))&&!r->internal&&"
-      "ps_in_place_url_agrees(r,url)){";
+      "ps_in_place_url_agrees(r,url)&&ps_in_place_host_header_agrees(r)){";
   const size_t block = body.find(condition);
   ASSERT_NE(GoogleString::npos, block)
       << "the in-place block admits more than GET and HEAD, an internally "
-         "redirected request, or a request the server and the module read "
-         "differently";
+         "redirected request, a request the server and the module read "
+         "differently, or a request whose Host header names another host";
   // Both branches really are inside it: the daemon record mark and the
   // classic lookup sit between the block's braces.
   const size_t open = block + condition.size() - 1;
@@ -912,6 +912,35 @@ TEST_F(NgxDaemonSeamTest, TheSmaxageRewriteSkipsAnAuthorizedRequest) {
       << "the s-maxage rewrite applies to the response to a request that "
          "carried Authorization; s-maxage lets a shared cache store that "
          "response and reuse it for other clients";
+}
+
+TEST_F(NgxDaemonSeamTest, TheSmaxageRewriteSkipsAResponseOthersMayNotShare) {
+  // The s-maxage is added only where the shared predicate allows it, asked
+  // on the headers as they stand and the request's own properties (unit
+  // tested in test/pagespeed/kernel/http/response_headers_test.cc).
+  const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
+  const size_t helper =
+      cc.find("staticboolps_may_add_s_maxage(ngx_http_request_t*r){");
+  ASSERT_NE(GoogleString::npos, helper);
+  const size_t helper_end = cc.find("ngx_int_tps_etag_header_filter(", helper);
+  ASSERT_NE(GoogleString::npos, helper_end);
+  const GoogleString helper_body = cc.substr(helper, helper_end - helper);
+  EXPECT_NE(GoogleString::npos,
+            helper_body.find("copy_request_headers_from_ngx(r,&request_"
+                             "headers);"));
+  EXPECT_NE(GoogleString::npos,
+            helper_body.find("copy_response_headers_from_ngx(r,&unstamped);"));
+  EXPECT_NE(GoogleString::npos,
+            helper_body.find("returnunstamped.MayAddSMaxAgeForRequest("
+                             "request_headers.GetProperties());"));
+  const size_t fn_end =
+      cc.find("staticngx_int_tps_read_file_buffer(", helper_end);
+  ASSERT_NE(GoogleString::npos, fn_end);
+  const GoogleString body = cc.substr(helper_end, fn_end - helper_end);
+  EXPECT_NE(GoogleString::npos,
+            body.find("if(s_maxage_sec!=-1&&ps_may_add_s_maxage(r)){"))
+      << "the s-maxage rewrite applies to a response no shared cache may "
+         "keep for other clients";
 }
 
 TEST_F(NgxDaemonSeamTest, TheCompletionPoolIsOwnedByTheRecordArm) {

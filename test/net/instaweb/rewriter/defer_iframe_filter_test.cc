@@ -71,6 +71,84 @@ TEST_F(DeferIframeFilterTest, TestDeferIframe) {
   ValidateExpected("defer_iframe", input_html, output_html);
 }
 
+// A deferred iframe does not keep its content.
+TEST_F(DeferIframeFilterTest, RenamedIframeDropsItsContent) {
+  StringPiece defer_iframe_js_code =
+      server_context()->static_asset_manager()->GetAsset(
+          StaticAssetEnum::DEFER_IFRAME, options());
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<iframe src=\"http://test.com/1.html\">"
+      "<script>var a = 1;</script><img src=\"a.jpg\">"
+      "</iframe>"
+      "<iframe src=\"http://test.com/2.html\">No iframes.</iframe>"
+      "</body>";
+  GoogleString output_html =
+      StrCat("<head></head><body><script type=\"text/javascript\">",
+             defer_iframe_js_code, "pagespeed.deferIframeInit();</script>",
+             GeneratePagespeedIframeTag("http://test.com/1.html"),
+             GeneratePagespeedIframeTag("http://test.com/2.html"), "</body>");
+  ValidateExpected("defer_iframe_content", input_html, output_html);
+}
+
+// Also for an unclosed iframe whose content arrives after a flush.
+TEST_F(DeferIframeFilterTest, UnclosedRenamedIframeDropsItsContent) {
+  StringPiece defer_iframe_js_code =
+      server_context()->static_asset_manager()->GetAsset(
+          StaticAssetEnum::DEFER_IFRAME, options());
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse(kTestDomain);
+  rewrite_driver()->ParseText("<body><iframe src=\"http://test.com/1.html\">");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText("<script>var a = 1;</script></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ(
+      StrCat("<body><script type=\"text/javascript\">", defer_iframe_js_code,
+             "pagespeed.deferIframeInit();</script>"
+             "<pagespeed_iframe src=\"http://test.com/1.html\">"
+             "<script type=\"text/javascript\">",
+             DeferIframeFilter::kDeferIframeIframeJs, "</script>"),
+      output_buffer_);
+}
+
+// An iframe written as "<iframe .../>" on an HTML page stays open, as in a
+// browser, and is deferred without its content.
+TEST_F(DeferIframeFilterTest, SelfClosedIframeInHtmlDropsItsContent) {
+  StringPiece defer_iframe_js_code =
+      server_context()->static_asset_manager()->GetAsset(
+          StaticAssetEnum::DEFER_IFRAME, options());
+  GoogleString input_html =
+      "<head></head>"
+      "<body>"
+      "<iframe src=\"http://test.com/1.html\"/>"
+      "<img src=\"a.jpg\">"
+      "</iframe>"
+      "</body>";
+  GoogleString output_html =
+      StrCat("<head></head><body><script type=\"text/javascript\">",
+             defer_iframe_js_code,
+             "pagespeed.deferIframeInit();</script>"
+             "<pagespeed_iframe src=\"http://test.com/1.html\"/>"
+             "<script type=\"text/javascript\">",
+             DeferIframeFilter::kDeferIframeIframeJs,
+             "</script></pagespeed_iframe></body>");
+  ValidateExpected("defer_iframe_self_closed", input_html, output_html);
+}
+
+// An iframe that is not deferred keeps its content unchanged.
+TEST_F(DeferIframeFilterTest, IframeInTextElementKeepsItsContent) {
+  for (const char* tag : {"noscript", "noembed", "noframes"}) {
+    SCOPED_TRACE(tag);
+    ValidateNoChanges(
+        StrCat("defer_iframe_text_content_", tag),
+        StrCat("<head></head><body><", tag,
+               "><iframe src=\"http://test.com/1.html\">No iframes.</", tag,
+               "><b title=\"x\"></iframe></", tag, "></body>"));
+  }
+}
+
 TEST_F(DeferIframeFilterTest, CspForbidsInlineScript) {
   // Under a script-src policy without 'unsafe-inline' the browser would
   // block the inline iframe-swap scripts, so the iframe must be left

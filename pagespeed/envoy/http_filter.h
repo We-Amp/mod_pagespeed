@@ -137,6 +137,11 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
                              net_instaweb::ProxyFetchFactory*);
   ~HttpPageSpeedDecoderFilter() override;
 
+  // The fetch that answers this request, or nullptr before decodeHeaders.
+  net_instaweb::EnvoyBaseFetch* base_fetch_for_testing() const {
+    return base_fetch_;
+  }
+
   // Http::StreamFilterBase
   void onDestroy() override;
 
@@ -268,6 +273,9 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   const net_instaweb::RewriteOptions* options_{nullptr};
   net_instaweb::RewriteDriver* rewrite_driver_{nullptr};
   net_instaweb::InPlaceResourceRecorder* recorder_{nullptr};
+  // Whether the URL a cache miss would be recorded under is the path header
+  // as sent, query included.
+  bool ipro_record_key_agrees_{false};
   // The method of the client's request (the base fetch runs HEAD as GET).
   net_instaweb::RequestHeaders::Method client_method_{
       net_instaweb::RequestHeaders::kGet};
@@ -277,6 +285,9 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
 
   // Query parameter and header-based options support
   net_instaweb::RewriteQuery rewrite_query_;
+  // This request's options when they differ from the server's.  options_ may
+  // point at them, so they live as long as the filter; fetches and drivers
+  // get their own copies.
   std::unique_ptr<net_instaweb::RewriteOptions> custom_options_;
   std::unique_ptr<net_instaweb::GoogleUrl> stripped_gurl_;
   // Response headers used for query option parsing - must be a member

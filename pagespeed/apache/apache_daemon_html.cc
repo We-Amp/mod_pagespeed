@@ -255,11 +255,10 @@ ApacheDaemonHtmlPass ApacheDaemonHtmlClassifyPass(const request_rec* r,
     *cause = "multi_hop";
     return ApacheDaemonHtmlPass::kInternal;
   }
-  // ap_die sets the error status on the request before it redirects to an
-  // ErrorDocument, and the redirected request starts with that status.
-  // The verdict depends on r->status, which a handler may change later: it
-  // is safe because a recording starts only on a 200.
-  if (prev->status != HTTP_OK || r->status != HTTP_OK) {
+  // An ErrorDocument pass, the same rule the handler and map_to_storage
+  // decline on.  The verdict depends on r->status, which a handler may
+  // change later: it is safe because a recording starts only on a 200.
+  if (InstawebContext::IsErrorPass(r)) {
     *cause = "error_document";
     return ApacheDaemonHtmlPass::kInternal;
   }

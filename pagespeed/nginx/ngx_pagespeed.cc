@@ -113,6 +113,7 @@
 #include "pagespeed/system/system_thread_system.h"
 
 extern ngx_module_t ngx_pagespeed;
+extern ngx_module_t ngx_pagespeed_etag_filter;
 
 // Unused flag, see
 // http://lxr.evanmiller.org/http/source/http/ngx_http_request.h#L130
@@ -726,9 +727,12 @@ ngx_int_t ps_base_fetch_handler(ngx_http_request_t* r) {
     if (!status_ok && (ctx->base_fetch->base_fetch_type() != kHtmlTransform &&
                        ctx->base_fetch->base_fetch_type() != kIproLookup &&
                        ctx->base_fetch->base_fetch_type() != kAdminPage)) {
+      ps_set_buffered(r, false);
       ps_release_base_fetch(ctx);
-      ngx_http_filter_finalize_request(r, nullptr, status_code);
-      return NGX_DONE;
+      // The request is answered with nginx's error page and finished like
+      // any other response; the connection then serves its next request.
+      ngx_http_clean_header(r);
+      return ngx_http_special_response_handler(r, status_code);
     }
 
     const bool ipro_lookup_miss =
@@ -2303,6 +2307,20 @@ GoogleString ps_determine_url(ngx_http_request_t* r) {
                 str_to_string_piece(r->unparsed_uri));
 }
 
+// True when the Host header names r->headers_in.server, the host of the
+// module's URL (InPlaceHostHeaderAgrees, unit-tested).
+bool ps_in_place_host_header_agrees(ngx_http_request_t* r) {
+  if (r->headers_in.host != nullptr) {
+    return InPlaceHostHeaderAgrees(
+        str_to_string_piece(r->headers_in.host->value),
+        str_to_string_piece(r->headers_in.server));
+  }
+  // No Host header: agrees from HTTP/2 on (:authority), and before that
+  // when the request line names no host either.
+  return r->http_version >= NGX_HTTP_VERSION_20 ||
+         r->headers_in.server.len == 0;
+}
+
 // In-place optimization keys its lookups and recordings on the URL the
 // module parsed from the request line; the server selected the location,
 // applied its access rules and chooses the response on its own reading of
@@ -2672,9 +2690,17 @@ bool ps_determine_options(
 
   // Modify our options in response to request options if specified.
   if (have_request_options) {
-    (*options)->Merge(*request_options);
+    // Off and unplugged ("pagespeed off" is unplugged on nginx) are set by
+    // configuration only: a request can neither turn the module back on
+    // there nor set unplugged.  A request's "unplugged" means "off", which
+    // still serves .pagespeed. resources.
+    const bool unplugged_by_config = (*options)->unplugged();
+    (*options)->MergeRequestOptions(*request_options);
     delete request_options;
     request_options = nullptr;
+    if (!unplugged_by_config && (*options)->unplugged()) {
+      (*options)->set_enabled(RewriteOptions::kEnabledOff);
+    }
   }
 
   // If we're running an experiment and processing html then modify our options
@@ -4233,6 +4259,28 @@ void ps_warn_admin_exposure(ngx_http_request_t* r,
                                server_context->config()->public_admin_access());
 }
 
+// THE PASS THE REQUEST LINE STARTED.  The module answers the request line's
+// URL itself (a .pagespeed. resource, a MapProxyDomain path, a cache purge)
+// only on the pass that request line started.  A pass after an internal
+// redirect (error_page, try_files, index, a named location,
+// X-Accel-Redirect) is served by the server for its own target; a rewrite in
+// the rewrite phases keeps the pass.  The mark is set in POST_READ, in the
+// context slot of the etag filter module, which keeps no context of its own.
+char ps_request_line_pass_mark;
+
+ngx_int_t ps_request_line_pass_post_read_handler(ngx_http_request_t* r) {
+  if (r == r->main) {
+    ngx_http_set_ctx(r, &ps_request_line_pass_mark, ngx_pagespeed_etag_filter);
+  }
+  return NGX_DECLINED;
+}
+
+bool ps_on_request_line_pass(ngx_http_request_t* r) {
+  return r == r->main &&
+         ngx_http_get_module_ctx(r, ngx_pagespeed_etag_filter) ==
+             &ps_request_line_pass_mark;
+}
+
 // Set us up for processing a request.  Creates a request context and determines
 // which handler should deal with the request.
 RequestRouting::Response ps_route_request(ngx_http_request_t* r) {
@@ -4282,7 +4330,8 @@ RequestRouting::Response ps_route_request(ngx_http_request_t* r) {
           ps_route_admin_url(r, url, global_options, client_is_loopback)) {
     return *admin_response;
   }
-  if (ps_is_cache_purge_request(r, global_options)) {
+  if (ps_on_request_line_pass(r) &&
+      ps_is_cache_purge_request(r, global_options)) {
     return RequestRouting::kCachePurge;
   }
   if (ps_is_beacon_request(r, url, global_options)) {
@@ -4872,6 +4921,11 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
 
   bool pagespeed_resource =
       !html_rewrite && cfg_s->server_context->IsPagespeedResource(url);
+  // A .pagespeed. URL is answered only on the pass its request line started
+  // (see ps_on_request_line_pass); any later pass is left to the server.
+  if (pagespeed_resource && !ps_on_request_line_pass(r)) {
+    return NGX_DECLINED;
+  }
   bool is_an_admin_handler =
       response_category == RequestRouting::kStatistics ||
       response_category == RequestRouting::kGlobalStatistics ||
@@ -5034,8 +5088,10 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
     GoogleString host_header;
 
     // Only GET and HEAD are answered through the proxy branch (and so from
-    // the cache); any other method is left to nginx.
+    // the cache); any other method is left to nginx, and so is any pass but
+    // the one the request line started (see ps_on_request_line_pass).
     if ((r->method == NGX_HTTP_GET || r->method == NGX_HTTP_HEAD) &&
+        ps_on_request_line_pass(r) &&
         options->domain_lawyer()->MapOriginUrl(url, &mapped_url, &host_header,
                                                &is_proxy) &&
         is_proxy) {
@@ -5120,13 +5176,21 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
   // server: it does not look them up and does not record them (r->internal
   // is set on the pass after an internal redirect).  And it leaves a request
   // the server and the module read differently to the server, for the same
-  // two reasons (see ps_in_place_url_agrees).
+  // two reasons (see ps_in_place_url_agrees), and a request whose Host header
+  // names another host (ps_in_place_host_header_agrees).
+  //
+  // A response is recorded only when the URL's query is r->args
+  // (InPlaceQueryAgrees) and the request either carries a Host header or
+  // names no host at all; lookup is not affected.
   if (options->in_place_rewriting_enabled() && options->enabled() &&
       options->IsAllowed(url.Spec()) &&
       (r->method & (NGX_HTTP_GET | NGX_HTTP_HEAD)) && !r->internal &&
-      ps_in_place_url_agrees(r, url)) {
+      ps_in_place_url_agrees(r, url) && ps_in_place_host_header_agrees(r)) {
     ctx->in_place_uri = str_to_string_piece(r->uri).as_string();
     ctx->in_place_args = str_to_string_piece(r->args).as_string();
+    ctx->in_place_record_key_agrees =
+        InPlaceQueryAgrees(str_to_string_piece(r->args), url) &&
+        (r->headers_in.host != nullptr || r->headers_in.server.len == 0);
     const IproDisposition disposition =
         IproDispositionFor(cfg_s->server_context->daemon_health());
     if (disposition == IproDisposition::kDaemonSubstrate) {
@@ -5146,8 +5210,8 @@ ngx_int_t ps_resource_handler(ngx_http_request_t* r, bool html_rewrite,
       // header_only in its core header filter, downstream of this module's,
       // so at the module's own position the flag is not set for a HEAD yet.
       // The method has been known since the request line was parsed, and a
-      // HEAD has no body to record.
-      if (!(r->method & NGX_HTTP_HEAD)) {
+      // HEAD has no body to record; see in_place_record_key_agrees.
+      if (ctx->in_place_record_key_agrees && !(r->method & NGX_HTTP_HEAD)) {
         ctx->daemon_record_pending = true;
       }
     } else if (disposition == IproDisposition::kOff) {
@@ -5449,6 +5513,18 @@ ngx_int_t ps_daemon_html_final_enforcement(ngx_http_request_t* r,
   return NGX_OK;
 }
 
+// Whether the response r is about to send may be given the in-place s-maxage
+// (ResponseHeaders::MayAddSMaxAgeForRequest), judged on its headers as they
+// are now and on the request's own properties.
+static bool ps_may_add_s_maxage(ngx_http_request_t* r) {
+  RequestHeaders request_headers;
+  copy_request_headers_from_ngx(r, &request_headers);
+  // A copy, with a Date and its caching computed.
+  ResponseHeaders unstamped;
+  copy_response_headers_from_ngx(r, &unstamped);
+  return unstamped.MayAddSMaxAgeForRequest(request_headers.GetProperties());
+}
+
 ngx_int_t ps_etag_header_filter(ngx_http_request_t* r) {
   ps_request_ctx_t* ctx = ps_get_request_context(r);
   // A Markdown answer of the HTML cache: the module's last header filter,
@@ -5502,12 +5578,14 @@ ngx_int_t ps_etag_header_filter(ngx_http_request_t* r) {
   // here would grant downstream caches a permission the origin did not give.
   // This is the header the recorder's has_authorization is computed from, so
   // the two cannot disagree.
+  //
+  // And only where ps_may_add_s_maxage allows it.
   if (ctx && ctx->recorder && !ctx->daemon_recorder &&
       r->headers_in.authorization == nullptr) {
     ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
     int s_maxage_sec =
         cfg_s->server_context->global_options()->EffectiveInPlaceSMaxAgeSec();
-    if (s_maxage_sec != -1) {
+    if (s_maxage_sec != -1 && ps_may_add_s_maxage(r)) {
       GoogleString existing_cache_control;
       bool cache_control_present =
           ps_get_cache_control(r, &existing_cache_control);
@@ -6233,7 +6311,10 @@ ngx_int_t ps_in_place_check_header_filter(ngx_http_request_t* r) {
     // header filter, downstream of this one.  The header_only test above is
     // not dead: nginx's post_action sets the flag before its internal
     // redirect and keeps the method, and such a request has no body either.
-    if (r->method & NGX_HTTP_HEAD) {
+    //
+    // Nor does a request whose query is not r->args
+    // (in_place_record_key_agrees).
+    if ((r->method & NGX_HTTP_HEAD) || !ctx->in_place_record_key_agrees) {
       return ps_decline_request(r);
     }
     const SystemRewriteOptions* options =
@@ -7127,13 +7208,13 @@ void ps_report_abi_mismatch(ngx_http_request_t* r) {
 // A fetch the module issues to its own server must not pass an access rule
 // by address: it arrives from this server's own address (or over loopback)
 // whoever the original client was, so `allow 127.0.0.1` and the like would
-// admit it.  POST_READ runs before every access rule (and before realip,
-// whose handler is registered ahead of ours), so a recognized self-fetch is
-// relabeled here to a reserved non-local address for the whole request,
-// internal redirects included; the request pool's cleanup puts the real
-// address back.  Recognition takes both the module's User-Agent marker and a
-// peer that is this server, so a remote client cannot use the marker to
-// shed its own address.  See ngx_self_fetch_label.h.
+// admit it.  POST_READ runs before every access rule, so a recognized
+// self-fetch is relabeled here to a reserved non-local address for the whole
+// request, internal redirects included; the request pool's cleanup puts the
+// real address back.  Recognition takes both the module's User-Agent marker
+// and a client address that is this server, as realip settled it (the
+// handler runs last in POST_READ): a visitor forwarded by a proxy on this
+// host keeps its own address.  See ngx_self_fetch_label.h.
 struct ps_self_fetch_relabel_t {
   NgxSelfFetchLabel label;
   NgxSelfFetchSaved<ngx_connection_t> saved;
@@ -7141,6 +7222,23 @@ struct ps_self_fetch_relabel_t {
 
 void ps_self_fetch_restore(void* data) {
   NgxRestoreSelfFetch(static_cast<ps_self_fetch_relabel_t*>(data)->saved);
+}
+
+// The connection's own peer, which realip does not change, is this server and
+// the client address realip settled on is another address of this host.
+bool ps_self_fetch_settled_on_this_host(ngx_connection_t* c,
+                                        const struct sockaddr* local) {
+  if (c->fd == static_cast<ngx_socket_t>(-1)) {
+    return false;
+  }
+  struct sockaddr_storage tcp_peer;
+  socklen_t len = sizeof(tcp_peer);
+  if (getpeername(c->fd, reinterpret_cast<struct sockaddr*>(&tcp_peer), &len) !=
+      0) {
+    return false;
+  }
+  return NgxSelfFetchSettledOnThisHost(
+      reinterpret_cast<const struct sockaddr*>(&tcp_peer), local, c->sockaddr);
 }
 
 ngx_int_t ps_self_fetch_post_read_handler(ngx_http_request_t* r) {
@@ -7152,7 +7250,8 @@ ngx_int_t ps_self_fetch_post_read_handler(ngx_http_request_t* r) {
   const struct sockaddr* local =
       ngx_connection_local_sockaddr(c, nullptr, 0) == NGX_OK ? c->local_sockaddr
                                                              : nullptr;
-  if (!NgxSelfFetchPeerIsThisServer(c->sockaddr, local)) {
+  if (!NgxSelfFetchPeerIsThisServer(c->sockaddr, local) &&
+      !ps_self_fetch_settled_on_this_host(c, local)) {
     return NGX_DECLINED;
   }
   ngx_pool_cleanup_t* cln =
@@ -7377,12 +7476,17 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
     *h = ps_preaccess_handler;
 
     // The module's own fetches present as a non-local client to every access
-    // rule; see ps_self_fetch_post_read_handler.
-    ngx_http_handler_pt* sf_h = static_cast<ngx_http_handler_pt*>(
-        ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers));
-    if (sf_h == nullptr) {
+    // rule; see ps_self_fetch_post_read_handler.  nginx runs a phase's
+    // handlers from the last registered to the first, so the handler goes
+    // first in the list: it runs behind every other POST_READ handler,
+    // realip's included.
+    ngx_array_t* post_read = &cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers;
+    if (ngx_array_push(post_read) == nullptr) {
       return NGX_ERROR;
     }
+    ngx_http_handler_pt* sf_h =
+        static_cast<ngx_http_handler_pt*>(post_read->elts);
+    ngx_memmove(sf_h + 1, sf_h, (post_read->nelts - 1) * sizeof(*sf_h));
     *sf_h = ps_self_fetch_post_read_handler;
 
     // Module-minted entity tags never reach a handler or an upstream; see
@@ -7411,6 +7515,15 @@ ngx_int_t ps_init(ngx_conf_t* cf) {
       return NGX_ERROR;
     }
     *dh_h = ps_daemon_html_post_read_handler;
+
+    // The mark of the pass the request line started; see
+    // ps_on_request_line_pass.
+    ngx_http_handler_pt* rl_h = static_cast<ngx_http_handler_pt*>(
+        ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE].handlers));
+    if (rl_h == nullptr) {
+      return NGX_ERROR;
+    }
+    *rl_h = ps_request_line_pass_post_read_handler;
 
     // Observe-only Web-Bot-Auth classifier, default-off. Runs in
     // the same phase; early-returns NGX_DECLINED unless WebBotAuth is enabled.
@@ -8317,6 +8430,8 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
 
 }  // namespace net_instaweb
 
+// This module keeps no context of its own: its ctx slot is reserved for the
+// request-line pass mark (see ps_on_request_line_pass).
 ngx_module_t ngx_pagespeed_etag_filter = {
     NGX_MODULE_V1, &net_instaweb::ps_etag_filter_module,
     nullptr,       NGX_HTTP_MODULE,

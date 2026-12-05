@@ -256,6 +256,27 @@ TEST(ApacheSiteCacheFragmentPinTest, RequestsApplyTheirRecordsFragment) {
       << "a fragment set for the directory or by remote configuration wins";
 }
 
+// The request's own options (query parameters, request headers, cookies)
+// are merged over the directory's through the merge that keeps a
+// configured off or unplugged state; that call site needs a live httpd, so
+// it is pinned by reading the source.  The merge itself is tested in
+// rewrite_options_test.cc.
+TEST(ApacheRequestOptionsPinTest, RequestOptionsKeepTheConfiguredOffState) {
+  const GoogleString source = ReadApacheSource("instaweb_handler.cc");
+  const size_t compute =
+      source.find("void InstawebHandler::ComputeCustomOptions()");
+  ASSERT_NE(GoogleString::npos, compute);
+  const size_t end = source.find("\n}\n", compute);
+  ASSERT_NE(GoogleString::npos, end);
+  const GoogleString body = source.substr(compute, end - compute);
+  const size_t query = body.find("rewrite_query_.options()");
+  ASSERT_NE(GoogleString::npos, query);
+  EXPECT_NE(GoogleString::npos,
+            body.find("custom_options_->MergeRequestOptions(*query_options);",
+                      query));
+  EXPECT_EQ(GoogleString::npos, body.find("Merge(*query_options)", query));
+}
+
 TEST_F(ApacheHostNamesTest, TheServerNameAndExactAliasesAreTheNames) {
   const ConfiguredHostNames names = OwnNames();
   EXPECT_EQ("www.example.test", names.primary);

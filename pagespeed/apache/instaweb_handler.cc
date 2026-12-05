@@ -137,6 +137,23 @@ const size_t kMaxPostSizeBytes = 131072;
 // client: the handler then returns HTTP_FORBIDDEN.
 const char kPagespeedForbiddenNote[] = "mod_pagespeed_forbidden";
 
+// Request note holding the filename instaweb_map_to_storage cleared.
+const char kPagespeedClearedFilenameNote[] = "mod_pagespeed_cleared_filename";
+
+// instaweb_map_to_storage takes a request the module may answer off the
+// filesystem: it clears request->filename and keeps core_map_to_storage from
+// mapping it.  A request the module's handler then declines goes on to the
+// handlers of other modules with its filename.  Its last path segment was
+// never looked up on disk, so it is passed on as naming no file.
+void RestoreClearedFilename(request_rec* request) {
+  if (request->filename != nullptr) return;
+  const char* filename =
+      apr_table_get(request->notes, kPagespeedClearedFilenameNote);
+  if (filename == nullptr) return;
+  request->filename = apr_pstrdup(request->pool, filename);
+  request->finfo.filetype = APR_NOFILE;
+}
+
 }  // namespace
 
 // Declared extern in instaweb_handler.h; defined outside the anonymous
@@ -359,7 +376,7 @@ void InstawebHandler::ComputeCustomOptions() {
           server_context_->apache_factory()->NewRewriteOptions());
       custom_options_->Merge(*options_);
     }
-    custom_options_->Merge(*query_options);
+    custom_options_->MergeRequestOptions(*query_options);
     // Don't run any experiments if we're handling a customized request, unless
     // EnrollExperiment is on.
     if (!custom_options_->enroll_experiment()) {
@@ -429,12 +446,12 @@ void InstawebHandler::RemoveStrippedResponseHeadersFromApacheRequest() {
       // device property information is needed for the stripping.
       RequestContextPtr null_request_context;
       RewriteQuery::ScanHeader(
-          true /* enable options */, "" /* request option override */,
+          RewriteQuery::kAllOptions, "" /* request option override */,
           null_request_context, &tmp_err_resp_headers,
           nullptr /* device_properties */, unused_opts1.get(),
           server_context_->message_handler());
       RewriteQuery::ScanHeader(
-          true /* enable options */, "" /* request option override */,
+          RewriteQuery::kAllOptions, "" /* request option override */,
           null_request_context, &tmp_resp_headers,
           nullptr /* device_properties */, unused_opts2.get(),
           server_context_->message_handler());
@@ -542,16 +559,24 @@ void InstawebHandler::AttachInPlaceRecorder(IproRecorder* recorder,
                                             bool rewrite_caching_headers) {
   // See mod_instaweb.cc:mod_pagespeed_register_hooks for why the classic path
   // needs all three filters.
-  ap_add_output_filter(kModPagespeedInPlaceOriginCachingName, recorder,
+  //
+  // The filters share one slot in the request pool that holds the recorder,
+  // not the recorder itself: instaweb_in_place_check_headers_filter deletes
+  // the recorder at EOS and empties the slot, and the filters ahead of it can
+  // still be called after that.
+  IproRecorder** recorder_slot = static_cast<IproRecorder**>(
+      apr_palloc(request_->pool, sizeof(*recorder_slot)));
+  *recorder_slot = recorder;
+  ap_add_output_filter(kModPagespeedInPlaceOriginCachingName, recorder_slot,
                        request_, request_->connection);
-  ap_add_output_filter(kModPagespeedInPlaceFilterName, recorder, request_,
+  ap_add_output_filter(kModPagespeedInPlaceFilterName, recorder_slot, request_,
                        request_->connection);
   if (rewrite_caching_headers) {
-    ap_add_output_filter(kModPagespeedInPlaceFixHeadersName, recorder, request_,
-                         request_->connection);
+    ap_add_output_filter(kModPagespeedInPlaceFixHeadersName, recorder_slot,
+                         request_, request_->connection);
   }
-  ap_add_output_filter(kModPagespeedInPlaceCheckHeadersName, recorder, request_,
-                       request_->connection);
+  ap_add_output_filter(kModPagespeedInPlaceCheckHeadersName, recorder_slot,
+                       request_, request_->connection);
   // Add a contingency cleanup path in case some module munches
   // (or doesn't produce at all) an EOS bucket. If everything
   // goes well, we will just remove it befoe cleaning up ourselves.
@@ -1090,9 +1115,21 @@ bool InstawebHandler::HandleAsInPlace() {
   }
 
   // A request httpd redirected internally or rewrote to another target is
-  // still looked up, but its response is not recorded under the URL
+  // left to Apache: what httpd serves for it is not what is kept under the
+  // URL, so the request is neither looked up nor recorded
   // (InstawebContext::InPlaceTargetKept).
-  const bool may_record = InstawebContext::InPlaceTargetKept(request_);
+  if (!InstawebContext::InPlaceTargetKept(request_)) {
+    ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request_,
+                  "Request not in-place optimized because: httpd redirected "
+                  "or rewrote it: %s",
+                  request_->uri);
+    return handled;
+  }
+
+  // Any other request is looked up, but its response is recorded only under
+  // the query httpd serves (InstawebContext::InPlaceRecordQueryAgrees).
+  const bool may_record =
+      InstawebContext::InPlaceRecordQueryAgrees(request_, stripped_gurl_);
 
   // Which in-place substrate this server is on.  Resolved once at startup;
   // read here, never recomputed and never logged from, so a missing daemon
@@ -1728,12 +1765,29 @@ bool InstawebHandler::is_pagespeed_subrequest(request_rec* request) {
 
 /* static */
 apr_status_t InstawebHandler::instaweb_handler(request_rec* request) {
+  // Every way out of the handler that passes the request on, with the module
+  // on, off or unplugged.
+  const apr_status_t ret = instaweb_handler_impl(request);
+  if (ret == DECLINED) {
+    RestoreClearedFilename(request);
+  }
+  return ret;
+}
+
+/* static */
+apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
   apr_status_t ret = DECLINED;
   ApacheServerContext* server_context =
       InstawebContext::ServerContextFromServerRec(request->server);
   ApacheConfig* global_config = server_context->global_config();
   // Escape ASAP if we're in unplugged mode.
   if (global_config->unplugged()) {
+    return DECLINED;
+  }
+  // A request httpd answers with an error, such as the site's local
+  // ErrorDocument, is left to httpd: it is not answered as a .pagespeed.
+  // resource, by proxying or in place.
+  if (InstawebContext::IsErrorPass(request)) {
     return DECLINED;
   }
   // The HTML cache binds every stored page to the target this request runs,
@@ -2225,6 +2279,12 @@ apr_status_t InstawebHandler::instaweb_map_to_storage(request_rec* request) {
     return DECLINED;
   }
 
+  // The handler leaves an ErrorDocument pass to httpd, so the server core
+  // maps its document.
+  if (InstawebContext::IsErrorPass(request)) {
+    return DECLINED;
+  }
+
   if (get_instaweb_resource_url(request, server_context) == nullptr) {
     return DECLINED;
   }
@@ -2294,7 +2354,11 @@ apr_status_t InstawebHandler::instaweb_map_to_storage(request_rec* request) {
   // HOOK_FIRST-2, which is a couple of phases before hook_fixups.
   //
   // Note that request->filename holds the full real resource name here
-  // (restored above for the file walk), not the truncated stand-in.
+  // (restored above for the file walk), not the truncated stand-in.  It is
+  // kept in a note for a request the handler declines after all
+  // (RestoreClearedFilename).
+  apr_table_setn(request->notes, kPagespeedClearedFilenameNote,
+                 resource_filename);
   request->filename = nullptr;
 
   // While setting request->filename helps get mod_speling (as well as

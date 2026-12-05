@@ -11,6 +11,7 @@
 #include "pagespeed/nginx/ngx_self_fetch_label.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 
@@ -68,6 +69,56 @@ Sa(const struct sockaddr_in& a) {
 
 const struct sockaddr* Sa(const struct sockaddr_in6& a) {
   return reinterpret_cast<const struct sockaddr*>(&a);
+}
+
+// The first non-loopback IPv4 address configured on this host, or "".
+GoogleString HostAddress() {
+  GoogleString found;
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) {
+    return found;
+  }
+  for (const struct ifaddrs* i = interfaces; i != nullptr; i = i->ifa_next) {
+    if (i->ifa_addr == nullptr || i->ifa_addr->sa_family != AF_INET) {
+      continue;
+    }
+    char text[INET_ADDRSTRLEN];
+    const auto* in = reinterpret_cast<const struct sockaddr_in*>(i->ifa_addr);
+    if (inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text)) != nullptr &&
+        strncmp(text, "127.", 4) != 0) {
+      found = text;
+      break;
+    }
+  }
+  freeifaddrs(interfaces);
+  return found;
+}
+
+TEST(NgxSelfFetchLabelTest, OtherHostAddressFromALocalPeerIsThisServer) {
+  // A proxy on this host reports the address the module's fetch left from,
+  // another address of this host; a visitor's address is not one.
+  const GoogleString host = HostAddress();
+  if (host.empty()) {
+    GTEST_SKIP() << "this host has no non-loopback IPv4 address";
+  }
+  struct sockaddr_in local = V4("127.0.0.1", 8080);
+  struct sockaddr_in settled = V4(host.c_str(), 0);
+  EXPECT_TRUE(LoopbackRouteFetcher::IsAddressOfThisHost(Sa(settled)));
+  EXPECT_TRUE(NgxSelfFetchSettledOnThisHost(Sa(V4("127.0.0.1", 40010)),
+                                            Sa(local), Sa(settled)));
+  EXPECT_FALSE(NgxSelfFetchSettledOnThisHost(
+      Sa(V4("127.0.0.1", 40010)), Sa(local), Sa(V4("203.0.113.9", 0))));
+  EXPECT_FALSE(NgxSelfFetchSettledOnThisHost(Sa(V4("198.51.100.7", 40010)),
+                                             Sa(local), Sa(settled)));
+  EXPECT_FALSE(NgxSelfFetchSettledOnThisHost(Sa(V4("127.0.0.1", 40010)),
+                                             Sa(local), nullptr));
+  // The same address as a dual-stack listener reports it.
+  struct sockaddr_in6 mapped = V6(StrCat("::ffff:", host).c_str(), 0);
+  EXPECT_TRUE(LoopbackRouteFetcher::IsAddressOfThisHost(Sa(mapped)));
+  EXPECT_TRUE(NgxSelfFetchSettledOnThisHost(Sa(V4("127.0.0.1", 40010)),
+                                            Sa(local), Sa(mapped)));
+  EXPECT_FALSE(LoopbackRouteFetcher::IsAddressOfThisHost(
+      Sa(V6("::ffff:203.0.113.9", 0))));
 }
 
 TEST(NgxSelfFetchLabelTest, LoopbackPeersAreThisServer) {
@@ -201,10 +252,18 @@ GoogleString ReadStrippedModuleSource() {
 TEST(NgxSelfFetchLabelTest, ModuleRelabelsInPostReadByMarkerAndPeer) {
   const GoogleString src = ReadStrippedModuleSource();
   ASSERT_FALSE(src.empty());
-  EXPECT_NE(GoogleString::npos,
-            src.find("ngx_array_push(&cmcf->phases[NGX_HTTP_POST_READ_PHASE]"
-                     ".handlers));if(sf_h==nullptr){returnNGX_ERROR;}"
-                     "*sf_h=ps_self_fetch_post_read_handler;"));
+  // First in the POST_READ list, so that it runs behind every other POST_READ
+  // handler (nginx runs them last to first), realip's included: the address
+  // tested is the one realip settled on.
+  EXPECT_NE(
+      GoogleString::npos,
+      src.find("ngx_array_t*post_read=&cmcf->phases["
+               "NGX_HTTP_POST_READ_PHASE].handlers;"
+               "if(ngx_array_push(post_read)==nullptr){returnNGX_ERROR;}"
+               "ngx_http_handler_pt*sf_h=static_cast<ngx_http_handler_pt*>"
+               "(post_read->elts);ngx_memmove(sf_h+1,sf_h,"
+               "(post_read->nelts-1)*sizeof(*sf_h));"
+               "*sf_h=ps_self_fetch_post_read_handler;"));
   const size_t handler = src.find("ngx_int_tps_self_fetch_post_read_handler(");
   ASSERT_NE(GoogleString::npos, handler);
   const size_t end =
@@ -213,7 +272,8 @@ TEST(NgxSelfFetchLabelTest, ModuleRelabelsInPostReadByMarkerAndPeer) {
       handler, end == GoogleString::npos ? GoogleString::npos : end - handler);
   EXPECT_NE(GoogleString::npos, body.find("!is_pagespeed_subrequest(r)"));
   EXPECT_NE(GoogleString::npos,
-            body.find("if(!NgxSelfFetchPeerIsThisServer(c->sockaddr,local))"));
+            body.find("if(!NgxSelfFetchPeerIsThisServer(c->sockaddr,local)&&"
+                      "!ps_self_fetch_settled_on_this_host(c,local))"));
   EXPECT_NE(GoogleString::npos, body.find("ngx_pool_cleanup_add(r->pool,"));
   EXPECT_NE(GoogleString::npos,
             body.find("NgxRelabelSelfFetch(c,&relabel->label,&relabel->saved);"

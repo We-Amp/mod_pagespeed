@@ -391,6 +391,63 @@ TEST_F(HtmlElementTest, ToStringEndLineOnly) {
   EXPECT_EQ(GoogleString::npos, s.find("42"));
 }
 
+// --- NUL in an attribute value ---
+
+TEST_F(HtmlElementTest, NulInEscapedValue) {
+  // A NUL in an escaped value is stored as U+FFFD, and the value is kept
+  // whole.  The attribute has no decoded value.
+  HtmlElement* div = NewElement(HtmlName::kDiv);
+  div->AddEscapedAttribute(html_parse_.MakeName(HtmlName::kTitle),
+                           StringPiece("text/plain\0-x", 13),
+                           HtmlElement::DOUBLE_QUOTE);
+  HtmlElement::Attribute* title = div->FindAttribute(HtmlName::kTitle);
+  ASSERT_TRUE(title != nullptr);
+  EXPECT_STREQ("text/plain&#65533;-x", title->escaped_value());
+  EXPECT_TRUE(title->decoding_error());
+  EXPECT_TRUE(title->DecodedValueOrNull() == nullptr);
+
+  title->SetEscapedValue(StringPiece("\0a\0", 3));
+  EXPECT_STREQ("&#65533;a&#65533;", title->escaped_value());
+  EXPECT_TRUE(title->decoding_error());
+  EXPECT_TRUE(title->DecodedValueOrNull() == nullptr);
+
+  title->SetEscapedValue("a&#0;b");
+  EXPECT_STREQ("a&#0;b", title->escaped_value());
+  EXPECT_TRUE(title->decoding_error());
+  EXPECT_TRUE(title->DecodedValueOrNull() == nullptr);
+}
+
+TEST_F(HtmlElementTest, NulInDecodedValue) {
+  // A NUL in an unescaped value is escaped, and the attribute then has no
+  // decoded value.
+  HtmlElement* a = NewElement(HtmlName::kA);
+  AddAttribute(a, HtmlName::kHref, StringPiece("a\0b", 3));
+  HtmlElement::Attribute* href = a->FindAttribute(HtmlName::kHref);
+  ASSERT_TRUE(href != nullptr);
+  EXPECT_STREQ("a&#00;b", href->escaped_value());
+  EXPECT_TRUE(href->decoding_error());
+  EXPECT_TRUE(href->DecodedValueOrNull() == nullptr);
+
+  href->SetValue("c");
+  EXPECT_STREQ("c", href->escaped_value());
+  EXPECT_FALSE(href->decoding_error());
+  EXPECT_STREQ("c", href->DecodedValueOrNull());
+
+  href->SetValue(StringPiece("d\0e", 3));
+  EXPECT_STREQ("d&#00;e", href->escaped_value());
+  EXPECT_TRUE(href->decoding_error());
+  EXPECT_TRUE(href->DecodedValueOrNull() == nullptr);
+
+  // A copy of the attribute has no decoded value either.
+  HtmlElement* b = NewElement(HtmlName::kA);
+  b->AddAttribute(*href);
+  HtmlElement::Attribute* copy = b->FindAttribute(HtmlName::kHref);
+  ASSERT_TRUE(copy != nullptr);
+  EXPECT_STREQ("d&#00;e", copy->escaped_value());
+  EXPECT_TRUE(copy->decoding_error());
+  EXPECT_TRUE(copy->DecodedValueOrNull() == nullptr);
+}
+
 // --- Valueless attribute in ToString ---
 
 TEST_F(HtmlElementTest, ToStringValuelessAttribute) {

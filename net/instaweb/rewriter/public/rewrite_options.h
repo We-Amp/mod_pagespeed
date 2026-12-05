@@ -246,7 +246,8 @@ class RewriteOptions {
   // nps, with the same meanings.
   enum EnabledEnum {
     // Deprecated.
-    //   In Apache: equivalent to 'standby' below.
+    //   In Apache, Envoy and IIS: like 'standby' below, except that a request
+    //   cannot turn it on.
     //   In Nginx: equivalent to 'unplugged' below.
     kEnabledOff,
     // Pagespeed runs normally.  Can be overridden via query param.
@@ -329,6 +330,7 @@ class RewriteOptions {
   static const char kAccessControlAllowOrigins[];
   static const char kAddOptionsToUrls[];
   static const char kAgentOptimize[];
+  static const char kAllowAllRequestOptions[];
   static const char kAllowLoggingUrlsInLogRecord[];
   static const char kAllowOptionsToBeSetByCookies[];
   static const char kAllowVaryOn[];
@@ -688,7 +690,7 @@ class RewriteOptions {
   // what bytes a client receives, and leave it when the change is invisible to
   // output.  Either way, decide explicitly; the failure mode of forgetting is
   // silent stale content, not an error.
-  static constexpr int kOptionsVersion = 17;
+  static constexpr int kOptionsVersion = 18;
 
   // Number of bytes used for signature hashing.
   static constexpr int kHashBytes = 20;
@@ -1442,6 +1444,13 @@ class RewriteOptions {
   // of the filter names are invalid, but all the valid ones will be
   // added anyway.
   bool AdjustFiltersByCommaSeparatedList(const StringPiece& filters,
+                                         MessageHandler* handler);
+  // As above, but when 'core_filters_only' is true a filter outside the core
+  // set is not enabled; it is ignored, not reported as invalid.  Disabling
+  // works for every filter.  A list without '+' or '-' prefixes still means
+  // "run only these filters", with the ignored ones left out.
+  bool AdjustFiltersByCommaSeparatedList(const StringPiece& filters,
+                                         bool core_filters_only,
                                          MessageHandler* handler);
 
   // Adds a set of filters to the enabled set.  Returns false if any
@@ -2854,6 +2863,13 @@ class RewriteOptions {
     return allow_logging_urls_in_log_record_.value();
   }
 
+  void set_allow_all_request_options(bool x) {
+    set_option(x, &allow_all_request_options_);
+  }
+  bool allow_all_request_options() const {
+    return allow_all_request_options_.value();
+  }
+
   void set_allow_options_to_be_set_by_cookies(bool x) {
     set_option(x, &allow_options_to_be_set_by_cookies_);
   }
@@ -3051,6 +3067,13 @@ class RewriteOptions {
   // Merge expects that 'src' and 'this' are the same type.  If that's
   // not true, this function will DCHECK.
   virtual void Merge(const RewriteOptions& src);
+
+  // Merges the options a request carries (query parameters, request headers,
+  // cookies) over these configured options, as Merge() does, except that the
+  // request cannot turn the module on where the configuration has it off,
+  // and cannot change it where the configuration has it unplugged.  A
+  // request may still turn it off or to standby.
+  void MergeRequestOptions(const RewriteOptions& request_options);
 
   // Merge the process scope options (including strict ones) from src into
   // this.
@@ -3336,6 +3359,9 @@ class RewriteOptions {
 
   // Convert the filter name to a Filter.
   static Filter LookupFilter(const StringPiece& filter_name);
+
+  // True if 'filter' is in the core filter set (RewriteLevel CoreFilters).
+  static bool IsCoreFilter(Filter filter);
 
   // Inverse of LookupFilter: returns the configuration name that a user would
   // write in EnableFilters for `filter`, or an empty StringPiece if the filter
@@ -4549,6 +4575,10 @@ class RewriteOptions {
 
   // Whether to allow options to be set by cookies.
   Option<bool> allow_options_to_be_set_by_cookies_;
+
+  // Whether query parameters, request headers and cookies may enable filters
+  // outside the core set and set the other query-scope options.
+  Option<bool> allow_all_request_options_;
 
   // Non cacheables used when partial HTML is cached.
   Option<GoogleString> non_cacheables_for_cache_partial_html_;

@@ -561,14 +561,21 @@ bool InstawebContext::SaveInPlaceUrlAgreement(request_rec* request,
     // scheme, so the scheme is part of the reading.  And the request line
     // must already spell the path the way the module keys it: a proxied
     // request (nocanon, or a rewrite to the raw target) reaches its origin
-    // as sent.
+    // as sent.  And the Host header names the host of the module's URL
+    // (InPlaceHostHeaderAgrees).
+    const char* host_header =
+        request->headers_in == nullptr
+            ? nullptr
+            : apr_table_get(request->headers_in, HttpAttributes::kHost);
     const bool agrees =
         url.IsWebValid() && (request->uri != nullptr) &&
         (request->unparsed_uri != nullptr) &&
         StringCaseEqual(url.Scheme(), server_scheme) &&
         InPlaceUrlAgrees(request->uri, server_host, url.PathSansQuery(),
                          url.Host(), merge_slashes) &&
-        InPlaceRawPathIsCanonical(request->unparsed_uri, url.PathSansQuery());
+        InPlaceRawPathIsCanonical(request->unparsed_uri, url.PathSansQuery()) &&
+        (host_header == nullptr ||
+         InPlaceHostHeaderAgrees(host_header, url.Host()));
     verdict = agrees ? kInPlaceUrlAgrees : kInPlaceUrlDiffers;
     if (request->uri != nullptr) {
       apr_table_set(request->notes, kPagespeedInPlaceUri, request->uri);
@@ -673,6 +680,25 @@ bool InstawebContext::InPlaceTargetKept(const request_rec* request) {
   const char* rewritten =
       apr_table_get(request->notes, "mod_rewrite_rewritten");
   return rewritten == nullptr || strcmp(rewritten, "0") == 0;
+}
+
+bool InstawebContext::InPlaceRecordQueryAgrees(const request_rec* request,
+                                               const GoogleUrl& record_url) {
+  return InPlaceQueryAgrees(request->args == nullptr ? "" : request->args,
+                            record_url);
+}
+
+bool InstawebContext::IsErrorPass(const request_rec* request) {
+  // ap_die sets the error status on the request that failed before it
+  // redirects to a local ErrorDocument, and the redirected request starts
+  // with that status.  A subrequest starts at HTTP_OK again, so the requests
+  // it is part of are read too.
+  for (const request_rec* r = request; r != nullptr; r = r->main) {
+    for (const request_rec* p = r; p != nullptr; p = p->prev) {
+      if (p->status != HTTP_OK) return true;
+    }
+  }
+  return false;
 }
 
 void InstawebContext::SaveClientMethod(request_rec* request) {

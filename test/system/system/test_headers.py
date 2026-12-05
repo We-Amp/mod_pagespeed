@@ -209,7 +209,11 @@ class TestIproFixedSize:
     def test_ipro_optimized_resource_has_fixed_size(
         self, client: PageSpeedClient, example_root: str
     ):
-        url = f"{example_root}/images/Puzzle.jpg?PageSpeedJpegRecompressionQuality=75"
+        plain = f"{example_root}/images/Puzzle.jpg"
+        url = f"{plain}?PageSpeedJpegRecompressionQuality=75"
+        # The response to a request with a PageSpeed query parameter is not
+        # recorded: the image enters the in-place cache by its plain URL.
+        require_status_ok(client.get(plain), plain)
         response = client.fetch_until(
             url,
             condition=lambda r: r.status == 200 and len(r.body) < 90000,

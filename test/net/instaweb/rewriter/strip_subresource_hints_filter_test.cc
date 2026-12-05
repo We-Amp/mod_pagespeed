@@ -203,6 +203,49 @@ TEST_F(StripSubresourceHintsFilterTest, SingleResourceValidPreloadLink) {
   ValidateStripSubresourceHint(source, rewritten);
 }
 
+TEST_F(StripSubresourceHintsFilterTest, TextAroundRemovedHintStaysText) {
+  // Text that the removed hint separated stays text: a '<' before the hint
+  // does not start a tag with the text after it.
+  ValidateStripSubresourceHint(
+      "<head></head><body>a<<link rel=\"preload\" href=\"/a.css\""
+      " as=\"style\"/>b>c</b></body>",
+      "<head></head><body>a<<!---->b>c</b></body>");
+}
+
+TEST_F(StripSubresourceHintsFilterTest,
+       TextAroundRemovedHintStaysTextAcrossFlush) {
+  // Likewise when the '<' was written in an earlier flush window.
+  can_modify_urls_filter_->set_can_modify_urls(true);
+  SetupWriter();
+  rewrite_driver()->StartParse(StrCat(kTestDomain, "flush.html"));
+  rewrite_driver()->ParseText("<head></head><body>a<<");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(
+      "link rel=\"preload\" href=\"/a.css\" as=\"style\"/>b>c</b></body>");
+  rewrite_driver()->FinishParse();
+  EXPECT_EQ("<head></head><body>a<<!---->b>c</b></body>", output_buffer_);
+}
+
+TEST_F(StripSubresourceHintsFilterTest, HintInsideSometimesLiteralElementKept) {
+  // Content of noscript, noembed and noframes is left as it is; a hint
+  // outside them is removed.
+  for (const char* name : {"noscript", "noembed", "noframes"}) {
+    GoogleString source = StrCat(
+        "<head><link rel=\"preload\" href=\"/a.css\" as=\"style\"/></head>"
+        "<body><",
+        name,
+        ">a<link rel=\"preload\" href=\"/b.css\" as=\"style\"/>b"
+        "<link rel=\"subresource\" href=\"/c.gif\"/>c</",
+        name, "></body>");
+    GoogleString rewritten =
+        StrCat("<head></head><body><", name,
+               ">a<link rel=\"preload\" href=\"/b.css\" as=\"style\"/>b"
+               "<link rel=\"subresource\" href=\"/c.gif\"/>c</",
+               name, "></body>");
+    ValidateStripSubresourceHint(source.c_str(), rewritten.c_str());
+  }
+}
+
 TEST_F(StripSubresourceHintsFilterTest, SingleResourceExternalLink) {
   static const char source[] =
       "<head>"

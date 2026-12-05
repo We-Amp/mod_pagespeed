@@ -28,6 +28,7 @@
 #include "base/logging.h"
 #include "http_core.h"
 #include "http_protocol.h"
+#include "pagespeed/apache/apr_timer.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/callback.h"
 #include "pagespeed/kernel/base/string.h"
@@ -344,6 +345,29 @@ bool ApplyInPlaceSMaxAge(request_rec* request, int s_maxage_sec,
   if (apr_table_get(request->headers_in, HttpAttributes::kAuthorization) !=
           nullptr ||
       request->user != nullptr) {
+    return false;
+  }
+  // Nor on anything but a response ResponseHeaders::MayAddSMaxAgeForRequest
+  // allows, judged on both tables as the response will be sent.
+  ResponseHeaders unstamped;
+  ApacheRequestToResponseHeaders(
+      *request, &unstamped,
+      request->err_headers_out != nullptr ? &unstamped : nullptr);
+  // The content type reaches headers_out only at AP_FTYPE_PROTOCOL.
+  if (request->content_type != nullptr &&
+      unstamped.Lookup1(HttpAttributes::kContentType) == nullptr) {
+    unstamped.Replace(HttpAttributes::kContentType, request->content_type);
+  }
+  // httpd adds the Date later still, and without one nothing counts as
+  // cacheable.
+  AprTimer timer;
+  unstamped.SetDate(timer.NowMs());
+  unstamped.ComputeCaching();
+  const RequestHeaders::Properties request_properties(
+      apr_table_get(request->headers_in, HttpAttributes::kCookie) != nullptr,
+      apr_table_get(request->headers_in, HttpAttributes::kCookie2) != nullptr,
+      false /* an authenticated request was refused above */);
+  if (!unstamped.MayAddSMaxAgeForRequest(request_properties)) {
     return false;
   }
   StringVector values;

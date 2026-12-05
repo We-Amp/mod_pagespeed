@@ -120,6 +120,9 @@ class CachePutFetch : public SharedAsyncFetch {
     // An answer to a request that carried a cookie may be that visitor's
     // own; it is shared only when the origin marks it shareable.
     cacheable_ = cacheable_ && headers->MayShareForRequest(req_properties_);
+    // A response that sets a cookie belongs to the visitor it was sent to;
+    // it is not stored under the URL for others.
+    cacheable_ = cacheable_ && !headers->SetsCookie();
     // A response made for this request's origin is not stored under the
     // URL, where it would answer requests from other origins.  One that
     // varies on Origin is already refused above; this also covers an

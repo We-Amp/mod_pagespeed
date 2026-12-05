@@ -677,6 +677,10 @@
     kAllowOptionsToBeSetByCookies, kDirectoryScope, \
     "Allow options to be set by cookies in addition to query parameters " \
     "and request headers.", true) \
+  X(false, allow_all_request_options_, "aaro", \
+    kAllowAllRequestOptions, kDirectoryScope, \
+    "Allow query parameters, request headers and cookies to enable " \
+    "filters outside the core set and to set other options.", true) \
   X("", non_cacheables_for_cache_partial_html_, "nccp", \
     kNonCacheablesForCachePartialHtml, kDirectoryScope, nullptr, false) \
   X(false, no_transform_optimized_images_, "ntoi", \

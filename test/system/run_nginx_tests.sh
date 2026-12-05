@@ -548,6 +548,10 @@ EOF
     # (matches the Apache lane).
     pagespeed BlockingRewriteKey psatest;
 
+    # The tests enable non-core filters and set options per request; the
+    # request_options_default location below keeps the shipped default.
+    pagespeed AllowAllRequestOptions on;
+
     # Configure canonicalize_javascript_libraries filter (matches Apache)
     pagespeed Library 43 1o978_K0_LNE5_ystNklf http://www.modpagespeed.com/rewrite_javascript.js;
 
@@ -714,6 +718,12 @@ EOF
             pagespeed CssImageInlineMaxBytes 2048;
         }
 
+        # system/test_request_options_default.py: the shipped default, where
+        # a request may enable core filters only.
+        location ^~ /mod_pagespeed_test/request_options_default/ {
+            pagespeed AllowAllRequestOptions off;
+        }
+
         # Script-variable option probe (test_nginx_script_variables.py): the
         # location enables a filter from the request's own query argument, so
         # an invalid value exercises the request-time option refusal path.
@@ -825,6 +835,13 @@ EOF
             proxy_pass http://127.0.0.1:$NGINX_PLAIN_PORT/mod_pagespeed_example/;
         }
 
+        # A rate-limited location for the keep-alive tests of resources the
+        # module cannot serve. ^~ so that no regular-expression location
+        # takes the request.
+        location ^~ /mod_pagespeed_test/slow_link/ {
+            limit_rate 12k;
+        }
+
         # Internally redirected request probe: the origin answers with
         # X-Accel-Redirect to a variant file under the internal location.
         location ^~ /mod_pagespeed_test/redirected_dl/ {
@@ -920,6 +937,12 @@ EOF
             pagespeed off;
             location ~ ^/mod_pagespeed_test/location_inherit/nested/ { }
             if (\$arg_ps_if) { set \$ps_if_matched 1; }
+        }
+
+        # The same pages under the option-name form of off.
+        location ^~ /mod_pagespeed_test/location_enable_rewriting_off/ {
+            alias $DOC_ROOT/mod_pagespeed_test/location_inherit/;
+            pagespeed EnableRewriting off;
         }
 
 EOF
@@ -1835,6 +1858,9 @@ write_daemon_content() {
     rm -rf "$dir"
     mkdir -p "$dir"
     printf 'body {\n  background: lightblue;\n}\n\n.lane { color: red; }\n' > "$dir/lane.css"
+    # system/test_rule_packs.py TestDaemonQueryParamsAreNotRecorded; used by no
+    # other case.
+    printf '.query-record-lane { color: #0a0b0c; }\n' > "$dir/query-record.css"
     # Repetitive so the compressor has something to compress.
     printf '%s\n' \
         '/* Repetitive so the compressor has something to compress. */' \
@@ -2124,12 +2150,14 @@ run_tests() {
     PAGESPEED_LANE_FIXTURES="${PAGESPEED_LANE_FIXTURES:+$PAGESPEED_LANE_FIXTURES,}doc_root_scratch"
 
     # secondary_vhosts, experiment_framework -- the secondary-port servers,
-    # only where the secondary lane is on (prepare_secondary_lane).
+    # only where the secondary lane is on (prepare_secondary_lane); mode_vhosts
+    # -- pagespeed-off and pagespeed-standby.example.com among them.
     if [ -n "$SECONDARY_READY" ]; then
         export PAGESPEED_SECONDARY_HOST="${PAGESPEED_SECONDARY_HOST:-localhost}"
         export PAGESPEED_SECONDARY_PORT="$NGINX_SECONDARY_PORT"
         export PAGESPEED_SECONDARY_CACHE_DIR="${NGINX_CACHE_DIR}_secondary"
-        PAGESPEED_LANE_FIXTURES="$PAGESPEED_LANE_FIXTURES,secondary_vhosts,experiment_framework"
+        export PAGESPEED_MODE_VHOSTS_PORT="$NGINX_SECONDARY_PORT"
+        PAGESPEED_LANE_FIXTURES="$PAGESPEED_LANE_FIXTURES,secondary_vhosts,experiment_framework,mode_vhosts"
     fi
 
     # HTTPS configuration for TLS tests

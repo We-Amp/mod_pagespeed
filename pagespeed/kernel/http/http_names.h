@@ -58,6 +58,7 @@ struct HttpAttributes {
   static const char kDnt[];
   static const char kEtag[];
   static const char kExpires[];
+  static const char kForwarded[];
   static const char kGzip[];
   static const char kHost[];
   static const char kIfModifiedSince[];
@@ -99,6 +100,7 @@ struct HttpAttributes {
   static const char kXContentTypeOptions[];
   static const char kXForwardedFor[];
   static const char kXForwardedProto[];
+  static const char kXRealIp[];
   static const char kXGooglePagespeedClientId[];
   static const char kXGoogleRequestEventId[];
   // If this header's value matches the configured blocking rewrite key, then

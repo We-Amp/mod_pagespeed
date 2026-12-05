@@ -78,7 +78,9 @@ class HtmlKeywords {
 
   // Note that Escape and Unescape are not guaranteed to be inverses of
   // one another.  For example, Unescape("&#26;")=="&", but Escape("&")="&amp;".
-  // However, note that Unescape(Escape(s)) == s.
+  // However, note that Unescape(Escape(s)) == s, unless s has a NUL in it:
+  // Escape writes that as "&#00;", which is U+FFFD to a browser and a decoding
+  // error for Unescape.
   //
   // Another case to be wary of is when the argument to Unescape is not
   // properly escaped.  The result will be that the string is returned

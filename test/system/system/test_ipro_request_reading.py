@@ -13,10 +13,16 @@ different path from the module gets Apache's own answer for the path Apache
 read, without an in-place lookup or recording under the path the module
 reads.
 
+The same holds for a request Apache answers with a local ErrorDocument after
+refusing it, and for a request a rewrite sends to another file: neither is
+answered from the entry kept under the URL.
+
 Fixture (setup_apache_test.sh, debug_conf_dirs): ipro/reading/ is cacheable
-for 200 seconds; ipro/reading/members/ requires the X-Reading-Pass header;
-next to the open/ and members/ directories, the files open\\site.css and
-members\\site.css (a backslash in their names) hold another stylesheet.
+for 200 seconds; ipro/reading/members/ and ipro/reading/staff/ require the
+X-Reading-Pass header, and staff/ answers a refusal with the ErrorDocument
+ipro/reading/refused.html; next to the open/ and members/ directories, the
+files open\\site.css and members\\site.css (a backslash in their names)
+hold another stylesheet.
 """
 
 import http.client
@@ -35,6 +41,7 @@ from pagespeed_test_framework.stats import settled_stats
 READING = "/mod_pagespeed_test/ipro/reading"
 OPEN = f"{READING}/open/site.css"
 MEMBERS = f"{READING}/members/site.css"
+STAFF = f"{READING}/staff/site.css"
 # Apache reads these spellings as the files with a backslash in their names;
 # the module reads the stylesheets in open/ and members/.
 OPEN_SPELLED = f"{READING}/open\\site.css"
@@ -51,6 +58,14 @@ PROXIED = "/mod_pagespeed_test/ipro/proxied/site.css"
 
 OPEN_MARKER = b"reading-open"
 OTHER_MARKER = b"reading-other"
+STAFF_MARKER = b"reading-staff"
+# In the ErrorDocument of the staff location.
+REFUSED_MARKER = b"reading-refused"
+# ipro/reading/gone/ answers a name that is not a file on disk as not found,
+# with a local ErrorDocument (setup_apache_test.sh).
+GONE = f"{READING}/gone/site.css"
+GONE_MARKER = b"reading-gone"
+NOT_FOUND_MARKER = b"reading-not-found"
 # The stylesheets as Apache serves them; optimized in place they are shorter.
 OPEN_SIZE = 40
 OTHER_SIZE = 41
@@ -232,6 +247,76 @@ class TestIproRequestReading:
         assert_http_status(response, 200)
         assert VARIANT_PLAIN in response.body, response.body
 
+    @pytest.mark.parametrize("headers", [
+        {"Accept-Language": "de"},
+        {"X-Variant": "server"},
+        {"X-Variant": "proxy"},
+    ], ids=["per-directory", "server-context", "per-directory-proxy"])
+    def test_file_a_rewrite_chose_is_not_served_the_urls_entry(
+        self, secondary_client: PageSpeedClient, headers
+    ):
+        """Once the URL's own file is optimized in place, a request a rewrite
+        sends to another file or server still gets that other file, not the
+        entry kept under the URL."""
+        url = f"{VARIANT}?r={_token()}"
+        secondary_client.fetch_until(
+            url,
+            condition=lambda r: (r.status == 200 and VARIANT_PLAIN in r.body
+                                 and len(r.body) < VARIANT_SIZE),
+            timeout=60.0,
+        )
+        response = secondary_client.get(url, headers=headers)
+        assert_http_status(response, 200)
+        assert VARIANT_OTHER in response.body, response.body
+        assert VARIANT_PLAIN not in response.body, response.body
+
+    def test_refusal_with_an_error_document_stays_a_refusal(
+        self, secondary_client: PageSpeedClient, secondary_stats_snapshot
+    ):
+        """Once the staff stylesheet is served in place to a client holding
+        the pass, a client without it still gets the 403 and the location's
+        ErrorDocument, without an in-place lookup under the stylesheet's
+        URL."""
+        url = f"{STAFF}?r={_token()}"
+
+        def refused():
+            response = secondary_client.get(url)
+            assert_http_status(response, 403)
+            assert REFUSED_MARKER in response.body, response.body
+            assert STAFF_MARKER not in response.body, response.body
+
+        refused()
+        served = secondary_stats_snapshot().get("ipro_served", 0)
+        secondary_client.fetch_until(
+            url,
+            condition=lambda r: (
+                r.status == 200 and STAFF_MARKER in r.body
+                and secondary_stats_snapshot().get("ipro_served", 0) > served),
+            timeout=60.0,
+            headers=PASS,
+        )
+        _assert_no_in_place_activity(secondary_stats_snapshot, refused)
+
+    def test_resource_name_the_site_answers_as_not_found_gets_its_error_page(
+        self, secondary_client: PageSpeedClient
+    ):
+        """Where the site answers names of files that are not on disk as not
+        found, with a local ErrorDocument, an optimized-resource name there
+        gets that error page.  The same name next to a stylesheet the site
+        does not gate is answered with the stylesheet."""
+        response = secondary_client.get(GONE)
+        assert_http_status(response, 200)
+        assert GONE_MARKER in response.body, response.body
+
+        response = secondary_client.get(f"{GONE}.pagespeed.ce.0.css")
+        assert_http_status(response, 404)
+        assert NOT_FOUND_MARKER in response.body, response.body
+        assert GONE_MARKER not in response.body, response.body
+
+        response = secondary_client.get(f"{OPEN}.pagespeed.ce.0.css")
+        assert_http_status(response, 200)
+        assert OPEN_MARKER in response.body, response.body
+
     def test_proxied_resource_with_a_query_is_optimized_in_place(
         self, secondary_client: PageSpeedClient
     ):
@@ -296,6 +381,53 @@ class TestIproRequestReading:
             secondary_stats_snapshot,
             lambda: _assert_apaches_own_answer(
                 secondary_client.get(f"{MEMBERS_SPELLED}?r={token}")))
+
+
+@pytest.mark.apache_only
+@pytest.mark.requires_module
+class TestIproHostHeaderReading:
+    """A request whose Host header spells the host differently is neither
+    served from nor stored into the in-place entry of the name httpd serves
+    the request under."""
+
+    # ipro/cc200/example.css as Apache serves it; shorter once optimized.
+    ORIGINAL_SIZE = 41
+
+    def test_host_header_spelled_differently_is_left_to_apache(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        path = f"{test_root}/ipro/cc200/example.css?r={_token()}"
+        plain = {"Host": f"ipro-host.example.com:{client.port}"}
+        spelled = (
+            {"Host": f"ipro-host.example.com.:{client.port}"},
+            {"Host": f"IPRO-host.example.com:{client.port}"},
+        )
+
+        # Nothing is stored under the plain name by the spelled requests: the
+        # first request with the plain name still gets the original.
+        for _ in range(3):
+            for headers in spelled:
+                response = client.get(path, headers=headers)
+                assert_http_status(response, 200)
+                assert len(response.body) == self.ORIGINAL_SIZE, headers
+            time.sleep(0.5)
+        response = client.get(path, headers=plain)
+        assert_http_status(response, 200)
+        assert len(response.body) == self.ORIGINAL_SIZE
+
+        # Once the plain name's entry is optimized, the spelled requests do
+        # not get it.
+        response = client.fetch_until(
+            path,
+            condition=lambda r: len(r.body) < self.ORIGINAL_SIZE,
+            timeout=60.0,
+            headers=plain,
+        )
+        assert_http_status(response, 200)
+        for headers in spelled:
+            response = client.get(path, headers=headers)
+            assert_http_status(response, 200)
+            assert len(response.body) == self.ORIGINAL_SIZE, headers
 
 
 if __name__ == "__main__":

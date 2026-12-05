@@ -202,7 +202,9 @@ apr_bucket* rewrite_html(InstawebContext* context, request_rec* request,
     ResponseHeaders* headers = context->response_headers();
     apr_table_clear(request->headers_out);
     ResponseHeadersToApacheRequest(*headers, request);
-    headers->Clear();
+    // The context's copy is kept: the driver reads it after a flush has got
+    // here (the status, the charset, Content-Security-Policy when the held
+    // back events are released).  sent_headers() stops a second write-back.
     context->set_sent_headers(true);
     // The rewriter's own headers, its Vary tokens among them, are now in
     // place; what changes after this is the server's.
@@ -932,6 +934,14 @@ apr_status_t instaweb_fix_headers_filter(ap_filter_t* filter,
   return ap_pass_brigade(filter->next, bb);
 }
 
+// The recorder of an in-place filter: filter->ctx is the slot
+// InstawebHandler::AttachInPlaceRecorder gave all the in-place filters of a
+// response.  Null once the recorder is finished and deleted.
+IproRecorder* InPlaceRecorder(const ap_filter_t* filter) {
+  IproRecorder** recorder_slot = static_cast<IproRecorder**>(filter->ctx);
+  return (recorder_slot == nullptr) ? nullptr : *recorder_slot;
+}
+
 // Entry point from Apache for recording resources for IPRO.
 // Modeled loosely after ap_content_length_filter() in protocol.c.
 // TODO(sligocki): Perhaps we can merge this filter with ApacheToMpsFilter().
@@ -955,8 +965,14 @@ apr_status_t instaweb_in_place_filter(ap_filter_t* filter,
   // This should always be set by handle_as_in_place() in instaweb_handler.cc.
   // The concrete recorder depends on which in-place substrate this server is
   // on; these filters drive the lifecycle and do not care which.
-  IproRecorder* recorder = static_cast<IproRecorder*>(filter->ctx);
-  CHECK(recorder != nullptr);
+  IproRecorder* recorder = InPlaceRecorder(filter);
+  if (recorder == nullptr) {
+    // instaweb_in_place_check_headers_filter has finished and deleted the
+    // recorder while the handler is still writing.  There is nothing left to
+    // record.
+    ap_remove_output_filter(filter);
+    return ap_pass_brigade(filter->next, bb);
+  }
 
   // Feed the body to the recorder.  The walk stops at EOS, or as soon as the
   // recorder no longer wants the body -- a response it will not record, HTML
@@ -1017,7 +1033,7 @@ apr_status_t instaweb_in_place_origin_caching_filter(ap_filter_t* filter,
     return APR_SUCCESS;
   }
   request_rec* request = filter->r;
-  IproRecorder* recorder = static_cast<IproRecorder*>(filter->ctx);
+  IproRecorder* recorder = InPlaceRecorder(filter);
   if (recorder != nullptr) {
     ResponseHeaders origin;
     for (int i = 0; i < IproRecorder::kNumOriginCachingHeaderNames; ++i) {
@@ -1078,7 +1094,7 @@ apr_status_t instaweb_in_place_fix_headers_filter(ap_filter_t* filter,
   ApacheServerContext* server_context =
       InstawebContext::ServerContextFromServerRec(request->server);
   if (!server_context->global_config()->unplugged()) {
-    IproRecorder* recorder = static_cast<IproRecorder*>(filter->ctx);
+    IproRecorder* recorder = InPlaceRecorder(filter);
     if (recorder != nullptr) {
       int s_maxage_sec =
           server_context->global_config()->EffectiveInPlaceSMaxAgeSec();
@@ -1127,7 +1143,7 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
   }
 
   // This should always be set by Instaweb::HandleAsInPlace().
-  IproRecorder* recorder = static_cast<IproRecorder*>(filter->ctx);
+  IproRecorder* recorder = InPlaceRecorder(filter);
 
   // We do not want to call Done until the last bucket comes in, because the
   // instaweb_in_place_filter needs to record the body, so iterate to EOS
@@ -1145,7 +1161,11 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
 
       // Note: Since we're post-AP_FTYPE_PROTOCOL the error headers and regular
       // headers have already been merged in Apache, so no need to gather
-      // the error headers here.
+      // the error headers here.  An HTTP/0.9 response is sent without
+      // headers; it is not recorded.
+      if (request->assbackwards) {
+        recorder->Fail();
+      }
       ApacheRequestToResponseHeaders(*request, &response_headers, nullptr);
 
       // Note: For some reason Apache never actually sets the Date header in
@@ -1168,9 +1188,10 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
       // identifies a case where there must have been two EOS markers passed
       // into this function, either because there were two in the brigade or
       // because this filter was called twice.  To defend against this, null the
-      // dead recorder pointer and the reference in filter->ctx.
+      // dead recorder pointer and empty the slot the in-place filters share,
+      // as the filters ahead of this one can be called after this EOS too.
       recorder = nullptr;
-      filter->ctx = nullptr;
+      *static_cast<IproRecorder**>(filter->ctx) = nullptr;
     }
   }
 
@@ -1595,8 +1616,8 @@ void mod_pagespeed_register_hooks(apr_pool_t* pool) {
   // Run after contents are set, but before mod_deflate, which runs at
   // AP_FTYPE_CONTENT_SET.  We use a separate filter rather
   // than just adding logic to instaweb_fix_headers_filter because the
-  // recorder gets passed in as the filter->ctx when it is registered
-  // in InstawebHandler::HandleAsInPlace.
+  // recorder's slot gets passed in as the filter->ctx when it is registered
+  // in InstawebHandler::AttachInPlaceRecorder.
   ap_register_output_filter(
       kModPagespeedInPlaceFilterName, instaweb_in_place_filter, nullptr,
       static_cast<ap_filter_type>(AP_FTYPE_CONTENT_SET - 1));

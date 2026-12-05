@@ -3818,6 +3818,33 @@ TEST_F(ImageRewriteTest, AvifStatsAreRegisteredAndIncremented) {
   EXPECT_EQ(0, avif_from_jpeg_timeouts->Get());
 }
 
+// The low-resolution preview uses AvifTimeoutMs like the main encode. The image
+// does not fit a 1 ms budget, so the AVIF conversion is declined for both.
+TEST_F(ImageRewriteTest, LowResPreviewHonorsAvifTimeout) {
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableFilter(RewriteOptions::kConvertToAvifLossless);
+  options()->EnableFilter(RewriteOptions::kDelayImages);
+  options()->set_image_avif_timeout_ms(1);
+
+  Histogram* avif_from_png_success = statistics()->GetHistogram(
+      ImageRewriteFilter::kImageAvifFromPngSuccessMs);
+  ASSERT_TRUE(avif_from_png_success != nullptr);
+  Variable* avif_from_png_timeouts =
+      statistics()->GetVariable(ImageRewriteFilter::kImageAvifFromPngTimeouts);
+  ASSERT_TRUE(avif_from_png_timeouts != nullptr);
+
+  ResetForAvif();
+  rewrite_driver()->AddFilters();
+  GoogleString initial_url = StrCat(kTestDomain, kRedbrushAlphaPngFile);
+  AddFileToMockFetcher(initial_url, kRedbrushAlphaPngFile, kContentTypePng,
+                       100);
+  ParseUrl(StrCat(kTestDomain, "preview.html"),
+           StrCat("<img src='", initial_url, "'>"));
+
+  EXPECT_EQ(2, avif_from_png_timeouts->Get());
+  EXPECT_EQ(0, avif_from_png_success->Count());
+}
+
 // The AVIF sibling of ServeWebpFromColdCache. Mint a committed
 // ".avif" URL with a both-capable client, then prove: cache-served fetches do
 // not re-rewrite; cold-cache reconstruction (including by a NON-capable
@@ -4833,6 +4860,29 @@ TEST_F(ImageRewriteTest, AnimatedGifToWebpWithPlainWebpAccept) {
                           0, 0, 0,  // jpg
                           0, 1, 0,  // gif animated
                           true);
+}
+
+// WebP conversion runs against a timeout by default; a negative value turns
+// it off.
+TEST_F(ImageRewriteTest, WebpConversionTimeoutOnByDefault) {
+  ImageRewriteFilter image_rewrite_filter(rewrite_driver());
+  ResourceContext ctx;
+  image_rewrite_filter.EncodeUserAgentIntoResourceContext(&ctx);
+  const ResourcePtr res_ptr(
+      rewrite_driver()->CreateInputResourceAbsoluteUncheckedForTestsOnly(
+          "data:image/png;base64,test"));
+  std::unique_ptr<Image::CompressionOptions> img_options(
+      image_rewrite_filter.ImageOptionsForLoadedResource(ctx, res_ptr));
+  EXPECT_LT(0, img_options->webp_conversion_timeout_ms);
+  EXPECT_EQ(RewriteOptions::kDefaultImageWebpTimeoutMs,
+            img_options->webp_conversion_timeout_ms);
+
+  // A negative value still means no timeout.
+  options()->ClearSignatureForTesting();
+  options()->set_image_webp_timeout_ms(-1);
+  img_options.reset(
+      image_rewrite_filter.ImageOptionsForLoadedResource(ctx, res_ptr));
+  EXPECT_EQ(-1, img_options->webp_conversion_timeout_ms);
 }
 
 // CradleAnimation.gif has 36 frames; with the cap below that, the animation is

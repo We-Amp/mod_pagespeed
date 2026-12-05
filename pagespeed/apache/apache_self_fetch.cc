@@ -53,6 +53,19 @@ bool ApacheTreatSelfFetchAsRemote(request_rec* r) {
   if (!ApacheSelfFetchPeerIsThisServer(peer, c->local_addr)) {
     return false;
   }
+#ifdef MPS_SELF_FETCH_APACHE_24
+  // The request's client address, as mod_remoteip left it, must be this
+  // server too: loopback, the arrival address, or another address of this
+  // host.  A visitor forwarded by a proxy on this host keeps its own address,
+  // whatever its request headers.
+  if (!ApacheSelfFetchPeerIsThisServer(r->useragent_addr, c->local_addr) &&
+      !(r->useragent_addr != nullptr &&
+        LoopbackRouteFetcher::IsAddressOfThisHost(
+            reinterpret_cast<const struct sockaddr*>(
+                &r->useragent_addr->sa)))) {
+    return false;
+  }
+#endif
 
   // The rewrite is per request, so it is allocated from the request pool:
   // the connection pool lives as long as the keep-alive connection, and

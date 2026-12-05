@@ -378,6 +378,18 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
       break;
     }
 
+    // ---- judged without the in-place s-maxage -------------------------
+    // The response is judged, and recorded, with the Cache-Control it had
+    // before the in-place s-maxage (SaveCacheControl).
+    if (cache_control_saved_) {
+      response_headers->RemoveAll(HttpAttributes::kCacheControl);
+      if (!saved_cache_control_.empty()) {
+        response_headers->Add(HttpAttributes::kCacheControl,
+                              saved_cache_control_);
+      }
+      response_headers->ComputeCaching();
+    }
+
     // ---- the stricter of the origin's and the server's caching headers -
     // The final headers are judged as they stand, and then again with the
     // origin's caching fields in their place when the seam supplied them:
@@ -419,10 +431,14 @@ void DaemonIproRecorder::DoneAndSetHeaders(ResponseHeaders* response_headers,
     // origin marks it shareable (ResponseHeaders::MayShareForRequest).  The
     // peer is not told about the cookie, so this gate is the only one.
     //
+    // Nor is a response that sets a cookie handed over
+    // (ResponseHeaders::SetsCookie).
+    //
     // This is the FIRST of two gates. The peer's store-side predicate is the
     // second, and it is applied inside the record gate over the same
     // response. Strictest of both.
-    if (!response_headers->IsProxyCacheable(
+    if (response_headers->SetsCookie() || origin_sets_cookie() ||
+        !response_headers->IsProxyCacheable(
             request_.request_properties,
             ResponseHeaders::kRespectVaryOnResources,
             ResponseHeaders::kNoValidator) ||

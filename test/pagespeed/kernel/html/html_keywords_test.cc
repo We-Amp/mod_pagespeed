@@ -93,6 +93,12 @@ TEST_F(HtmlKeywordsTest, Bidirectional) {
   EXPECT_EQ(")", Unescape("&#41;", &buf));
 }
 
+TEST_F(HtmlKeywordsTest, Html5NamesForSlashAndPlus) {
+  GoogleString buf;
+  EXPECT_STREQ("a/b+c", Unescape("a&sol;b&plus;c", &buf));
+  EXPECT_STREQ("a&Sol;b&solb", Unescape("a&Sol;b&solb", &buf));
+}
+
 TEST_F(HtmlKeywordsTest, Hex) {
   GoogleString buf;
   EXPECT_EQ("'", Unescape("&#x27;", &buf));
@@ -247,6 +253,16 @@ TEST_F(HtmlKeywordsTest, EscapedSingleByteAccented) {
 TEST_F(HtmlKeywordsTest, MissingNumber) {
   BiTest("&amp;#;", "&#;");
   BiTest("&amp;#", "&#");
+}
+
+TEST_F(HtmlKeywordsTest, NumericNul) {
+  // A numeric reference to 0 is not decoded.
+  EXPECT_TRUE(UnescapeEncodingError("&#0;"));
+  EXPECT_TRUE(UnescapeEncodingError("text/plain&#00;x"));
+  EXPECT_TRUE(UnescapeEncodingError("a&#x0;b"));
+  EXPECT_TRUE(UnescapeEncodingError("a&#0"));
+  EXPECT_TRUE(UnescapeEncodingError("a&#0 b"));
+  EXPECT_FALSE(UnescapeEncodingError("&#1;"));
 }
 
 TEST_F(HtmlKeywordsTest, NotReallyDecimal) {

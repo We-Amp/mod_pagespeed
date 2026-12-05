@@ -2172,6 +2172,90 @@ TEST_F(CssCombineFilterTest, FetchWithOversizedNameIsRefused) {
   EXPECT_EQ(0, counting_url_async_fetcher()->fetch_count());
 }
 
+TEST_F(CssCombineFilterTest, FetchWithOversizedUrlIsRefused) {
+  // Nor is a URL whose path and leaf are longer than MaxUrlSize; nothing it
+  // names is fetched.
+  const GoogleString short_dir = StrCat(
+      kTestDomain, GoogleString(options()->max_url_size() / 2, 'd'), "/");
+  const GoogleString long_dir =
+      StrCat(kTestDomain, GoogleString(options()->max_url_size(), 'd'), "/");
+  for (const GoogleString& dir : {short_dir, long_dir}) {
+    SetResponseWithDefaultHeaders(StrCat(dir, kCssA), kContentTypeCss, kYellow,
+                                  100);
+    SetResponseWithDefaultHeaders(StrCat(dir, kCssB), kContentTypeCss, kYellow,
+                                  100);
+  }
+  EXPECT_TRUE(TryFetchResource(Encode(short_dir, RewriteOptions::kCssCombinerId,
+                                      "0", MultiUrl(kCssA, kCssB), "css")));
+  EXPECT_EQ(2, counting_url_async_fetcher()->fetch_count());
+  counting_url_async_fetcher()->Clear();
+  EXPECT_FALSE(TryFetchResource(Encode(long_dir, RewriteOptions::kCssCombinerId,
+                                       "0", MultiUrl(kCssA, kCssB), "css")));
+  EXPECT_EQ(0, counting_url_async_fetcher()->fetch_count());
+}
+
+TEST_F(CssCombineFilterTest, MappedDomainCombinationNearUrlLimitIsServed) {
+  // A combination written for a rewrite domain, with a directory that brings
+  // its URL close to MaxUrlSize, is served under the rewrite domain's host
+  // and, as when a CDN fetches it from there, under the origin's.
+  const GoogleString cdn = "http://cdn.test/";
+  const GoogleString origin =
+      StrCat("http://", GoogleString(30, 'o'), ".test/");
+  ASSERT_TRUE(AddRewriteDomainMapping(cdn, origin));
+  // The combiner leaves ResourceCombiner::kUrlSlack (100) bytes for other
+  // filters; leave a few more for the names.
+  const GoogleString path = StrCat(
+      GoogleString(options()->max_url_size() - origin.size() - 130, 'd'), "/");
+  for (const GoogleString& host : {cdn, origin}) {
+    SetResponseWithDefaultHeaders(StrCat(host, path, kCssA), kContentTypeCss,
+                                  kYellow, 100);
+    SetResponseWithDefaultHeaders(StrCat(host, path, kCssB), kContentTypeCss,
+                                  kBlue, 100);
+  }
+  ParseUrl(StrCat(origin, path, "index.html"),
+           StrCat("<head>", Link(kCssA), Link(kCssB), "</head>"));
+  StringVector css_urls;
+  CollectCssLinks("mapped_near_limit", output_buffer_, &css_urls);
+  ASSERT_EQ(1, css_urls.size());
+  GoogleUrl combined(css_urls[0]);
+  ASSERT_TRUE(combined.IsWebValid());
+  EXPECT_EQ("cdn.test", combined.Host());
+  EXPECT_LT(options()->max_url_size() - 200,
+            static_cast<int>(combined.Spec().size()));
+
+  for (const GoogleString& host : {cdn, origin}) {
+    GoogleString content;
+    EXPECT_TRUE(FetchResourceUrl(StrCat(host, combined.PathAndLeaf().substr(1)),
+                                 &content));
+    EXPECT_HAS_SUBSTR(kYellow, content);
+    EXPECT_HAS_SUBSTR(kBlue, content);
+  }
+}
+
+TEST_F(CssCombineFilterTest, FetchRefusedWhenCombinationExceedsCacheableSize) {
+  // A combination larger than the HTTP cache stores is not built.
+  GoogleString css;
+  for (int i = 0; i < 50; ++i) {
+    StrAppend(&css, ".a", IntegerToString(i), "{background:url(i.png)}");
+  }
+  SetResponseWithDefaultHeaders("first/a.css", kContentTypeCss, css, 100);
+  SetResponseWithDefaultHeaders("second/b.css", kContentTypeCss, css, 100);
+  ParseUrl(StrCat(kTestDomain, "index.html"),
+           StrCat("<head>", Link("first/a.css"), Link("second/b.css"),
+                  "</head>"));
+  StringVector css_urls;
+  CollectCssLinks("combination_size", output_buffer_, &css_urls);
+  ASSERT_EQ(1, css_urls.size());
+  const GoogleString url = AbsolutifyUrl(css_urls[0]);
+  GoogleString content;
+  ASSERT_TRUE(FetchResourceUrl(url, &content));
+  EXPECT_LT(2 * css.size() + 1, content.size());
+
+  lru_cache()->Clear();
+  http_cache()->set_max_cacheable_response_content_length(2 * css.size() + 1);
+  EXPECT_FALSE(TryFetchResource(url));
+}
+
 TEST_F(CssCombineFilterTest, NoCombineParseErrors) {
   // Notice: This CSS file does not close its { and thus will break the
   // next stylesheet if they are combined, changing the page.

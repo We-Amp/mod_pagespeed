@@ -52,6 +52,7 @@
 #include "net/instaweb/util/public/mock_property_page.h"
 #include "net/instaweb/util/public/property_cache.h"
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/file_system.h"
 #include "pagespeed/kernel/base/ref_counted_ptr.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
@@ -73,6 +74,7 @@
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mem_file_system.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
@@ -353,12 +355,58 @@ class ServerContextTest : public RewriteTestBase {
     return options;
   }
 
+  // Lets requests set every query-scope option, as an operator can, for the
+  // tests of what a request may not change even then.
+  void AllowAllRequestOptions() {
+    RewriteOptions* global_options = server_context()->global_options();
+    global_options->ClearSignatureForTesting();
+    global_options->set_allow_all_request_options(true);
+    global_options->ComputeSignature();
+  }
+
   void CheckExtendCache(RewriteOptions* options, bool x) {
     EXPECT_EQ(x, options->Enabled(RewriteOptions::kExtendCacheCss));
     EXPECT_EQ(x, options->Enabled(RewriteOptions::kExtendCacheImages));
     EXPECT_EQ(x, options->Enabled(RewriteOptions::kExtendCacheScripts));
   }
 };
+
+// Where the configuration has the module off or unplugged, a request's
+// PageSpeed=on (query parameter or request header) leaves it that way; on
+// standby it still turns the module on.
+TEST_F(ServerContextTest, RequestCannotTurnConfiguredOffBackOn) {
+  RewriteOptions configured(factory()->thread_system());
+  configured.set_enabled(RewriteOptions::kEnabledOff);
+  RequestHeaders query_only;
+  std::unique_ptr<RewriteOptions> options(GetCustomOptions(
+      "http://example.com/?PageSpeed=on", &query_only, &configured));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_FALSE(options->enabled());
+  EXPECT_FALSE(options->unplugged());
+
+  // The scan takes the option headers out of the request, so each case
+  // gets its own.
+  RequestHeaders header_on;
+  header_on.Add("PageSpeed", "on");
+  options.reset(
+      GetCustomOptions("http://example.com/", &header_on, &configured));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_FALSE(options->enabled());
+
+  configured.set_enabled(RewriteOptions::kEnabledUnplugged);
+  RequestHeaders header_standby;
+  header_standby.Add("PageSpeed", "standby");
+  options.reset(GetCustomOptions("http://example.com/?PageSpeed=on",
+                                 &header_standby, &configured));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_TRUE(options->unplugged());
+
+  configured.set_enabled(RewriteOptions::kEnabledStandby);
+  options.reset(GetCustomOptions("http://example.com/?PageSpeed=on",
+                                 &query_only, &configured));
+  ASSERT_TRUE(options.get() != nullptr);
+  EXPECT_TRUE(options->enabled());
+}
 
 TEST_F(ServerContextTest, CustomOptionsWithNoUrlNamerOptions) {
   // The default url_namer does not yield any name-derived options, and we
@@ -520,6 +568,7 @@ TEST_F(ServerContextTest, CustomOptionsWithUrlNamerOptions) {
 // value below is one byte past the configured (default) bound, the smallest
 // request that would loosen it, and each comes back as the configured value.
 TEST_F(ServerContextTest, RequestCannotRaiseSizeThresholds) {
+  AllowAllRequestOptions();
   RequestHeaders request_headers;
   auto one_past = [](int64 bound) { return Integer64ToString(bound + 1); };
   std::unique_ptr<RewriteOptions> options(GetCustomOptions(
@@ -609,6 +658,7 @@ TEST_F(ServerContextTest, RequestCannotRaiseSizeThresholds) {
 // The document image inlining budget is capped like the other thresholds,
 // from a query parameter or a request header.
 TEST_F(ServerContextTest, RequestCannotRaiseDocumentImageInlineBudget) {
+  AllowAllRequestOptions();
   RequestHeaders request_headers;
   const GoogleString above_budget = Integer64ToString(
       RewriteOptions::kDefaultDocumentImageInlineMaxBytes + 1);
@@ -652,6 +702,7 @@ TEST_F(ServerContextTest, RequestCannotRaiseDocumentImageInlineBudget) {
 // that turns debug on cannot change it, up or down, from a query parameter or
 // a request header.
 TEST_F(ServerContextTest, RequestCannotChangeDebugOutputBudget) {
+  AllowAllRequestOptions();
   const char* id = nullptr;
   bool was_set = false;
   GoogleString value;
@@ -690,6 +741,7 @@ TEST_F(ServerContextTest, CookieCannotChangeDebugOutputBudget) {
   RewriteOptions* global_options = server_context()->global_options();
   global_options->ClearSignatureForTesting();
   global_options->set_allow_options_to_be_set_by_cookies(true);
+  global_options->set_allow_all_request_options(true);
   global_options->ComputeSignature();
   const char* id = nullptr;
   bool was_set = false;
@@ -719,6 +771,7 @@ TEST_F(ServerContextTest, RequestCannotChangePageWorkBudget) {
   RewriteOptions* global_options = server_context()->global_options();
   global_options->ClearSignatureForTesting();
   global_options->set_allow_options_to_be_set_by_cookies(true);
+  global_options->set_allow_all_request_options(true);
   global_options->ComputeSignature();
   const PageWorkBudget::Limits defaults;
   const char kSettings[] =
@@ -2245,6 +2298,113 @@ TEST_F(ServerContextTest, LoadFromFileReadAsync) {
   resource->LoadAsync(Resource::kReportFailureIfNotCacheable,
                       rewrite_driver()->request_context(), &callback2);
   callback2.AssertCalled();
+}
+
+namespace {
+
+// An input file that adds the bytes read from it to a counter.
+class CountingInputFile : public FileSystem::InputFile {
+ public:
+  CountingInputFile(FileSystem* file_system, FileSystem::InputFile* file,
+                    int64* bytes_read)
+      : file_system_(file_system), file_(file), bytes_read_(bytes_read) {}
+
+  int Read(char* buf, int size, MessageHandler* handler) override {
+    int nread = file_->Read(buf, size, handler);
+    *bytes_read_ += nread;
+    return nread;
+  }
+
+  bool ReadFile(GoogleString* buf, int64 max_file_size,
+                MessageHandler* handler) override {
+    bool ret = file_->ReadFile(buf, max_file_size, handler);
+    if (ret) {
+      *bytes_read_ += buf->size();
+    }
+    return ret;
+  }
+
+  const char* filename() override { return file_->filename(); }
+
+ protected:
+  bool Close(MessageHandler* handler) override {
+    return file_system_->Close(file_, handler);
+  }
+
+ private:
+  FileSystem* file_system_;
+  FileSystem::InputFile* file_;
+  int64* bytes_read_;
+};
+
+// A MemFileSystem that counts the bytes read from its input files.
+class CountingFileSystem : public MemFileSystem {
+ public:
+  CountingFileSystem(ThreadSystem* threads, Timer* timer)
+      : MemFileSystem(threads, timer), bytes_read_(0) {}
+
+  InputFile* OpenInputFile(const char* filename,
+                           MessageHandler* handler) override {
+    InputFile* file = MemFileSystem::OpenInputFile(filename, handler);
+    if (file == nullptr) {
+      return nullptr;
+    }
+    return new CountingInputFile(this, file, &bytes_read_);
+  }
+
+  int64 bytes_read() const { return bytes_read_; }
+
+ private:
+  int64 bytes_read_;
+};
+
+}  // namespace
+
+TEST_F(ServerContextTest, LoadFromFileDoesNotReadOversizedFile) {
+  // A file over MaxCacheableContentLength is not loaded. It is refused by its
+  // size, without any of it being read.
+  const char kSmallContents[] = "0123456789";
+  const char kLargeContents[] = "0123456789a";
+  options()->set_max_cacheable_response_content_length(
+      STATIC_STRLEN(kSmallContents));
+  options()->file_load_policy()->Associate("http://test.com/", "/test/");
+
+  CountingFileSystem file_system(factory()->thread_system(), timer());
+  ASSERT_TRUE(file_system.WriteFile("/test/small.css", kSmallContents,
+                                    message_handler()));
+  ASSERT_TRUE(file_system.WriteFile("/test/large.css", kLargeContents,
+                                    message_handler()));
+
+  SetBaseUrlForFetch("http://test.com");
+  bool unused;
+  GoogleUrl small_url("http://test.com/small.css");
+  ResourcePtr small(rewrite_driver()->CreateInputResource(
+      small_url, RewriteDriver::InputRole::kStyle, &unused));
+  ASSERT_TRUE(small.get() != nullptr);
+  GoogleUrl large_url("http://test.com/large.css");
+  ResourcePtr large(rewrite_driver()->CreateInputResource(
+      large_url, RewriteDriver::InputRole::kStyle, &unused));
+  ASSERT_TRUE(large.get() != nullptr);
+
+  FileSystem* saved_file_system = server_context()->file_system();
+  server_context()->set_file_system(&file_system);
+
+  VerifyContentsCallback small_callback(small, kSmallContents);
+  small->LoadAsync(Resource::kReportFailureIfNotCacheable,
+                   rewrite_driver()->request_context(), &small_callback);
+  small_callback.AssertCalled();
+  EXPECT_TRUE(small->loaded());
+  EXPECT_EQ(STATIC_STRLEN(kSmallContents), file_system.bytes_read());
+
+  MockResourceCallback large_callback(large, factory()->thread_system());
+  large->LoadAsync(Resource::kReportFailureIfNotCacheable,
+                   rewrite_driver()->request_context(), &large_callback);
+  EXPECT_TRUE(large_callback.done());
+  EXPECT_FALSE(large_callback.success());
+  EXPECT_FALSE(large->loaded());
+  EXPECT_EQ(STATIC_STRLEN(kSmallContents), file_system.bytes_read());
+
+  server_context()->set_file_system(saved_file_system);
 }
 
 namespace {

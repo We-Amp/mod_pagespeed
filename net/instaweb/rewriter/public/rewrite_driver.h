@@ -479,6 +479,16 @@ class RewriteDriver : public HtmlParse {
                              const UrlNamer* url_namer,
                              StringVector* decoded_urls) const;
 
+  // Whether a .pagespeed. URL read from a request or a page, with this leaf
+  // under base_url (the URL up to and including its last slash), is within
+  // the size limits CreateOutputResourceWithPath applies to the URLs it
+  // writes. Only the path is measured, not the scheme, host or query, so a
+  // URL written for a mapped or shard domain is not refused where it is
+  // served under another host name.
+  bool WithinGeneratedUrlLimits(const ResourceNamer& namer,
+                                StringPiece base_url,
+                                const RewriteOptions* options) const;
+
   FileSystem* file_system() { return file_system_; }
   UrlAsyncFetcher* async_fetcher() { return url_async_fetcher_; }
 

@@ -27,7 +27,9 @@ once, and image rewriting must still reach elements on both sides of the
 flush.
 """
 
+import http.client
 import socket
+import uuid
 
 import pytest
 
@@ -91,6 +93,54 @@ class TestOriginHeadersWithoutBodyBytes:
             "max-age=0, no-cache, must-revalidate, private"
         ], response.raw_headers
         assert len(response.header_values("X-Mod-Pagespeed")) == 1, response.raw_headers
+
+
+@pytest.mark.apache_only  # the flush path that sends the headers early
+@pytest.mark.requires_fixture("flush_origin")
+class TestPolicyIsReadAfterAnEarlyFlush:
+    """A page whose doctype is flushed before its first element is
+    rewritten under its Content-Security-Policy.
+
+    doctype_flush flushes its doctype before <html>.  Under script-src 'self'
+    outline_javascript leaves its inline script where it is.
+    """
+
+    def _get(self, server_config, client, query):
+        """The Content-Security-Policy values and the body of doctype_flush
+        with outline_javascript requested, the origin's second window held
+        until the flushed headers have reached this client."""
+        gate = uuid.uuid4().hex
+        conn = http.client.HTTPConnection(
+            server_config.host, server_config.port, timeout=30
+        )
+        try:
+            conn.request(
+                "GET",
+                f"{ROUTE}/doctype_flush"
+                f"?PageSpeedFilters=%2Boutline_javascript&gate={gate}{query}",
+            )
+            response = conn.getresponse()
+            assert response.status == 200, response.status
+            release = client.get(f"{ROUTE}/release?key={gate}")
+            require_status_ok(release, "flush_origin/release")
+            body = response.read().decode("utf-8")
+            policies = response.headers.get_all("Content-Security-Policy") or []
+        finally:
+            conn.close()
+        return policies, body
+
+    def test_a_script_is_outlined_when_there_is_no_policy(self, server_config, client):
+        """The control: the filter is on and the script is large enough."""
+        policies, body = self._get(server_config, client, "&csp=none")
+        assert policies == [], policies
+        assert ".pagespeed.jo." in body, body[:500]
+        assert "<script>window.doctype_flush=" not in body, body[:500]
+
+    def test_a_script_the_policy_blocks_stays_inline(self, server_config, client):
+        policies, body = self._get(server_config, client, "")
+        assert policies == ["script-src 'self'"], policies
+        assert "<script>window.doctype_flush=" in body, body[:500]
+        assert ".pagespeed.jo." not in body, body[:500]
 
 
 @pytest.mark.requires_secondary

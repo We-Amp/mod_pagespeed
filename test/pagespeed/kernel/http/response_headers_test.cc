@@ -3087,6 +3087,64 @@ TEST_F(ResponseHeadersTest, ShareableForCookieRequest) {
   }
 }
 
+// The in-place s-maxage is allowed on a 200 that may be shared for this
+// request and sets no cookie.
+TEST_F(ResponseHeadersTest, InPlaceSMaxAgeOnlyOnResponsesOthersMayShare) {
+  const RequestHeaders::Properties kPlain(false, false, false);
+  const RequestHeaders::Properties kCookie(true, false, false);
+  const RequestHeaders::Properties kAuthorized(false, false, true);
+  struct Case {
+    int status;
+    const char* cache_control;
+    const char* extra_name;  // a further header, or null
+    const char* extra_value;
+    bool plain;
+    bool cookie;
+  };
+  const Case kCases[] = {
+      {HttpStatus::kOK, "max-age=600", nullptr, nullptr, true, true},
+      {HttpStatus::kOK, nullptr, nullptr, nullptr, true, false},
+      {HttpStatus::kOK, "public, max-age=600", nullptr, nullptr, true, true},
+      {HttpStatus::kNotFound, "max-age=600", nullptr, nullptr, false, false},
+      {HttpStatus::kFound, "max-age=600", nullptr, nullptr, false, false},
+      {HttpStatus::kOK, "no-cache", nullptr, nullptr, false, false},
+      {HttpStatus::kOK, "private, max-age=600", nullptr, nullptr, false, false},
+      {HttpStatus::kOK, "public, max-age=600", HttpAttributes::kSetCookie,
+       "session=1", false, false},
+      {HttpStatus::kOK, "public, max-age=600", HttpAttributes::kSetCookie2,
+       "session=1", false, false},
+      {HttpStatus::kOK, "max-age=600", HttpAttributes::kVary,
+       HttpAttributes::kUserAgent, false, false},
+      {HttpStatus::kOK, "max-age=600", HttpAttributes::kVary,
+       HttpAttributes::kAcceptEncoding, true, true},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(StrCat(c.status, " / ",
+                        c.cache_control == nullptr ? "(none)" : c.cache_control,
+                        " / ", c.extra_name == nullptr ? "" : c.extra_name));
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(static_cast<HttpStatus::Code>(c.status));
+    headers.SetDate(MockTimer::kApr_5_2010_ms);
+    headers.Add(HttpAttributes::kContentType, "application/javascript");
+    if (c.cache_control != nullptr) {
+      headers.Add(HttpAttributes::kCacheControl, c.cache_control);
+    }
+    if (c.extra_name != nullptr) {
+      headers.Add(c.extra_name, c.extra_value);
+    }
+    headers.ComputeCaching();
+    EXPECT_EQ(c.extra_name != nullptr &&
+                  !StringCaseEqual(c.extra_name, HttpAttributes::kVary),
+              headers.SetsCookie());
+    EXPECT_EQ(c.plain, headers.MayAddSMaxAgeForRequest(kPlain));
+    EXPECT_EQ(c.cookie, headers.MayAddSMaxAgeForRequest(kCookie));
+    // An authorized request: only a public response.
+    EXPECT_EQ(c.plain && c.cache_control != nullptr &&
+                  StringPiece(c.cache_control).starts_with("public"),
+              headers.MayAddSMaxAgeForRequest(kAuthorized));
+  }
+}
+
 // ============================================================================
 // A field of the serialized headers message that this build does not know.
 //

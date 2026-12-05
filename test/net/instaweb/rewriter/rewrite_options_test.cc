@@ -1772,6 +1772,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kAccessControlAllowOrigins,
       RewriteOptions::kAddOptionsToUrls,
       RewriteOptions::kAgentOptimize,
+      RewriteOptions::kAllowAllRequestOptions,
       RewriteOptions::kAllowLoggingUrlsInLogRecord,
       RewriteOptions::kAllowOptionsToBeSetByCookies,
       RewriteOptions::kAllowVaryOn,
@@ -3710,6 +3711,73 @@ TEST_F(RewriteOptionsTest, LimitWorkBoundsToKeepsLooserValuesOut) {
   options_.set_css_parse_max_bytes(-1);
   options_.LimitWorkBoundsTo(ceiling);
   EXPECT_EQ(-1, options_.css_parse_max_bytes());
+}
+
+// A request cannot turn the module on where the configuration has it off,
+// nor change it where the configuration has it unplugged.  Standby still
+// takes a request's "on", and a request may always turn the module off.
+TEST_F(RewriteOptionsTest, RequestOptionsCannotTurnConfiguredOffBackOn) {
+  using E = RewriteOptions::EnabledEnum;
+  struct Case {
+    E configured;
+    E requested;
+    E expected;
+  };
+  const Case cases[] = {
+      {RewriteOptions::kEnabledOff, RewriteOptions::kEnabledOn,
+       RewriteOptions::kEnabledOff},
+      {RewriteOptions::kEnabledOff, RewriteOptions::kEnabledStandby,
+       RewriteOptions::kEnabledStandby},
+      {RewriteOptions::kEnabledOff, RewriteOptions::kEnabledUnplugged,
+       RewriteOptions::kEnabledUnplugged},
+      {RewriteOptions::kEnabledUnplugged, RewriteOptions::kEnabledOn,
+       RewriteOptions::kEnabledUnplugged},
+      {RewriteOptions::kEnabledUnplugged, RewriteOptions::kEnabledStandby,
+       RewriteOptions::kEnabledUnplugged},
+      {RewriteOptions::kEnabledUnplugged, RewriteOptions::kEnabledOff,
+       RewriteOptions::kEnabledUnplugged},
+      {RewriteOptions::kEnabledStandby, RewriteOptions::kEnabledOn,
+       RewriteOptions::kEnabledOn},
+      {RewriteOptions::kEnabledOn, RewriteOptions::kEnabledOff,
+       RewriteOptions::kEnabledOff},
+      {RewriteOptions::kEnabledOn, RewriteOptions::kEnabledStandby,
+       RewriteOptions::kEnabledStandby},
+  };
+  for (const Case& c : cases) {
+    RewriteOptions configured(&thread_system_);
+    configured.set_enabled(c.configured);
+    RewriteOptions requested(&thread_system_);
+    requested.set_enabled(c.requested);
+    requested.EnableFilter(RewriteOptions::kCollapseWhitespace);
+    configured.MergeRequestOptions(requested);
+    RewriteOptions expected(&thread_system_);
+    expected.set_enabled(c.expected);
+    EXPECT_EQ(expected.enabled(), configured.enabled())
+        << c.configured << " + " << c.requested;
+    EXPECT_EQ(expected.unplugged(), configured.unplugged())
+        << c.configured << " + " << c.requested;
+    EXPECT_EQ(expected.standby(), configured.standby())
+        << c.configured << " + " << c.requested;
+    // The rest of the request's options still apply.
+    EXPECT_TRUE(configured.Enabled(RewriteOptions::kCollapseWhitespace));
+  }
+}
+
+// A request that does not mention the module state leaves it as configured.
+TEST_F(RewriteOptionsTest, RequestOptionsWithoutStateKeepTheConfiguredOne) {
+  for (const RewriteOptions::EnabledEnum state :
+       {RewriteOptions::kEnabledOff, RewriteOptions::kEnabledOn,
+        RewriteOptions::kEnabledStandby, RewriteOptions::kEnabledUnplugged}) {
+    RewriteOptions configured(&thread_system_);
+    configured.set_enabled(state);
+    RewriteOptions requested(&thread_system_);
+    requested.EnableFilter(RewriteOptions::kCollapseWhitespace);
+    configured.MergeRequestOptions(requested);
+    RewriteOptions expected(&thread_system_);
+    expected.set_enabled(state);
+    EXPECT_EQ(expected.enabled(), configured.enabled()) << state;
+    EXPECT_EQ(expected.unplugged(), configured.unplugged()) << state;
+  }
 }
 
 // An ExperimentSpec can come from a directory-level source, so an arm may

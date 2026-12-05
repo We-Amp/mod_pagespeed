@@ -1618,6 +1618,29 @@ TEST_F(CacheUrlAsyncFetcherTest, NoCacheSetCookie) {
   ExpectNoCache(url, "foo");
 }
 
+// A response that sets a cookie is passed through but not stored, whatever
+// its type and lifetime.
+TEST_F(CacheUrlAsyncFetcherTest, ResponseSettingACookieIsNotStored) {
+  const char kUrl[] = "http://www.example.com/sets/cookie";
+  for (const char* content_type :
+       {"application/javascript", "text/css", "image/png"}) {
+    for (const char* cache_control :
+         {"max-age=600", "public, max-age=600", "max-age=600, s-maxage=600"}) {
+      SCOPED_TRACE(StrCat(content_type, " / ", cache_control));
+      lru_cache_.Clear();
+      ResponseHeaders headers;
+      headers.SetStatusAndReason(HttpStatus::kOK);
+      headers.SetDate(timer_.NowMs());
+      headers.Add(HttpAttributes::kContentType, content_type);
+      headers.Add(HttpAttributes::kCacheControl, cache_control);
+      headers.Add(HttpAttributes::kSetCookie, "session=1");
+      mock_fetcher_.SetResponse(kUrl, headers, "answer");
+      ExpectNoCache(kUrl, "answer");
+    }
+  }
+  lru_cache_.Clear();
+}
+
 TEST_F(CacheUrlAsyncFetcherTest, CachePublicSansTtl) {
   // TODO(sligocki): Should this work without default_cache_html == true?
   cache_fetcher_->set_default_cache_html(true);

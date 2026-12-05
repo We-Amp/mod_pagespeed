@@ -334,6 +334,87 @@ TEST(InPlaceRawTargetIsCanonicalTest, PathAndQueryAreTheModulesOwn) {
   EXPECT_FALSE(InPlaceRawTargetIsCanonical("/a.css", GoogleUrl("not a url")));
 }
 
+// --- The Host header -------------------------------------------------------
+//
+// The header agrees when it names the host of the module's URL, with or
+// without a port.
+
+TEST(InPlaceHostHeaderAgreesTest, AHeaderNamingTheKeyedHostAgrees) {
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("www.example.com", kHost));
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("www.example.com:8080", kHost));
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("www.example.com:", kHost));
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("127.0.0.1:8080", "127.0.0.1"));
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("[::1]", "[::1]"));
+  EXPECT_TRUE(InPlaceHostHeaderAgrees("[::1]:8080", "[::1]"));
+}
+
+// A header naming another host disagrees.
+TEST(InPlaceHostHeaderAgreesTest, AHeaderNamingAnotherHostDisagrees) {
+  const char kShop[] = "shop.example.com";
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("blog.example.com", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("blog.example.com:80", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("example.com", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("shop.example.com.blog.test", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("blog.shop.example.com", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees(":80", kShop));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("[::2]", "[::1]"));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("[::2]:8080", "[::1]"));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com", ""));
+}
+
+// Another spelling of the host (case, a trailing dot) disagrees.
+TEST(InPlaceHostHeaderAgreesTest, AHeaderSpelledDifferentlyDisagrees) {
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com.", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com.:8080", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("WWW.Example.COM", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.Example.com:8080", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("[::A]", "[::a]"));
+}
+
+// Only ':' and digits may follow the host.
+TEST(InPlaceHostHeaderAgreesTest, OtherTextAfterTheHostDisagrees) {
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com:http", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com:80:80", kHost));
+  EXPECT_FALSE(
+      InPlaceHostHeaderAgrees("www.example.com:80@other.example.com", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com:80/", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("www.example.com:-80", kHost));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("[::1]8080", "[::1]"));
+  EXPECT_FALSE(InPlaceHostHeaderAgrees("[::1]:80:80", "[::1]"));
+}
+
+// --- The query a response is recorded under ----------------------------------
+//
+// The query agrees only when it is the record URL's query byte for byte.
+
+TEST(InPlaceQueryAgreesTest, TheServersOwnQueryAgrees) {
+  EXPECT_TRUE(InPlaceQueryAgrees("", GoogleUrl("http://www.example.com/a.js")));
+  EXPECT_TRUE(
+      InPlaceQueryAgrees("", GoogleUrl("http://www.example.com/a.js?")));
+  EXPECT_TRUE(
+      InPlaceQueryAgrees("v=1", GoogleUrl("http://www.example.com/a.js?v=1")));
+  EXPECT_TRUE(InPlaceQueryAgrees(
+      "a=%41&b", GoogleUrl("http://www.example.com/a.js?a=%41&b")));
+}
+
+TEST(InPlaceQueryAgreesTest, AShortenedOrRespelledQueryDisagrees) {
+  const GoogleUrl key("http://www.example.com/a.js?cb=f");
+  EXPECT_FALSE(InPlaceQueryAgrees("cb=f&PageSpeed=noscript", key));
+  EXPECT_FALSE(InPlaceQueryAgrees("cb=f&cb=g", key));
+  EXPECT_FALSE(InPlaceQueryAgrees("PageSpeedNoop=1&cb=f", key));
+  EXPECT_FALSE(InPlaceQueryAgrees("cb=f&", key));
+  EXPECT_FALSE(InPlaceQueryAgrees("cb=g", key));
+  EXPECT_FALSE(
+      InPlaceQueryAgrees("cb=f", GoogleUrl("http://www.example.com/a.js")));
+  EXPECT_FALSE(
+      InPlaceQueryAgrees("", GoogleUrl("http://www.example.com/a.js?cb=f")));
+  // Byte for byte: an escaped spelling is a different query.
+  EXPECT_FALSE(InPlaceQueryAgrees(
+      "q=\"x\"", GoogleUrl("http://www.example.com/a.js?q=\"x\"")));
+  EXPECT_FALSE(InPlaceQueryAgrees("cb=f", GoogleUrl("not a url")));
+}
+
 // The spellings whose canonical form differs between the two URL parsers,
 // and those it does not.  Whatever the parser, a target is in place only when
 // it is byte for byte the path the module keys on, so each key names one

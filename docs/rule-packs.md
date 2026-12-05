@@ -137,7 +137,9 @@ The lowest of the three wins, and each defaults to report.
    `RulePackMode enforce`. Reload, re-crawl, compare again. Then the next rule.
 
 To see what the filter did to a page, request it with `?PageSpeedFilters=+debug`
-(or enable the `debug` filter). It writes a comment before each change, such as
+(or enable the `debug` filter). A request may enable `debug` only when it
+carries the `RequestOptionOverride` token or the site sets
+`AllowAllRequestOptions on`; otherwise the parameter is ignored. It writes a comment before each change, such as
 `<!-- pagespeed-pack edge-seo@0.1.0 rule=canonical-all action=insert
 mode=enforce -->`; in report mode the comment reads `would=insert`. This is also
 the way to find out why no rule acted on a path: there is no counter for "no

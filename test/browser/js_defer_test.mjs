@@ -38,6 +38,8 @@
 // Run via run_browser_tests.sh (installs playwright + chromium on demand).
 
 import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCompiledAsset } from './lib.mjs';
@@ -48,9 +50,24 @@ const deferJs = loadCompiledAsset(
     join(repoRoot, 'net', 'instaweb', 'rewriter', 'generated',
          'js_defer_opt.cc'));
 
-// Mirrors JsDisableFilter::kElementOnloadCode.
-const ELEMENT_ONLOAD = 'var elem=this;if (this==window) elem=document.body;' +
-    "elem.setAttribute('data-pagespeed-loaded', 1)";
+// JsDisableFilter::kElementOnloadCode, read from its definition so the
+// markup here is what the filter writes.  A sparse checkout may leave the
+// source out; then it is read from the checked-out commit.
+const ELEMENT_ONLOAD = (() => {
+  const rel = 'net/instaweb/rewriter/js_disable_filter.cc';
+  let cc;
+  try {
+    cc = readFileSync(join(repoRoot, rel), 'utf8');
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    cc = execFileSync('git', ['-C', repoRoot, 'show', 'HEAD:' + rel],
+                      { encoding: 'utf8' });
+  }
+  const m = cc.match(/kElementOnloadCode\[\] =((?:\s*"(?:[^"\\]|\\.)*")+)\s*;/);
+  if (!m) throw new Error('kElementOnloadCode not found');
+  return [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)]
+      .map((part) => JSON.parse(`"${part[1]}"`)).join('');
+})();
 
 // 1x1 transparent GIF.
 const GIF = Buffer.from(
@@ -65,11 +82,11 @@ function deferred(body, { src = '', type = 'text/psajs' } = {}) {
          `data-pagespeed-orig-index="${index++}">${body}<\/script>`;
 }
 
-function page(bodyHtml, headHtml = '') {
+function page(bodyHtml, headHtml = '', bodyAttrs = '') {
   return `<!DOCTYPE html><html><head>
     <script data-pagespeed-no-defer>window.log = [];<\/script>
     ${headHtml}
-  </head><body>
+  </head><body${bodyAttrs}>
     ${bodyHtml}
     <script type="text/javascript"
             src="http://test/static/js_defer.js"><\/script>
@@ -267,6 +284,11 @@ const DONE = `window.addEventListener('load', function() {
     <\/script>
     <img id="img" src="http://test/img/x.gif" onload="${ELEMENT_ONLOAD}"
          data-pagespeed-onload="log.push('img-onload:' + this.id)">
+    <p data-pagespeed-onload="log.push('unmoved:attributes')"
+       data-pagespeed-loaded="1">markup the filter did not touch</p>
+    <form data-pagespeed-onload="log.push('unmoved:named-control')">
+      <input name="pagespeedLoaded">
+    </form>
     ${deferred(`log.push('s');
       pagespeed.deferJs.addAfterDeferRunFunctions(function() {
         log.push('after');
@@ -278,9 +300,62 @@ const DONE = `window.addEventListener('load', function() {
   check(log.includes('img-onload:img'),
         `element onload: data-pagespeed-onload handler ran with this=img ` +
         `(got ${log.join(',')})`);
+  // Only handlers moved by JsDisableFilter run.
+  check(!log.some((entry) => entry.startsWith('unmoved:')),
+        `element onload: data-pagespeed-onload of an element whose handler ` +
+        `was not moved is ignored (got ${log.join(',')})`);
   check(log.includes('after') &&
         log.indexOf('after') > log.indexOf('img-onload:img'),
         'element onload: afterDeferRun callback runs after onload handlers');
+  await p.close();
+}
+
+// A moved <body> onload handler runs at deferred onload.
+{
+  index = 0;
+  const { p, log, finished } = await run(page(`
+    ${deferred(`log.push('s'); ${DONE}`)}
+  `, '', ` onload="${ELEMENT_ONLOAD}"
+           data-pagespeed-onload="log.push('body-onload')"`));
+  check(finished, 'body onload: page completed');
+  check(log.includes('body-onload'),
+        `body onload: moved handler ran (got ${log.join(',')})`);
+  await p.close();
+}
+
+// With a moved <body> handler, only that handler runs.
+{
+  index = 0;
+  const { p, log, finished } = await run(page(`
+    <img name="body" src="http://test/img/x.gif"
+         data-pagespeed-onload="log.push('unmoved:named-body')">
+    ${deferred(`log.push('s'); ${DONE}`)}
+  `, '', ` onload="${ELEMENT_ONLOAD}"
+           data-pagespeed-onload="log.push('body-onload')"`));
+  check(finished, 'named body: page completed');
+  check(!log.some((entry) => entry.startsWith('unmoved:')),
+        `named body: data-pagespeed-onload of an element named body is ` +
+        `ignored (got ${log.join(',')})`);
+  await p.close();
+}
+
+// The same with an element named "body" that carries an onload handler of
+// its own: only the moved <body> handler runs.
+{
+  index = 0;
+  const { p, log, finished } = await run(page(`
+    <img name="body" src="http://test/img/x.gif" onload="window.imgLoaded=1"
+         data-pagespeed-onload="log.push('unmoved:named-body-own-onload')">
+    ${deferred(`log.push('s'); ${DONE}`)}
+  `, '', ` onload="${ELEMENT_ONLOAD}"
+           data-pagespeed-onload="log.push('body-onload')"`));
+  check(finished, 'named body with onload: page completed');
+  check(!log.some((entry) => entry.startsWith('unmoved:')),
+        `named body with onload: its data-pagespeed-onload is ignored ` +
+        `(got ${log.join(',')})`);
+  check(log.includes('body-onload'),
+        `named body with onload: moved body handler ran ` +
+        `(got ${log.join(',')})`);
   await p.close();
 }
 

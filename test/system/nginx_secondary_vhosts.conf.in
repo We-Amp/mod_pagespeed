@@ -80,6 +80,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed off;
     pagespeed EnableFilters collapse_whitespace;
+    # The mode tests send non-core request options.
+    pagespeed AllowAllRequestOptions on;
 }
 
 server {
@@ -113,6 +115,8 @@ server {
     pagespeed FileCachePath "@@CACHE@@";
     pagespeed standby;
     pagespeed EnableFilters collapse_whitespace;
+    # The mode tests send non-core request options.
+    pagespeed AllowAllRequestOptions on;
 }
 
 server {

@@ -89,8 +89,11 @@ bool StripSubresourceHintsFilter::ShouldStrip(HtmlElement* element) {
   // rewritten there, and a kept hint would fetch the original as well.
   // Removing one leaves the framework's tree intact (React 19 renders image
   // preloads inside its root, but does not hydrate them).
+  // Inside a noscript, noembed or noframes element, browsers may read the
+  // content as text; the hint is left as it is there.
   if (remove_any_ && !delete_element_ &&
-      element->keyword() == HtmlName::kLink) {
+      element->keyword() == HtmlName::kLink &&
+      NearestSometimesLiteralAncestor(element) == nullptr) {
     const bool hydrated = driver_->is_hydrated_document();
     const char* rel_value = element->AttributeValue(HtmlName::kRel);
     if (rel_value != nullptr) {

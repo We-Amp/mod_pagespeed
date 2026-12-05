@@ -301,6 +301,16 @@ void InPlaceResourceRecorder::ConsiderResponseHeaders(
   }
   full_response_headers_considered_ = true;
 
+  // The response is judged with the Cache-Control it had before the
+  // in-place s-maxage (SaveCacheControl), as it is stored below.
+  if (cache_control_set_) {
+    response_headers->RemoveAll(HttpAttributes::kCacheControl);
+    if (!cache_control_.empty()) {
+      response_headers->Add(HttpAttributes::kCacheControl, cache_control_);
+    }
+    response_headers->ComputeCaching();
+  }
+
   // Store decisions use the stricter of the origin's and the server's
   // caching headers: the final headers are judged as they stand here, and
   // again below with the origin's caching fields in their place, when the
@@ -312,7 +322,10 @@ void InPlaceResourceRecorder::ConsiderResponseHeaders(
   // refuse any Vary beyond Accept-Encoding whatever RespectVary says.
   //
   // A response to a request that carried a cookie may be that visitor's own;
-  // both checks also require the origin to mark it shareable.
+  // both checks also require the origin to mark it shareable.  A response
+  // that sets a cookie is not recorded.
+  const bool sets_cookie =
+      response_headers->SetsCookie() || origin_sets_cookie();
   const bool server_allows_storing =
       !has_origin_caching_headers() ||
       (response_headers->IsProxyCacheable(
@@ -377,7 +390,7 @@ void InPlaceResourceRecorder::ConsiderResponseHeaders(
   }
 
   bool is_cacheable =
-      server_allows_storing &&
+      server_allows_storing && !sets_cookie &&
       response_headers->IsProxyCacheable(
           request_properties_, ResponseHeaders::kRespectVaryOnResources,
           ResponseHeaders::kNoValidator) &&

@@ -146,6 +146,9 @@ http {
     # without requiring real browser beacon data (matches CI config).
     pagespeed CriticalImagesBeaconEnabled false;
 
+    # The tests enable non-core filters and set options per request.
+    pagespeed AllowAllRequestOptions on;
+
     # Configure canonicalize_javascript_libraries filter (matches CI config)
     pagespeed Library 43 1o978_K0_LNE5_ystNklf http://www.modpagespeed.com/rewrite_javascript.js;
 

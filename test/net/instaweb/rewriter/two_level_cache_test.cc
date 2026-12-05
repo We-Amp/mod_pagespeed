@@ -26,7 +26,9 @@
 #include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/http/public/logging_proto_impl.h"
 #include "net/instaweb/http/public/request_context.h"
+#include "net/instaweb/rewriter/cached_result.pb.h"
 #include "net/instaweb/rewriter/public/output_resource_kind.h"
+#include "net/instaweb/rewriter/public/rewrite_context.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/server_context.h"
@@ -125,6 +127,25 @@ class CustomRewriteDriverFactory : public TestRewriteDriverFactory {
 
   CustomRewriteDriverFactory(const CustomRewriteDriverFactory&) = delete;
   CustomRewriteDriverFactory& operator=(const CustomRewriteDriverFactory&) = delete;
+};
+
+// Keeps the result of RewriteDriver::LookupMetadataForOutputResource.
+class MetadataLookupCallback
+    : public RewriteContext::CacheLookupResultCallback {
+ public:
+  MetadataLookupCallback() {}
+
+  void Done(const GoogleString& cache_key,
+            RewriteContext::CacheLookupResult* result) override {
+    result_.reset(result);
+  }
+
+  const RewriteContext::CacheLookupResult* result() const {
+    return result_.get();
+  }
+
+ private:
+  std::unique_ptr<RewriteContext::CacheLookupResult> result_;
 };
 
 }  // namespace
@@ -359,6 +380,44 @@ TEST_F(TwoLevelCacheTest, BothCachesInDifferentState) {
 TEST_F(TwoLevelCacheTest, BothCachesInDifferentStaleState) {
   DisableGzip();
   TwoCachesInDifferentState(true);
+}
+
+// A metadata lookup that finds an expired entry in the L1 cache and a current
+// one in the L2 cache returns the current one, with nothing to revalidate.
+TEST_F(TwoLevelCacheTest, LookupMetadataExpiredL1FreshL2) {
+  // The lookup decodes the URL with the server's decoding driver, which does
+  // not know the test's trim filter: extend the cache lifetime of a.css.
+  options()->EnableFilter(RewriteOptions::kExtendCacheCss);
+  other_options()->EnableFilter(RewriteOptions::kExtendCacheCss);
+  rewrite_driver()->AddFilters();
+  other_rewrite_driver()->AddFilters();
+  InitResources();
+
+  // The rewrite puts its metadata in both caches.
+  GoogleString input_html(CssLinkHref("a.css"));
+  GoogleString output_html(CssLinkHref(Encode("", "ce", "0", "a.css", "css")));
+  ValidateExpected("extended", input_html, output_html);
+
+  // Once it has expired, other_rewrite_driver, whose metadata cache is cache2
+  // alone, rewrites again: cache2 has fresh metadata and cache1 the old one.
+  AdvanceTimeMs(2 * kOriginTtlMs);
+  other_factory_->AdvanceTimeMs(2 * kOriginTtlMs);
+  ParseWithOther("extended", input_html);
+  ClearStats();
+
+  MetadataLookupCallback callback;
+  GoogleString error;
+  ASSERT_TRUE(rewrite_driver()->LookupMetadataForOutputResource(
+      Encode(kTestDomain, "ce", "0", "a.css", "css"), &error, &callback))
+      << error;
+  const RewriteContext::CacheLookupResult* result = callback.result();
+  ASSERT_TRUE(result != nullptr);
+  EXPECT_EQ(1, cache1_->num_hits());  // expired hit
+  EXPECT_EQ(1, cache2_->num_hits());  // fresh hit
+  EXPECT_TRUE(result->cache_ok);
+  ASSERT_TRUE(result->partitions.get() != nullptr);
+  EXPECT_EQ(1, result->partitions->partition_size());
+  EXPECT_TRUE(result->revalidate.empty());
 }
 
 }  // namespace net_instaweb

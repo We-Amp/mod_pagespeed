@@ -67,6 +67,7 @@ const char RewriteOptions::kAcceptInvalidSignatures[] =
     "AcceptInvalidSignatures";
 const char RewriteOptions::kAccessControlAllowOrigins[] =
     "AccessControlAllowOrigins";
+const char RewriteOptions::kAllowAllRequestOptions[] = "AllowAllRequestOptions";
 const char RewriteOptions::kAllowLoggingUrlsInLogRecord[] =
     "AllowLoggingUrlsInLogRecord";
 const char RewriteOptions::kAllowOptionsToBeSetByCookies[] =
@@ -538,8 +539,9 @@ const int64 RewriteOptions::kDefaultImageWebpAnimatedRecompressQuality = 70;
 const int64 RewriteOptions::kDefaultImageWebpQualityForSaveData = 50;
 
 // Timeout, in ms, for all WebP conversion attempts for each source
-// image. If negative, does not time out.
-const int64 RewriteOptions::kDefaultImageWebpTimeoutMs = -1;
+// image. If negative, does not time out. Positive by default, as for AVIF
+// below.
+const int64 RewriteOptions::kDefaultImageWebpTimeoutMs = 5000;
 // Animations with more frames than this are served unconverted. 0 or a
 // negative value disables the cap.
 const int64 RewriteOptions::kDefaultImageMaxAnimatedFrames = 200;
@@ -2162,12 +2164,42 @@ bool RewriteOptions::AddCommaSeparatedListToFilterSet(
 
 bool RewriteOptions::AdjustFiltersByCommaSeparatedList(
     const StringPiece& filters, MessageHandler* handler) {
+  return AdjustFiltersByCommaSeparatedList(
+      filters, false /* core_filters_only */, handler);
+}
+
+bool RewriteOptions::IsCoreFilter(Filter filter) {
+  return IsInSet(kCoreFilterSet, std::size(kCoreFilterSet), filter);
+}
+
+bool RewriteOptions::AdjustFiltersByCommaSeparatedList(
+    const StringPiece& filters, bool core_filters_only,
+    MessageHandler* handler) {
   DCHECK(!frozen_);
   StringPieceVector names;
   SplitStringPieceToVector(filters, ",", &names, true);
   bool ret = true;
   size_t sets_size_sum_before =
       (enabled_filters_.size() + disabled_filters_.size());
+
+  // Enables the named filter or filter group.  With 'core_filters_only', a
+  // filter outside the core set is skipped: the name is still valid.
+  auto enable_by_name = [this, core_filters_only, handler](StringPiece name) {
+    if (!core_filters_only) {
+      return AddByNameToFilterSet(name, &enabled_filters_, handler,
+                                  true /* enabling */);
+    }
+    FilterSet named;
+    bool valid =
+        AddByNameToFilterSet(name, &named, handler, true /* enabling */);
+    for (int i = 0; i < kEndOfFilters; ++i) {
+      Filter filter = static_cast<Filter>(i);
+      if (named.IsSet(filter) && IsCoreFilter(filter)) {
+        enabled_filters_.Insert(filter);
+      }
+    }
+    return valid;
+  };
 
   // Default to false unless no filters are specified.
   // "PageSpeedFilters=" -> disable all filters.
@@ -2182,15 +2214,13 @@ bool RewriteOptions::AdjustFiltersByCommaSeparatedList(
                                     false /* enabling */);
       } else if (option[0] == '+') {
         option.remove_prefix(1);
-        ret &= AddByNameToFilterSet(name, &enabled_filters_, handler,
-                                    true /* enabling */);
+        ret &= enable_by_name(name);
       } else {
         // No prefix means: reset to pass-through mode prior to
         // applying any of the filters.  +a,-b,+c" will just add
         // a and c and remove b to current default config, but
         // "+a,-b,+c,d" will just run with filters a, c and d.
-        ret &= AddByNameToFilterSet(name, &enabled_filters_, handler,
-                                    true /* enabling */);
+        ret &= enable_by_name(name);
         non_incremental = true;
       }
     }
@@ -3442,6 +3472,16 @@ void RewriteOptions::LimitSizeThresholdsTo(const RewriteOptions& ceiling) {
   // A zero document budget inlines no image, so it only lowers the bound.
   limit(&document_image_inline_max_bytes_,
         ceiling.document_image_inline_max_bytes_, false);
+}
+
+void RewriteOptions::MergeRequestOptions(
+    const RewriteOptions& request_options) {
+  const EnabledEnum configured = enabled_.value();
+  Merge(request_options);
+  if ((configured == kEnabledUnplugged && !unplugged()) ||
+      (configured == kEnabledOff && enabled())) {
+    set_enabled(configured);
+  }
 }
 
 void RewriteOptions::LimitWorkBound(Option<int64>* mine, int64 bound,

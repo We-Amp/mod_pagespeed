@@ -1342,6 +1342,53 @@ TEST_F(RewriteDriverTest, CreateOutputResourceTooLong) {
   }
 }
 
+// The counterpart for URLs that are read: one that is longer than
+// CreateOutputResourceWithPath would have made it is not decoded.
+TEST_F(RewriteDriverTest, DecodeUrlTooLong) {
+  rewrite_driver()->AddFilters();
+  const GoogleString short_path = "http://www.example.com/dir/";
+  const GoogleString long_path =
+      StrCat(short_path, GoogleString(options()->max_url_size(), 'z'), "/");
+  const StringVector few_names(2, "a.css");
+  // Enough names for a leaf that is too long, in a URL that is not.
+  const StringVector many_names(options()->max_url_segment_size() / 5, "a.css");
+  const char* id = RewriteOptions::kCssCombinerId;
+
+  StringVector decoded;
+  EXPECT_TRUE(rewrite_driver()->DecodeUrl(
+      GoogleUrl(Encode(short_path, id, "0", few_names, "css")), &decoded));
+  ASSERT_EQ(2, decoded.size());
+  EXPECT_EQ(StrCat(short_path, "a.css"), decoded[0]);
+
+  decoded.clear();
+  EXPECT_FALSE(rewrite_driver()->DecodeUrl(
+      GoogleUrl(Encode(long_path, id, "0", few_names, "css")), &decoded));
+  EXPECT_TRUE(decoded.empty());
+
+  const GoogleString long_leaf = Encode(short_path, id, "0", many_names, "css");
+  EXPECT_GT(options()->max_url_size(), static_cast<int>(long_leaf.size()));
+  EXPECT_FALSE(rewrite_driver()->DecodeUrl(GoogleUrl(long_leaf), &decoded));
+  EXPECT_TRUE(decoded.empty());
+}
+
+// Only the path counts toward the limit: a URL that is within it under one
+// host name is decoded under a longer one too.
+TEST_F(RewriteDriverTest, DecodeUrlNearLimitUnderLongHost) {
+  rewrite_driver()->AddFilters();
+  const GoogleString path =
+      StrCat("/", GoogleString(options()->max_url_size() - 100, 'd'), "/");
+  const GoogleString long_host =
+      StrCat("http://", GoogleString(60, 'h'), ".", GoogleString(60, 'i'), ".",
+             GoogleString(60, 'j'), ".example.com");
+  const GoogleString url = Encode(StrCat(long_host, path), "cc", "0",
+                                  MultiUrl("a.css", "b.css"), "css");
+  EXPECT_LT(options()->max_url_size(), static_cast<int>(url.size()));
+  StringVector decoded;
+  EXPECT_TRUE(rewrite_driver()->DecodeUrl(GoogleUrl(url), &decoded));
+  ASSERT_EQ(2, decoded.size());
+  EXPECT_EQ(StrCat(long_host, path, "b.css"), decoded[1]);
+}
+
 TEST_F(RewriteDriverTest, MultipleDomains) {
   rewrite_driver()->AddFilters();
 
@@ -2286,6 +2333,20 @@ TEST_F(InPlaceTest, FetchInPlaceResource) {
   // code paths. Note that this needs to happen after the previous call so that
   // we get the resource into cache.
   EXPECT_FALSE(TryFetchInPlaceResource(html_url, false /* proxy_mode */));
+}
+
+TEST_F(InPlaceTest, FetchInPlaceResourceWithLongUrl) {
+  // MaxUrlSize bounds the .pagespeed. URLs that are written and read. A URL
+  // optimized in place is the one that was requested, whatever its length.
+  AddFilter(RewriteOptions::kRewriteCss);
+
+  GoogleString url =
+      StrCat("http://example.com/",
+             GoogleString(options()->max_url_size(), 'd'), "/foo.css");
+  SetResponseWithDefaultHeaders(url, kContentTypeCss, ".a { color: red; }",
+                                100);
+  EXPECT_TRUE(TryFetchInPlaceResource(url, true /* proxy_mode */));
+  EXPECT_LT(0, counting_url_async_fetcher()->fetch_count());
 }
 
 TEST_F(InPlaceTest, InPlaceCssDebug) {

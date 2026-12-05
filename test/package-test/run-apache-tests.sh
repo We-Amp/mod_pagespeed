@@ -137,6 +137,8 @@ EOF
 
     ModPagespeedBlockingRewriteKey psatest
     ModPagespeedCriticalImagesBeaconEnabled false
+    # The tests enable non-core filters and set options per request.
+    ModPagespeedAllowAllRequestOptions on
     ModPagespeedMessageBufferSize 100000
 
     ModPagespeedLibrary 43 1o978_K0_LNE5_ystNklf http://www.modpagespeed.com/rewrite_javascript.js
@@ -252,6 +254,8 @@ LoadModule pagespeed_module $APACHE_MODULES_DIR/mod_pagespeed.so
 
     ModPagespeedBlockingRewriteKey psatest
     ModPagespeedCriticalImagesBeaconEnabled false
+    # The tests enable non-core filters and set options per request.
+    ModPagespeedAllowAllRequestOptions on
     ModPagespeedMessageBufferSize 100000
 
     ModPagespeedLibrary 43 1o978_K0_LNE5_ystNklf http://www.modpagespeed.com/rewrite_javascript.js

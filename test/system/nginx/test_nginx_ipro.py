@@ -263,6 +263,41 @@ class TestNginxIproHeaderPreservation:
                 f"authorized response carries Cache-Control [{cache_control}]"
             )
 
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    def test_ipro_shared_cache_lifetime_only_where_others_may_share(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """The short s-maxage goes only on a response others may share.
+
+        ipro/nocc/ sends no caching headers: without a cookie the unoptimized
+        response gets the s-maxage; with a cookie it does not, and neither
+        does a 404.
+        """
+        def cache_control(path: str, headers=None) -> str:
+            return client.get(path, headers=headers).header("Cache-Control") or ""
+
+        plain = f"{test_root}/ipro/nocc/example.css?r={random.randint(1, 100000)}"
+        assert "s-maxage" in cache_control(plain), (
+            "the unoptimized response to a request without a cookie has no "
+            "s-maxage"
+        )
+
+        with_cookie = (
+            f"{test_root}/ipro/nocc/example.css?r={random.randint(100001, 200000)}"
+        )
+        for _ in range(2):
+            value = cache_control(with_cookie, {"Cookie": "session=1"})
+            assert "s-maxage" not in value, (
+                f"response to a request with a cookie carries [{value}]"
+            )
+
+        missing = f"{test_root}/ipro/nocc/missing{random.randint(1, 100000)}.css"
+        response = client.get(missing)
+        assert_http_status(response, 404)
+        value = response.header("Cache-Control") or ""
+        assert "s-maxage" not in value, f"a 404 carries [{value}]"
+
 class TestNginxIproGzipHandling:
     """Tests for IPRO with gzip compression on nginx."""
 
@@ -711,6 +746,60 @@ class TestNginxIproRequestSpelling:
         response = client.get(path, headers=spelled_host)
         assert_http_status(response, 200)
         assert len(response.body) == self.ORIGINAL_SIZE
+
+    @pytest.mark.nginx_only
+    @pytest.mark.requires_module
+    def test_host_header_naming_another_host_is_left_to_the_server(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        """A request whose Host header names another host, or another
+        spelling of it, is neither served from nor stored into the in-place
+        entry of the host nginx matched."""
+        token = random.randint(1, 100000)
+        path = f"{test_root}/ipro/cc200/example.css?r={token}"
+        matched_host = f"ipro-matched.example.com:{client.port}"
+        plain = {"Host": matched_host}
+        # (request target, Host header): the server matches each of them to
+        # matched_host.
+        differing = (
+            (
+                f"http://{matched_host}{path}",
+                f"ipro-other.example.com:{client.port}",
+            ),
+            (path, f"ipro-matched.example.com.:{client.port}"),
+            (path, f"IPRO-matched.example.com:{client.port}"),
+        )
+
+        # Nothing is stored under the matched host by the differing requests:
+        # the first request with the plain Host header still gets the
+        # original.
+        for _ in range(3):
+            for target, host in differing:
+                response = client.get(target, headers={"Host": host})
+                assert_http_status(response, 200)
+                assert len(response.body) == self.ORIGINAL_SIZE, host
+            time.sleep(0.5)
+        response = client.get(path, headers=plain)
+        assert_http_status(response, 200)
+        assert len(response.body) == self.ORIGINAL_SIZE
+
+        # Once the matched host's entry is optimized, a request line naming
+        # the host beside a Host header naming it too gets it, and the
+        # differing requests do not.
+        response = client.fetch_until(
+            path,
+            condition=lambda r: len(r.body) < self.ORIGINAL_SIZE,
+            timeout=60.0,
+            headers=plain,
+        )
+        assert_http_status(response, 200)
+        response = client.get(f"http://{matched_host}{path}", headers=plain)
+        assert_http_status(response, 200)
+        assert len(response.body) < self.ORIGINAL_SIZE
+        for target, host in differing:
+            response = client.get(target, headers={"Host": host})
+            assert_http_status(response, 200)
+            assert len(response.body) == self.ORIGINAL_SIZE, host
 
 
 if __name__ == "__main__":

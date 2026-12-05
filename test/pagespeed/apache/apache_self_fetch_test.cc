@@ -8,11 +8,17 @@
 
 #include "pagespeed/apache/apache_self_fetch.h"
 
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+
 #include <cstring>
 
 #include "apr_network_io.h"  // NOLINT
 #include "apr_pools.h"       // NOLINT
 #include "apr_tables.h"      // NOLINT
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "test/pagespeed/apache/mock_apache.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -23,6 +29,29 @@ namespace {
 // Marker shapes the module's own fetchers send, and one a client could send.
 const char kFetcherUserAgent[] = "CurlPagespeed (mod_pagespeed/9.9.9-t)";
 const char kBrowserUserAgent[] = "ExampleBrowser/3.1";
+
+// The first non-loopback IPv4 address configured on this host, or "".
+GoogleString HostAddress() {
+  GoogleString found;
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) {
+    return found;
+  }
+  for (const struct ifaddrs* i = interfaces; i != nullptr; i = i->ifa_next) {
+    if (i->ifa_addr == nullptr || i->ifa_addr->sa_family != AF_INET) {
+      continue;
+    }
+    char text[INET_ADDRSTRLEN];
+    const auto* in = reinterpret_cast<const struct sockaddr_in*>(i->ifa_addr);
+    if (inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text)) != nullptr &&
+        strncmp(text, "127.", 4) != 0) {
+      found = text;
+      break;
+    }
+  }
+  freeifaddrs(interfaces);
+  return found;
+}
 
 class ApacheSelfFetchTest : public testing::Test {
  protected:
@@ -149,6 +178,59 @@ TEST_F(ApacheSelfFetchTest, MarkerFromAnotherAddressIsLeftAlone) {
   EXPECT_FALSE(ApacheTreatSelfFetchAsRemote(&request_));
   ExpectUntouched(peer);
 }
+
+TEST_F(ApacheSelfFetchTest, MarkerFromAForwardedClientIsLeftAlone) {
+  // A visitor behind a proxy on this host, as mod_remoteip presents it: the
+  // peer is this server, the request's client is the visitor.  The visitor
+  // keeps its address.
+  apr_sockaddr_t* peer = Addr("127.0.0.1", APR_INET, 40008);
+  Connect(peer, Addr("127.0.0.1", APR_INET, 8080));
+  apr_sockaddr_t* visitor = Addr("203.0.113.9", APR_INET, 0);
+  request_.useragent_addr = visitor;
+  request_.useragent_ip = const_cast<char*>("203.0.113.9");
+  SetUserAgent(kFetcherUserAgent);
+  EXPECT_FALSE(ApacheTreatSelfFetchAsRemote(&request_));
+  EXPECT_EQ(visitor, request_.useragent_addr);
+  EXPECT_STREQ("203.0.113.9", request_.useragent_ip);
+  EXPECT_EQ(peer, connection_.client_addr);
+  EXPECT_STREQ("peer.example.test", connection_.remote_host);
+}
+
+TEST_F(ApacheSelfFetchTest,
+       SelfFetchReportedFromAnotherHostAddressIsRelabeled) {
+  // A proxy on this host reports the address the module's fetch left from,
+  // another address of this host.  The fetch is relabeled.
+  const GoogleString host = HostAddress();
+  if (host.empty()) {
+    GTEST_SKIP() << "this host has no non-loopback IPv4 address";
+  }
+  apr_sockaddr_t* peer = Addr("127.0.0.1", APR_INET, 40009);
+  Connect(peer, Addr("127.0.0.1", APR_INET, 8080));
+  request_.useragent_addr = Addr(host.c_str(), APR_INET, 0);
+  request_.useragent_ip = const_cast<char*>("host-ip");
+  SetUserAgent(kFetcherUserAgent);
+  EXPECT_TRUE(ApacheTreatSelfFetchAsRemote(&request_));
+  ExpectRelabeled(peer);
+}
+
+#if APR_HAVE_IPV6
+TEST_F(ApacheSelfFetchTest,
+       SelfFetchReportedFromAMappedHostAddressIsRelabeled) {
+  // The same, with the address as a dual-stack listener reports it.
+  const GoogleString host = HostAddress();
+  if (host.empty()) {
+    GTEST_SKIP() << "this host has no non-loopback IPv4 address";
+  }
+  apr_sockaddr_t* peer = Addr("127.0.0.1", APR_INET, 40011);
+  Connect(peer, Addr("127.0.0.1", APR_INET, 8080));
+  const GoogleString mapped = StrCat("::ffff:", host);
+  request_.useragent_addr = Addr(mapped.c_str(), APR_INET6, 0);
+  request_.useragent_ip = const_cast<char*>("mapped-host-ip");
+  SetUserAgent(kFetcherUserAgent);
+  EXPECT_TRUE(ApacheTreatSelfFetchAsRemote(&request_));
+  ExpectRelabeled(peer);
+}
+#endif
 
 }  // namespace
 }  // namespace net_instaweb

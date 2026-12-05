@@ -498,6 +498,8 @@ void ImageImpl::SetTransformToLowRes() {
   if (options_->preferred_webp != WEBP_NONE) {
     options_->preferred_webp = WEBP_LOSSY;
   }
+  // A preview is never an animation: neither animated WebP nor animated AVIF.
+  options_->allow_avif_animated = false;
   options_->webp_quality = 10;
   options_->webp_animated_quality = 10;
   options_->jpeg_quality = 10;

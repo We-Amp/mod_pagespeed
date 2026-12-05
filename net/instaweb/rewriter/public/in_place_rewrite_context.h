@@ -265,6 +265,10 @@ class RecordingFetch : public SharedAsyncFetch {
 
   bool CanInPlaceRewrite();
 
+  // True when desired_s_maxage_sec_ is set and the response may carry it for
+  // this request (ResponseHeaders::MayAddSMaxAgeForRequest).
+  bool MayAddSMaxAge();
+
   // By default RecordingFetch streams back the original content to the browser.
   // If this returns false then the RecordingFetch should cache the original
   // content but not stream it.

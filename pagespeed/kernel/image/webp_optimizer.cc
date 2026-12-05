@@ -115,6 +115,7 @@ bool DisposeImage(const FrameSpec* frame, const FrameSpec* previous_frame,
     case FrameSpec::DISPOSAL_NONE:
       if (*cache != nullptr) {
         WebPPictureFree(*cache);
+        delete *cache;
         *cache = nullptr;
       }
       break;

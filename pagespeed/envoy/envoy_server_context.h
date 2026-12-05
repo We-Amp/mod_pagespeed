@@ -23,6 +23,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 
 #include "pagespeed/envoy/envoy_message_handler.h"
 #include "pagespeed/envoy/envoy_vhost_config.h"
@@ -92,8 +93,10 @@ class EnvoyServerContext : public SystemServerContext {
  private:
   EnvoyRewriteDriverFactory* envoy_factory_;
   EnvoyVHostConfigManager vhost_config_manager_;
-  // Cache of merged options per hostname (for VHost support).
-  std::map<GoogleString, std::unique_ptr<EnvoyRewriteOptions>>
+  // Merged global + VHost options, one entry per configured VHost (keyed by
+  // that VHost's options), shared by all worker threads.
+  std::mutex merged_options_mutex_;
+  std::map<const EnvoyRewriteOptions*, std::unique_ptr<EnvoyRewriteOptions>>
       merged_options_cache_;
   EnvoyServerContext(const EnvoyServerContext&) = delete;
   EnvoyServerContext& operator=(const EnvoyServerContext&) = delete;

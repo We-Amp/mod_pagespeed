@@ -18,10 +18,23 @@
 In-place optimization leaves internally redirected requests to the server:
 it does not look them up and does not record them. Response headers already
 set on a request (kept by nginx across an internal redirect) survive.
+
+The module answers the URL of the request line itself (a .pagespeed.
+resource, a MapProxyDomain path, a cache purge) only on the pass that request
+line started. A pass after an internal redirect (error_page in every form,
+try_files, index, a named location) is left to the server; a rewrite in the
+rewrite phases is not such a redirect.
 """
 
 import http.client
 import os
+import pathlib
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
 import time
 from typing import Callable, Dict, Optional
 
@@ -291,6 +304,336 @@ class TestInternallyRedirectedRequests:
             timeout=60.0,
         )
         assert_http_status(response, 200)
+
+
+# Throwaway servers for the passes that follow an internal redirect. The
+# script is outside the document root, so only the module can answer for it:
+# through LoadFromFile for a .pagespeed. URL and through MapProxyDomain for a
+# proxied path.
+ADMITTED = "127.0.0.1"
+REFUSED = "127.0.0.42"
+SCRIPT = 'var widget_marker = "widget";\n'
+BULLETIN = "<html><body><!-- bulletin -->turned away</body></html>\n"
+PAGE = "<html><body><!-- comment -->page {name}</body></html>\n"
+RESOURCE = "/widget.js.pagespeed.ce.0.js"
+PROXIED = "/relay/widget.js"
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Instance:
+    """A throwaway nginx with its own prefix, pid file, ports and error log."""
+
+    def __init__(self):
+        self.binary = os.environ.get("PAGESPEED_NGINX_BINARY", "")
+        conf = os.environ.get("PAGESPEED_NGINX_CONFIG_FILE", "")
+        if not self.binary or not os.path.exists(conf):
+            pytest.skip("run via run_nginx_tests.sh (nginx binary and config)")
+        m = re.search(r"^\s*load_module\s+[^;]+;", open(conf).read(), re.M)
+        self.module_line = m.group(0) if m else ""
+        # World-readable, for a worker that runs as another user.
+        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="nginx-redirected-pass-"))
+        self.dir.chmod(0o755)
+        self.port = _free_port()
+        self.files_port = _free_port()
+        self.origin = f"http://127.0.0.1:{self.port}"
+        self.files = self.dir / "files"
+        for d in ("cache", "www", "www/dir", "files", "files/old", "files/quiet"):
+            (self.dir / d).mkdir()
+            (self.dir / d).chmod(0o777 if d == "cache" else 0o755)
+        for name, text in (
+            ("files/widget.js", SCRIPT),
+            ("files/old/widget.js", SCRIPT),
+            ("files/quiet/widget.js", SCRIPT),
+            ("www/turned-away.html", BULLETIN),
+            ("www/spare.html", PAGE.format(name="spare")),
+            ("www/dir/index.html", PAGE.format(name="index")),
+        ):
+            (self.dir / name).write_text(text)
+            (self.dir / name).chmod(0o644)
+        self.log = self.dir / "error.log"
+        self.conf = self.dir / "nginx.conf"
+
+    def configure(self, server_lines):
+        server = "\n    ".join(
+            [
+                f'pagespeed LoadFromFile "{self.origin}/" "{self.files}/";',
+                f'pagespeed MapProxyDomain "{self.origin}/relay" '
+                f'"http://127.0.0.1:{self.files_port}/";',
+            ]
+            + list(server_lines)
+        )
+        self.conf.write_text(
+            f"""{self.module_line}
+worker_processes 1;
+pid {self.dir}/nginx.pid;
+error_log {self.log} info;
+events {{ worker_connections 64; }}
+http {{
+  access_log off;
+  client_body_temp_path {self.dir}/body;
+  proxy_temp_path {self.dir}/proxy;
+  types {{ application/javascript js; text/html html; }}
+  pagespeed FileCachePath {self.dir}/cache;
+  server {{
+    listen 127.0.0.1:{self.port};
+    root {self.dir}/www;
+    pagespeed on;
+    pagespeed RewriteLevel PassThrough;
+    pagespeed EnableFilters remove_comments;
+    {server}
+  }}
+  server {{
+    listen 127.0.0.1:{self.files_port};
+    root {self.files};
+    pagespeed off;
+  }}
+}}
+"""
+        )
+        return self
+
+    def args(self):
+        return ["-p", str(self.dir), "-e", str(self.log), "-c", str(self.conf)]
+
+    def start(self):
+        r = subprocess.run(
+            [self.binary] + self.args(),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert r.returncode == 0, r.stderr + self.log_text()
+        deadline = time.time() + 30
+        while True:
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", self.port)) == 0:
+                    break
+            assert time.time() < deadline, "nginx did not start\n" + self.log_text()
+            time.sleep(0.1)
+        return self
+
+    def log_text(self):
+        return self.log.read_text() if self.log.exists() else ""
+
+    def get(self, client_address, path, method="GET"):
+        conn = http.client.HTTPConnection(
+            "127.0.0.1", self.port, timeout=30, source_address=(client_address, 0)
+        )
+        try:
+            conn.request(method, path)
+            response = conn.getresponse()
+            return response.status, response.read().decode()
+        finally:
+            conn.close()
+
+    def stop(self):
+        """Stops the server; signals only a verified master process."""
+        pid_file = self.dir / "nginx.pid"
+        if pid_file.exists():
+            subprocess.run(
+                [self.binary, "-s", "stop"] + self.args(),
+                capture_output=True,
+                timeout=30,
+            )
+            deadline = time.time() + 10
+            while pid_file.exists() and time.time() < deadline:
+                time.sleep(0.1)
+            try:
+                pid = int(pid_file.read_text().strip())
+                exe = os.path.realpath(f"/proc/{pid}/exe")
+            except (OSError, ValueError):
+                pid, exe = 0, ""
+            if pid > 1 and exe == os.path.realpath(self.binary):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+@pytest.fixture
+def instance():
+    inst = _Instance()
+    yield inst
+    inst.stop()
+
+
+# How the client is turned away, and where error_page sends it.
+TURN_AWAY = {
+    "deny": ["deny 127.0.0.42;", "allow all;"],
+    "deny-recursive": ["deny 127.0.0.42;", "allow all;", "recursive_error_pages on;"],
+    "return-recursive": [
+        "recursive_error_pages on;",
+        "location / { return 403; }",
+        "location ^~ /relay/ { return 403; }",
+    ],
+}
+TARGETS = {
+    "uri": [
+        "error_page 403 = /turned-away.html;",
+        "location = /turned-away.html { allow all; }",
+    ],
+    "named": [
+        "error_page 403 = @elsewhere;",
+        "location @elsewhere { allow all; rewrite ^ /turned-away.html break; }",
+    ],
+}
+
+
+@pytest.mark.nginx_only
+@pytest.mark.requires_module
+class TestModuleUrlsOnRedirectedPasses:
+    """The module answers its own URLs only on the request line's pass."""
+
+    @pytest.mark.parametrize("target", sorted(TARGETS))
+    @pytest.mark.parametrize("how", sorted(TURN_AWAY))
+    def test_refused_client_gets_the_error_page(self, instance, how, target):
+        """A refused client gets the error page, not the module's answer."""
+        instance.configure(TURN_AWAY[how] + TARGETS[target]).start()
+        admitted = how.startswith("deny")
+        # Cold, then with the script in the cache for the admitted client.
+        for _ in range(2):
+            for path in (RESOURCE, PROXIED):
+                status, body = instance.get(REFUSED, path)
+                assert "widget" not in body, (path, status, body, instance.log_text())
+                assert "turned away" in body, (path, status, body)
+                if admitted:
+                    assert instance.get(ADMITTED, path) == (200, SCRIPT), (
+                        path,
+                        instance.log_text(),
+                    )
+
+    def test_refused_cache_purge_is_not_carried_out(self, instance):
+        """A refused client's cache purge is not carried out."""
+        instance.configure(
+            [
+                "pagespeed EnableCachePurge on;",
+                "pagespeed PurgeMethod PURGE;",
+                "error_page 403 = @elsewhere;",
+                "location / { limit_except GET HEAD { allow 127.0.0.1; deny all; } }",
+                "location @elsewhere { rewrite ^ /turned-away.html break; }",
+            ]
+        ).start()
+        status, body = instance.get(REFUSED, "/*", method="PURGE")
+        assert "Purge successful" not in body, (status, body, instance.log_text())
+        status, body = instance.get(ADMITTED, "/*", method="PURGE")
+        assert status == 200 and "Purge successful" in body, (status, body)
+
+    def test_rewritten_request_is_still_answered(self, instance):
+        """A rewrite in the rewrite phases keeps the module's answer."""
+        instance.configure(
+            [
+                "location ^~ /old/ { rewrite ^/old/(.*)$ /new/$1 last; }",
+                "location ^~ /new/ { }",
+                "location ^~ /relay/ { rewrite ^ $uri break; }",
+            ]
+        ).start()
+        for path in ("/old" + RESOURCE, RESOURCE, PROXIED):
+            assert instance.get(ADMITTED, path) == (200, SCRIPT), (
+                path,
+                instance.log_text(),
+            )
+
+    def test_try_files_index_and_named_locations_keep_working(self, instance):
+        """Module URLs are answered and redirected pages still rewritten."""
+        instance.configure(
+            [
+                "index index.html;",
+                "location / { try_files $uri $uri/ @spare; }",
+                "location @spare { rewrite ^ /spare.html break; }",
+            ]
+        ).start()
+        # The module answers before try_files, on the request line's pass.
+        for path in (RESOURCE, PROXIED):
+            assert instance.get(ADMITTED, path) == (200, SCRIPT), (
+                path,
+                instance.log_text(),
+            )
+        # Pages reached through index and a named location are HTML like
+        # any other: still rewritten.
+        for path, name in (("/dir/", "index"), ("/absent", "spare")):
+            status, body = instance.get(ADMITTED, path)
+            assert status == 200 and f"page {name}" in body, (path, status, body)
+            assert "comment" not in body, (path, body, instance.log_text())
+
+
+# A location with the module off that passes requests on to the server's
+# fallback, where the module is on.
+QUIET_RESOURCE = "/quiet" + RESOURCE
+FALLBACK = {
+    "try_files": "try_files $uri @spare;",
+    "error_page": "error_page 404 = @spare;",
+}
+
+
+@pytest.mark.nginx_only
+@pytest.mark.requires_module
+class TestUpgradeNoteConfigurations:
+    """The configurations the upgrade notes describe, before and after."""
+
+    @pytest.mark.parametrize("fallback", sorted(FALLBACK))
+    def test_off_location_passes_resources_to_the_fallback(self, instance, fallback):
+        """Under pagespeed off, a resource URL gets the fallback's response."""
+        instance.configure(
+            [
+                f"location ^~ /quiet/ {{ pagespeed off; {FALLBACK[fallback]} }}",
+                "location @spare { rewrite ^ /spare.html break; }",
+            ]
+        ).start()
+        status, body = instance.get(ADMITTED, QUIET_RESOURCE)
+        assert "widget" not in body, (status, body, instance.log_text())
+        assert "page spare" in body, (status, body)
+
+    @pytest.mark.parametrize("fallback", sorted(FALLBACK))
+    def test_standby_location_serves_resources(self, instance, fallback):
+        """Under pagespeed standby, the module serves the resource itself."""
+        instance.configure(
+            [
+                f"location ^~ /quiet/ {{ pagespeed standby; {FALLBACK[fallback]} }}",
+                "location @spare { rewrite ^ /spare.html break; }",
+            ]
+        ).start()
+        assert instance.get(ADMITTED, QUIET_RESOURCE) == (200, SCRIPT), (
+            instance.log_text()
+        )
+
+    def test_return_routing_answers_from_the_named_location(self, instance):
+        """A return routed to a named location answers module URLs there."""
+        instance.configure(
+            [
+                "error_page 418 = @spare;",
+                "location / { return 418; }",
+                "location @spare { rewrite ^ /spare.html break; }",
+            ]
+        ).start()
+        for path in (RESOURCE, PROXIED):
+            status, body = instance.get(ADMITTED, path)
+            assert "widget" not in body, (path, status, body, instance.log_text())
+            assert "page spare" in body, (path, status, body)
+
+    def test_return_routing_with_exempt_module_urls_serves_them(self, instance):
+        """Module URLs exempted from the return are served by the module."""
+        instance.configure(
+            [
+                "error_page 418 = @spare;",
+                "location / { return 418; }",
+                'location ~ "\\.pagespeed\\." { }',
+                "location ^~ /relay/ { }",
+                "location @spare { rewrite ^ /spare.html break; }",
+            ]
+        ).start()
+        for path in (RESOURCE, PROXIED):
+            assert instance.get(ADMITTED, path) == (200, SCRIPT), (
+                path,
+                instance.log_text(),
+            )
+        status, body = instance.get(ADMITTED, "/page")
+        assert "page spare" in body, (status, body)
 
 
 if __name__ == "__main__":

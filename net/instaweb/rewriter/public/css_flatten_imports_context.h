@@ -237,6 +237,11 @@ class CssFlattenImportsContext : public SingleRewriteContext {
     }
   }
 
+  // Called instead of Render() when this rewrite was too busy to complete.
+  // The parent then keeps its @import. As in Render(), no statistic nor
+  // reason is recorded.
+  void WillNotRender() override { hierarchy_->set_flattening_succeeded(false); }
+
   const char* id() const override {
     return RewriteOptions::kCssImportFlattenerId;
   }

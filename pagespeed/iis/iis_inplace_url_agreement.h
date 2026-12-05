@@ -38,6 +38,14 @@ bool IisInPlaceUrlAgrees(StringPiece iis_path, StringPiece module_path);
 bool IisInPlaceRequestAgrees(StringPiece iis_path, StringPiece raw_target,
                              StringPiece module_path);
 
+// Whether the request's Host header (`host_header`, null when the request
+// has none) names the host of the URL the module keys the request on
+// (`module_host`), as InPlaceHostHeaderAgrees reads it.  The site, and any
+// application or proxy behind it, answers for the Host header; in-place
+// optimization acts only when that is the keyed host.  A request without a
+// Host header is left to IIS.
+bool IisInPlaceHostAgrees(const char* host_header, StringPiece module_host);
+
 // The server variable X-PRISTINE-QUERY holds the decoded query of the
 // request as it arrived behind this prefix ("q", or "q?a=b").
 inline constexpr wchar_t kIisPristineQueryPrefix = L'q';

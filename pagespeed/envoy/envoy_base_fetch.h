@@ -20,6 +20,7 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 
 #include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -43,9 +44,14 @@ enum PreserveCachingHeaders {
 
 class EnvoyBaseFetch : public AsyncFetch {
  public:
+  // 'options' are the server's (or a virtual host's) options and outlive the
+  // fetch.  A request with options of its own passes them as
+  // 'request_options': the fetch keeps them for as long as it lives and uses
+  // them instead of 'options'.
   EnvoyBaseFetch(StringPiece url, EnvoyServerContext* server_context,
                  const RequestContextPtr& request_ctx,
                  const RewriteOptions* options,
+                 std::unique_ptr<RewriteOptions> request_options,
                  Envoy::Http::HttpPageSpeedDecoderFilter* decoder);
 
   // Called by Envoy to decrement the refcount.
@@ -71,6 +77,7 @@ class EnvoyBaseFetch : public AsyncFetch {
   GoogleString url_;
   GoogleString buffer_;
   EnvoyServerContext* server_context_{nullptr};
+  std::unique_ptr<RewriteOptions> request_options_;
   const RewriteOptions* options_{nullptr};
   // Reference count using std::atomic for proper thread-safety.
   // Starts at 2: one for the Envoy filter, one for PageSpeed.

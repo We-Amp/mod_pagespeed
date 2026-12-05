@@ -648,6 +648,12 @@ class HtmlParse {
   void ClearDeferredNodes();
   inline bool IsRewritableIgnoringDeferral(const HtmlNode* node) const;
   inline bool IsRewritableIgnoringEnd(const HtmlNode* node) const;
+  // Whether the output right before event is text that ends in '<'.
+  bool TextBeforeEndsInLt(HtmlEventListIterator event) const;
+  // Puts an empty comment before node when it follows text that ends in '<',
+  // so that the text stays apart from what comes after node once node is
+  // removed.
+  void KeepTextApartBefore(HtmlNode* node);
   void SetupScript(StringPiece text, bool external, HtmlElement* script);
 
   // Visible for testing only, via HtmlTestingPeer
@@ -686,6 +692,8 @@ class HtmlParse {
   bool need_sanity_check_;
   bool coalesce_characters_;
   bool need_coalesce_characters_;
+  // Whether the output of the last flushed event was text ending in '<'.
+  bool flushed_text_ends_with_lt_;
   bool url_valid_;
   bool log_rewrite_timing_;  // Should we time the speed of parsing?
   bool running_filters_;

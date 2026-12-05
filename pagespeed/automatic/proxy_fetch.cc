@@ -83,6 +83,29 @@ const char ProxyFetch::kHeadersSetupRaceFlush[] = "HeadersSetupRace:Flush";
 const char ProxyFetch::kHeadersSetupRacePrefix[] = "HeadersSetupRace:";
 const char ProxyFetch::kHeadersSetupRaceWait[] = "HeadersSetupRace:Wait";
 
+namespace {
+
+// Request headers that carry a client's address to the next hop.  A proxied
+// fetch is a new hop, from this server, and does not carry the client's.
+// Headers without an address (X-Forwarded-Proto, X-Forwarded-Host, Via) are
+// kept.
+const char* const kClientAddressHeaders[] = {
+    HttpAttributes::kXForwardedFor,
+    HttpAttributes::kForwarded,
+    HttpAttributes::kXRealIp,
+    "X-Client-IP",
+    "True-Client-IP",
+    "CF-Connecting-IP",
+    "Fastly-Client-IP",
+    "X-Cluster-Client-IP",
+    "X-ARR-ClientIP",
+    "X-Azure-ClientIP",
+    "X-Azure-SocketIP",
+    "X-Envoy-External-Address",
+};
+
+}  // namespace
+
 ProxyFetchFactory::ProxyFetchFactory(ServerContext* server_context)
     : server_context_(server_context),
       timer_(server_context->timer()),
@@ -174,6 +197,10 @@ ProxyFetch* ProxyFetchFactory::CreateNewProxyFetch(
     // response?
     fetch->request_headers()->RemoveAll(HttpAttributes::kAuthorization);
     fetch->request_headers()->RemoveAll(HttpAttributes::kProxyAuthorization);
+
+    for (const char* name : kClientAddressHeaders) {
+      fetch->request_headers()->RemoveAll(name);
+    }
   } else {
     // If we didn't already remove all the cookies, remove the experiment
     // ones so we don't confuse the origin.

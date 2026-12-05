@@ -21,7 +21,18 @@ Ported from: pagespeed/system/system_tests/pagespeed_on_off_unplugged_standby.sh
 pagespeed-<mode>.example.com: `ModPagespeed <mode>` + collapse_whitespace.
 Queries try to turn on debug; collapse_whitespace shows as a line starting
 with </table> on the example index.
+
+A request's PageSpeed=on, as a query parameter or a request header, never
+turns the module on where the configuration has it off, and still turns it
+on where the configuration has it on standby. Those checks need only
+pagespeed-off.example.com and pagespeed-standby.example.com (lane fixture
+mode_vhosts), which the Apache, Envoy, IIS and nginx lanes provide (nginx
+with its secondary lane on); the rest of this file needs the full set of
+secondary-port virtual hosts (lane fixture secondary_vhosts).
 """
+
+import os
+from typing import Callable
 
 import pytest
 
@@ -31,7 +42,7 @@ from pagespeed_test_framework import (
     assert_not_contains,
     require_status_ok,
 )
-from pagespeed_test_framework.client import Response
+from pagespeed_test_framework.client import Response, VhostClient
 
 _INDEX = "/mod_pagespeed_example/"
 _WITH_QUERY = "/mod_pagespeed_example/?PageSpeed=on&PageSpeedFilters=+debug"
@@ -69,6 +80,32 @@ def _assert_collapse_off(out: str) -> None:
     assert_not_contains(out, r"(?m)^</table>")
 
 
+def _page_with_option_headers(client, headers) -> str:
+    """The example index requested with PageSpeed option request headers."""
+    return _wget_dump(require_status_ok(client.get(_INDEX, headers=headers), _INDEX))
+
+
+_OPTION_HEADERS = {"PageSpeed": "on", "PageSpeedFilters": "+debug"}
+
+
+@pytest.fixture
+def mode_vhost(server_config) -> Callable[[str], VhostClient]:
+    """Factory: a client for one virtual host of the mode_vhosts fixture.
+
+    The hosts are reached by name on PAGESPEED_MODE_VHOSTS_PORT: the
+    secondary port where the lane has one, the server's own port elsewhere.
+    """
+    raw = os.environ.get("PAGESPEED_MODE_VHOSTS_PORT")
+    if not raw:
+        pytest.fail("lane fixture mode_vhosts is provided but "
+                    "PAGESPEED_MODE_VHOSTS_PORT is not set")
+
+    def _make(vhost: str) -> VhostClient:
+        return VhostClient(vhost, proxy_host=server_config.host, proxy_port=int(raw))
+
+    return _make
+
+
 def _assert_resource_served(client) -> None:
     """Bash: check $WGET_DUMP "$URL" -O /dev/null"""
     assert_http_status(client.get(_RESOURCE), 200)
@@ -104,23 +141,36 @@ class TestPageSpeedOn:
         _assert_resource_served(vhost_client(self.HOST))
 
 
-@pytest.mark.requires_secondary
-@pytest.mark.requires_fixture("secondary_vhosts")
 class TestPageSpeedStandby:
     HOST = "pagespeed-standby.example.com"
 
-    def test_no_query_params(self, vhost_client):
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_no_query_params(self, mode_vhost):
         """start_test pagespeed standby, no query params"""
-        out = _page(vhost_client(self.HOST), _INDEX)
+        out = _page(mode_vhost(self.HOST), _INDEX)
         _assert_collapse_off(out)
         _assert_debug_off(out)
 
-    def test_with_query_params(self, vhost_client):
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_with_query_params(self, mode_vhost):
         """start_test pagespeed standby, with query params"""
-        out = _page(vhost_client(self.HOST), _WITH_QUERY)
+        out = _page(mode_vhost(self.HOST), _WITH_QUERY)
         _assert_collapse_on(out)
         _assert_debug_on(out)
 
+    # Envoy hands request header names on in lower case, and options are
+    # read from request headers by their exact names, so a PageSpeed request
+    # header sets no options there.
+    @pytest.mark.not_envoy
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_with_request_header(self, mode_vhost):
+        """pagespeed standby, with a PageSpeed: on request header"""
+        out = _page_with_option_headers(mode_vhost(self.HOST), _OPTION_HEADERS)
+        _assert_collapse_on(out)
+        _assert_debug_on(out)
+
+    @pytest.mark.requires_secondary
+    @pytest.mark.requires_fixture("secondary_vhosts")
     def test_resource_url(self, vhost_client):
         """start_test pagespeed standby, resource url"""
         _assert_resource_served(vhost_client(self.HOST))
@@ -148,44 +198,46 @@ class TestPageSpeedUnplugged:
         _assert_resource_refused(vhost_client(self.HOST))
 
 
-@pytest.mark.requires_secondary
-@pytest.mark.requires_fixture("secondary_vhosts")
 class TestPageSpeedOff:
     HOST = "pagespeed-off.example.com"
 
-    def test_no_query_params(self, vhost_client):
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_no_query_params(self, mode_vhost):
         """start_test pagespeed off, no query params"""
-        out = _page(vhost_client(self.HOST), _INDEX)
+        out = _page(mode_vhost(self.HOST), _INDEX)
         _assert_collapse_off(out)
         _assert_debug_off(out)
 
-    # Bash: the else branch of `if [ "$SERVER_NAME" = "nginx" ]` -- on every
-    # port but nginx, "off" behaves as standby (the two nginx_only tests below
-    # carry ngx_pagespeed's off=unplugged expectation). A port difference, not
-    # a lane-fixture gap, so the marker is not_nginx rather than requires_fixture.
-    @pytest.mark.not_nginx
-    def test_with_query_params_is_standby(self, vhost_client):
-        """start_test pagespeed off, with query params (everywhere else off=standby)"""
-        out = _page(vhost_client(self.HOST), _WITH_QUERY)
-        _assert_collapse_on(out)
-        _assert_debug_on(out)
+    # A request cannot turn off back on, on any port (on nginx off is
+    # unplugged, which no request changes either).
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_with_query_params_stays_off(self, mode_vhost):
+        """pagespeed off, with query params: the request cannot turn it on"""
+        out = _page(mode_vhost(self.HOST), _WITH_QUERY)
+        _assert_collapse_off(out)
+        _assert_debug_off(out)
 
+    @pytest.mark.requires_fixture("mode_vhosts")
+    def test_with_request_header_stays_off(self, mode_vhost):
+        """pagespeed off, with a PageSpeed: on request header"""
+        out = _page_with_option_headers(mode_vhost(self.HOST), _OPTION_HEADERS)
+        _assert_collapse_off(out)
+        _assert_debug_off(out)
+
+    # On every port but nginx, "off" still serves .pagespeed. resources, as
+    # standby does (the nginx_only test below carries ngx_pagespeed's
+    # off=unplugged expectation). A port difference, not a lane-fixture gap,
+    # so the marker is not_nginx rather than requires_fixture.
     @pytest.mark.not_nginx
+    @pytest.mark.requires_secondary
+    @pytest.mark.requires_fixture("secondary_vhosts")
     def test_resource_url_standby_behavior(self, vhost_client):
         """start_test pagespeed off, resource url, expect standby behavior"""
         _assert_resource_served(vhost_client(self.HOST))
 
-    # This class needs the secondary_vhosts fixture, which the nginx lane
-    # does not provide yet, so these two are dormant until the nginx lane
-    # gains named vhosts (tracked in the medium-value triage).
     @pytest.mark.nginx_only
-    def test_with_query_params_is_unplugged_on_nginx(self, vhost_client):
-        """start_test pagespeed off, with query params (ngx_pagespeed off=unplugged)"""
-        out = _page(vhost_client(self.HOST), _WITH_QUERY)
-        _assert_collapse_off(out)
-        _assert_debug_off(out)
-
-    @pytest.mark.nginx_only
+    @pytest.mark.requires_secondary
+    @pytest.mark.requires_fixture("secondary_vhosts")
     def test_resource_url_unplugged_behavior_on_nginx(self, vhost_client):
         """start_test pagespeed off, resource url, expect unplugged behavior"""
         _assert_resource_refused(vhost_client(self.HOST))
@@ -226,9 +278,10 @@ class TestUnpluggedAndOffVhosts:
                                  "unplugged index")
         assert not _module_header(html), (
             f"unplugged answered with a module header: {_module_header(html)!r}")
-        # PageSpeed off does rewrite HTML if asked.
+        # Nor does PageSpeed off: a request cannot turn it on.
         html = require_status_ok(off.get(f"{_INDEX}?PageSpeed=on"), "off index")
-        assert _module_header(html), "off + ?PageSpeed=on must answer with the module header"
+        assert not _module_header(html), (
+            f"off answered with a module header: {_module_header(html)!r}")
 
 
 if __name__ == "__main__":

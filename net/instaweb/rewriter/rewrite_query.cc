@@ -99,7 +99,7 @@ const char RewriteQuery::kNoscriptValue[] = "noscript";
 
 template <class HeaderT>
 RewriteQuery::Status RewriteQuery::ScanHeader(
-    bool allow_options, const GoogleString& request_option_override,
+    OptionAccess access, const GoogleString& request_option_override,
     const RequestContextPtr& request_context, HeaderT* headers,
     RequestProperties* request_properties, RewriteOptions* options,
     MessageHandler* handler) {
@@ -110,7 +110,7 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
   }
 
   // Check to see if the override token exists.
-  if (!allow_options && !request_option_override.empty()) {
+  if (access != kAllOptions && !request_option_override.empty()) {
     GoogleString mod_pagespeed_override =
         StrCat(kModPagespeed, RewriteOptions::kRequestOptionOverride);
     GoogleString page_speed_override =
@@ -119,7 +119,8 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
       const StringPiece name(headers->Name(i));
       const GoogleString& value = headers->Value(i);
       if (name == mod_pagespeed_override || name == page_speed_override) {
-        allow_options = (value == request_option_override);
+        access =
+            (value == request_option_override) ? kAllOptions : kOptionsIgnored;
         break;
       }
     }
@@ -137,7 +138,7 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
   for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
     const StringPiece name(headers->Name(i));
     const GoogleString& value = headers->Value(i);
-    switch (ScanNameValue(name, value, allow_options, request_context,
+    switch (ScanNameValue(name, value, access, request_context,
                           request_properties, options, handler)) {
       case kNoneFound:
         break;
@@ -152,15 +153,19 @@ RewriteQuery::Status RewriteQuery::ScanHeader(
     }
   }
 
-  // TODO(bolian): jmarantz suggested below change.  we should make a
-  // StringSetInsensitive and put all the names we want to remove including
-  // XPSAClientOptions and then call RemoveAllFromSet.
-  // That will be more efficient.
+  // Remove the accepted option headers by name, all in one pass.  Whether a
+  // header is accepted depends on its name; a value that is not accepted
+  // makes the scan return kInvalid above, before anything is removed.
+  StringSetInsensitive names_to_remove;
   for (int i = 0, n = headers_to_remove.NumAttributes(); i < n; ++i) {
-    headers->Remove(headers_to_remove.Name(i), headers_to_remove.Value(i));
+    names_to_remove.insert(headers_to_remove.Name(i));
   }
   // kXPsaClientOptions is meant for proxy only. Remove it in any case.
-  headers->RemoveAll(HttpAttributes::kXPsaClientOptions);
+  names_to_remove.insert(HttpAttributes::kXPsaClientOptions);
+  StringPieceVector sorted_names(names_to_remove.begin(),
+                                 names_to_remove.end());
+  headers->RemoveAllFromSortedArray(sorted_names.data(),
+                                    static_cast<int>(sorted_names.size()));
 
   return status;
 }
@@ -176,7 +181,7 @@ RewriteQuery::~RewriteQuery() {}
 // domain adjustments, which can introduce a security vulnerability.
 RewriteQuery::Status RewriteQuery::Scan(
     bool allow_related_options, bool allow_options_to_be_specified_by_cookies,
-    const GoogleString& request_option_override,
+    bool allow_all_request_options, const GoogleString& request_option_override,
     const RequestContextPtr& request_context, RewriteDriverFactory* factory,
     ServerContext* server_context, GoogleUrl* request_url,
     RequestHeaders* request_headers, ResponseHeaders* response_headers,
@@ -279,10 +284,16 @@ RewriteQuery::Status RewriteQuery::Scan(
 
   // Check to see if options should be parsed.
   // If the config disallows parsing, and the proper token is not provided,
-  // do not use the options passed in the url.
-  bool allow_options = true;
+  // do not use the options passed in the url.  Without a token configured, a
+  // visitor's cookies, query parameters and request headers may change the
+  // core options only, unless the operator allows them all.  Options in
+  // response headers from the origin may change every query-scope option.
+  OptionAccess request_access =
+      allow_all_request_options ? kAllOptions : kCoreOptionsOnly;
+  OptionAccess response_access = kAllOptions;
   if (!request_option_override.empty()) {
-    allow_options = false;
+    request_access = kOptionsIgnored;
+    response_access = kOptionsIgnored;
     GoogleString override_token;
     GoogleString mod_pagespeed_override =
         StrCat(kModPagespeed, RewriteOptions::kRequestOptionOverride);
@@ -291,7 +302,10 @@ RewriteQuery::Status RewriteQuery::Scan(
     if (query_params_.Lookup1Unescaped(mod_pagespeed_override,
                                        &override_token) ||
         query_params_.Lookup1Unescaped(page_speed_override, &override_token)) {
-      allow_options = (override_token == request_option_override);
+      if (override_token == request_option_override) {
+        request_access = kAllOptions;
+        response_access = kAllOptions;
+      }
     }
   }
 
@@ -322,6 +336,9 @@ RewriteQuery::Status RewriteQuery::Scan(
   //   characters that we cannot have put there, and we assume that someone has
   //   manually set it in an attempt to circumvent our precautions, so we
   //   ignore the cookie completely.
+  //
+  // Whether a cookie or a request header supplied an option.
+  bool from_request_headers = false;
   RequestHeaders::CookieMultimapConstIter it, end;
   for (it = all_cookies.begin(), end = all_cookies.end(); it != end; ++it) {
     StringPiece cookie_name = it->first;
@@ -333,11 +350,12 @@ RewriteQuery::Status RewriteQuery::Scan(
       GoogleString escaped = GoogleUrl::EscapeQueryParam(sanitized);
       if (unescaped == sanitized && escaped == cookie_value) {
         RequestContextPtr null_request_context;
-        if (ScanNameValue(cookie_name, unescaped, allow_options,
+        if (ScanNameValue(cookie_name, unescaped, request_access,
                           null_request_context, request_properties.get(),
                           options_.get(), handler) == kSuccess) {
           pagespeed_option_cookies_.AddEscaped(cookie_name, unescaped);
           status = kSuccess;
+          from_request_headers = true;
         }
       } else {
         // PageSpeed cookies with an invalid value will not be cleared. This
@@ -362,7 +380,7 @@ RewriteQuery::Status RewriteQuery::Scan(
       // let's fix it now.
       GlobalReplaceSubstring(" ", "+", &unescaped_value);
       switch (ScanNameValue(
-          query_params_.name(i), unescaped_value, allow_options,
+          query_params_.name(i), unescaped_value, request_access,
           request_context, request_properties.get(), options_.get(), handler)) {
         case kNoneFound:
           // If this is not a PageSpeed-related query-parameter, then save it
@@ -397,12 +415,13 @@ RewriteQuery::Status RewriteQuery::Scan(
   }
 
   switch (ScanHeader<RequestHeaders>(
-      allow_options, request_option_override, request_context, request_headers,
+      request_access, request_option_override, request_context, request_headers,
       request_properties.get(), options_.get(), handler)) {
     case kNoneFound:
       break;
     case kSuccess:
       status = kSuccess;
+      from_request_headers = true;
       break;
     case kInvalid:
       status = kInvalid;
@@ -411,8 +430,8 @@ RewriteQuery::Status RewriteQuery::Scan(
   }
 
   switch (ScanHeader<ResponseHeaders>(
-      allow_options, request_option_override, request_context, response_headers,
-      request_properties.get(), options_.get(), handler)) {
+      response_access, request_option_override, request_context,
+      response_headers, request_properties.get(), options_.get(), handler)) {
     case kNoneFound:
       break;
     case kSuccess:
@@ -433,6 +452,10 @@ RewriteQuery::Status RewriteQuery::Scan(
   switch (status) {
     case kSuccess:
       options_->SetDefaultRewriteLevel(RewriteOptions::kCoreFilters);
+      // See RequestContext::options_from_request_headers().
+      if (from_request_headers && request_context.get() != nullptr) {
+        request_context->set_options_from_request_headers(true);
+      }
       break;
     case kNoneFound:
       options_.reset(nullptr);
@@ -524,7 +547,7 @@ bool RewriteQuery::MayHaveCustomOptions(
 }
 
 RewriteQuery::Status RewriteQuery::ScanNameValue(
-    const StringPiece& name, const StringPiece& value, bool allow_options,
+    const StringPiece& name, const StringPiece& value, OptionAccess access,
     const RequestContextPtr& request_context,
     RequestProperties* request_properties, RewriteOptions* options,
     MessageHandler* handler) {
@@ -556,12 +579,15 @@ RewriteQuery::Status RewriteQuery::ScanNameValue(
                        CEscape(name).c_str(), CEscape(trimmed_value).c_str());
       status = kInvalid;
     }
-  } else if (!allow_options) {
+  } else if (access == kOptionsIgnored) {
     status = kNoneFound;
   } else if (name == kModPagespeedFilters || name == kPageSpeedFilters) {
     // When using PageSpeedFilters query param, only the specified filters
-    // should be enabled.
-    if (options->AdjustFiltersByCommaSeparatedList(trimmed_value, handler)) {
+    // should be enabled.  With core access, a non-core filter in the list is
+    // ignored, while the rest of the list still applies.
+    if (options->AdjustFiltersByCommaSeparatedList(
+            trimmed_value, access == kCoreOptionsOnly /* core_filters_only */,
+            handler)) {
       status = kSuccess;
     } else {
       status = kInvalid;
@@ -597,7 +623,21 @@ RewriteQuery::Status RewriteQuery::ScanNameValue(
       prefix_len = sizeof(kPageSpeed) - 1;
     }
     name_suffix.remove_prefix(prefix_len);
-    switch (options->SetOptionFromQuery(name_suffix, trimmed_value)) {
+    RewriteOptions::OptionSettingResult result;
+    if (access == kCoreOptionsOnly) {
+      // A query-scope option is still recognised, so that it is stripped
+      // like any other PageSpeed option, but its value is neither parsed nor
+      // applied: the request is served as if it were absent.
+      const RewriteOptions::PropertyBase* property =
+          RewriteOptions::LookupOptionByName(name_suffix);
+      result = (property != nullptr &&
+                property->scope() <= RewriteOptions::kQueryScope)
+                   ? RewriteOptions::kOptionOk
+                   : RewriteOptions::kOptionNameUnknown;
+    } else {
+      result = options->SetOptionFromQuery(name_suffix, trimmed_value);
+    }
+    switch (result) {
       case RewriteOptions::kOptionOk:
         status = kSuccess;
         break;

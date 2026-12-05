@@ -695,6 +695,36 @@ TEST_F(CacheExtenderTest, FragmentReferenceKeptOnRewriteDomain) {
   EXPECT_EQ(kFragmentCss, content);
 }
 
+// MaxUrlSize bounds the path of a .pagespeed. URL that is requested, not its
+// host: a resource extended onto a rewrite domain with a short host name is
+// also served where it is requested under the origin's longer one, though
+// that URL as a whole is longer than MaxUrlSize.
+TEST_F(CacheExtenderTest, RewriteDomainUrlNearLimitServedUnderLongerHost) {
+  options()->EnableExtendCacheFilters();
+  rewrite_driver()->AddFilters();
+  const GoogleString origin =
+      StrCat("http://", GoogleString(100, 'o'), ".test/");
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn.com/", origin));
+  const GoogleString path =
+      StrCat(GoogleString(options()->max_url_size() - 80, 'd'), "/");
+  const char kCss[] = ".a { color: red }";
+  SetResponseWithDefaultHeaders(StrCat(origin, path, "x.css"), kContentTypeCss,
+                                kCss, kShortTtlSec);
+
+  ParseUrl(StrCat(origin, path, "index.html"), CssLinkHref("x.css"));
+  const GoogleString on_cdn =
+      Encode(StrCat("http://cdn.com/", path), kFilterId, "0", "x.css", "css");
+  EXPECT_HAS_SUBSTR(on_cdn, output_buffer_);
+  EXPECT_GE(options()->max_url_size(), static_cast<int>(on_cdn.size()));
+
+  const GoogleString on_origin =
+      Encode(StrCat(origin, path), kFilterId, "0", "x.css", "css");
+  EXPECT_LT(options()->max_url_size(), static_cast<int>(on_origin.size()));
+  GoogleString content;
+  EXPECT_TRUE(FetchResourceUrl(on_origin, &content));
+  EXPECT_EQ(kCss, content);
+}
+
 TEST_F(CacheExtenderTest, ExtendIfOriginMappedHttps) {
   InitTest(kShortTtlSec);
   EXPECT_TRUE(AddOriginDomainMapping(kTestDomain, "https://cdn.com"));

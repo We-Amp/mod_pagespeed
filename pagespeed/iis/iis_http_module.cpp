@@ -2055,6 +2055,13 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				log(pHttpContext, "in-place left to IIS: IIS and the module read the request differently [%s]", iis_path.c_str());
 				return RQ_NOTIFICATION_CONTINUE;
 			}
+			// Nor one whose Host header names another host than the one the
+			// module keys the URL on: the site answers for the Host header.
+			if (!IisInPlaceHostAgrees(pHttpContext->GetRequest()->GetHeader(HttpHeaderHost),
+			                          innerContext->gurl()->Host())) {
+				log(pHttpContext, "in-place left to IIS: the Host header does not name the keyed host");
+				return RQ_NOTIFICATION_CONTINUE;
+			}
 			// A daemon CONFIGURED site never enters the classic machinery
 			// below -- not the cache lookup, not the base fetch, not the
 			// pending completion.  Nothing may be served from or recorded

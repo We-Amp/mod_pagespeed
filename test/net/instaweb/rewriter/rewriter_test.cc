@@ -87,6 +87,13 @@ TEST_F(RewriterTest, MergeHead) {
                    "<body>bye</body>");
 }
 
+TEST_F(RewriterTest, MergeHeadKeepsTextApart) {
+  AddFilter(RewriteOptions::kCombineHeads);
+  ValidateExpected("merge_heads_text",
+                   "<head><span>a<</head><head>b>c</b></head>",
+                   "<head><span>a<<!---->b>c</b></head>");
+}
+
 TEST_F(RewriterTest, DontMergeHeadInsideTemplate) {
   AddFilter(RewriteOptions::kCombineHeads);
   // A <head> inside a <template> is template content, not a second head of

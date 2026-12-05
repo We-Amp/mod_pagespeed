@@ -640,10 +640,12 @@ class RewriteContext {
   // names a single input and its URL is the one an HTML rewrite of that input
   // produces: same directory, domain mapping and shard, same encoded name.
   // That URL is computed from the input URL and the options, never from the
-  // request.  A filter whose Partition() applies rules that the fetch path
-  // never runs returns false here, so that what a fetch produces never
-  // decides how pages are rewritten.  Either way the fetch is still served
-  // and its output still goes to the HTTP cache.
+  // request.  Nor does a fetch store the result when its input is not
+  // cacheable; such a fetch is still answered.  A filter whose
+  // Partition() applies rules that the fetch path never runs returns false
+  // here, so that what a fetch produces never decides how pages are
+  // rewritten.  Either way the fetch is still served and its output still
+  // goes to the HTTP cache when it is cacheable.
   virtual bool FetchWritesPartition() const;
 
   // Whether a fetch of an output combining several inputs may be answered

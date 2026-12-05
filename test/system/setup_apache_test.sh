@@ -283,6 +283,15 @@ setup_test_content() {
         done
     fi
 
+    # system/test_apache_script_alias.py: the directory behind the
+    # ScriptAlias locations (configure_apache), with one script in it.
+    sudo rm -rf /var/www/mod_pagespeed_script_alias
+    sudo mkdir -p /var/www/mod_pagespeed_script_alias
+    printf '%s\n' '#!/bin/sh' 'echo "Content-Type: text/plain"' 'echo' \
+        'echo "script ran: $QUERY_STRING"' | \
+        sudo tee /var/www/mod_pagespeed_script_alias/hello.cgi > /dev/null
+    sudo chmod 755 /var/www/mod_pagespeed_script_alias/hello.cgi
+
     # Set permissions
     sudo chown -R www-data:www-data /var/www/html
 
@@ -385,14 +394,24 @@ configure_fixture_server_scope() {
     Header set Cache-control "max-age=200, s-maxage=50, s-maxage=51"
 </Directory>
 
-# system/test_ipro_request_reading.py: cacheable stylesheets, one of them
-# behind an access rule on its location.
+# system/test_ipro_request_reading.py: cacheable stylesheets, two of them
+# behind an access rule on their location.  The staff location answers a
+# refusal with a local ErrorDocument.
 SetEnvIf X-Reading-Pass "^granted$" reading_pass
 <Directory "/var/www/html/mod_pagespeed_test/ipro/reading/" >
     Header set Cache-control "max-age=200"
 </Directory>
 <Location /mod_pagespeed_test/ipro/reading/members>
     Require env reading_pass
+</Location>
+<Location /mod_pagespeed_test/ipro/reading/staff>
+    Require env reading_pass
+    ErrorDocument 403 /mod_pagespeed_test/ipro/reading/refused.html
+</Location>
+# The gone location answers names of files that are not on disk with a local
+# ErrorDocument (the rule is in the ipro.example.com virtual host).
+<Location /mod_pagespeed_test/ipro/reading/gone>
+    ErrorDocument 404 /mod_pagespeed_test/ipro/reading/not_found.html
 </Location>
 
 # system/test_ipro_request_reading.py: another file answers for the
@@ -782,6 +801,8 @@ configure_fixture_vhosts() {
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeed off
   ModPagespeedEnableFilters collapse_whitespace
+  # The mode tests send non-core request options.
+  ModPagespeedAllowAllRequestOptions on
 </VirtualHost>
 
 <VirtualHost *:@@APACHE_SECONDARY_PORT@@>
@@ -809,6 +830,8 @@ configure_fixture_vhosts() {
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed"
   ModPagespeed standby
   ModPagespeedEnableFilters collapse_whitespace
+  # The mode tests send non-core request options.
+  ModPagespeedAllowAllRequestOptions on
 </VirtualHost>
 
 <VirtualHost *:@@APACHE_SECONDARY_PORT@@>
@@ -1795,6 +1818,8 @@ EOF
     sudo sed -i "s/@@APACHE_SECONDARY_PORT@@/$APACHE_SECONDARY_PORT/g" "$conf"
     sudo a2ensite pagespeed-test-vhosts 2>/dev/null || true
     provide_fixture secondary_vhosts
+    # pagespeed-off and pagespeed-standby.example.com above.
+    provide_fixture mode_vhosts
     provide_fixture experiment_framework
 }
 
@@ -1809,7 +1834,8 @@ EOF
 # connects from loopback and names a remote address in X-Forwarded-For is that
 # remote client here, while the module's own fetch, which connects to the
 # address the request arrived on and from that address, is not forwarded and
-# keeps its own address.
+# keeps its own address.  The location remote_denied/ refuses that remote
+# client's address and admits every other client.
 configure_self_fetch_access_vhost() {
     log_info "Configuring the self-fetch access vhost on port $APACHE_SECONDARY_PORT..."
     local packaged="$PROJECT_ROOT/install/common/pagespeed.conf"
@@ -1838,6 +1864,12 @@ configure_self_fetch_access_vhost() {
   <Location /mod_pagespeed_test/self_fetch_access/local_only_wait>
     Require local
     ModPagespeedInPlaceWaitForOptimized on
+  </Location>
+  <Location /mod_pagespeed_test/self_fetch_access/remote_denied>
+    <RequireAll>
+      Require all granted
+      Require not ip 192.0.2.77
+    </RequireAll>
   </Location>
 EOF
         printf '%s\n' "$admin_blocks"
@@ -2009,8 +2041,11 @@ configure_external_origin() {
     sudo tee "$APACHE_CONF_DIR/sites-available/pagespeed-test-external-origin.conf" > /dev/null << 'EOF'
 # The origin the bash suite reached over the internet: PageSpeed passes its
 # content through untouched (PassThrough, no IPRO) but still serves
-# .pagespeed. URLs, and every response sets a cookie, as the real origin did
-# (map_proxy_domain.sh checks both).
+# .pagespeed. URLs. The real origin set a cookie on every response; here only
+# evil.html and the /do_not_modify/cookie/ copy of the directory do, so the
+# proxied in-place and local-cache checks see cookie-free responses and the
+# cookie-setting ones are checked on their own: a response that sets a cookie
+# is never stored or shared.
 <VirtualHost *:80>
   ServerName selfsigned.modpagespeed.com
   ServerAlias www.gstatic.com
@@ -2019,7 +2054,13 @@ configure_external_origin() {
   ModPagespeedFileCachePath "/var/cache/mod_pagespeed_external_origin"
   ModPagespeedRewriteLevel PassThrough
   ModPagespeedInPlaceResourceOptimization off
-  Header always set Set-Cookie "test-cookie=1"
+  Alias /do_not_modify/cookie/ /var/www/html/do_not_modify/
+  <Location "/do_not_modify/cookie/">
+    Header always set Set-Cookie "test-cookie=1"
+  </Location>
+  <Files "evil.html">
+    Header always set Set-Cookie "test-cookie=1"
+  </Files>
   # proxying.sh: the real origin served the font with an explicit lifetime;
   # the module does not cache an unknown type heuristically.
   <Files "not_really_a_font.woff">
@@ -2110,6 +2151,15 @@ ProxyPassReverse /mod_pagespeed_test/flush_origin/ http://127.0.0.1:@@FLUSH_ORIG
 # with a Content-Type, 8092 without); the flushing origin serves both paths.
 ModPagespeedMapProxyDomain http://localhost/content_type_present http://127.0.0.1:@@FLUSH_ORIGIN_PORT@@/content_type_present
 ModPagespeedMapProxyDomain http://localhost/content_type_absent http://127.0.0.1:@@FLUSH_ORIGIN_PORT@@/content_type_absent
+
+# system/test_proxying.py: a proxied path behind an access rule whose
+# refusal is answered with a local ErrorDocument (X-Reading-Pass grants it,
+# see configure_fixture_server_scope).
+ModPagespeedMapProxyDomain http://localhost/mod_pagespeed_refused_proxy http://127.0.0.1:@@FLUSH_ORIGIN_PORT@@/content_type_present
+<Location /mod_pagespeed_refused_proxy>
+    Require env reading_pass
+    ErrorDocument 403 /mod_pagespeed_test/ipro/reading/refused.html
+</Location>
 EOF
     sudo sed -i "s/@@FLUSH_ORIGIN_PORT@@/$FLUSH_ORIGIN_PORT/g" "$conf"
     sudo a2enconf pagespeed-test-flush-origin 2>/dev/null || true
@@ -2673,6 +2723,10 @@ write_daemon_content() {
     sudo mkdir -p /var/www/html/daemon_lane
     printf 'body {\n  background: lightblue;\n}\n\n.lane { color: red; }\n' \
         | sudo tee /var/www/html/daemon_lane/lane.css > /dev/null
+    # The stylesheet the PageSpeed-query recording case fetches
+    # (TestDaemonQueryParamsAreNotRecorded); used by no other case.
+    printf '.query-record-lane { color: #0a0b0c; }\n' \
+        | sudo tee /var/www/html/daemon_lane/query-record.css > /dev/null
     # The stylesheet the mod_deflate daemon case fetches with
     # Accept-Encoding: gzip, so the lane's compressor compresses it and the
     # recorder sees the compressor's Content-Encoding on the finalized
@@ -3087,6 +3141,14 @@ EOF
     ModPagespeedBlockingRewriteKey psatest
     ModPagespeedCriticalImagesBeaconEnabled false
 
+    # The tests enable non-core filters and set options per request; the
+    # request_options_default directory keeps the shipped default
+    # (system/test_request_options_default.py).
+    ModPagespeedAllowAllRequestOptions on
+    <Directory "/var/www/html/mod_pagespeed_test/request_options_default">
+        ModPagespeedAllowAllRequestOptions off
+    </Directory>
+
     # Beaconing stays off globally (so lazyload_images etc. work without
     # browser beacon data), but the prioritize_critical_images round-trip
     # test needs real beacon instrumentation on its example page. Scoped
@@ -3132,6 +3194,19 @@ EOF
 <Directory "/var/www/html/mod_pagespeed_test/no_cache/">
     Header set Cache-control "no-cache"
 </Directory>
+
+# ScriptAlias locations (mod_cgi or mod_cgid, enabled with a2enmod cgi); the
+# second one has the module off.  Used by system/test_apache_script_alias.py.
+ScriptAlias /mod_pagespeed_script_alias/ "/var/www/mod_pagespeed_script_alias/"
+ScriptAlias /mod_pagespeed_script_alias_off/ "/var/www/mod_pagespeed_script_alias/"
+<Directory "/var/www/mod_pagespeed_script_alias/">
+    Require all granted
+</Directory>
+<IfModule pagespeed_module>
+    <Location /mod_pagespeed_script_alias_off/>
+        ModPagespeed off
+    </Location>
+</IfModule>
 EOF
 
     # Version-in-headers mode (opt-in): PAGESPEED_TEST_EXPOSE_VERSION=1 runs the
@@ -3267,6 +3342,10 @@ Listen $APACHE_SECONDARY_PORT
     RewriteEngine on
     RewriteCond %{HTTP:X-Variant} ^server\$ [NV]
     RewriteRule ^/mod_pagespeed_test/ipro/variant/site\.css\$ /mod_pagespeed_test/ipro/variant/alt/site.css [L]
+    # system/test_ipro_request_reading.py: a name under ipro/reading/gone/
+    # that is not a file on disk is answered as not found.
+    RewriteCond %{DOCUMENT_ROOT}%{REQUEST_URI} !-f
+    RewriteRule ^/mod_pagespeed_test/ipro/reading/gone/ - [R=404]
 
     # Allow .htaccess files for IPRO test subdirectories (nocache, no-cache-control-header)
     <Directory "/var/www/html/mod_pagespeed_test">
@@ -3320,7 +3399,10 @@ EOF
     # reqtimeout is explicit so test_zerocopy_serve.py always exercises
     # the stock Debian chain, even on images where the default-enabled
     # module set was trimmed.
-    sudo a2enmod rewrite headers deflate proxy proxy_http expires ssl reqtimeout include 2>/dev/null || true
+    # cgi serves the ScriptAlias locations of test_apache_script_alias.py
+    # (Debian picks mod_cgid under a threaded MPM).
+    # lua runs the handler of system/test_ipro.py's TestIproErrorDocument.
+    sudo a2enmod rewrite headers deflate proxy proxy_http expires ssl reqtimeout include cgi lua 2>/dev/null || true
     sudo a2enmod pagespeed 2>/dev/null || true
     sudo a2enconf servername 2>/dev/null || true
 

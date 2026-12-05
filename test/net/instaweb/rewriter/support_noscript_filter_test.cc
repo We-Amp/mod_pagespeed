@@ -121,6 +121,31 @@ TEST_F(SupportNoscriptFilterTest, TestTemplateBody) {
   ValidateExpected("support_noscript", input_html, output_html);
 }
 
+// A <body> inside a noscript, noembed or noframes element is not the page's
+// body either: the redirect goes into the page's own <body>, and the content
+// of that element is left as it is.
+TEST_F(SupportNoscriptFilterTest, TestBodyInsideSometimesLiteralElement) {
+  for (const char* name : {"noscript", "noembed", "noframes"}) {
+    GoogleString literal =
+        StrCat("<", name, "><body><p>t</p></body></", name, ">");
+    GoogleString input_html =
+        StrCat("<head></head>", literal,
+               "<body><img src=\"http://test.com/1.jpeg\"/></body>");
+    GoogleString output_html = StrCat(
+        "<head></head>", literal,
+        "<body>"
+        "<noscript><meta HTTP-EQUIV=\"refresh\" content=\"0;"
+        "url='http://test.com/support_noscript.html?PageSpeed=noscript'\" />"
+        "<style><!--table,div,span,font,p{display:none} --></style>"
+        "<div style=\"display:block\">Please click "
+        "<a href=\"http://test.com/support_noscript.html?PageSpeed=noscript\">"
+        "here</a> if you are not redirected within a few seconds.</div>"
+        "</noscript><img src=\"http://test.com/1.jpeg\"/></body>");
+    SetCurrentUserAgent(kChromeUserAgent);
+    ValidateExpected("support_noscript", input_html, output_html);
+  }
+}
+
 // A page whose only <body> is inside a template gets no redirect, as a page
 // without a body does.
 TEST_F(SupportNoscriptFilterTest, TestOnlyTemplateBody) {

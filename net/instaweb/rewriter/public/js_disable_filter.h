@@ -40,7 +40,10 @@ namespace net_instaweb {
 //
 class JsDisableFilter : public CommonFilter {
  public:
-  explicit JsDisableFilter(RewriteDriver* driver);
+  // after_defer_javascript: this instance runs after the one defer_javascript
+  // adds, and leaves alone an onload that instance already moved.
+  explicit JsDisableFilter(RewriteDriver* driver,
+                           bool after_defer_javascript = false);
   ~JsDisableFilter() override;
 
   static const char kEnableJsExperimental[];
@@ -74,6 +77,7 @@ class JsDisableFilter : public CommonFilter {
   ScriptTagScanner script_tag_scanner_;
   int index_;
   bool ie_meta_tag_written_;
+  const bool after_defer_javascript_;
 
   JsDisableFilter(const JsDisableFilter&) = delete;
   JsDisableFilter& operator=(const JsDisableFilter&) = delete;

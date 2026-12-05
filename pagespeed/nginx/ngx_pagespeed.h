@@ -208,6 +208,9 @@ struct ps_request_ctx_t {
   GoogleString in_place_uri;
   // And its query (r->args), compared the same way.
   GoogleString in_place_args;
+  // Whether url_string's query is that query (InPlaceQueryAgrees); a
+  // response is recorded only when it is.
+  bool in_place_record_key_agrees = false;
 
   // We need to remember if the upstream had headers_out->location set, because
   // we should mirror that when we write it back. nginx may absolutify
