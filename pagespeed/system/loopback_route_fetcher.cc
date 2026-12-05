@@ -176,16 +176,22 @@ bool LoopbackRouteFetcher::IsAddressOfThisHost(const struct sockaddr* addr) {
       (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)) {
     return false;
   }
-  // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is its IPv4 address.
-  struct sockaddr_in unmapped;
-  if (addr->sa_family == AF_INET6) {
-    const struct in6_addr& v6 =
-        reinterpret_cast<const struct sockaddr_in6*>(addr)->sin6_addr;
+  // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is its IPv4 address.  The
+  // family and the address are copied into locals of their own types: a
+  // sockaddr pointer aimed at a local sockaddr_in would read sin_family back
+  // as sa_family, which an optimized build need not see.
+  int family = addr->sa_family;
+  struct in_addr v4;
+  struct in6_addr v6;
+  if (family == AF_INET) {
+    memcpy(&v4, &reinterpret_cast<const struct sockaddr_in*>(addr)->sin_addr,
+           sizeof(v4));
+  } else {
+    memcpy(&v6, &reinterpret_cast<const struct sockaddr_in6*>(addr)->sin6_addr,
+           sizeof(v6));
     if (IN6_IS_ADDR_V4MAPPED(&v6)) {
-      memset(&unmapped, 0, sizeof(unmapped));
-      unmapped.sin_family = AF_INET;
-      memcpy(&unmapped.sin_addr, &v6.s6_addr[12], sizeof(unmapped.sin_addr));
-      addr = reinterpret_cast<const struct sockaddr*>(&unmapped);
+      family = AF_INET;
+      memcpy(&v4, &v6.s6_addr[12], sizeof(v4));
     }
   }
   struct ifaddrs* interfaces = nullptr;
@@ -196,18 +202,17 @@ bool LoopbackRouteFetcher::IsAddressOfThisHost(const struct sockaddr* addr) {
   for (const struct ifaddrs* i = interfaces; i != nullptr && !found;
        i = i->ifa_next) {
     const struct sockaddr* own = i->ifa_addr;
-    if (own == nullptr || own->sa_family != addr->sa_family) {
+    if (own == nullptr || own->sa_family != family) {
       continue;
     }
-    if (addr->sa_family == AF_INET) {
+    if (family == AF_INET) {
       found =
           reinterpret_cast<const struct sockaddr_in*>(own)->sin_addr.s_addr ==
-          reinterpret_cast<const struct sockaddr_in*>(addr)->sin_addr.s_addr;
+          v4.s_addr;
     } else {
       found =
           memcmp(&reinterpret_cast<const struct sockaddr_in6*>(own)->sin6_addr,
-                 &reinterpret_cast<const struct sockaddr_in6*>(addr)->sin6_addr,
-                 sizeof(struct in6_addr)) == 0;
+                 &v6, sizeof(v6)) == 0;
     }
   }
   freeifaddrs(interfaces);
