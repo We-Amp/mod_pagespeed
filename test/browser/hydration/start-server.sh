@@ -25,6 +25,9 @@ if [ "$SERVER" = apache ]; then
   cat > /etc/apache2/conf-enabled/zz-hydration.conf <<CONF
 ModPagespeedDetectHydratedPages $DETECT
 ModPagespeedLoadFromFile http://$HOST_ALIAS/ /fixtures/
+# The harness turns filters on per request (?PageSpeedFilters=...), and
+# defer_javascript is not a core filter.
+ModPagespeedAllowAllRequestOptions on
 <Directory /fixtures>
   Require all granted
 </Directory>
@@ -44,6 +47,7 @@ server {
     pagespeed on;
     pagespeed FileCachePath /var/cache/ngx_pagespeed;
     pagespeed LoadFromFile http://$HOST_ALIAS/ /fixtures/;
+    pagespeed AllowAllRequestOptions on;
     pagespeed DaemonSocketPath /run/pagespeed-optimizer/notify.sock;
     pagespeed DaemonVolumePath /var/cache/pagespeed-optimizer/v3/cache;
     location ~ "\.pagespeed\.([a-z]\.)?[a-z]{2}\.[^.]{10}\.[^.]+" { add_header "" ""; }
