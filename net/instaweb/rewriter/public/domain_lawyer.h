@@ -415,7 +415,9 @@ class DomainLawyer {
   // Indicates if all domains are authorized. If set to true, IsDomainAuthorized
   // always returns true.
   bool authorize_all_domains_;
-  // If you add more fields here, please be sure to update Merge().
+  // If you add more fields here, please be sure to update Merge(),
+  // CopyExactlyTo() and Swap().  Fields added to Domain (in domain_lawyer.cc)
+  // need Domain::CopyFrom() updated too.
 
   // DomainLawyer is explicitly copyable and assignable.
 };

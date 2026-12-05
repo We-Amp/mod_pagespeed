@@ -921,6 +921,101 @@ TEST_F(DomainLawyerTest, RefusedProxyMappingToCdnUsesTheLiveOrigins) {
   EXPECT_FALSE(IsDomainAuthorized(orig_request_, "http://proxy.com/x/y"));
 }
 
+TEST_F(DomainLawyerTest, ProxyMappingToCdnUsesTheLiveOrigins) {
+  // As above, but the proxy mapping names r.com's live origin, o1.com, so it
+  // is accepted and applied in full, exactly as its three steps would be
+  // when applied one by one.
+  DomainLawyer direct;
+  for (DomainLawyer* lawyer : {&domain_lawyer_, &direct}) {
+    ASSERT_TRUE(lawyer->AddRewriteDomainMapping("http://r.com", "http://s.com",
+                                                &message_handler_));
+    ASSERT_TRUE(lawyer->AddOriginDomainMapping("http://o2.com", "http://s.com",
+                                               "", &message_handler_));
+    ASSERT_TRUE(lawyer->AddRewriteDomainMapping("http://r.com", "http://a.com",
+                                                &message_handler_));
+    ASSERT_TRUE(lawyer->AddOriginDomainMapping("http://o1.com", "http://a.com",
+                                               "", &message_handler_));
+  }
+
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.com/x", "http://o1.com", "http://r.com",
+      &message_handler_));
+  // The same three steps, applied directly.
+  ASSERT_TRUE(direct.AddProxyDomainMapping("http://r.com", "http://o1.com", "",
+                                           &message_handler_));
+  ASSERT_TRUE(direct.AddRewriteDomainMapping(
+      "http://r.com", "http://proxy.com/x", &message_handler_));
+  ASSERT_TRUE(direct.AddOriginDomainMapping(
+      "http://o1.com", "http://proxy.com/x", "", &message_handler_));
+  EXPECT_EQ(direct.Signature(), domain_lawyer_.Signature());
+  EXPECT_EQ(direct.ToString(), domain_lawyer_.ToString());
+
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  GoogleUrl resolved;
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://proxy.com/x/a.css", &mapped, &resolved));
+  EXPECT_STREQ("http://r.com/a.css", resolved.Spec());
+  ASSERT_TRUE(
+      MapRequest(context_gurl, "http://o1.com/a.css", &mapped, &resolved));
+  EXPECT_STREQ("http://r.com/a.css", resolved.Spec());
+  GoogleString out;
+  EXPECT_TRUE(MapProxy("http://proxy.com/x/a.css", &out));
+  EXPECT_STREQ("http://o1.com/a.css", out);
+  EXPECT_TRUE(MapProxy("http://r.com/a.css", &out));
+  EXPECT_STREQ("http://o1.com/a.css", out);
+}
+
+TEST_F(DomainLawyerTest, ProxyMappingToCdnKeepsTheRestOfTheConfiguration) {
+  // A configuration with shards, a host header, two overlapping wildcards
+  // (the first one added wins) and every domain authorized.
+  ASSERT_TRUE(AddShard("http://shard.com", "http://s2.com,http://s1.com"));
+  ASSERT_TRUE(domain_lawyer_.AddOriginDomainMapping(
+      "http://localhost:8080", "http://hh.com", "hh.example.com",
+      &message_handler_));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn1.com", "*.example.com"));
+  ASSERT_TRUE(AddRewriteDomainMapping("http://cdn2.com", "*.com"));
+  ASSERT_TRUE(domain_lawyer_.AddDomain("*", &message_handler_));
+  const GoogleString before = domain_lawyer_.ToString();
+
+  ASSERT_TRUE(domain_lawyer_.AddProxyDomainMapping(
+      "http://proxy.net/external", "http://origin.net/static",
+      "http://cdn.net/external", &message_handler_));
+
+  // Every entry from before is still there as it was.
+  const GoogleString after = domain_lawyer_.ToString();
+  StringPieceVector lines;
+  SplitStringPieceToVector(before, "\n", &lines, true);
+  ASSERT_LT(5U, lines.size());
+  for (StringPiece line : lines) {
+    EXPECT_NE(GoogleString::npos, after.find(StrCat(line, "\n"))) << line;
+  }
+  EXPECT_TRUE(domain_lawyer_.can_rewrite_domains());
+  // Authorized only by "*", which does not match https.
+  EXPECT_TRUE(IsDomainAuthorized(orig_request_, "https://unrelated.org/a"));
+  GoogleUrl context_gurl("http://www.other.com/index.html");
+  GoogleString mapped;
+  ASSERT_TRUE(MapRequest(context_gurl, "http://a.example.com/a.css", &mapped));
+  EXPECT_STREQ("http://cdn1.com/", mapped);
+  ASSERT_TRUE(MapRequest(context_gurl, "http://a.other.com/a.css", &mapped));
+  EXPECT_STREQ("http://cdn2.com/", mapped);
+  GoogleString sharded;
+  ASSERT_TRUE(domain_lawyer_.ShardDomain("http://shard.com/", 0, &sharded));
+  EXPECT_STREQ("http://s2.com/", sharded);
+  GoogleString host_header;
+  ASSERT_TRUE(MapOriginAndHost("http://hh.com/a.css", &mapped, &host_header));
+  EXPECT_STREQ("http://localhost:8080/a.css", mapped);
+  EXPECT_STREQ("hh.example.com", host_header);
+
+  // A proxy suffix is kept too.
+  DomainLawyer suffixed;
+  suffixed.set_proxy_suffix(".suffix.net");
+  ASSERT_TRUE(suffixed.AddProxyDomainMapping(
+      "http://proxy.net/external", "http://origin.net/static",
+      "http://cdn.net/external", &message_handler_));
+  EXPECT_EQ(".suffix.net", suffixed.proxy_suffix());
+}
+
 TEST_F(DomainLawyerTest, RefusalKeepsEarlierConfiguration) {
   // A domain configured before a refused mapping keeps its configuration.
   ASSERT_TRUE(domain_lawyer_.AddDomain("http://b.com", &message_handler_));
