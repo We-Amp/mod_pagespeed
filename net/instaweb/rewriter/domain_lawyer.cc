@@ -30,7 +30,6 @@
 #include "net/instaweb/rewriter/public/domain_lawyer_host.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/message_handler.h"
-#include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/stl_util.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -198,6 +197,25 @@ class DomainLawyer::Domain {
     rewrite_domain->shards_.push_back(this);
     rewrite_domain_ = rewrite_domain;
     return true;
+  }
+
+  // Copies src's fields into this domain, a fresh domain of the same name,
+  // with each link to another domain replaced by that domain's copy in
+  // clones.
+  void CopyFrom(const Domain& src,
+                const std::map<const Domain*, Domain*>& clones) {
+    auto clone_of = [&clones](const Domain* domain) -> Domain* {
+      return (domain == nullptr) ? nullptr : clones.at(domain);
+    };
+    rewrite_domain_ = clone_of(src.rewrite_domain_);
+    origin_domain_ = clone_of(src.origin_domain_);
+    host_header_ = src.host_header_;
+    shards_.clear();
+    for (const Domain* shard : src.shards_) {
+      shards_.push_back(clone_of(shard));
+    }
+    authorized_ = src.authorized_;
+    is_proxy_ = src.is_proxy_;
   }
 
   void set_authorized(bool authorized) { authorized_ = authorized; }
@@ -414,12 +432,12 @@ DomainLawyer::Domain* DomainLawyer::AddDomainHelper(
   if (!CanonicalizeConfiguredDomainHost(&domain_name_str, handler)) {
     return nullptr;
   }
-  // A name with nothing between "://" and the next '/', such as "http://",
-  // has no host: it can never match a URL, so it is refused rather than kept
-  // as an entry nothing reaches.
-  GoogleString::size_type host_start = domain_name_str.find("://");
-  if ((host_start == GoogleString::npos) ||
-      (domain_name_str.compare(host_start + 3, 1, "/") == 0)) {
+  // A name whose host is empty, such as "http://" or "http://:8080", can never
+  // match a URL, so it is refused rather than kept as an entry nothing
+  // reaches.  NormalizeDomainName always yields "scheme://" followed by at
+  // least a '/'.
+  const char host_first_char = domain_name_str[domain_name_str.find("://") + 3];
+  if ((host_first_char == '/') || (host_first_char == ':')) {
     if (handler != nullptr) {
       handler->Message(kWarning, "Domain %s has no host name; it is ignored.",
                        domain_name.as_string().c_str());
@@ -694,8 +712,15 @@ bool DomainLawyer::MapUrlHelper(const Domain& from_domain,
                                 GoogleUrl* mapped_gurl) const {
   CHECK(!to_domain.IsWildcarded());
 
-  GoogleUrl from_domain_gurl(from_domain.name());
-  StringPiece from_domain_path(from_domain_gurl.PathSansLeaf());
+  // A wildcarded domain is matched against "scheme://host:port/" only (see
+  // FindDomain), so the path it matched is always "/".  Its name is a
+  // pattern, which need not parse as a URL, so it is not parsed here.
+  GoogleUrl from_domain_gurl;
+  StringPiece from_domain_path("/");
+  if (!from_domain.IsWildcarded()) {
+    from_domain_gurl.Reset(from_domain.name());
+    from_domain_path = from_domain_gurl.PathSansLeaf();
+  }
   StringPiece path_and_leaf(gurl.PathAndLeaf());
   DCHECK(path_and_leaf.starts_with(from_domain_path));
 
@@ -814,39 +839,33 @@ bool DomainLawyer::AddProxyDomainMapping(const StringPiece& proxy_domain_name,
         &Domain::SetProxyDomain, false /* allow_wildcards */,
         true /* allow_map_to_https */, true /* authorize */, handler);
   } else {
-    auto apply = [&](DomainLawyer* lawyer, MessageHandler* message_handler) {
-      // 1. Rewrite from origin_domain to to_domain.
-      // 2. Set origin_domain->is_proxy = true.
-      // 3. Map origin from to_domain to origin_domain.
-      bool ok = lawyer->MapDomainHelper(
-          origin_domain_name, to_domain_name, "" /* host_header */,
-          &Domain::SetProxyDomain, false /* allow_wildcards */,
-          true /* allow_map_to_https */, true /* authorize */, message_handler);
-      // 4. Rewrite from proxy_domain to to_domain. This way when the CDN asks
-      // us for resources on proxy_domain it knows to use the CDN domain for
-      // the cache key.
-      ok &= lawyer->MapDomainHelper(
-          to_domain_name, proxy_domain_name, "" /* host_header */,
-          &Domain::SetRewriteDomain, false /* allow_wildcards */,
-          true /* allow_map_to_https */, true /* authorize */, message_handler);
-      // 5. Map origin from proxy_domain to origin_domain. This tells the proxy
-      // how to fetch files from the origin for reconstruction.
-      ok &= lawyer->MapDomainHelper(
-          origin_domain_name, proxy_domain_name, "" /* host_header */,
-          &Domain::SetOriginDomain, false /* allow wildcards */,
-          true /* allow_map_to_https */, true /* authorize */, message_handler);
-      return ok;
-    };
-    // The three mappings are applied all or nothing: they are first tried on
-    // a copy, which logs why a mapping is refused, and applied here only when
-    // all of them succeed there.  Applying them here then repeats the copy's
-    // messages, so they are not logged twice.
-    DomainLawyer trial(*this);
-    result = apply(&trial, handler);
+    // The three mappings are applied all or nothing: they are applied to an
+    // exact copy, which then replaces this configuration only when all of
+    // them succeed.
+    DomainLawyer trial;
+    CopyExactlyTo(&trial);
+    // 1. Rewrite from origin_domain to to_domain.
+    // 2. Set origin_domain->is_proxy = true.
+    // 3. Map origin from to_domain to origin_domain.
+    result = trial.MapDomainHelper(
+        origin_domain_name, to_domain_name, "" /* host_header */,
+        &Domain::SetProxyDomain, false /* allow_wildcards */,
+        true /* allow_map_to_https */, true /* authorize */, handler);
+    // 4. Rewrite from proxy_domain to to_domain. This way when the CDN asks us
+    // for resources on proxy_domain it knows to use the CDN domain for the
+    // cache key.
+    result &= trial.MapDomainHelper(
+        to_domain_name, proxy_domain_name, "" /* host_header */,
+        &Domain::SetRewriteDomain, false /* allow_wildcards */,
+        true /* allow_map_to_https */, true /* authorize */, handler);
+    // 5. Map origin from proxy_domain to origin_domain. This tells the proxy
+    // how to fetch files from the origin for reconstruction.
+    result &= trial.MapDomainHelper(
+        origin_domain_name, proxy_domain_name, "" /* host_header */,
+        &Domain::SetOriginDomain, false /* allow wildcards */,
+        true /* allow_map_to_https */, true /* authorize */, handler);
     if (result) {
-      NullMessageHandler null_handler;
-      result = apply(this, &null_handler);
-      DCHECK(result);
+      Swap(&trial);
     }
   }
   return result;
@@ -977,15 +996,6 @@ bool DomainLawyer::MapDomainHelper(
       ret = false;
       continue;
     }
-    // A URL matched by a wildcarded source is mapped relative to the source
-    // domain's own name, which is then parsed as a URL, so a wildcarded
-    // source must parse as one too (unlike "[*]", for example).
-    if (wildcarded && !GoogleUrl(from_name).IsAnyValid()) {
-      handler->Message(kWarning, "Cannot map from %s: not a valid domain",
-                       domain_name.as_string().c_str());
-      ret = false;
-      continue;
-    }
     // A domain added here is removed again if its mapping is refused, so that
     // a refused mapping leaves no entry behind.
     size_t num_domains = domain_map_.size();
@@ -1042,6 +1052,36 @@ bool DomainLawyer::MapDomainHelper(
     }
   }
   return (ret && mapped_a_domain);
+}
+
+void DomainLawyer::CopyExactlyTo(DomainLawyer* dst) const {
+  DCHECK(dst->empty());
+  // Unlike Merge, which replays each link and so may settle a conflict
+  // between origins differently, this copies every domain with its links as
+  // they are.
+  std::map<const Domain*, Domain*> clones;
+  for (const auto& p : domain_map_) {
+    Domain* clone = new Domain(p.first);
+    dst->domain_map_[p.first] = clone;
+    clones[p.second] = clone;
+  }
+  for (const auto& p : domain_map_) {
+    clones[p.second]->CopyFrom(*p.second, clones);
+  }
+  for (const Domain* domain : wildcarded_domains_) {
+    dst->wildcarded_domains_.push_back(clones.at(domain));
+  }
+  dst->proxy_suffix_ = proxy_suffix_;
+  dst->can_rewrite_domains_ = can_rewrite_domains_;
+  dst->authorize_all_domains_ = authorize_all_domains_;
+}
+
+void DomainLawyer::Swap(DomainLawyer* other) {
+  domain_map_.swap(other->domain_map_);
+  wildcarded_domains_.swap(other->wildcarded_domains_);
+  proxy_suffix_.swap(other->proxy_suffix_);
+  std::swap(can_rewrite_domains_, other->can_rewrite_domains_);
+  std::swap(authorize_all_domains_, other->authorize_all_domains_);
 }
 
 DomainLawyer::Domain* DomainLawyer::CloneAndAdd(const Domain* src) {
