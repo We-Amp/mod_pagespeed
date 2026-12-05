@@ -23,13 +23,16 @@
 #include "pagespeed/system/loopback_route_fetcher.h"
 
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 
 #include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/rewriter/config/rewrite_options_manager.h"
@@ -338,6 +341,103 @@ TEST_F(LoopbackRouteFetcherTest, ProxySuffix) {
   loopback_route_fetcher_.Fetch("http://www.foo.com", &handler_, &dest);
   EXPECT_STREQ("http://www.foo.com", dest.buffer());
   EXPECT_EQ(nullptr, dest.response_headers()->Lookup1("Host"));
+}
+
+// Direct tests of IsAddressOfThisHost.  The host's own addresses come from
+// getifaddrs; a case whose address this host does not have is skipped.
+
+struct sockaddr_in V4Addr(const char* ip) {
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  EXPECT_EQ(1, inet_pton(AF_INET, ip, &a.sin_addr)) << ip;
+  return a;
+}
+
+struct sockaddr_in6 V6Addr(const char* ip) {
+  struct sockaddr_in6 a;
+  memset(&a, 0, sizeof(a));
+  a.sin6_family = AF_INET6;
+  EXPECT_EQ(1, inet_pton(AF_INET6, ip, &a.sin6_addr)) << ip;
+  return a;
+}
+
+template <class SockAddr>
+bool IsOwn(const SockAddr& a) {
+  return LoopbackRouteFetcher::IsAddressOfThisHost(
+      reinterpret_cast<const struct sockaddr*>(&a));
+}
+
+// The first address of `family` configured on this host for which
+// `loopback` matches IsLoopbackAddr, as text, or "".
+GoogleString OwnAddress(int family, bool loopback) {
+  GoogleString found;
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) {
+    return found;
+  }
+  for (const struct ifaddrs* i = interfaces; i != nullptr; i = i->ifa_next) {
+    const struct sockaddr* a = i->ifa_addr;
+    if (a == nullptr || a->sa_family != family ||
+        LoopbackRouteFetcher::IsLoopbackAddr(a) != loopback) {
+      continue;
+    }
+    char text[INET6_ADDRSTRLEN];
+    const void* bytes =
+        family == AF_INET
+            ? static_cast<const void*>(
+                  &reinterpret_cast<const struct sockaddr_in*>(a)->sin_addr)
+            : static_cast<const void*>(
+                  &reinterpret_cast<const struct sockaddr_in6*>(a)->sin6_addr);
+    if (inet_ntop(family, bytes, text, sizeof(text)) != nullptr) {
+      found = text;
+      break;
+    }
+  }
+  freeifaddrs(interfaces);
+  return found;
+}
+
+TEST(IsAddressOfThisHostTest, HostIpv4AddressInPlainAndMappedForm) {
+  const GoogleString host = OwnAddress(AF_INET, false);
+  if (host.empty()) {
+    GTEST_SKIP() << "this host has no non-loopback IPv4 address";
+  }
+  EXPECT_TRUE(IsOwn(V4Addr(host.c_str()))) << host;
+  EXPECT_TRUE(IsOwn(V6Addr(StrCat("::ffff:", host).c_str()))) << host;
+}
+
+TEST(IsAddressOfThisHostTest, OtherAddressesAreNotThisHost) {
+  EXPECT_FALSE(IsOwn(V4Addr("203.0.113.9")));
+  EXPECT_FALSE(IsOwn(V6Addr("::ffff:203.0.113.9")));
+}
+
+TEST(IsAddressOfThisHostTest, Ipv4LoopbackIsThisHost) {
+  EXPECT_TRUE(IsOwn(V4Addr("127.0.0.1")));
+}
+
+TEST(IsAddressOfThisHostTest, Ipv6LoopbackIsThisHost) {
+  if (OwnAddress(AF_INET6, true).empty()) {
+    GTEST_SKIP() << "this host has no IPv6 loopback address";
+  }
+  EXPECT_TRUE(IsOwn(V6Addr("::1")));
+}
+
+TEST(IsAddressOfThisHostTest, NullAndOtherFamiliesAreNotThisHost) {
+  EXPECT_FALSE(LoopbackRouteFetcher::IsAddressOfThisHost(nullptr));
+  struct sockaddr_un local;
+  memset(&local, 0, sizeof(local));
+  local.sun_family = AF_UNIX;
+  EXPECT_FALSE(IsOwn(local));
+}
+
+TEST(IsAddressOfThisHostTest, HostIpv6Address) {
+  const GoogleString host = OwnAddress(AF_INET6, false);
+  if (host.empty()) {
+    GTEST_SKIP() << "this host has no non-loopback IPv6 address";
+  }
+  EXPECT_TRUE(IsOwn(V6Addr(host.c_str()))) << host;
+  EXPECT_FALSE(IsOwn(V6Addr("2001:db8::1")));
 }
 
 }  // namespace
