@@ -285,6 +285,10 @@ class InstawebHandler {
   // options to use.
   void ComputeCustomOptions();
 
+  // The body of instaweb_handler, which gives a request it declines back the
+  // filename instaweb_map_to_storage cleared.
+  static apr_status_t instaweb_handler_impl(request_rec* request);
+
   // `body_already_encoded`: the body carries a content coding (a stored
   // compressed copy, labelled by the caller), so the compressor is not
   // attached.  Every other caller sends identity bodies and keeps the

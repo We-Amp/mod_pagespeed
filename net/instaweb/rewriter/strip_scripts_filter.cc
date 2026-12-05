@@ -31,7 +31,10 @@ StripScriptsFilter::StripScriptsFilter(HtmlParse* html_parse)
 StripScriptsFilter::~StripScriptsFilter() {}
 
 void StripScriptsFilter::EndElement(HtmlElement* element) {
-  if (element->keyword() == HtmlName::kScript) {
+  // Inside a noscript, noembed or noframes element, browsers may read the
+  // content as text; it is left as it is there.
+  if (element->keyword() == HtmlName::kScript &&
+      NearestSometimesLiteralAncestor(element) == nullptr) {
     html_parse_->DeleteNode(element);
   }
 }

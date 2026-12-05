@@ -501,7 +501,8 @@ void RewriteDriver::AddPostRenderFilters() {
     // defers them. The standalone 'defer_iframe' config name is a
     // deprecated no-op (kDeferIframeDeprecated).
     AddOwnedPostRenderFilter(new DeferIframeFilter(this));
-    AddOwnedPostRenderFilter(new JsDisableFilter(this));
+    AddOwnedPostRenderFilter(new JsDisableFilter(
+        this, rewrite_options->Enabled(RewriteOptions::kDeferJavascript)));
   }
   if (rewrite_options->Enabled(RewriteOptions::kDelayImages)) {
     // kInsertImageDimensions should be enabled to avoid drastic reflows.

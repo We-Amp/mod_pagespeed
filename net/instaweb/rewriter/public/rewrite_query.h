@@ -59,6 +59,22 @@ class RewriteQuery {
 
   enum Status { kSuccess, kInvalid, kNoneFound };
 
+  // What the options found in one source (cookies, query parameters, request
+  // headers or response headers) may change.
+  enum OptionAccess {
+    // Only PageSpeed=on|off|unplugged|standby|noscript is honoured; the other
+    // options are left in place and not applied.  This is the access of a
+    // request that lacks the configured RequestOptionOverride token.
+    kOptionsIgnored,
+    // PageSpeed=..., disabling filters, and enabling core filters.  A request
+    // to enable any other filter, or to set any other option, is stripped and
+    // ignored.  This is the access of a visitor's request unless the operator
+    // sets AllowAllRequestOptions.
+    kCoreOptionsOnly,
+    // Every filter and every query-scope option.
+    kAllOptions,
+  };
+
   RewriteQuery();
   ~RewriteQuery();
 
@@ -88,8 +104,18 @@ class RewriteQuery {
   //
   // 'allow_options_to_be_specified_by_cookies' controls whether we parse
   // cookies for options.
+  //
+  // 'allow_all_request_options' controls what cookies, query parameters and
+  // request headers may change.  When it is false they may switch PageSpeed
+  // off, disable filters and enable core filters only: a request to enable
+  // any other filter or to set any other option is stripped and ignored.
+  // When it is true they may change every query-scope option.  A request
+  // that carries the configured RequestOptionOverride token may always change
+  // every query-scope option.  Response headers come from the origin and may
+  // always change every query-scope option.
   Status Scan(bool allow_related_options,
               bool allow_options_to_be_specified_by_cookies,
+              bool allow_all_request_options,
               const GoogleString& request_option_override,
               const RequestContextPtr& request_context,
               RewriteDriverFactory* factory, ServerContext* server_context,
@@ -103,8 +129,13 @@ class RewriteQuery {
   // were parsed unsuccessfully.  Note: mod_instaweb::build_context_for_request
   // assumes that headers will be stripped from the headers if options are found
   // and that headers will not grow in this call.
+  //
+  // 'access' says what the options in these headers may change.  When it is
+  // not kAllOptions and 'request_option_override' is not empty, a matching
+  // RequestOptionOverride header in 'headers' raises it to kAllOptions and a
+  // wrong one lowers it to kOptionsIgnored.
   template <class HeaderT>
-  static Status ScanHeader(bool allow_options,
+  static Status ScanHeader(OptionAccess access,
                            const GoogleString& request_option_override,
                            const RequestContextPtr& request_context,
                            HeaderT* headers,
@@ -192,7 +223,7 @@ class RewriteQuery {
 
   // Examines a name/value pair for options.
   static Status ScanNameValue(const StringPiece& name, const StringPiece& value,
-                              bool allow_options,
+                              OptionAccess access,
                               const RequestContextPtr& request_context,
                               RequestProperties* request_properties,
                               RewriteOptions* options, MessageHandler* handler);

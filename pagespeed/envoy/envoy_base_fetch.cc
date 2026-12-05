@@ -20,6 +20,7 @@
 #include "pagespeed/envoy/envoy_base_fetch.h"
 
 #include <memory>
+#include <utility>
 
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -37,11 +38,13 @@ EnvoyBaseFetch::EnvoyBaseFetch(StringPiece url,
                                EnvoyServerContext* server_context,
                                const RequestContextPtr& request_ctx,
                                const RewriteOptions* options,
+                               std::unique_ptr<RewriteOptions> request_options,
                                Envoy::Http::HttpPageSpeedDecoderFilter* decoder)
     : AsyncFetch(request_ctx),
       url_(url.data(), url.size()),
       server_context_(server_context),
-      options_(options) {
+      request_options_(std::move(request_options)),
+      options_(request_options_ != nullptr ? request_options_.get() : options) {
   decoder_.store(decoder, std::memory_order_release);
 }
 

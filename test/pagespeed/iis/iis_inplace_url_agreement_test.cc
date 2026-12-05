@@ -229,6 +229,37 @@ TEST(IisPristineQueryTest, AnEmptyQueryIsNotAnUnsetOne) {
       IisInPlaceRecordUrlKept("/iua/site.css", "", "/iua/site.css", ""));
 }
 
+// The site answers for the Host header; the module keys the URL on the host
+// HTTP.sys hands it.  Only a Host header naming that host, with or without
+// a port, is optimized in place.
+bool HostAgrees(const char* host_header, StringPiece decoded_full_url) {
+  GoogleUrl url(decoded_full_url);
+  CHECK(url.IsWebValid()) << decoded_full_url;
+  return IisInPlaceHostAgrees(host_header, url.Host());
+}
+
+TEST(IisInPlaceHostAgreesTest, OnlyAHostHeaderNamingTheKeyedHostAgrees) {
+  EXPECT_TRUE(HostAgrees("www.example.com", "http://www.example.com/a.js"));
+  EXPECT_TRUE(
+      HostAgrees("www.example.com:8080", "http://www.example.com:8080/a.js"));
+  EXPECT_TRUE(HostAgrees("[::1]:8080", "http://[::1]:8080/a.js"));
+  EXPECT_TRUE(HostAgrees("127.0.0.1", "http://127.0.0.1/a.js"));
+  EXPECT_FALSE(HostAgrees("other.example.com", "http://www.example.com/a.js"));
+  EXPECT_FALSE(
+      HostAgrees("other.example.com:80", "http://www.example.com/a.js"));
+  EXPECT_FALSE(HostAgrees("www.example.com.", "http://www.example.com/a.js"));
+  EXPECT_FALSE(HostAgrees("WWW.EXAMPLE.COM", "http://www.example.com/a.js"));
+  EXPECT_FALSE(
+      HostAgrees("www.example.com.net", "http://www.example.com/a.js"));
+  EXPECT_FALSE(
+      HostAgrees("www.example.com:80x", "http://www.example.com/a.js"));
+}
+
+TEST(IisInPlaceHostAgreesTest, ARequestWithoutAHostHeaderIsLeftToIis) {
+  EXPECT_FALSE(HostAgrees(nullptr, "http://www.example.com/a.js"));
+  EXPECT_FALSE(HostAgrees("", "http://www.example.com/a.js"));
+}
+
 // --- Wiring pins ----------------------------------------------------------
 
 GoogleString ReadStrippedSource(const GoogleString& file_name) {
@@ -282,12 +313,23 @@ TEST(IisInPlaceUrlAgreementWiringTest, EveryInPlacePathRequiresAgreement) {
          "the path alike";
   EXPECT_NE(GoogleString::npos,
             cc.substr(gate, 300).find("returnRQ_NOTIFICATION_CONTINUE;"));
+  // And the Host header has to name the host the module keys the URL on.
+  const size_t host_gate = cc.find(
+      "if(!IisInPlaceHostAgrees(pHttpContext->GetRequest()->GetHeader("
+      "HttpHeaderHost),innerContext->gurl()->Host())){",
+      branch);
+  ASSERT_NE(GoogleString::npos, host_gate)
+      << "the in-place branch no longer requires the Host header to name the "
+         "keyed host";
+  EXPECT_NE(GoogleString::npos,
+            cc.substr(host_gate, 300).find("returnRQ_NOTIFICATION_CONTINUE;"));
   for (const char* step :
        {"ServeFromIisDaemonSubstrate(pHttpContext", "BuildDaemonRecordRequest(",
         "FetchInPlaceResource("}) {
     const size_t at = cc.find(step, branch);
     ASSERT_NE(GoogleString::npos, at) << step;
     EXPECT_LT(gate, at) << step << " runs before the agreement is checked";
+    EXPECT_LT(host_gate, at) << step << " runs before the Host is checked";
   }
   // A response is recorded only while IIS executes the routed path.
   const size_t refuse = cc.find(

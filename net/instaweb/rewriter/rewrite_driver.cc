@@ -1219,6 +1219,11 @@ bool RewriteDriver::DecodeUrlGivenOptions(const GoogleUrl& url,
   bool is_decoded = DecodeOutputResourceNameHelper(
       url, options, url_namer, &namer, &kind, &filter, &url_base, decoded_urls);
   if (is_decoded) {
+    // A URL over the limits of the URLs this server writes is not decoded.
+    if (!WithinGeneratedUrlLimits(namer, url_base, options)) {
+      decoded_urls->clear();
+      return false;
+    }
     GoogleUrl gurl_base(url_base);
     for (auto& decoded_url : *decoded_urls) {
       GoogleUrl full_url(gurl_base, decoded_url);
@@ -1232,6 +1237,26 @@ bool RewriteDriver::DecodeUrlGivenOptions(const GoogleUrl& url,
     }
   }
   return is_decoded;
+}
+
+bool RewriteDriver::WithinGeneratedUrlLimits(
+    const ResourceNamer& namer, StringPiece base_url,
+    const RewriteOptions* options) const {
+  const int64 leaf_size =
+      namer.EventualSize(*server_context_->hasher(), SignatureLength());
+  if (leaf_size > options->max_url_segment_size()) {
+    return false;
+  }
+  // CreateOutputResourceWithPath measures the whole URL, before its signature
+  // is added, against max_url_size(). Measuring the path alone keeps every
+  // URL it wrote within the limit wherever it is served from.
+  GoogleUrl base(base_url);
+  StringPiece path = base.IsAnyValid() ? base.PathSansLeaf() : StringPiece();
+  if (path.empty()) {
+    path = base_url;
+  }
+  return static_cast<int64>(path.size()) + leaf_size - SignatureLength() <=
+         options->max_url_size();
 }
 
 OutputResourcePtr RewriteDriver::DecodeOutputResource(

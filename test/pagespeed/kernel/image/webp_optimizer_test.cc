@@ -575,4 +575,33 @@ TEST_F(AnimatedWebpTest, FrameInMiddleFallingOffImageFails) {
   EXPECT_TRUE(writer_->PrepareNextFrame(&frame_spec, &status));
 }
 
+// An animation that uses each disposal method in turn is written and finalized.
+TEST_F(AnimatedWebpTest, RestoreCacheReleasedByKeptFrame) {
+  const FrameSpec::DisposalMethod kDisposals[] = {
+      FrameSpec::DISPOSAL_NONE,       FrameSpec::DISPOSAL_RESTORE,
+      FrameSpec::DISPOSAL_BACKGROUND, FrameSpec::DISPOSAL_NONE,
+      FrameSpec::DISPOSAL_RESTORE,    FrameSpec::DISPOSAL_BACKGROUND,
+      FrameSpec::DISPOSAL_NONE};
+  PrepareWriterFor5x5Image(std::size(kDisposals));
+  ScanlineStatus status;
+
+  FrameSpec frame_spec;
+  frame_spec.width = 5;
+  frame_spec.height = 5;
+  frame_spec.top = 0;
+  frame_spec.left = 0;
+  frame_spec.pixel_format = RGB_888;
+
+  uint8_t scanline[300];
+  memset(scanline, 0x80, GetBytesPerPixel(RGB_888) * frame_spec.width);
+  for (FrameSpec::DisposalMethod disposal : kDisposals) {
+    frame_spec.disposal = disposal;
+    EXPECT_TRUE(writer_->PrepareNextFrame(&frame_spec, &status));
+    for (size_px j = 0; j < frame_spec.height; ++j) {
+      EXPECT_TRUE(writer_->WriteNextScanline(scanline, &status));
+    }
+  }
+  EXPECT_TRUE(writer_->FinalizeWrite(&status));
+}
+
 }  // namespace

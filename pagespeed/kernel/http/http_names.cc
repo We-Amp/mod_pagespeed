@@ -54,6 +54,7 @@ const char HttpAttributes::kDeflate[] = "deflate";
 const char HttpAttributes::kDnt[] = "DNT";
 const char HttpAttributes::kEtag[] = "Etag";
 const char HttpAttributes::kExpires[] = "Expires";
+const char HttpAttributes::kForwarded[] = "Forwarded";
 const char HttpAttributes::kGzip[] = "gzip";
 const char HttpAttributes::kHost[] = "Host";
 const char HttpAttributes::kIfModifiedSince[] = "If-Modified-Since";
@@ -94,6 +95,7 @@ const char HttpAttributes::kXAssociatedContent[] = "X-Associated-Content";
 const char HttpAttributes::kXContentTypeOptions[] = "X-Content-Type-Options";
 const char HttpAttributes::kXForwardedFor[] = "X-Forwarded-For";
 const char HttpAttributes::kXForwardedProto[] = "X-Forwarded-Proto";
+const char HttpAttributes::kXRealIp[] = "X-Real-IP";
 const char HttpAttributes::kXmlHttpRequest[] = "XMLHttpRequest";
 const char HttpAttributes::kXGooglePagespeedClientId[] =
     "X-Google-Pagespeed-Client-Id";

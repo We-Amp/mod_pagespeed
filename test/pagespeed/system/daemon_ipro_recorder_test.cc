@@ -378,6 +378,38 @@ TEST_F(DaemonIproRecorderTest, ACookieRequestsMarkedResponseIsHandedOver) {
   }
 }
 
+TEST_F(DaemonIproRecorderTest, StoreDecisionUsesTheSavedCacheControl) {
+  // Judged without the in-place s-maxage: a response with only the implicit
+  // lifetime, to a request with a cookie, is not handed over.
+  request_.request_properties = RequestHeaders::Properties(true, false, false);
+  ResponseHeaders headers;
+  MakeOkHeaders(&headers);
+  headers.Replace(HttpAttributes::kCacheControl, "s-maxage=10");
+  headers.ComputeCaching();
+  const DaemonRecordOutcome outcome =
+      Run(&headers, kBody, true, nullptr, nullptr, "");
+  EXPECT_FALSE(outcome.gate_ran);
+  EXPECT_FALSE(outcome.stored);
+}
+
+TEST_F(DaemonIproRecorderTest, AResponseThatSetsACookieIsNotHandedOver) {
+  // A response that sets a cookie is not handed over, however it is marked.
+  request_.request_properties = RequestHeaders::Properties(false, false, false);
+  for (const char* name :
+       {HttpAttributes::kSetCookie, HttpAttributes::kSetCookie2}) {
+    SCOPED_TRACE(name);
+    ResponseHeaders headers;
+    MakeOkHeaders(&headers);
+    headers.Replace(HttpAttributes::kCacheControl, "max-age=600, public");
+    headers.Add(name, "session=1");
+    headers.ComputeCaching();
+    const DaemonRecordOutcome outcome = Run(&headers, kBody);
+    EXPECT_FALSE(outcome.gate_ran);
+    EXPECT_FALSE(outcome.stored);
+    EXPECT_EQ(GoogleString::npos, CallLog().find("write_original"));
+  }
+}
+
 // --- the recorded response is one client's: Vary beyond encoding refuses --
 
 TEST_F(DaemonIproRecorderTest, AVaryBeyondEncodingIsRefusedBeforeThePeer) {
@@ -675,6 +707,21 @@ TEST_F(DaemonIproRecorderOriginCachingTest, TheOriginsHeadersOutrankASavedOne) {
   const DaemonRecordOutcome outcome =
       Run(&headers, kBody, true, nullptr, nullptr, "max-age=3600");
   origin_caching_ = nullptr;
+  EXPECT_FALSE(outcome.stored);
+}
+
+TEST_F(DaemonIproRecorderOriginCachingTest,
+       ACookieOnlyTheOriginSetStillRefuses) {
+  // Also when only the origin's headers set the cookie.
+  ResponseHeaders origin;
+  origin.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  origin.Add(HttpAttributes::kSetCookie, "session=1");
+  origin_caching_ = &origin;
+  ResponseHeaders headers;
+  MakeDirectiveHeaders(&headers);
+  const DaemonRecordOutcome outcome = Run(&headers, kBody);
+  origin_caching_ = nullptr;
+  EXPECT_FALSE(outcome.gate_ran);
   EXPECT_FALSE(outcome.stored);
 }
 

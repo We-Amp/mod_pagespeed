@@ -599,6 +599,13 @@ bool ResponseHeaders::IsShareableForCookieRequest() const {
   return is_public || (s_maxage_count == 1 && s_maxage_valid && s_maxage > 0);
 }
 
+bool ResponseHeaders::MayAddSMaxAgeForRequest(
+    RequestHeaders::Properties properties) const {
+  return status_code() == HttpStatus::kOK && !SetsCookie() &&
+         IsProxyCacheable(properties, kRespectVaryOnResources, kNoValidator) &&
+         MayShareForRequest(properties);
+}
+
 // Returns the ms-since-1970 absolute time when this resource
 // should be expired out of caches.
 int64 ResponseHeaders::CacheExpirationTimeMs() const {

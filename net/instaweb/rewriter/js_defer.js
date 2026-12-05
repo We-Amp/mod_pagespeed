@@ -407,6 +407,17 @@ deferJsNs.DeferJs.PAGESPEED_ONLOAD = 'data-pagespeed-onload';
 
 
 /**
+ * The onload handler JsDisableFilter leaves in place of a moved one; the
+ * same text as JsDisableFilter::kElementOnloadCode.
+ * @const {string}
+ */
+deferJsNs.DeferJs.ELEMENT_ONLOAD_CODE =
+    'var elem=this;' +
+    'if (this==window) elem=document.querySelector(\'body\');' +
+    'elem.pagespeedLoaded=true';
+
+
+/**
  * Add to defer_logs if logs are enabled.
  * @param {string} line line to be added to log.
  * @param {Error=} opt_exception optional exception to pass to log.
@@ -1359,10 +1370,17 @@ deferJsNs.DeferJs.prototype.addDeferredOnloadListeners = function() {
   var onloadDeferredElements;
   if (document.querySelectorAll) {
     onloadDeferredElements = document.querySelectorAll(
-        '[' + deferJsNs.DeferJs.PAGESPEED_ONLOAD + '][data-pagespeed-loaded]');
+        '[' + deferJsNs.DeferJs.PAGESPEED_ONLOAD + ']');
   }
   for (var i = 0; i < onloadDeferredElements.length; i++) {
     var elem = onloadDeferredElements.item(i);
+    // Registers the handler of an element only once the replacement onload
+    // handler of JsDisableFilter has run on that element itself.
+    if (elem['pagespeedLoaded'] !== true ||
+        elem.getAttribute('onload') !==
+            deferJsNs.DeferJs.ELEMENT_ONLOAD_CODE) {
+      continue;
+    }
     var handlerStr = elem.getAttribute(deferJsNs.DeferJs.PAGESPEED_ONLOAD);
     var functionStr = 'var psaFunc=function() {' + handlerStr + '};';
     // Define a function with the string above.

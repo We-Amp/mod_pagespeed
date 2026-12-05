@@ -81,6 +81,11 @@ HtmlKeywordsSequence kHtmlKeywordsSequences[] = {
     {"uuml", {0xFC, 0x0}},   {"yacute", {0xFD, 0x0}}, {"yen", {0xA5, 0x0}},
     {"yuml", {0xFF, 0x0}}};
 
+// HTML5 names for '/' and '+'. Like a browser, they are read only with this
+// exact case and with the terminating ';'.
+const HtmlKeywordsSequence kHtml5AsciiSequences[] = {{"plus", {'+', 0x0}},
+                                                     {"sol", {'/', 0x0}}};
+
 // http://www.w3.org/TR/html4/sgml/entities.html contains a list of multi-byte
 // codes.  When we see any of these in an HTML attribute, we cannot currently
 // unescape it, because we have no general strategy for multi-byte encoding.
@@ -398,12 +403,23 @@ bool HtmlKeywords::TryUnescape(bool accumulate_numeric_code,
   if (accumulate_numeric_code && (escape.size() > 1)) {
     // See the table in the Description in
     // http://en.wikipedia.org/wiki/UTF-8#Codepage_layout .
-    if (numeric_value <= 0xff) {
+    //
+    // A reference to 0 is U+FFFD to a browser, not a NUL, so it is not
+    // decoded either.
+    if (numeric_value != 0 && numeric_value <= 0xff) {
       *buf += static_cast<char>(numeric_value);
     } else {
       return false;
     }
   } else {
+    if (was_terminated) {
+      for (const auto& seq : kHtml5AsciiSequences) {
+        if (escape == seq.sequence) {
+          *buf += reinterpret_cast<const char*>(seq.value);
+          return true;
+        }
+      }
+    }
     // Some symbols are case-sensitive (AElig vs aelig are different
     // code-points) whereas some are case-insensitive (&quot; and
     // &QUOT; both work.  So do the case-sensitive lookup first, and

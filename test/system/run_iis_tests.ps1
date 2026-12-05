@@ -282,6 +282,12 @@ function Run-Tests {
         # Lane fixture aspnet_stream: setup_iis_full.ps1 creates the /aspnet
         # application serving stream.aspx.
         $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),aspnet_stream"
+        # Lane fixture mode_vhosts: setup_iis_full.ps1 creates the
+        # pagespeed-off and pagespeed-standby.example.com sites on the main
+        # site's port and exports PAGESPEED_MODE_VHOSTS_PORT.
+        if ($env:PAGESPEED_MODE_VHOSTS_PORT) {
+            $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),mode_vhosts"
+        }
     }
     # Force unbuffered output so CI runners see pytest progress in real-time
     $env:PYTHONUNBUFFERED = "1"
@@ -306,6 +312,7 @@ function Run-Tests {
         # wholesale: it also holds secondary-vhost tests this lane cannot run).
         "$ScriptDir\system\test_admin_pages.py",
         "$ScriptDir\system\test_rule_packs.py",
+        "$ScriptDir\system\test_pagespeed_modes.py",
         "-v",
         "--tb=short"
     )

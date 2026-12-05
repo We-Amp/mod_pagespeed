@@ -26,7 +26,9 @@ behavior is being tested.
 import gzip
 import http.client
 import re
+import socket
 import ssl
+import time
 from typing import Dict, List, Optional, Tuple
 
 import pytest
@@ -606,6 +608,109 @@ class TestKeepaliveAdminPost:
                 )
         finally:
             conn.close()
+
+
+@pytest.mark.nginx_only
+class TestKeepaliveResourceError:
+    """A failed resource request is finished like any answered request.
+
+    The error page for a .pagespeed. resource the module cannot serve is
+    written in full, and the connection answers the next request.
+    """
+
+    # There is no absent.js, so the module answers this resource with a 404.
+    MISSING_RESOURCE = "absent.js.pagespeed.jm.0.js"
+
+    @pytest.mark.requires_module
+    def test_request_after_resource_error_under_limit_rate(
+        self,
+        server_config,
+        example_root: str,
+        test_root: str,
+    ):
+        """The request after a failed resource request is answered.
+
+        In a location with limit_rate, the next request on the connection
+        is answered.
+        """
+        # Bounded wait: an unanswered request should fail the test quickly.
+        conn = KeepaliveConnection(
+            host=server_config.host, port=server_config.port, timeout=10.0
+        )
+        conn.connect()
+        try:
+            missing = conn.get(f"{test_root}/slow_link/{self.MISSING_RESOURCE}")
+            assert_http_status(missing, 404, "missing resource")
+            # Longer than the location's rate limit takes for the error page.
+            time.sleep(0.5)
+            try:
+                response = conn.get(f"{example_root}/?PageSpeed=off")
+            except (OSError, http.client.HTTPException) as error:
+                pytest.fail(
+                    f"the request after a failed resource request on the "
+                    f"same connection was not answered: "
+                    f"{type(error).__name__}: {error}"
+                )
+            assert_http_status(
+                response, 200, "request after a failed resource request"
+            )
+        finally:
+            conn.close()
+
+    @pytest.mark.requires_module
+    def test_pipelined_resource_errors_are_all_answered(
+        self,
+        server_config,
+        example_root: str,
+    ):
+        """Every pipelined request is answered when the client reads late.
+
+        The client pipelines requests for a missing resource and one for a
+        page, and reads the responses later; each request gets its response.
+        """
+        count = 500
+        host = server_config.host.encode()
+        pipeline = (
+            b"GET %s/%s HTTP/1.1\r\nHost: %s\r\n\r\n"
+            % (example_root.encode(), self.MISSING_RESOURCE.encode(), host)
+        ) * count
+        pipeline += (
+            b"GET %s/?PageSpeed=off HTTP/1.1\r\nHost: %s\r\n"
+            b"Connection: close\r\n\r\n" % (example_root.encode(), host)
+        )
+
+        # The address the server answers on, for a socket of our own.
+        probe = socket.create_connection(
+            (server_config.host, server_config.port), timeout=30.0
+        )
+        family, address = probe.family, probe.getpeername()
+        probe.close()
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            # Set before connecting, so that they apply to the handshake.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 536)
+            sock.settimeout(30.0)
+            sock.connect(address)
+            sock.sendall(pipeline)
+            time.sleep(2)
+            received = b""
+            while True:
+                data = sock.recv(65536)
+                if not data:
+                    break
+                received += data
+        finally:
+            sock.close()
+
+        errors = received.count(b"HTTP/1.1 404 Not Found\r\n")
+        assert errors == count, (
+            f"{count} pipelined requests for a missing resource got "
+            f"{errors} error pages"
+        )
+        assert b"HTTP/1.1 200 OK\r\n" in received, (
+            "the request after the pipelined resource errors was not answered"
+        )
 
 
 if __name__ == "__main__":

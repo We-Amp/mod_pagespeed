@@ -17,6 +17,11 @@ its nested/ subtree and an ``if`` block that matches ?ps_if=1, neither
 with pagespeed directives. Everything under the enclosing location must
 come back unoptimized and without an X-Page-Speed header, while the
 server rewrites pages elsewhere.
+
+A location's ``pagespeed off`` or ``pagespeed EnableRewriting off`` is set by
+configuration only: a request's PageSpeed option (query parameter, request
+header or cookie) cannot turn the module back on there, and a request's ``unplugged`` cannot switch the module
+off for resources it serves elsewhere.
 """
 
 import pytest
@@ -56,6 +61,15 @@ class TestLocationInherit:
             "enclosing location")
         _assert_passes_through(response, "the enclosing location")
 
+    def test_enable_rewriting_off_location_is_off(
+            self, client: PageSpeedClient, test_root: str):
+        """Control: pagespeed EnableRewriting off also leaves pages alone."""
+        response = require_status_ok(
+            client.get(
+                f"{test_root}/location_enable_rewriting_off/page.html"),
+            "EnableRewriting off location")
+        _assert_passes_through(response, "the EnableRewriting off location")
+
     def test_nested_location_inherits(self, client: PageSpeedClient,
                                       test_root: str):
         """A nested location without directives inherits the enclosing off."""
@@ -71,6 +85,45 @@ class TestLocationInherit:
             client.get(f"{test_root}/location_inherit/page.html?ps_if=1"),
             "if block")
         _assert_passes_through(response, "the if block")
+
+    @pytest.mark.parametrize("location", ["location_inherit",
+                                          "location_enable_rewriting_off"])
+    @pytest.mark.parametrize("channel", ["query", "header", "cookie"])
+    def test_request_cannot_turn_the_location_back_on(
+            self, client: PageSpeedClient, test_root: str, channel: str,
+            location: str):
+        """PageSpeed=on in the request does not override the location's off.
+
+        Both forms of off are covered: ``pagespeed off`` and
+        ``pagespeed EnableRewriting off``.
+        """
+        page = f"{test_root}/{location}/page.html"
+        if channel == "query":
+            response = client.get(f"{page}?PageSpeed=on")
+        elif channel == "header":
+            response = client.get(page, headers={"PageSpeed": "on"})
+        else:
+            response = client.get(page, headers={"Cookie": "PageSpeed=on"})
+        _assert_passes_through(require_status_ok(response, channel),
+                               f"the location with PageSpeed=on ({channel})")
+
+    def test_request_cannot_serve_resources_in_the_location(
+            self, client: PageSpeedClient, test_root: str):
+        """A .pagespeed. URL under the off location stays unanswered."""
+        response = client.get(f"{test_root}/location_inherit/"
+                              "styles.css.pagespeed.cf.0.css?PageSpeed=on")
+        assert response.status == 404, (
+            f"expected 404 under the off location, got {response.status}")
+
+    @pytest.mark.parametrize("channel", ["header", "cookie"])
+    def test_request_unplugged_still_serves_resources(
+            self, client: PageSpeedClient, example_root: str, channel: str):
+        """A request's unplugged acts as off: .pagespeed. URLs still serve."""
+        url = f"{example_root}/rewrite_javascript.js.pagespeed.jm.0.js"
+        headers = ({"PageSpeed": "unplugged"} if channel == "header" else
+                   {"Cookie": "PageSpeed=unplugged"})
+        require_status_ok(client.get(url, headers=headers),
+                          f"resource with PageSpeed=unplugged ({channel})")
 
     def test_server_optimizes_elsewhere(self, client: PageSpeedClient,
                                         example_root: str):

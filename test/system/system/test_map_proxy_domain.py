@@ -26,6 +26,7 @@ unchanged from install/debug.conf.template.
 """
 
 import re
+import time
 from urllib.parse import urljoin, urlparse
 
 import pytest
@@ -136,6 +137,8 @@ class TestMapProxyDomainDifferentCache:
 
 
 PROXIED_PUZZLE = "/modpagespeed_http/Puzzle.jpg"
+# The same image from the stand-in's cookie-setting copy of the directory.
+PROXIED_COOKIE_PUZZLE = "/modpagespeed_http/cookie/Puzzle.jpg"
 ORIGIN_HOST_HEADER = {"Host": "selfsigned.modpagespeed.com"}
 IPRO_ETAG_PREFIX = 'W/"PSA-aj-'
 
@@ -171,7 +174,7 @@ class TestMapProxyDomainInPlace:
             "optimized in-place response should not be chunked"
         )
 
-    def test_proxied_image_honours_quality_and_strips_origin_cookies(self, client):
+    def test_proxied_image_honours_quality(self, client):
         """Bash: Proxying image from another domain, customizing image compression."""
         response = client.fetch_until(
             f"{PROXIED_PUZZLE}?PageSpeedJpegRecompressionQuality=75",
@@ -179,14 +182,40 @@ class TestMapProxyDomainInPlace:
             detail_fn=lambda r: f"status={r.status} bytes={len(r.body)} expected<90000",
         )
         assert _ipro_etag(response), f"ETag {response.header('ETag')!r} is not in-place"
-        assert response.header_values("Set-Cookie") == [], (
-            f"rewritten image leaks origin cookies: {response.header_values('Set-Cookie')}"
+
+    def test_cookie_setting_proxied_image_is_never_shared_or_optimized(self, client):
+        """A proxied response that sets a cookie is fetched from the origin each
+        time: it is never stored, so never optimized in place or served to
+        another visitor, and the origin's cookie does not reach the visitor."""
+        origin = client.get("/do_not_modify/cookie/Puzzle.jpg", headers=ORIGIN_HOST_HEADER)
+        require_status_ok(origin, "origin cookie/Puzzle.jpg")
+        assert any(v.startswith("test-cookie") for v in origin.header_values("Set-Cookie")), (
+            f"the origin must set a cookie here: {origin.header_values('Set-Cookie')}"
         )
-        origin = client.get("/do_not_modify/Puzzle.jpg", headers=ORIGIN_HOST_HEADER)
-        require_status_ok(origin, "origin Puzzle.jpg")
-        assert origin.header_values("Set-Cookie"), (
-            "the origin must set a cookie on Puzzle.jpg for the strip check to mean anything"
-        )
+        # The cookie-free copy of the same image is optimized in place, so the
+        # mapping and the in-place path work; only the cookie keeps this one out.
+        client.fetch_until(PROXIED_PUZZLE, _ipro_etag, detail_fn=_etag_detail)
+        attempts = 6
+        for attempt in range(attempts):
+            response = client.get(PROXIED_COOKIE_PUZZLE)
+            require_status_ok(response, PROXIED_COOKIE_PUZZLE)
+            assert not _ipro_etag(response), (
+                f"request {attempt}: cookie-setting image was optimized in place: "
+                f"{_etag_detail(response)}"
+            )
+            assert response.body == origin.body, (
+                f"request {attempt}: {len(response.body)} bytes, origin {len(origin.body)}"
+            )
+            assert response.header_values("Set-Cookie") == [], (
+                f"request {attempt}: origin cookie reached the visitor: "
+                f"{response.header_values('Set-Cookie')}"
+            )
+            assert "s-maxage" not in response.header("Cache-Control").lower(), (
+                f"request {attempt}: cookie-setting response got a shared lifetime: "
+                f"Cache-Control {response.header('Cache-Control')!r}"
+            )
+            if attempt + 1 < attempts:
+                time.sleep(2)
 
     def test_proxying_html_from_external_domain_is_refused(self, client):
         """Bash: proxying HTML from external domain should not work."""

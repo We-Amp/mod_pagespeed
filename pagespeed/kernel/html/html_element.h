@@ -150,9 +150,11 @@ class HtmlElement : public HtmlNode {
     // that the attribute has no value at all (e.g. <foo bar>).  This is an
     // important distinction.
     //
-    // Note that passing a value containing NULs in the middle will cause
-    // breakage, but this isn't currently checked for.
-    // TODO(mdsteele): Perhaps we should check for this?
+    // The values are stored as NUL-terminated strings, so they cannot hold a
+    // NUL.  One in an escaped value is stored as "&#65533;" (U+FFFD), which is
+    // what it is to an HTML tokenizer; one in an unescaped value is escaped to
+    // "&#00;", which is the same to a browser.  Either way the attribute has
+    // no decoded value afterwards, and decoding_error() is true.
 
     // Sets the value of the attribute.  No HTML escaping is expected.
     // This call causes the HTML-escaped value to be automatically computed

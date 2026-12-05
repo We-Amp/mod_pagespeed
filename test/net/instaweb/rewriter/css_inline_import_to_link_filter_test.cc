@@ -344,6 +344,16 @@ TEST_F(CssInlineImportToLinkFilterTest, ConvertStyleWithAttributes) {
       " type=\"text/css\" media=\"screen\">");
 }
 
+TEST_F(CssInlineImportToLinkFilterTest, ConvertStyleWithEmptyUnquotedValue) {
+  // A copied empty value is written with quotes, so the media attribute
+  // added after it stays a separate attribute.
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  ValidateStyleToLink(
+      "<style data-x=>@import url(assets/styles.css) screen;</style>",
+      "<link rel=\"stylesheet\" href=\"assets/styles.css\""
+      " data-x=\"\" media=\"screen\">");
+}
+
 TEST_F(CssInlineImportToLinkFilterTest, ConvertStyleWithSameMedia) {
   AddFilter(RewriteOptions::kInlineImportToLink);
   ValidateStyleToLink("<style>@import url(assets/styles.css) all</style>",

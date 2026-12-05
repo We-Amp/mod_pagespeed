@@ -210,6 +210,39 @@ TEST_F(HtmlForeignContentTest, MglyphStaysMathInTextIntegrationPoint) {
   EXPECT_TRUE(HasHtmlStyle("<math><mi><mrow><style>a<rect>b</style>"));
 }
 
+TEST_F(HtmlForeignContentTest, KeywordlessVoidElementsHaveNoContent) {
+  // basefont and bgsound are void: what follows them is their sibling.
+  EXPECT_EQ("+p +~basefont -~basefont(i) 'x' -p(e)",
+            Parse("<p><basefont>x</p>"));
+  EXPECT_EQ("+p +~BGSOUND -~BGSOUND(i) 'x' -p(e)", Parse("<p><BGSOUND>x</p>"));
+}
+
+TEST_F(HtmlForeignContentTest, MglyphAfterVoidElementStaysMath) {
+  // After a void HTML element the text integration point is the current
+  // node again, so mglyph and malignmark are MathML elements there.
+  for (const char* name : {"basefont", "bgsound"}) {
+    EXPECT_FALSE(HasHtmlStyle(
+        StrCat("<math><mi><", name, "><mglyph><style>a<rect>b</style>")))
+        << name;
+    EXPECT_FALSE(HasHtmlStyle(
+        StrCat("<math><mi><", name, "><malignmark><style>a<rect>b</style>")))
+        << name;
+    // An SVG or MathML element of that name is not void.
+    EXPECT_EQ(StrCat("+~svg +~", name, " 'x' -~", name, "(u) -~svg(u)"),
+              Parse(StrCat("<svg><", name, ">x")))
+        << name;
+  }
+}
+
+TEST_F(HtmlForeignContentTest, NameWithNulByteIsOrdinaryElement) {
+  // A tag name with a NUL byte in it is an ordinary element: not void, and
+  // not one that ends SVG or MathML content.
+  const char kMath[] = "<math><mi><basefont\0><mglyph><style>a<rect>b</style>";
+  EXPECT_TRUE(HasHtmlStyle(GoogleString(kMath, STATIC_STRLEN(kMath))));
+  const char kSvg[] = "<svg><b\0><style>a<rect>b</style>";
+  EXPECT_FALSE(HasHtmlStyle(GoogleString(kSvg, STATIC_STRLEN(kSvg))));
+}
+
 TEST_F(HtmlForeignContentTest, AnnotationXmlEncoding) {
   EXPECT_TRUE(
       HasHtmlStyle("<math><annotation-xml encoding=\"text/html\">"
@@ -221,6 +254,19 @@ TEST_F(HtmlForeignContentTest, AnnotationXmlEncoding) {
       "<math><annotation-xml><style>a<rect>b</style></annotation-xml></math>"));
   EXPECT_FALSE(
       HasHtmlStyle("<math><annotation-xml encoding=\"image/svg+xml\">"
+                   "<style>a<rect>b</style></annotation-xml></math>"));
+}
+
+TEST_F(HtmlForeignContentTest, AnnotationXmlEncodingWithNamedReferences) {
+  EXPECT_TRUE(
+      HasHtmlStyle("<math><annotation-xml encoding=\"text&sol;html\">"
+                   "<style>a<rect>b</style></annotation-xml></math>"));
+  EXPECT_TRUE(HasHtmlStyle(
+      "<math><annotation-xml encoding=\"application&sol;xhtml&plus;xml\">"
+      "<style>a<rect>b</style></annotation-xml></math>"));
+  // Only the exact names with a ';' are references.
+  EXPECT_FALSE(
+      HasHtmlStyle("<math><annotation-xml encoding=\"text&SOL;html\">"
                    "<style>a<rect>b</style></annotation-xml></math>"));
 }
 

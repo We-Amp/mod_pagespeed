@@ -80,6 +80,19 @@ $HttpsPort = 8443
 # Dedicated site for the optimizer worker (see New-DaemonSite).
 $DaemonSiteName = "PageSpeedDaemonSite"
 $DaemonRoot = "C:\inetpub\pagespeed_test_daemon"
+# Lane fixture mode_vhosts (see New-ModeSites): one site per module state,
+# bound by host name on the main site's port, each with its own root, its
+# pagespeed.config and its own file cache.
+$ModeSites = @(
+    @{ Name = "PageSpeedModeOffSite"; HostName = "pagespeed-off.example.com";
+       StateLine = "pagespeed off";
+       Root = "C:\inetpub\pagespeed_test_mode_off"; Cache = "C:\pagespeed_cache_mode_off" },
+    # "pagespeed standby" is not read on IIS; EnableRewriting is.
+    @{ Name = "PageSpeedModeStandbySite"; HostName = "pagespeed-standby.example.com";
+       StateLine = "pagespeed EnableRewriting standby";
+       Root = "C:\inetpub\pagespeed_test_mode_standby"; Cache = "C:\pagespeed_cache_mode_standby" }
+)
+$ModeCacheDirs = @($ModeSites | ForEach-Object { $_.Cache })
 
 # Auto-detect source root if not provided
 if (-not $SourceRoot) {
@@ -224,9 +237,9 @@ function Reset-PageSpeedTestCache {
     }
 
     # Step 2: purge stale on-disk cache. Loud on partial failure.
-    foreach ($staleCache in @($CacheDir, $DaemonCacheDir,
+    foreach ($staleCache in (@($CacheDir, $DaemonCacheDir) + $ModeCacheDirs + @(
                               "C:\ProgramData\We-Amp\PageSpeed\cache",
-                              "C:\PageSpeed\cache")) {
+                              "C:\PageSpeed\cache"))) {
         if (Test-Path $staleCache) {
             $purgeErr = $null
             Remove-Item "$staleCache\*" -Recurse -Force `
@@ -262,7 +275,7 @@ function Initialize-TestEnvironment {
     # schema defaulted fileCachePath to this path. The shipped install/iis/pagespeed.config
     # uses C:\ProgramData\We-Amp\PageSpeed\cache instead, but cold runners
     # may have either present.
-    @($WebRoot, $CacheDir, $DaemonCacheDir, $LogDir, "C:\PageSpeed", "C:\PageSpeed\cache") | ForEach-Object {
+    (@($WebRoot, $CacheDir, $DaemonCacheDir, $LogDir, "C:\PageSpeed", "C:\PageSpeed\cache") + $ModeCacheDirs) | ForEach-Object {
         if (-not (Test-Path $_)) {
             New-Item -ItemType Directory -Path $_ -Force | Out-Null
             Write-Status "Created directory: $_" "Gray"
@@ -275,7 +288,7 @@ function Initialize-TestEnvironment {
         $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
             "IIS_IUSRS", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")
 
-        foreach ($dir in @($CacheDir, $DaemonCacheDir, $LogDir, "C:\PageSpeed\cache")) {
+        foreach ($dir in (@($CacheDir, $DaemonCacheDir, $LogDir, "C:\PageSpeed\cache") + $ModeCacheDirs)) {
             $acl = Get-Acl $dir
             $acl.AddAccessRule($rule)
             Set-Acl $dir $acl
@@ -801,6 +814,9 @@ function New-WebConfig {
         $pagespeedConfig = @"
 pagespeed on
 pagespeed RewriteLevel CoreFilters
+# The tests enable non-core filters and set options per request; the
+# request_options_default path below keeps the shipped default.
+pagespeed AllowAllRequestOptions on
 pagespeed FileCachePath $CacheDir
 pagespeed Statistics on
 pagespeed StatisticsLogging on
@@ -920,6 +936,14 @@ pagespeed RulePackFile "$rulePackDir\multi\b.json"
 
 path:/mod_pagespeed_example/rewrite_css_images\.html
 pagespeed CssImageInlineMaxBytes 2048
+"@
+
+        # system/test_request_options_default.py: the shipped default, where
+        # a request may enable core filters only.
+        $pagespeedConfig += @"
+
+path:/mod_pagespeed_test/request_options_default/.*
+pagespeed AllowAllRequestOptions off
 "@
 
         # Kept for New-DaemonSite, which derives the dedicated daemon site's
@@ -1050,6 +1074,52 @@ pagespeed DaemonHtmlCache off
     Invoke-AppCmd start site $DaemonSiteName | Out-Null
     $env:PAGESPEED_IIS_DAEMON_SITE_URL = "http://localhost:$DaemonPort"
     Write-Status "Daemon site created: $env:PAGESPEED_IIS_DAEMON_SITE_URL (pipe $daemonSocket, volume $($env:PAGESPEED_OPTIMIZER_VOLUME), cache $DaemonCacheDir)" "Cyan"
+}
+
+function New-ModeSites {
+    # Lane fixture mode_vhosts (system/test_pagespeed_modes.py): a site with
+    # the module off and a site on standby, each bound by host name on the
+    # main site's port, so a request for pagespeed-off.example.com or
+    # pagespeed-standby.example.com reaches its own site and every other
+    # host still reaches the main site. A site's pagespeed.config holds its
+    # state line, PassThrough, collapse_whitespace and AllowAllRequestOptions
+    # on (the mode tests send non-core request options); its own file cache
+    # keeps it apart from the other sites in the same worker process. Output
+    # caching is off, so a request that differs from an earlier one only in
+    # its PageSpeed request headers is not answered from the cache. Exports
+    # PAGESPEED_MODE_VHOSTS_PORT.
+    if (-not $script:BasePagespeedConfig) {
+        Write-Status "Mode sites skipped: they need the PageSpeed module" "Yellow"
+        return
+    }
+    $siteWebConfig = Get-Content -LiteralPath "$WebRoot\web.config" -Raw
+    $noBrowse = '<directoryBrowse enabled="false" />'
+    if (-not $siteWebConfig.Contains($noBrowse)) {
+        throw "the site web.config has no directoryBrowse element to extend"
+    }
+    $siteWebConfig = $siteWebConfig.Replace($noBrowse, "$noBrowse`r`n`r`n    <caching enabled=`"false`" enableKernelCache=`"false`" />")
+    foreach ($site in $ModeSites) {
+        Write-Status "Creating the mode site: $($site.Name) for $($site.HostName) on port $Port" "Gray"
+        Invoke-AppCmd delete site $site.Name | Out-Null
+        if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
+        New-Item -ItemType Directory -Path $site.Root -Force | Out-Null
+        Copy-Item "$WebRoot\mod_pagespeed_example" "$($site.Root)\mod_pagespeed_example" -Recurse
+        $siteWebConfig | Set-Content "$($site.Root)\web.config" -Encoding UTF8
+        # ASCII: the module's configuration reader has no byte order mark
+        # handling (see New-DaemonSite).
+        @(
+            $site.StateLine,
+            "pagespeed FileCachePath $($site.Cache)",
+            "pagespeed RewriteLevel PassThrough",
+            "pagespeed EnableFilters collapse_whitespace",
+            "pagespeed AllowAllRequestOptions on"
+        ) -join "`r`n" | Set-Content "$($site.Root)\pagespeed.config" -Encoding ASCII
+        Invoke-AppCmd add site /name:$($site.Name) /physicalPath:$($site.Root) /bindings:"http/*:${Port}:$($site.HostName)" | Out-Null
+        Invoke-AppCmd set site $site.Name /applicationDefaults.applicationPool:$AppPoolName | Out-Null
+        Invoke-AppCmd start site $site.Name | Out-Null
+    }
+    $env:PAGESPEED_MODE_VHOSTS_PORT = "$Port"
+    Write-Status "Mode sites created on port $Port" "Cyan"
 }
 
 function Write-DaemonSiteDiagnostics {
@@ -1529,6 +1599,12 @@ function Stop-IISSite {
         Invoke-AppCmd stop site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
+    foreach ($site in $ModeSites) {
+        try {
+            Invoke-AppCmd stop site $site.Name 2>$null | Out-Null
+        } catch { }
+    }
+
     try {
         Invoke-AppCmd stop apppool $AppPoolName 2>$null | Out-Null
         Write-Status "Stopped app pool: $AppPoolName" "Gray"
@@ -1682,6 +1758,13 @@ function Uninstall-IISSite {
         Invoke-AppCmd delete site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
+    foreach ($site in $ModeSites) {
+        try {
+            Invoke-AppCmd delete site $site.Name 2>$null | Out-Null
+            if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
+        } catch { }
+    }
+
     # Remove app pool
     try {
         Invoke-AppCmd delete apppool $AppPoolName 2>$null | Out-Null
@@ -1716,6 +1799,7 @@ function Install-IISSiteComplete {
     New-HttpsBinding
     New-WebConfig
     New-DaemonSite
+    New-ModeSites
     Start-IISSite
     Wait-DaemonSiteReady
 }

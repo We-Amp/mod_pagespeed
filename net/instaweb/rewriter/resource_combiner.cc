@@ -27,6 +27,7 @@
 #include <cstddef>
 
 #include "base/logging.h"
+#include "net/instaweb/http/public/http_cache.h"
 #include "net/instaweb/rewriter/cached_result.pb.h"
 #include "net/instaweb/rewriter/public/output_resource.h"
 #include "net/instaweb/rewriter/public/output_resource_kind.h"
@@ -50,6 +51,46 @@
 #include "pagespeed/kernel/util/url_multipart_encoder.h"
 
 namespace net_instaweb {
+
+namespace {
+
+// Passes writes on to another writer while their total stays within
+// max_bytes. Once a write is refused, every later write is refused as well.
+class BoundedWriter : public Writer {
+ public:
+  BoundedWriter(int64 max_bytes, Writer* writer)
+      : max_bytes_(max_bytes), writer_(writer), size_(0), refused_(false) {}
+
+  bool Write(const StringPiece& str, MessageHandler* handler) override {
+    if (refused_ || static_cast<int64>(str.size()) > max_bytes_ - size_) {
+      refused_ = true;
+      return false;
+    }
+    size_ += str.size();
+    if (!writer_->Write(str, handler)) {
+      refused_ = true;
+      return false;
+    }
+    return true;
+  }
+
+  bool Flush(MessageHandler* handler) override {
+    return !refused_ && writer_->Flush(handler);
+  }
+
+  bool refused() const { return refused_; }
+
+ private:
+  const int64 max_bytes_;
+  Writer* writer_;
+  int64 size_;
+  bool refused_;
+
+  BoundedWriter(const BoundedWriter&) = delete;
+  BoundedWriter& operator=(const BoundedWriter&) = delete;
+};
+
+}  // namespace
 
 ResourceCombiner::ResourceCombiner(RewriteDriver* driver,
                                    const StringPiece& extension,
@@ -300,8 +341,13 @@ bool ResourceCombiner::WriteCombination(const ResourceVector& combine_resources,
   // TODO(sligocki): Write directly to a temp file rather than doing the extra
   // string copy.
   GoogleString combined_contents;
-  StringWriter writer(&combined_contents);
-  for (int i = 0, n = combine_resources.size(); written && (i < n); ++i) {
+  StringWriter string_writer(&combined_contents);
+  // A combination is at most as large as the largest body the HTTP cache
+  // stores; a larger one is not built.
+  BoundedWriter writer(server_context_->http_cache()->MaxInflatedBodyBytes(),
+                       &string_writer);
+  for (int i = 0, n = combine_resources.size();
+       written && !writer.refused() && (i < n); ++i) {
     const ResourcePtr& input(combine_resources[i]);
     if (input->loaded() && input->HttpStatusOk()) {
       written =
@@ -310,6 +356,13 @@ bool ResourceCombiner::WriteCombination(const ResourceVector& combine_resources,
       written = WriteUnavailablePiece(i, n, input.get(), combination.get(),
                                       &writer, handler);
     }
+  }
+  if (written && writer.refused()) {
+    handler->Message(
+        kInfo, "Cannot combine: output over %s bytes",
+        Integer64ToString(server_context_->http_cache()->MaxInflatedBodyBytes())
+            .c_str());
+    written = false;
   }
   if (written) {
     // Intersect the response headers from each input.

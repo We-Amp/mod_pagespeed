@@ -1452,6 +1452,137 @@ TEST_F(InPlaceRewriteContextTest, CacheableCssUrlRewritingSucceeds) {
                         timer()->NowMs());
 }
 
+// An optimized response chosen by options from the request's headers or
+// cookies is served private, for no longer than the implicit lifetime.
+TEST_F(InPlaceRewriteContextTest, VariantChosenByRequestHeadersIsPrivate) {
+  Init();
+  FetchAndCheckResponse(cache_css_url_, cache_body_, true, kInjectedSMaxAgeMs,
+                        nullptr, start_time_ms());
+
+  ResetHeadersAndStats();
+  rewrite_driver()->request_context()->set_options_from_request_headers(true);
+  FetchAndCheckResponse(
+      cache_css_url_, "good:cf", true,
+      std::min<int64>(ttl_ms_, options()->implicit_cache_ttl_ms()), etag_,
+      start_time_ms());
+  EXPECT_TRUE(response_headers_.HasValue(HttpAttributes::kCacheControl,
+                                         HttpAttributes::kPrivate));
+  EXPECT_FALSE(response_headers_.IsProxyCacheable());
+
+  // The same entry, for options that came with the URL, stays shareable.
+  ResetHeadersAndStats();
+  rewrite_driver()->request_context()->set_options_from_request_headers(false);
+  FetchAndCheckResponse(cache_css_url_, "good:cf", true, ttl_ms_, etag_,
+                        start_time_ms());
+  EXPECT_FALSE(response_headers_.HasValue(HttpAttributes::kCacheControl,
+                                          HttpAttributes::kPrivate));
+  EXPECT_TRUE(response_headers_.IsProxyCacheable());
+}
+
+// A response that sets a cookie is not optimized in place and goes out as
+// sent, without the in-place s-maxage.
+TEST_F(InPlaceRewriteContextTest, ResponseThatSetsACookieIsNotOptimized) {
+  Init();
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.Replace(HttpAttributes::kCacheControl, "public, max-age=3600");
+  headers.Add(HttpAttributes::kSetCookie, "session=1");
+  const GoogleString url = "http://www.example.com/sets-cookie.css";
+  SetFetchResponse(url, headers, cache_body_);
+
+  ResetHeadersAndStats();
+  WorkerTestBase::SyncPoint sync(server_context()->thread_system());
+  RequestContextPtr request_context(RequestContext::NewTestRequestContext(
+      server_context()->thread_system()));
+  NotifyingFetch fetch(request_context, options(), url, &sync,
+                       &response_headers_);
+  rewrite_driver()->FetchResource(url, &fetch);
+  sync.Wait();
+  rewrite_driver()->WaitForShutDown();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(cache_body_, fetch.content());
+  EXPECT_TRUE(response_headers_.Has(HttpAttributes::kSetCookie));
+  EXPECT_FALSE(response_headers_.HasValue(HttpAttributes::kCacheControl,
+                                          "s-maxage=10"));
+  EXPECT_EQ(0, css_filter_->num_rewrites());
+}
+
+// Every request for a response that sets a cookie goes to the origin and
+// gets the response as sent, cookie included.
+TEST_F(InPlaceRewriteContextTest, ResponseThatSetsACookieIsFetchedEachTime) {
+  Init();
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  headers.Replace(HttpAttributes::kCacheControl, "public, max-age=3600");
+  headers.Add(HttpAttributes::kSetCookie, "session=1");
+  const GoogleString url = "http://www.example.com/sets-cookie-twice.css";
+  SetFetchResponse(url, headers, cache_body_);
+
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    ResetHeadersAndStats();
+    WorkerTestBase::SyncPoint sync(server_context()->thread_system());
+    RequestContextPtr request_context(RequestContext::NewTestRequestContext(
+        server_context()->thread_system()));
+    NotifyingFetch fetch(request_context, options(), url, &sync,
+                         &response_headers_);
+    rewrite_driver()->FetchResource(url, &fetch);
+    sync.Wait();
+    rewrite_driver()->WaitForShutDown();
+    mock_scheduler()->AwaitQuiescence();
+    EXPECT_EQ(cache_body_, fetch.content());
+    EXPECT_TRUE(response_headers_.Has(HttpAttributes::kSetCookie));
+    EXPECT_EQ(1, counting_url_async_fetcher()->fetch_count());
+    EXPECT_EQ(0, css_filter_->num_rewrites());
+  }
+}
+
+// Fetched for a request with a cookie, a response gets the in-place s-maxage
+// only when the origin gives it a lifetime of its own.
+TEST_F(InPlaceRewriteContextTest, CookieRequestGetsSMaxAgeOnlyWhenShareable) {
+  Init();
+  struct Case {
+    const char* cache_control;  // nullptr: no caching headers
+    bool s_maxage;
+  };
+  const Case kCases[] = {
+      {nullptr, false},
+      {"max-age=3600", true},
+      {"public, max-age=3600", true},
+  };
+  int n = 0;
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.cache_control == nullptr ? "(none)" : c.cache_control);
+    ResponseHeaders headers;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+    headers.RemoveAll(HttpAttributes::kCacheControl);
+    headers.RemoveAll(HttpAttributes::kExpires);
+    if (c.cache_control != nullptr) {
+      headers.Add(HttpAttributes::kCacheControl, c.cache_control);
+    }
+    const GoogleString url = StrCat("http://www.example.com/cookie-request-",
+                                    IntegerToString(++n), ".css");
+    SetFetchResponse(url, headers, cache_body_);
+
+    ResetHeadersAndStats();
+    WorkerTestBase::SyncPoint sync(server_context()->thread_system());
+    RequestContextPtr request_context(RequestContext::NewTestRequestContext(
+        server_context()->thread_system()));
+    NotifyingFetch fetch(request_context, options(), url, &sync,
+                         &response_headers_);
+    fetch.request_headers()->Add(HttpAttributes::kCookie, "session=1");
+    rewrite_driver()->SetRequestHeaders(*fetch.request_headers());
+    GoogleUrl gurl(url);
+    rewrite_driver()->FetchInPlaceResource(gurl, true /* proxy_mode */, &fetch);
+    sync.Wait();
+    rewrite_driver()->WaitForShutDown();
+    mock_scheduler()->AwaitQuiescence();
+    EXPECT_EQ(cache_body_, fetch.content());
+    EXPECT_EQ(c.s_maxage, response_headers_.HasValue(
+                              HttpAttributes::kCacheControl, "s-maxage=10"));
+  }
+}
+
 // A HEAD request for a cached, not yet rewritten original gets no body and
 // does not start a rewrite of an empty input: later GETs get the original and
 // then the full optimized body.
@@ -1590,6 +1721,35 @@ TEST_F(InPlaceRecordedInputTest, RefusedLoadHandledOnDriverSequence) {
   }
   EXPECT_EQ(cache_body_, fetch.buffer());
   mock_scheduler()->AwaitQuiescence();
+}
+
+// When the driver runs its tasks on the rewrite thread, the outcome of the
+// module's own load is handled there as well.
+TEST_F(InPlaceRecordedInputTest, RefusedLoadHandledOnRewriteThread) {
+  options()->set_in_place_wait_for_optimized(true);
+  Init();
+  RecordAndAnswerModuleFetch(HttpStatus::kForbidden, "refused");
+  SetupWaitFetcher();
+  WorkerTestBase::SyncPoint fetch_done(server_context()->thread_system());
+  NotifyingFetch fetch(rewrite_driver()->request_context(), options(),
+                       cache_css_url_, &fetch_done, &response_headers_);
+  rewrite_driver()->FetchResource(cache_css_url_, &fetch);
+  // Wait until the module's fetch is all that is left, then keep the rewrite
+  // thread busy.
+  mock_scheduler()->AwaitQuiescence();
+  WorkerTestBase::SyncPoint release(server_context()->thread_system());
+  rewrite_driver()->AddRewriteTask(
+      new WorkerTestBase::WaitRunFunction(&release));
+  // The module's fetch finishes on this thread.  The response that was held
+  // back is not written from here, but once the rewrite thread gets to it.
+  factory()->wait_url_async_fetcher()->CallCallbacks();
+  EXPECT_FALSE(fetch.done());
+  release.Notify();
+  fetch_done.Wait();
+  rewrite_driver()->WaitForShutDown();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_TRUE(fetch.success());
+  EXPECT_EQ(cache_body_, fetch.content());
 }
 
 // The same while the response is held back for the optimized version.
@@ -1738,6 +1898,29 @@ TEST_F(InPlaceRecordedInputTest, OptimizesWhatTheModuleFetched) {
   FetchInPlace();
   SetTimeMs(start_time_ms() + ttl_ms_ / 2);
   EXPECT_EQ("fetched:cf", FetchInPlace());
+}
+
+// After the origin replaces a stylesheet, the in-place result expires with
+// the content it was made from and is then made from the current content.
+TEST_F(InPlaceRecordedInputTest, ResultOfReplacedContentExpiresWithIt) {
+  UseMd5Hasher();  // The two contents are told apart by their hash.
+  Init();
+  EXPECT_EQ(cache_body_, FetchInPlace());
+  EXPECT_EQ("good:cf", FetchInPlace());
+
+  // The origin replaces the stylesheet late in the old one's lifetime.
+  AdvanceTimeMs(ttl_ms_ - 2 * Timer::kMinuteMs);
+  AddResponse(cache_css_url_, kContentTypeCss, "new", timer()->NowMs(), ttl_ms_,
+              "", StringPiece(""), kNoWriteToCache, kTransform);
+  EXPECT_EQ("good:cf", FetchInPlace());
+
+  // The in-place result is made again.
+  EXPECT_EQ("new", FetchInPlace());
+
+  // Once the old content has expired, so has what was made from it.
+  AdvanceTimeMs(3 * Timer::kMinuteMs);
+  EXPECT_EQ("new", FetchInPlace());
+  EXPECT_EQ("new:cf", FetchInPlace());
 }
 
 // A stylesheet the origin sends in a coding the rewriters cannot decode is

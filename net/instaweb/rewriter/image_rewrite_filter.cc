@@ -1586,6 +1586,13 @@ RewriteResult ImageRewriteFilter::RewriteLoadedResourceImpl(
     image_options->retain_color_sampling = false;
     image_options->jpeg_num_progressive_scans =
         options->image_jpeg_num_progressive_scans();
+    // The preview has the same conversion limits as the main encode, set in
+    // ImageOptionsForLoadedResource().
+    image_options->webp_conversion_timeout_ms =
+        options->image_webp_timeout_ms();
+    image_options->max_animated_frames = options->image_max_animated_frames();
+    image_options->avif_conversion_timeout_ms =
+        options->image_avif_timeout_ms();
 
     std::unique_ptr<Image> low_image;
     if (driver()->options()->use_blank_image_for_inline_preview()) {

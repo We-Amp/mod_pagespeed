@@ -1131,18 +1131,16 @@ TEST_F(ProxyInterfaceTest, SetCookieNotCached) {
   EXPECT_EQ(0, lru_cache()->num_hits());
 
   ClearStats();
-  // The next response that is served from cache does not have any Set-Cookie
-  // headers.
+  // The response was not stored: the next request is fetched again and gets
+  // the cookie too.
   GoogleString text2;
   ResponseHeaders response_headers2;
   FetchFromProxy("text.txt", true, &text2, &response_headers2);
-  EXPECT_EQ(nullptr, response_headers2.Lookup1(HttpAttributes::kSetCookie));
+  EXPECT_STREQ("cookie", response_headers2.Lookup1(HttpAttributes::kSetCookie));
   EXPECT_EQ(kContent, text2);
-  // The HTTP response is found but the ajax metadata is not found.
-  EXPECT_EQ(1, lru_cache()->num_hits());
-  EXPECT_EQ(1, http_cache()->cache_hits()->Get());
-  EXPECT_EQ(1, lru_cache()->num_misses());
-  EXPECT_EQ(0, http_cache()->cache_misses()->Get());
+  EXPECT_EQ(2, lru_cache()->num_misses());
+  EXPECT_EQ(1, http_cache()->cache_misses()->Get());
+  EXPECT_EQ(0, lru_cache()->num_hits());
 }
 
 TEST_F(ProxyInterfaceTest, SetCookie2NotCached) {
@@ -1166,18 +1164,17 @@ TEST_F(ProxyInterfaceTest, SetCookie2NotCached) {
   EXPECT_EQ(0, lru_cache()->num_hits());
 
   ClearStats();
-  // The next response that is served from cache does not have any Set-Cookie
-  // headers.
+  // The response was not stored: the next request is fetched again and gets
+  // the cookie too.
   GoogleString text2;
   ResponseHeaders response_headers2;
   FetchFromProxy("text.txt", true, &text2, &response_headers2);
-  EXPECT_EQ(nullptr, response_headers2.Lookup1(HttpAttributes::kSetCookie2));
+  EXPECT_STREQ("cookie",
+               response_headers2.Lookup1(HttpAttributes::kSetCookie2));
   EXPECT_EQ(kContent, text2);
-  // The HTTP response is found but the ajax metadata is not found.
-  EXPECT_EQ(1, lru_cache()->num_misses());
-  EXPECT_EQ(0, http_cache()->cache_misses()->Get());
-  EXPECT_EQ(1, lru_cache()->num_hits());
-  EXPECT_EQ(1, http_cache()->cache_hits()->Get());
+  EXPECT_EQ(2, lru_cache()->num_misses());
+  EXPECT_EQ(1, http_cache()->cache_misses()->Get());
+  EXPECT_EQ(0, lru_cache()->num_hits());
 }
 
 TEST_F(ProxyInterfaceTest, NotCachedIfAuthorizedAndNotPublic) {
@@ -2758,6 +2755,7 @@ TEST_F(ProxyInterfaceTest, UncacheableResourcesNotCachedOnResourceFetch) {
   GoogleString out_text;
 
   // cf is not on-the-fly, and we can reconstruct it while keeping it private.
+  // No mapping is stored for a private input.
   FetchFromProxy(Encode("", "cf", "0", "style.css", "css"), request_headers,
                  true, /* expect_success */
                  &out_text, &out_headers,
@@ -2767,8 +2765,8 @@ TEST_F(ProxyInterfaceTest, UncacheableResourcesNotCachedOnResourceFetch) {
   EXPECT_EQ(0, lru_cache()->num_hits());
   EXPECT_EQ(0, http_cache()->cache_hits()->Get());
   EXPECT_EQ(3, lru_cache()->num_misses());  // 2x output, metadata, input
-  EXPECT_EQ(2, http_cache()->cache_misses()->Get());  // 2x output, input
-  EXPECT_EQ(2, lru_cache()->num_inserts());  // mapping, uncacheable memo
+  EXPECT_EQ(2, http_cache()->cache_misses()->Get());   // 2x output, input
+  EXPECT_EQ(1, lru_cache()->num_inserts());            // uncacheable memo
   EXPECT_EQ(1, http_cache()->cache_inserts()->Get());  // uncacheable memo
 
   out_text.clear();
@@ -2782,9 +2780,9 @@ TEST_F(ProxyInterfaceTest, UncacheableResourcesNotCachedOnResourceFetch) {
   EXPECT_EQ("a", out_text);
   EXPECT_EQ(1, lru_cache()->num_hits());  // input uncacheable memo
   EXPECT_EQ(0, http_cache()->cache_hits()->Get());
-  EXPECT_EQ(1, lru_cache()->num_misses());
+  EXPECT_EQ(0, lru_cache()->num_misses());
   EXPECT_EQ(1, http_cache()->cache_misses()->Get());  // input uncacheable memo
-  EXPECT_EQ(1, lru_cache()->num_inserts());           // mapping
+  EXPECT_EQ(0, lru_cache()->num_inserts());           // no mapping
   EXPECT_EQ(1, lru_cache()->num_identical_reinserts());  // uncacheable memo
   EXPECT_EQ(1, http_cache()->cache_inserts()->Get());    // uncacheable memo
 
@@ -2796,7 +2794,7 @@ TEST_F(ProxyInterfaceTest, UncacheableResourcesNotCachedOnResourceFetch) {
                  false /* proxy_fetch_property_callback_collector_created */);
   EXPECT_TRUE(out_headers.HasValue(HttpAttributes::kCacheControl, "private"));
   EXPECT_EQ("a", out_text);
-  EXPECT_EQ(2, lru_cache()->num_hits());  // uncacheable memo & modified check
+  EXPECT_EQ(1, lru_cache()->num_hits());  // uncacheable memo
   EXPECT_EQ(0, http_cache()->cache_hits()->Get());
   EXPECT_EQ(0, lru_cache()->num_misses());
   EXPECT_EQ(1, http_cache()->cache_misses()->Get());  // uncacheable memo
@@ -2815,7 +2813,7 @@ TEST_F(ProxyInterfaceTest, UncacheableResourcesNotCachedOnResourceFetch) {
                  false /* proxy_fetch_property_callback_collector_created */);
   EXPECT_TRUE(out_headers.HasValue(HttpAttributes::kCacheControl, "private"));
   EXPECT_EQ("b", out_text);
-  EXPECT_EQ(2, lru_cache()->num_hits());  // uncacheable memo & modified-check
+  EXPECT_EQ(1, lru_cache()->num_hits());  // uncacheable memo
   EXPECT_EQ(0, http_cache()->cache_hits()->Get());
   EXPECT_EQ(0, lru_cache()->num_misses());
   EXPECT_EQ(1, http_cache()->cache_misses()->Get()) << "uncacheable memo";
@@ -3192,6 +3190,66 @@ TEST_F(ProxyInterfaceTest, MapProxyDomainMappedUrlDropsCredentials) {
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kCookie));
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kAuthorization));
   EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kSetCookie));
+}
+
+TEST_F(ProxyInterfaceTest, MapProxyDomainDropsClientForwardingHeaders) {
+  // The client's forwarding headers describe its own hop to this server and
+  // are not passed on to the mapped origin.
+  ReflectingTestFetcher reflect;
+  server_context()->set_default_system_fetcher(&reflect);
+  MapProxyDomainExtToOrigin();
+
+  GoogleUrl gurl(StrCat(kTestDomain, "ext/file.txt"));
+  GoogleString mapped_url, host_header;
+  bool is_proxy = false;
+  ASSERT_TRUE(server_context()->global_options()->domain_lawyer()->MapOriginUrl(
+      gurl, &mapped_url, &host_header, &is_proxy));
+  ASSERT_TRUE(is_proxy);
+
+  ExpectStringAsyncFetch fetch(true, CreateRequestContext());
+  fetch.request_headers()->Add("Was", "Here");
+  const char* const kAddressHeaders[] = {
+      "X-Forwarded-For",
+      "X-Real-IP",
+      "X-Client-IP",
+      "True-Client-IP",
+      "CF-Connecting-IP",
+      "Fastly-Client-IP",
+      "X-Cluster-Client-IP",
+      "X-ARR-ClientIP",
+      "X-Azure-ClientIP",
+      "X-Azure-SocketIP",
+      "X-Envoy-External-Address",
+  };
+  for (const char* name : kAddressHeaders) {
+    fetch.request_headers()->Add(name, "198.51.100.7");
+  }
+  fetch.request_headers()->Add(HttpAttributes::kForwarded, "for=198.51.100.7");
+  // Headers without an address are passed on.
+  fetch.request_headers()->Add("X-Forwarded-Proto", "https");
+  fetch.request_headers()->Add("X-Forwarded-Host", "www.example.com");
+  fetch.request_headers()->Add(HttpAttributes::kVia, "1.1 front");
+
+  ProxyFetchFactory factory(server_context());
+  RewriteDriver* driver =
+      server_context()->NewRewriteDriver(fetch.request_context());
+  driver->SetRequestHeaders(*fetch.request_headers());
+  factory.StartNewProxyFetch(mapped_url, &fetch, driver, nullptr, nullptr,
+                             is_proxy);
+  mock_scheduler()->AwaitQuiescence();
+
+  ASSERT_TRUE(fetch.done());
+  EXPECT_STREQ("http://origin.com/file.txt", fetch.buffer());
+  EXPECT_STREQ("Here", fetch.response_headers()->Lookup1("Was"));
+  for (const char* name : kAddressHeaders) {
+    EXPECT_FALSE(fetch.response_headers()->Has(name)) << name;
+  }
+  EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kForwarded));
+  EXPECT_STREQ("https", fetch.response_headers()->Lookup1("X-Forwarded-Proto"));
+  EXPECT_STREQ("www.example.com",
+               fetch.response_headers()->Lookup1("X-Forwarded-Host"));
+  EXPECT_STREQ("1.1 front",
+               fetch.response_headers()->Lookup1(HttpAttributes::kVia));
 }
 
 TEST_F(ProxyInterfaceTest, CrossDomainHeadersWithUncacheableResourceOnProxy) {

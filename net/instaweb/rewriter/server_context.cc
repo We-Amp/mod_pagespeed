@@ -1046,6 +1046,7 @@ bool ServerContext::GetQueryOptions(const RequestContextPtr& request_context,
   const bool ok = RewriteQuery::IsOK(rewrite_query->Scan(
       domain_options->add_options_to_urls(),
       domain_options->allow_options_to_be_set_by_cookies(),
+      domain_options->allow_all_request_options(),
       domain_options->request_option_override(), request_context, factory(),
       this, request_url, request_headers, response_headers, message_handler_));
   // A request may lower the size thresholds but not raise them above the
@@ -1079,7 +1080,7 @@ RewriteOptions* ServerContext::GetCustomOptions(RequestHeaders* request_headers,
     custom_options.reset(NewOptions());
     custom_options->Merge(*options);
     query_options->Freeze();
-    custom_options->Merge(*query_options);
+    custom_options->MergeRequestOptions(*query_options);
     // Don't run any experiments if this is a special query-params request,
     // unless EnrollExperiment is on.
     if (!custom_options->enroll_experiment()) {
@@ -1353,6 +1354,11 @@ namespace {
 // copy that expired longer ago than this is dropped (nothing is applied).
 const int64 kRemoteConfigMaxStaleMs = Timer::kDayMs;
 
+// Appended to the server's cache fragment to name the keyspace remote
+// configurations are cached in, apart from resources. The ':' makes it a
+// fragment the CacheFragment directive refuses.
+const char kRemoteConfigFragmentSuffix[] = ":remote-config";
+
 bool IsAcceptedRemoteConfigStatus(int status) {
   return status == HttpStatus::kOK || status == HttpStatus::kNotModified;
 }
@@ -1489,9 +1495,12 @@ GoogleString ServerContext::FetchRemoteConfig(
   if (DefaultSystemFetcher() != nullptr) {
     status_fetcher.reset(new RemoteConfigStatusFetcher(DefaultSystemFetcher()));
   }
-  CacheUrlAsyncFetcher remote_config_fetcher(
-      hasher(), lock_manager(), http_cache(),
-      global_options()->cache_fragment(), nullptr, status_fetcher.get());
+  // The configuration is cached apart from resources.
+  const GoogleString fragment =
+      StrCat(global_options()->cache_fragment(), kRemoteConfigFragmentSuffix);
+  CacheUrlAsyncFetcher remote_config_fetcher(hasher(), lock_manager(),
+                                             http_cache(), fragment, nullptr,
+                                             status_fetcher.get());
   remote_config_fetcher.set_proactively_freshen_user_facing_request(true);
   // When a refetch fails, keep applying the last good configuration (bounded
   // by kRemoteConfigMaxStaleMs below).

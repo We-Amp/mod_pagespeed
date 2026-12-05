@@ -26,6 +26,7 @@
 #include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/cache_url_async_fetcher.h"
 #include "net/instaweb/http/public/http_cache.h"
+#include "net/instaweb/http/public/request_context.h"
 #include "net/instaweb/rewriter/cached_result.pb.h"
 #include "net/instaweb/rewriter/public/output_resource.h"
 #include "net/instaweb/rewriter/public/resource.h"
@@ -46,8 +47,6 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
-#include "pagespeed/kernel/thread/scheduler.h"
-#include "pagespeed/kernel/thread/scheduler_sequence.h"
 
 namespace net_instaweb {
 
@@ -122,10 +121,8 @@ void RecordingFetch::HandleHeadersComplete() {
     // Save the headers, and wait to finalize them in HandleDone().
     saved_headers_ = std::make_unique<ResponseHeaders>(*response_headers());
     if (streaming_) {
-      if (response_headers()->status_code() == HttpStatus::kOK) {
-        if (desired_s_maxage_sec_ != -1) {
-          response_headers()->SetSMaxAge(desired_s_maxage_sec_);
-        }
+      if (MayAddSMaxAge()) {
+        response_headers()->SetSMaxAge(desired_s_maxage_sec_);
       }
       SharedAsyncFetch::HandleHeadersComplete();
     }
@@ -187,15 +184,10 @@ class RecordingFetch::FetchedInputCallback : public Resource::AsyncCallback {
     const bool loaded =
         !lock_failure && resource_ok && resource()->HttpStatusOk();
     // The load may finish on a fetcher thread; continue where the driver
-    // runs its tasks, which is the request thread on servers that need it.
-    Scheduler::Sequence* sequence =
-        fetch_->context_->Driver()->scheduler_sequence();
-    if (sequence != nullptr) {
-      sequence->Add(
-          MakeFunction(fetch_, &RecordingFetch::FetchedInputLoaded, loaded));
-    } else {
-      fetch_->FetchedInputLoaded(loaded);
-    }
+    // runs its tasks: the request thread on servers that need it, and the
+    // rewrite thread otherwise, like every other step of the rewrite.
+    fetch_->context_->Driver()->AddRewriteTask(
+        MakeFunction(fetch_, &RecordingFetch::FetchedInputLoaded, loaded));
     delete this;
   }
 
@@ -324,8 +316,7 @@ void RecordingFetch::FetchedInputLoaded(bool loaded) {
     if (!streaming_) {
       // The response was held back for the optimization; serve it as
       // recorded instead.
-      if (desired_s_maxage_sec_ != -1 &&
-          response_headers()->status_code() == HttpStatus::kOK) {
+      if (MayAddSMaxAge()) {
         response_headers()->SetSMaxAge(desired_s_maxage_sec_);
       }
       StringPiece contents;
@@ -339,6 +330,15 @@ void RecordingFetch::FetchedInputLoaded(bool loaded) {
   delete this;
 }
 
+bool RecordingFetch::MayAddSMaxAge() {
+  if (desired_s_maxage_sec_ == -1 || request_headers() == nullptr) {
+    return false;
+  }
+  ResponseHeaders judged(*response_headers());
+  judged.ComputeCaching();
+  return judged.MayAddSMaxAgeForRequest(request_headers()->GetProperties());
+}
+
 bool RecordingFetch::CanInPlaceRewrite() {
   // A HEAD response carries no body to record or rewrite.
   if (request_headers()->method() == RequestHeaders::kHead) {
@@ -346,6 +346,10 @@ bool RecordingFetch::CanInPlaceRewrite() {
   }
   // We are rewriting only 200 responses.
   if (response_headers()->status_code() != HttpStatus::kOK) {
+    return false;
+  }
+  // Nor one that sets a cookie.
+  if (response_headers()->SetsCookie()) {
     return false;
   }
 
@@ -471,11 +475,14 @@ void InPlaceRewriteContext::Harvest() {
         partition->set_optimized_image_type(
             nested_partition->optimized_image_type());
       }
-      if (partitions()->other_dependency_size() == 1) {
-        // If there is only one other dependency, then the InputInfo is
-        // already covered in the first partition. We're clearing this here
-        // since freshens only update the partitions and not the other
-        // dependencies.
+      if (partitions()->other_dependency_size() == 1 &&
+          partition->input_size() == 1 &&
+          partitions()->other_dependency(0).input_content_hash() ==
+              partition->input(0).input_content_hash()) {
+        // A single other dependency on the content this rewrite loaded is
+        // already covered by the first partition, which is what freshens
+        // update. Any other dependency stays, so this result expires with the
+        // content it was made from.
         partitions()->clear_other_dependency();
       }
       if (!FetchContextDetached() && Options()->in_place_wait_for_optimized()) {
@@ -658,7 +665,18 @@ void InPlaceRewriteContext::FixFetchFallbackHeaders(
       expire_at_ms = now_ms + std::min(headers->implicit_cache_ttl_ms(),
                                        expire_at_ms - date_ms);
     }
-    headers->SetDateAndCaching(now_ms, expire_at_ms - now_ms);
+    // Optimized with options from the request's headers or cookies: served
+    // private, for no longer than the implicit lifetime.
+    StringPiece cache_control_suffix;
+    const RequestContextPtr& request_context = Driver()->request_context();
+    if (request_context.get() != nullptr &&
+        request_context->options_from_request_headers()) {
+      cache_control_suffix = ",private";
+      expire_at_ms =
+          std::min(expire_at_ms, now_ms + headers->implicit_cache_ttl_ms());
+    }
+    headers->SetDateAndCaching(now_ms, expire_at_ms - now_ms,
+                               cache_control_suffix);
   }
   RemoveRedundantRelCanonicalHeader(cached_result, headers);
 }

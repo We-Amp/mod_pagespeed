@@ -1794,11 +1794,12 @@ exit "$EXIT"
 # BEGIN doctor-option-names
 #: AcceptInvalidSignatures AccessControlAllowOrigins AddOptionsToUrls
 #: AddResourceHeader AdminDomains AdminPath AgentOptimize Allow
-#: AllowLoggingUrlsInLogRecord AllowOptionsToBeSetByCookies AllowVaryOn
-#: AlwaysRewriteCss AmpLinkPattern AnalyticsID AsyncMetadataL2Writes
-#: AvifAnimatedRecompressionQuality AvifQualityForSaveData
-#: AvifRecompressionQuality AvifRecompressionQualityForSmallScreens
-#: AvifTimeoutMs AvoidRenamingIntrospectiveJavascript AwaitPcacheLookup
+#: AllowAllRequestOptions AllowLoggingUrlsInLogRecord
+#: AllowOptionsToBeSetByCookies AllowVaryOn AlwaysRewriteCss AmpLinkPattern
+#: AnalyticsID AsyncMetadataL2Writes AvifAnimatedRecompressionQuality
+#: AvifQualityForSaveData AvifRecompressionQuality
+#: AvifRecompressionQualityForSmallScreens AvifTimeoutMs
+#: AvoidRenamingIntrospectiveJavascript AwaitPcacheLookup
 #: BeaconReinstrumentTimeSec BeaconUrl BlockingRewriteKey
 #: BlockingRewriteRefererUrls CacheFlushFilename CacheFlushPollIntervalSec
 #: CacheFragment CacheSmallImagesUnrewritten ClientDomainRewrite

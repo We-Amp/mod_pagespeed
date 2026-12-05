@@ -1221,6 +1221,92 @@ TEST_F(InPlaceResourceRecorderCookieTest, StoredOnlyWhenTheOriginMarksIt) {
   }
 }
 
+// Judged without the in-place s-maxage (SaveCacheControl holds what was there
+// before): a response with no lifetime of its own, to a request with a
+// cookie, is not stored.
+TEST_F(InPlaceResourceRecorderCookieTest,
+       StoreDecisionUsesTheSavedCacheControl) {
+  for (const char* saved : {"", "max-age=600"}) {
+    SCOPED_TRACE(saved);
+    lru_cache()->Clear();
+    ClearStats();
+    RequestHeaders cookie;
+    cookie.Add(HttpAttributes::kCookie, "session=1");
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.SetDate(timer()->NowMs());
+    headers.Add(HttpAttributes::kContentType, "application/json");
+    headers.Add(
+        HttpAttributes::kCacheControl,
+        *saved == '\0' ? "s-maxage=10" : StrCat(saved, ", s-maxage=10"));
+    headers.ComputeCaching();
+    std::unique_ptr<InPlaceResourceRecorder> recorder(
+        new InPlaceResourceRecorder(
+            RequestContext::NewTestRequestContext(
+                server_context()->thread_system()),
+            kTestUrl, rewrite_driver_->CacheFragment(), cookie.GetProperties(),
+            kMaxResponseBytes, 4 /* max_concurrent_recordings */, http_cache(),
+            statistics(), message_handler()));
+    recorder->SaveCacheControl(*saved == '\0' ? nullptr : saved);
+    recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                      &headers);
+    recorder->Write(kHello, message_handler());
+    recorder.release()->DoneAndSetHeaders(&headers,
+                                          true /* complete response */);
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    EXPECT_NE(kFoundResult, HttpBlockingFind(kTestUrl, http_cache(), &value_out,
+                                             &headers_out));
+    EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  }
+}
+
+// A response that sets a cookie is not recorded, whatever its caching
+// headers say, whether the cookie is in the final headers or only in the
+// origin's.
+TEST_F(InPlaceResourceRecorderCookieTest, AResponseThatSetsACookieIsNotStored) {
+  for (const char* name :
+       {HttpAttributes::kSetCookie, HttpAttributes::kSetCookie2}) {
+    for (bool only_at_origin : {false, true}) {
+      SCOPED_TRACE(StrCat(name, only_at_origin ? " at the origin" : ""));
+      lru_cache()->Clear();
+      ClearStats();
+      ResponseHeaders headers;
+      headers.SetStatusAndReason(HttpStatus::kOK);
+      headers.SetDate(timer()->NowMs());
+      headers.Add(HttpAttributes::kContentType, "text/css");
+      headers.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+      ResponseHeaders origin;
+      origin.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+      origin.Add(name, "session=1");
+      if (!only_at_origin) {
+        headers.Add(name, "session=1");
+      }
+      headers.ComputeCaching();
+      RequestHeaders no_cookie;
+      std::unique_ptr<InPlaceResourceRecorder> recorder(
+          new InPlaceResourceRecorder(
+              RequestContext::NewTestRequestContext(
+                  server_context()->thread_system()),
+              kTestUrl, rewrite_driver_->CacheFragment(),
+              no_cookie.GetProperties(), kMaxResponseBytes,
+              4 /* max_concurrent_recordings */, http_cache(), statistics(),
+              message_handler()));
+      recorder->SetOriginCachingHeaders(origin);
+      recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                        &headers);
+      recorder->Write(kHello, message_handler());
+      recorder.release()->DoneAndSetHeaders(&headers,
+                                            true /* complete response */);
+      HTTPValue value_out;
+      ResponseHeaders headers_out;
+      EXPECT_NE(kFoundResult, HttpBlockingFind(kTestUrl, http_cache(),
+                                               &value_out, &headers_out));
+      EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+    }
+  }
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

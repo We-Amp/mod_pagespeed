@@ -20,8 +20,12 @@ Ported from: pagespeed/system/system_tests/ipro_caching.sh
 These tests verify that IPRO flow uses the cache correctly.
 """
 
+import os
 import random
 import re
+import secrets
+import socket
+import subprocess
 import time
 from typing import Dict
 
@@ -336,6 +340,10 @@ class TestIproNoop:
     PageSpeedNoop is excluded from the signature and stripped from the
     HTTP cache key: a second Noop value is served the same in-place
     result (W/"PSA-aj-" ETag, image/jpeg, no Vary) without a new fetch.
+
+    The image enters the in-place cache by its plain URL: the response to a
+    request with a PageSpeed query parameter is not recorded (see
+    TestIproQueryParamsAreNotRecorded).
     """
 
     def test_noop_query_param_reuses_the_optimized_result(
@@ -344,8 +352,10 @@ class TestIproNoop:
         _wait_for_quiescence(stats_snapshot)
         time.sleep(2)
         first = random.randint(1, 10 ** 9)
-        url1 = f"{example_root}/images/Puzzle.jpg?PageSpeedNoop={first}"
-        url2 = f"{example_root}/images/Puzzle.jpg?PageSpeedNoop={first + 1}"
+        plain = f"{example_root}/images/Puzzle.jpg"
+        url1 = f"{plain}?PageSpeedNoop={first}"
+        url2 = f"{plain}?PageSpeedNoop={first + 1}"
+        require_status_ok(client.get(plain), plain)
         client.fetch_until(
             url1,
             condition=lambda r: r.header("ETag").startswith('W/"PSA-aj-'),
@@ -372,6 +382,144 @@ class TestIproNoop:
             f"http_fetches moved {fetches_before} -> {fetches_after}: "
             "the Noop value reached the HTTP cache key"
         )
+
+
+# IIS records such a request under its full URL.
+@pytest.mark.not_iis
+@pytest.mark.requires_stats
+class TestIproQueryParamsAreNotRecorded:
+    """A request with PageSpeed query parameters does not fill the in-place
+    cache.
+
+    Such a request is looked up under the URL without the parameters and its
+    response is not recorded; only a request for that URL itself fills its
+    entry.
+    """
+
+    _COUNTERS = ["ipro_not_in_cache", "ipro_recorder_resources"]
+
+    def test_response_to_pagespeed_query_params_is_not_recorded(
+        self, client: PageSpeedClient, example_root: str, stats_snapshot
+    ):
+        _wait_for_quiescence(stats_snapshot)
+        plain = (f"{example_root}/images/Puzzle.jpg"
+                 f"?r={random.randint(1, 10 ** 9)}")
+        # Three PageSpeed query parameters.
+        with_params = [
+            f"{plain}&PageSpeed=noscript",
+            f"{plain}&PageSpeedNoop=1",
+            f"{plain}&PageSpeedFilters=%2Brecompress_jpeg",
+        ]
+        before = settled_stats(stats_snapshot, self._COUNTERS)
+        for url in with_params:
+            require_status_ok(client.get(url), url)
+        # Time for a recording, had there been one, to reach the cache.
+        time.sleep(2)
+        after = settled_stats(stats_snapshot, self._COUNTERS)
+        # Each of them is a lookup under the plain URL, and a miss ...
+        assert_stat_delta(before, after, "ipro_not_in_cache", len(with_params))
+        # ... and none of them is recorded.
+        assert_stat_delta(before, after, "ipro_recorder_resources", 0)
+
+        # So the plain URL's first request is still a miss, and its own
+        # response is the one that is recorded.
+        require_status_ok(client.get(plain), plain)
+        final = settled_stats(stats_snapshot, self._COUNTERS)
+        assert_stat_delta(after, final, "ipro_not_in_cache", 1)
+        assert_stat_delta(after, final, "ipro_recorder_resources", 1)
+
+
+def _child_exit_lines() -> int:
+    """The "exit signal" lines in the Apache error log: one per child
+    process that died."""
+    # Same reading as test_apache_admin_leaf_not_found.py; test modules are
+    # not imported as library code.
+    path = os.environ.get("PAGESPEED_APACHE_ERROR_LOG", "/var/log/apache2/error.log")
+    try:
+        with open(path, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        out = subprocess.run(["sudo", "-n", "cat", path], capture_output=True)
+        if out.returncode != 0:
+            pytest.fail(f"cannot read {path}: {out.stderr!r}")
+        text = out.stdout.decode("utf-8", "replace")
+    return sum(1 for line in text.splitlines() if "exit signal" in line)
+
+
+@pytest.mark.apache_only  # mod_lua handler, ErrorDocument, the Apache recorder filters
+class TestIproErrorDocument:
+    """A handler that goes on writing after its response is answered with
+    the site's ErrorDocument: the client gets the ErrorDocument, and no
+    server process exits.
+
+    mod_pagespeed_test/ipro/error_document has "ErrorDocument 500" and hands
+    *.lua to mod_lua (setup_apache_test.sh enables it).
+    """
+
+    def test_handler_writing_after_the_error_document_is_answered(
+        self, client: PageSpeedClient, test_root: str
+    ):
+        # Recording is attached only on a cache miss: a key of its own keeps
+        # an earlier run's entry out of the way.
+        url = (f"{test_root}/ipro/error_document/keeps_writing.lua"
+               f"?key={secrets.token_hex(8)}")
+        exits_before = _child_exit_lines()
+        response = client.get(url)
+        assert_http_status(response, 500)
+        assert "custom-500-error-document" in response.text, response.text[:300]
+        # No server process exits while serving it.  The parent logs a
+        # child's exit when it reaps it, about once a second.
+        time.sleep(1.5)
+        assert _child_exit_lines() == exits_before, "a child process exit was logged"
+
+
+def _http09_get(host: str, port: int, target: str, timeout: float = 30.0) -> bytes:
+    """Sends "GET <absolute url>" without a version and reads until the
+    server closes: HTTP client libraries do not speak HTTP/0.9."""
+    sock = socket.create_connection((host, port), timeout=timeout)
+    try:
+        sock.sendall(f"GET http://{host}:{port}{target}\r\n".encode("latin-1"))
+        raw = b""
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            raw += data
+        return raw
+    finally:
+        sock.close()
+
+
+@pytest.mark.apache_only  # HTTP/0.9 responses of the Apache module
+@pytest.mark.requires_stats
+@pytest.mark.requires_fixture("flush_origin")
+class TestIproHttp09:
+    """A response sent without headers (HTTP/0.9) is not recorded in place.
+
+    The same URL asked for over HTTP/1.1 is recorded as usual.  The flushing
+    origin, reverse proxied at /mod_pagespeed_test/flush_origin/, serves a.jpg
+    with "Cache-Control: max-age=600".
+    """
+
+    ROUTE = "/mod_pagespeed_test/flush_origin/a.jpg"
+    COUNTERS = ["ipro_served", "ipro_recorder_inserted_into_cache"]
+
+    def test_http09_response_is_not_recorded(self, client, stats_snapshot, server_config):
+        target = f"{self.ROUTE}?r={secrets.token_hex(8)}"
+        before = settled_stats(stats_snapshot, self.COUNTERS)
+        first = _http09_get(server_config.host, server_config.port, target)
+        # No status line and no headers: the image and nothing else.
+        assert first.startswith(b"\xff\xd8"), first[:300]
+        after_first = settled_stats(stats_snapshot, self.COUNTERS)
+        assert_stat_delta(before, after_first, "ipro_recorder_inserted_into_cache", 0)
+
+        second = client.get(target)
+        require_status_ok(second, target)
+        assert second.body.startswith(b"\xff\xd8"), second.body[:300]
+        after_second = settled_stats(stats_snapshot, self.COUNTERS)
+        assert_stat_delta(after_first, after_second, "ipro_served", 0)
+        assert_stat_delta(
+            after_first, after_second, "ipro_recorder_inserted_into_cache", 1)
 
 
 if __name__ == "__main__":

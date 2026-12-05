@@ -52,7 +52,9 @@ namespace {
 // 5: rewritten outputs are stored with a size record (see
 // ResponseHeaders::SizeRecord); starting empty means every output found in
 // the cache was written with one.
-const int kHttpCacheVersion = 5;
+// 6: in-place entries are no longer recorded from responses that set a
+// cookie; starting empty drops those recorded before.
+const int kHttpCacheVersion = 6;
 
 // Maximum size of response content in bytes. -1 indicates that there is no size
 // limit.

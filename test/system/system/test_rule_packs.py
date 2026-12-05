@@ -56,6 +56,11 @@ DAEMON_DEFLATE_CSS_PATH = "/daemon_lane/deflate.css"
 # AddEncoding gzip .gz, so the origin compressed it, not the lane's filter
 # chain. Used by no other case, so nothing else can record or serve it.
 DAEMON_PRECOMPRESSED_CSS_PATH = "/daemon_lane/precompressed.css.gz"
+# The stylesheet the PageSpeed-query recording case fetches: used by no other
+# case, so its entry is only ever made by that case's requests. No query of
+# its own: the daemon stores only URLs without one, so a stray recording under
+# this URL would be stored, and seen.
+DAEMON_QUERY_RECORD_CSS_PATH = "/daemon_lane/query-record.css"
 # How long the optimizer worker gets to optimize a stylesheet after it was recorded.
 WORKER_DEADLINE_S = 60.0
 # An image takes longer: the worker searches for the smallest acceptable encoding.
@@ -982,6 +987,63 @@ class TestDaemonServing:
             assert head.body == b"", (name, len(head.body))
             tokens_head = {t.strip().lower() for t in head.header("Vary").split(",")}
             assert tokens_head == tokens, (name, dict(head.headers))
+
+
+
+# IIS records such a request under its full URL (see
+# TestIproQueryParamsAreNotRecorded in system/test_ipro.py).
+@pytest.mark.not_iis
+@pytest.mark.requires_fixture("rule_packs", "daemon_arm")
+class TestDaemonQueryParamsAreNotRecorded:
+    """A request with PageSpeed query parameters is not recorded into the
+    daemon's cache.
+
+    Such a request is looked up under the URL without the parameters, falls
+    through to the origin on a miss, and its response is not handed to the
+    daemon's recorder; only a request for that URL itself is.
+    ipro_daemon_fallthrough counts every lookup that falls through;
+    ipro_daemon_fallthrough_css counts only the stylesheets the recorder
+    hands to the daemon's record gate.
+    """
+
+    def test_response_to_pagespeed_query_params_is_not_recorded(self, pack_site, pack_stats):
+        site = pack_site(DAEMON_HOST)
+        plain = DAEMON_QUERY_RECORD_CSS_PATH
+        with_params = f"{plain}?PageSpeed=noscript"
+        before = pack_stats(DAEMON_HOST)
+        for _ in range(3):
+            response = site.get(with_params)
+            require_status_ok(response, f"{DAEMON_HOST}{with_params}")
+            # The origin's response, never a stored copy: the daemon's hit
+            # leg adds Age.
+            assert not response.header("Age"), (
+                "served from the daemon's cache: the stylesheet was recorded "
+                f"(or this lane's worker volume is not fresh): {dict(response.headers)}"
+            )
+            time.sleep(0.5)
+        # Time for a recording, had there been one, to reach the gate.
+        time.sleep(2)
+        after = pack_stats(DAEMON_HOST)
+        # Each of them is a lookup under the plain URL that falls through ...
+        assert_stat_delta(before, after, "ipro_daemon_fallthrough", 3)
+        # ... and none of them is recorded.
+        assert_stat_delta(before, after, "ipro_daemon_fallthrough_css", 0)
+
+        # The plain URL's own response is the one that is recorded.
+        response = site.get(plain)
+        require_status_ok(response, f"{DAEMON_HOST}{plain}")
+        assert not response.header("Age"), dict(response.headers)
+        deadline = time.time() + 10.0
+        while True:
+            final = pack_stats(DAEMON_HOST)
+            recorded = final.get("ipro_daemon_fallthrough_css", 0) - after.get(
+                "ipro_daemon_fallthrough_css", 0
+            )
+            if recorded >= 1 or time.time() >= deadline:
+                break
+            time.sleep(0.5)
+        assert_stat_delta(after, final, "ipro_daemon_fallthrough", 1)
+        assert_stat_delta(after, final, "ipro_daemon_fallthrough_css", 1)
 
 
 def _decision_lines_by_pack(host: str, path_prefix: str) -> Dict[str, List[dict]]:

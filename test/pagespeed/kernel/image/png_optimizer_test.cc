@@ -1319,6 +1319,122 @@ TEST_F(PngOptimizerTest, OversizedWholeImageDimensionsRejected) {
   EXPECT_TRUE(out.empty());
 }
 
+// Builds a greyscale PNG of the given bit depth. Every row of it has the
+// given bytes, which are the packed pixels as they are stored in the file.
+GoogleString MakeGrayPng(uint32 width, uint32 height, int bit_depth,
+                         const GoogleString& row) {
+  // Each scanline is a filter byte followed by the bytes of the row.
+  GoogleString raw;
+  for (uint32 i = 0; i < height; ++i) {
+    raw.push_back('\0');
+    raw.append(row);
+  }
+  uLongf idat_size = compressBound(raw.size());
+  GoogleString idat(idat_size, '\0');
+  if (compress2(reinterpret_cast<Bytef*>(&idat[0]), &idat_size,
+                reinterpret_cast<const Bytef*>(raw.data()), raw.size(),
+                9 /*level*/) != Z_OK) {
+    return "";
+  }
+  idat.resize(idat_size);
+
+  GoogleString ihdr;
+  AppendUint32BE(&ihdr, width);
+  AppendUint32BE(&ihdr, height);
+  ihdr.push_back(static_cast<char>(bit_depth));
+  ihdr.append(4, '\0');  // Greyscale, deflate, filter method 0, no interlace.
+
+  GoogleString png("\x89PNG\r\n\x1a\n", 8);
+  AppendPngChunk(&png, "IHDR", ihdr);
+  AppendPngChunk(&png, "IDAT", idat);
+  AppendPngChunk(&png, "IEND", StringPiece("", 0));
+  return png;
+}
+
+// Decompresses the image data of a PNG into *raw: for each row the filter
+// byte and the bytes of the row, as they are stored in the file. Fails if
+// that is not raw_size bytes.
+bool InflatePngImageData(const GoogleString& png, size_t raw_size,
+                         GoogleString* raw) {
+  GoogleString idat;
+  size_t pos = 8;  // After the signature.
+  while (pos + 8 <= png.size()) {
+    const unsigned char* chunk =
+        reinterpret_cast<const unsigned char*>(png.data()) + pos;
+    const size_t length = (static_cast<size_t>(chunk[0]) << 24) |
+                          (chunk[1] << 16) | (chunk[2] << 8) | chunk[3];
+    if (length > png.size() - pos - 8) {
+      return false;
+    }
+    if (png.compare(pos + 4, 4, "IDAT") == 0) {
+      idat.append(png, pos + 8, length);
+    }
+    pos += 8 + length + 4;  // Length, type, data and CRC.
+  }
+  raw->assign(raw_size, '\0');
+  uLongf inflated_size = raw_size;
+  return uncompress(reinterpret_cast<Bytef*>(&(*raw)[0]), &inflated_size,
+                    reinterpret_cast<const Bytef*>(idat.data()),
+                    idat.size()) == Z_OK &&
+         inflated_size == raw_size;
+}
+
+// The unused bits after the last pixel of a low-depth row are zero in the
+// optimized output. The test inflates the image data to look at them.
+TEST_F(PngOptimizerTest, UnusedRowBitsAreCleared) {
+  reader_ = std::make_unique<PngReader>(&message_handler_);
+  // 249 pixels of 1 bit per row, black and white in turn. The last byte has
+  // one pixel and 7 unused bits, which are zero in the input.
+  const uint32 kWidth = 249;
+  const uint32 kHeight = 64;
+  const size_t kRowBytes = 32;
+  const int kUnusedBits = 0x7f;
+  GoogleString row(kRowBytes, '\xaa');
+  row[kRowBytes - 1] = '\x80';
+  const GoogleString in = MakeGrayPng(kWidth, kHeight, 1, row);
+  ASSERT_NE(static_cast<size_t>(0), in.length());
+
+  // Fill row-sized heap blocks with all bits set before optimizing, and
+  // release them afterwards.
+  std::vector<void*> blocks(32 * kHeight);
+  for (void*& block : blocks) {
+    block = malloc(kRowBytes);
+    ASSERT_NE(nullptr, block);
+    memset(block, 0xff, kRowBytes);
+  }
+  for (size_t i = 0; i < blocks.size(); i += 2) {
+    free(blocks[i]);
+  }
+  GoogleString out;
+  const bool optimized =
+      PngOptimizer::OptimizePng(*reader_, in, &out, &message_handler_);
+  for (size_t i = 1; i < blocks.size(); i += 2) {
+    free(blocks[i]);
+  }
+  ASSERT_TRUE(optimized);
+
+  // The image is as small as it gets, so its rows are written as they are.
+  int width, height, bit_depth, color_type;
+  ASSERT_TRUE(
+      reader_->GetAttributes(out, &width, &height, &bit_depth, &color_type));
+  ASSERT_EQ(static_cast<int>(kWidth), width);
+  ASSERT_EQ(static_cast<int>(kHeight), height);
+  ASSERT_EQ(1, bit_depth);
+  ASSERT_EQ(PNG_COLOR_TYPE_GRAY, color_type);
+
+  GoogleString raw;
+  ASSERT_TRUE(InflatePngImageData(out, kHeight * (1 + kRowBytes), &raw));
+  int rows_with_unused_bits_set = 0;
+  for (uint32 i = 0; i < kHeight; ++i) {
+    const char* scanline = raw.data() + i * (1 + kRowBytes);
+    ASSERT_EQ(PNG_FILTER_VALUE_NONE, scanline[0]) << "row " << i;
+    if ((scanline[kRowBytes] & kUnusedBits) != 0) {
+      ++rows_with_unused_bits_set;
+    }
+  }
+  EXPECT_EQ(0, rows_with_unused_bits_set);
+}
+
 // The best-compression pass re-reads the just-written PNG in full via
 // png_read_png, so the writer must apply the same per-side cap on that
 // re-read as the readers apply on the first decode.

@@ -218,7 +218,7 @@ bool HttpPageSpeedDecoderFilter::ComputeCustomOptions(
   if (query_options != nullptr) {
     // Create custom options by merging base options (global + VHost) with query options
     custom_options_.reset(server_context_->NewRequestOptions(*base_options));
-    custom_options_->Merge(*query_options);
+    custom_options_->MergeRequestOptions(*query_options);
     return true;
   }
 
@@ -744,8 +744,15 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
           ? *stripped_gurl_
           : *pristine_url_;
 
+  // The base fetch keeps its own copy of the request's options.
   base_fetch_ = new net_instaweb::EnvoyBaseFetch(
-      fetch_url.Spec(), server_context_, request_context, options_, this);
+      fetch_url.Spec(), server_context_, request_context,
+      server_context_->global_options(),
+      custom_options_ != nullptr
+          ? std::unique_ptr<net_instaweb::RewriteOptions>(
+                custom_options_->Clone())
+          : nullptr,
+      this);
 
   // Copy request headers to base_fetch (use already parsed headers)
   // Envoy drops the body of a response to HEAD itself, and keeps the
@@ -805,8 +812,10 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     // images, etc.). Use ResourceFetch::Start to decode the URL, fetch the
     // original resources, apply optimizations, and return the result.
     // Note: ResourceFetch handles its own driver lifecycle.
-    net_instaweb::ResourceFetch::Start(fetch_url, custom_options_.release(),
-                                       server_context_, base_fetch_);
+    net_instaweb::ResourceFetch::Start(
+        fetch_url,
+        custom_options_ != nullptr ? custom_options_->Clone() : nullptr,
+        server_context_, base_fetch_);
     return FilterHeadersStatus::StopIteration;
   }
 
@@ -822,17 +831,26 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
   // resolves dot segments (escaped ones too) and reads a backslash as a
   // slash.  So the lookup -- and the recording that follows
   // its miss -- happens only when the path header already is that canonical
-  // form; any other spelling is passed on untouched.
+  // form; any other spelling is passed on untouched.  The same holds for a
+  // Host header that does not name the host of the module's URL.
+  //
+  // A miss is recorded only when the recording URL is the path header as
+  // sent, query included.
   if (net_instaweb::HeaderUtils::MayServeFromCache(client_method_) &&
       ShouldTryIpro(fetch_url, options_) &&
       net_instaweb::InPlaceRawTargetIsCanonical(
-          headers.Path()->value().getStringView(), *pristine_url_)) {
+          headers.Path()->value().getStringView(), *pristine_url_) &&
+      (headers.Host() == nullptr ||
+       net_instaweb::InPlaceHostHeaderAgrees(
+           headers.Host()->value().getStringView(), pristine_url_->Host()))) {
+    ipro_record_key_agrees_ = net_instaweb::InPlaceRawTargetIsCanonical(
+        headers.Path()->value().getStringView(), fetch_url);
     // Create a RewriteDriver for the IPRO lookup, using custom options
     // (from query params and request headers like PageSpeedFilters,
     // CssFlattenMaxBytes) if they were computed.
     if (custom_options_) {
       ipro_driver_ = server_context_->NewCustomRewriteDriver(
-          custom_options_.release(), request_context);
+          custom_options_->Clone(), request_context);
     } else {
       ipro_driver_ = server_context_->NewRewriteDriver(request_context);
     }
@@ -936,6 +954,10 @@ void HttpPageSpeedDecoderFilter::prepareForIproRecording() {
                  "Could not rewrite resource in-place "
                  "because URL is not in cache: {}",
                  recording_url.spec_c_str());
+  // Recorded only under the path header as sent (ipro_record_key_agrees_).
+  if (!ipro_record_key_agrees_) {
+    return;
+  }
 
   // Use options_ directly instead of rewrite_driver_->options() because
   // this callback may run on a worker thread, while rewrite_driver_ was
@@ -1236,7 +1258,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       net_instaweb::RewriteDriver* driver;
       if (custom_options_ != nullptr) {
         driver = server_context_->NewCustomRewriteDriver(
-            custom_options_.release(), request_context);
+            custom_options_->Clone(), request_context);
       } else {
         driver = server_context_->NewRewriteDriver(request_context);
       }
@@ -1355,28 +1377,8 @@ FilterDataStatus HttpPageSpeedDecoderFilter::encodeData(Buffer::Instance& data,
   if (recorder_ != nullptr) {
     recorder_->Write(data.toString(), recorder_->handler());
     if (end_stream) {
-      // Before completing the recording, save the original Cache-Control header
-      // if we're going to modify it with s-maxage. This is critical for
-      // preserving no-cache and other directives from the origin response.
-      // See mod_instaweb.cc lines 804-819 for Apache's implementation.
-      const net_instaweb::SystemRewriteOptions* sys_options =
-          net_instaweb::SystemRewriteOptions::DynamicCast(options_);
-      if (sys_options != nullptr && response_headers_ != nullptr) {
-        int s_maxage_sec = sys_options->EffectiveInPlaceSMaxAgeSec();
-        if (s_maxage_sec != -1) {
-          const char* existing_cache_control = response_headers_->Lookup1(
-              net_instaweb::HttpAttributes::kCacheControl);
-          GoogleString updated_cache_control;
-          if (net_instaweb::ResponseHeaders::ApplySMaxAge(
-                  s_maxage_sec, existing_cache_control,
-                  &updated_cache_control)) {
-            // We're modifying the cache control header; save the original first.
-            // This preserves directives like no-cache in the cached copy.
-            recorder_->SaveCacheControl(existing_cache_control);
-          }
-        }
-      }
-
+      // This server adds no in-place s-maxage to the response, so the
+      // recorder judges and stores the response's own Cache-Control.
       recorder_->DoneAndSetHeaders(response_headers_.get(), true);
       recorder_ = nullptr;
     }

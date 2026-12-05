@@ -23,9 +23,12 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #else
+#include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #endif
+
+#include <cstring>
 
 #include "base/logging.h"
 #include "net/instaweb/http/public/async_fetch.h"
@@ -163,6 +166,53 @@ bool LoopbackRouteFetcher::IsLoopbackAddr(const struct sockaddr* addr) {
   } else {
     return false;
   }
+}
+
+bool LoopbackRouteFetcher::IsAddressOfThisHost(const struct sockaddr* addr) {
+#ifdef _WIN32
+  return false;
+#else
+  if (addr == nullptr ||
+      (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)) {
+    return false;
+  }
+  // An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is its IPv4 address.
+  struct sockaddr_in unmapped;
+  if (addr->sa_family == AF_INET6) {
+    const struct in6_addr& v6 =
+        reinterpret_cast<const struct sockaddr_in6*>(addr)->sin6_addr;
+    if (IN6_IS_ADDR_V4MAPPED(&v6)) {
+      memset(&unmapped, 0, sizeof(unmapped));
+      unmapped.sin_family = AF_INET;
+      memcpy(&unmapped.sin_addr, &v6.s6_addr[12], sizeof(unmapped.sin_addr));
+      addr = reinterpret_cast<const struct sockaddr*>(&unmapped);
+    }
+  }
+  struct ifaddrs* interfaces = nullptr;
+  if (getifaddrs(&interfaces) != 0) {
+    return false;
+  }
+  bool found = false;
+  for (const struct ifaddrs* i = interfaces; i != nullptr && !found;
+       i = i->ifa_next) {
+    const struct sockaddr* own = i->ifa_addr;
+    if (own == nullptr || own->sa_family != addr->sa_family) {
+      continue;
+    }
+    if (addr->sa_family == AF_INET) {
+      found =
+          reinterpret_cast<const struct sockaddr_in*>(own)->sin_addr.s_addr ==
+          reinterpret_cast<const struct sockaddr_in*>(addr)->sin_addr.s_addr;
+    } else {
+      found =
+          memcmp(&reinterpret_cast<const struct sockaddr_in6*>(own)->sin6_addr,
+                 &reinterpret_cast<const struct sockaddr_in6*>(addr)->sin6_addr,
+                 sizeof(struct in6_addr)) == 0;
+    }
+  }
+  freeifaddrs(interfaces);
+  return found;
+#endif
 }
 
 }  // namespace net_instaweb

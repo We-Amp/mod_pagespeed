@@ -195,9 +195,22 @@ class InstawebContext {
   // still serves it under the URI it read when the verdict was saved, and
   // mod_rewrite did not rewrite it to another target.  A rewrite can pick
   // the target from a request header, a cookie or a file on disk, and its
-  // response is then not the URL's for every client.  Looking up stays
-  // allowed; only recording is refused.
+  // response is then not the URL's for every client.  Such a request is
+  // neither looked up nor recorded.
   static bool InPlaceTargetKept(const request_rec* request);
+
+  // Whether a response to `request` is recorded under `record_url`: only
+  // when that URL's query is byte for byte request->args
+  // (InPlaceQueryAgrees).  Lookup is not affected.
+  static bool InPlaceRecordQueryAgrees(const request_rec* request,
+                                       const GoogleUrl& record_url);
+
+  // Whether httpd is answering `request` with an error: the request for a
+  // local ErrorDocument, which starts with the status of the request that
+  // failed (as does any request it is redirected to in turn), and the
+  // subrequests made while serving one.  The module leaves such a request to
+  // httpd.
+  static bool IsErrorPass(const request_rec* request);
 
   // Saves the file and handler the request is mapped to, in the fixups
   // phase before mod_rewrite (see InstawebHandler::RegisterInPlaceTargetHooks),

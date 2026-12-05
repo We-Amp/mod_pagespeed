@@ -486,6 +486,9 @@ RenderedImages* CriticalImagesFinder::JsonMapToRenderedImagesMap(
   try {
     Json::Value json_rendered_image_map;
     Json::CharReaderBuilder reader;
+    // The beacon script sends JSON.stringify output, so accept plain JSON
+    // only: no comments, duplicate keys or text after the map.
+    Json::CharReaderBuilder::strictMode(&reader.settings_);
     std::stringstream data(str);
     std::string errs;
     if (!Json::parseFromStream(reader, data, &json_rendered_image_map, &errs)) {

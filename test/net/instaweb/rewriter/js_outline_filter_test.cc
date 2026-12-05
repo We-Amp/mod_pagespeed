@@ -154,6 +154,11 @@ TEST_F(JsOutlineFilterTest, ScriptStaysInlineUnderScriptPolicy) {
                     "<meta http-equiv=\"Content-Security-Policy\" "
                     "content=\"script-src 'nonce-abc'\">"
                     "<script nonce=\"abc\">alert('foo');</script>");
+  // The same holds for a policy written over several lines.
+  ValidateNoChanges("multi_line_csp",
+                    "<meta http-equiv=\"Content-Security-Policy\" "
+                    "content=\"\n  default-src 'self';\n  script-src 'self'\">"
+                    "<script>alert('foo');</script>");
 }
 
 TEST_F(JsOutlineFilterTest, ScriptIsOutlinedUnderUnrelatedPolicy) {

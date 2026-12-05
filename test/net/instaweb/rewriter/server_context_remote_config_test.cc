@@ -25,6 +25,8 @@
 
 #include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/counting_url_async_fetcher.h"
+#include "net/instaweb/http/public/http_cache.h"
+#include "net/instaweb/http/public/http_value.h"
 #include "net/instaweb/http/public/wait_url_async_fetcher.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/server_context.h"
@@ -35,6 +37,7 @@
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/http/mock_url_fetcher.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
@@ -121,6 +124,34 @@ TEST_F(ServerContextRemoteConfigTest, SuccessResponseIsApplied) {
   EXPECT_EQ(1, FetchCount());
   // A second request within the lifetime is served from cache.
   EXPECT_TRUE(RemoteConfigApplied());
+  EXPECT_EQ(1, FetchCount());
+}
+
+// The configuration is stored and looked up in a cache keyspace of its own.
+TEST_F(ServerContextRemoteConfigTest, ResourceCacheEntryIsNotConfiguration) {
+  const GoogleString fragment =
+      server_context()->global_options()->cache_fragment();
+  // A resource cached for this URL.
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeText, &headers);
+  http_cache()->Put(kConfigUrl, fragment, RequestHeaders::Properties(),
+                    ResponseHeaders::kRespectVaryOnResources, &headers,
+                    kConfigBody, message_handler());
+  // The configuration server is asked.
+  SetConfigResponse(HttpStatus::kOK, "EndRemoteConfig\n");
+  EXPECT_FALSE(RemoteConfigApplied());
+  EXPECT_EQ(1, FetchCount());
+  // The resource's entry is left as it was.
+  HTTPValue value;
+  ResponseHeaders found_headers;
+  ASSERT_EQ(kFoundResult,
+            HttpBlockingFindWithFragment(kConfigUrl, fragment, http_cache(),
+                                         &value, &found_headers));
+  StringPiece contents;
+  ASSERT_TRUE(value.ExtractContents(&contents));
+  EXPECT_EQ(kConfigBody, contents);
+  // A second check does not fetch again and does not apply the resource.
+  EXPECT_FALSE(RemoteConfigApplied());
   EXPECT_EQ(1, FetchCount());
 }
 

@@ -389,6 +389,26 @@ TEST_F(JsCombineFilterTest, ServeFilesUnhealthy) {
   EXPECT_EQ(kCombinedContent, content);
 }
 
+TEST_F(JsCombineFilterTest, FetchRefusedWhenCombinationExceedsCacheableSize) {
+  // A combination larger than the HTTP cache stores is not built.
+  GoogleString script;
+  for (int i = 0; i < 100; ++i) {
+    script.append("s=\"\";\n");
+  }
+  SetResponseWithDefaultHeaders(kJsUrl1, kContentTypeJavascript, script, 100);
+  SetResponseWithDefaultHeaders(kJsUrl2, kContentTypeJavascript, script, 100);
+  const GoogleString combined_url =
+      Encode(kTestDomain, "jc", "0", MultiUrl(kJsUrl1, kJsUrl2), "js");
+  GoogleString content;
+  ASSERT_TRUE(FetchResourceUrl(combined_url, &content));
+  const size_t limit = 2 * script.size() + 100;
+  EXPECT_LT(limit, content.size());
+
+  lru_cache()->Clear();
+  http_cache()->set_max_cacheable_response_content_length(limit);
+  EXPECT_FALSE(TryFetchResource(combined_url));
+}
+
 class JsCombineAndCacheExtendFilterTest : public JsCombineFilterTest {
   void SetUpExtraFilters() override {
     options()->SoftEnableFilterForTesting(RewriteOptions::kExtendCacheScripts);

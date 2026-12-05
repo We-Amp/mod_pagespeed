@@ -648,6 +648,17 @@ void CriticalSelectorFilter::RenderSummary(int pos, HtmlElement* element,
     }
   }
 
+  // The <noscript> copy below holds the link as written; a link with
+  // "</noscript" in an attribute is left alone.
+  for (const auto& attr : own_attrs) {
+    const char* value = attr.escaped_value();
+    if (FindIgnoreCase(attr.name_str(), "</noscript") != StringPiece::npos ||
+        (value != nullptr &&
+         FindIgnoreCase(value, "</noscript") != StringPiece::npos)) {
+      return;
+    }
+  }
+
   // Likewise a stylesheet none of whose media can apply to a screen.
   StringVector all_media;
   css_util::VectorizeMediaAttribute(summary.media_from_html, &all_media);

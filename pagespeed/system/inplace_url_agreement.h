@@ -65,6 +65,16 @@ bool InPlaceRawPathIsCanonical(StringPiece request_target,
 bool InPlaceRawTargetIsCanonical(StringPiece request_target,
                                  const GoogleUrl& module_url);
 
+// True when `host_header`, the Host header's value, names `module_host`, the
+// host of the module's URL: `module_host` byte for byte, optionally followed
+// by ':' and a decimal port.
+bool InPlaceHostHeaderAgrees(StringPiece host_header, StringPiece module_host);
+
+// True when `server_query`, the query the server serves the request under
+// (without its '?'), is byte for byte the query of `module_url`, the URL a
+// response would be recorded under.
+bool InPlaceQueryAgrees(StringPiece server_query, const GoogleUrl& module_url);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_SYSTEM_INPLACE_URL_AGREEMENT_H_

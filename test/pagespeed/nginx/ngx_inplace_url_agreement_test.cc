@@ -65,7 +65,8 @@ TEST(NgxInPlaceUrlAgreementWiringTest, TheInPlaceBranchConsultsTheDecision) {
   // decision was made on is not recorded, on either recording path.
   EXPECT_NE(
       GoogleString::npos,
-      cc.find("ps_in_place_url_agrees(r,url)){ctx->in_place_uri="
+      cc.find("ps_in_place_url_agrees(r,url)&&ps_in_place_host_header_agrees("
+              "r)){ctx->in_place_uri="
               "str_to_string_piece(r->uri).as_string();ctx->in_place_args="
               "str_to_string_piece(r->args).as_string();"));
   EXPECT_NE(GoogleString::npos,
@@ -80,9 +81,63 @@ TEST(NgxInPlaceUrlAgreementWiringTest, TheInPlaceBranchConsultsTheDecision) {
   // is entered only when the two readings agree.
   EXPECT_NE(GoogleString::npos,
             cc.find("(r->method&(NGX_HTTP_GET|NGX_HTTP_HEAD))&&!r->internal&&"
-                    "ps_in_place_url_agrees(r,url)){"))
+                    "ps_in_place_url_agrees(r,url)&&"
+                    "ps_in_place_host_header_agrees(r)){"))
       << "the in-place branch of ps_resource_handler no longer requires the "
          "server and the module to read the request alike";
+}
+
+// The Host header names the host nginx matched the request to.
+TEST(NgxInPlaceUrlAgreementWiringTest, TheHostHeaderMustNameTheKeyedHost) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/nginx/ngx_pagespeed.cc");
+  EXPECT_NE(GoogleString::npos,
+            cc.find("returnInPlaceHostHeaderAgrees(str_to_string_piece(r->"
+                    "headers_in.host->value),str_to_string_piece(r->headers_in."
+                    "server));"))
+      << "the Host header is no longer compared with the host nginx matched "
+         "the request to";
+}
+
+// A response is recorded, on either substrate, only when the URL's query is
+// the one nginx serves the request under.
+TEST(NgxInPlaceUrlAgreementWiringTest, OnlyTheServedQueryIsRecorded) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/nginx/ngx_pagespeed.cc");
+  EXPECT_NE(GoogleString::npos,
+            cc.find("ctx->in_place_record_key_agrees=InPlaceQueryAgrees("
+                    "str_to_string_piece(r->args),url)&&"))
+      << "the record key's query is no longer compared with nginx's";
+  EXPECT_NE(GoogleString::npos,
+            cc.find("if(ctx->in_place_record_key_agrees&&!(r->method&"
+                    "NGX_HTTP_HEAD)){ctx->daemon_record_pending=true;}"))
+      << "the daemon record mark no longer requires the record key's query "
+         "to be nginx's";
+  const size_t filter = cc.find("ngx_int_tps_in_place_check_header_filter(");
+  ASSERT_NE(GoogleString::npos, filter);
+  const size_t decline = cc.find(
+      "if((r->method&NGX_HTTP_HEAD)||!ctx->in_place_record_key_agrees)"
+      "{returnps_decline_request(r);}",
+      filter);
+  ASSERT_NE(GoogleString::npos, decline)
+      << "a classic in-place miss no longer declines a request whose record "
+         "key's query is not nginx's";
+  EXPECT_LT(decline,
+            cc.find("ctx->recorder=MakeIproRecorderIfClassic(", filter));
+}
+
+// A request without a Host header is recorded only when it names no host
+// either; one that names its host elsewhere is looked up but not recorded.
+TEST(NgxInPlaceUrlAgreementWiringTest,
+     ANamedHostWithoutHostHeaderIsNotRecorded) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/nginx/ngx_pagespeed.cc");
+  EXPECT_NE(GoogleString::npos,
+            cc.find("ctx->in_place_record_key_agrees=InPlaceQueryAgrees("
+                    "str_to_string_piece(r->args),url)&&(r->headers_in.host!="
+                    "nullptr||r->headers_in.server.len==0);"))
+      << "a request that names its host without a Host header may be "
+         "recorded";
 }
 
 }  // namespace

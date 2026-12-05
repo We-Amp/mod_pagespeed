@@ -173,6 +173,23 @@ class ResponseHeaders : public Headers<HttpResponseHeaders> {
            IsShareableForCookieRequest();
   }
 
+  // Whether the response sets a cookie (Set-Cookie or Set-Cookie2).
+  // In-place optimization neither records nor optimizes such a response,
+  // and adds no s-maxage to it.
+  bool SetsCookie() const {
+    return Has(HttpAttributes::kSetCookie) || Has(HttpAttributes::kSetCookie2);
+  }
+
+  // For a response about to be sent in answer to a request with these
+  // properties: may in-place optimization add its shared-cache lifetime
+  // (s-maxage) to it?  Call ComputeCaching() first, on the headers as they
+  // are before the s-maxage; SetSMaxAge and ApplySMaxAge do not ask.
+  //
+  // True for a 200 that is proxy-cacheable for this request, varies on
+  // nothing beyond Accept-Encoding, passes MayShareForRequest(), and sets no
+  // cookie.
+  bool MayAddSMaxAgeForRequest(RequestHeaders::Properties properties) const;
+
   // The zero-arg version of IsProxyCacheable gives a pessimistic answer,
   // assuming the request has cookies, there is no validator, and we
   // respect Vary.

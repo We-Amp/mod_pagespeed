@@ -160,6 +160,8 @@ Write-Host "Creating pagespeed.config..." -ForegroundColor Yellow
 $pagespeedConfig = @"
 pagespeed on
 pagespeed RewriteLevel CoreFilters
+# The tests enable non-core filters and set options per request.
+pagespeed AllowAllRequestOptions on
 pagespeed FileCachePath C:\PageSpeed\cache
 pagespeed Statistics on
 pagespeed StatisticsLogging on

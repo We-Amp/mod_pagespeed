@@ -20,6 +20,7 @@
 #include "net/instaweb/rewriter/public/strip_scripts_filter.h"
 
 #include "pagespeed/kernel/base/basictypes.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/html/html_parse.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
@@ -53,6 +54,18 @@ TEST_F(StripScriptsFilterTest, RemoveScriptInline) {
                    "<head><script>alert('Alert, alert!')"
                    "</script></head><body>Hello, world!</body>",
                    "<head></head><body>Hello, world!</body>");
+}
+
+TEST_F(StripScriptsFilterTest, KeepScriptInsideSometimesLiteralElement) {
+  // Content of noscript, noembed and noframes is left as it is; a script
+  // outside them is removed.
+  for (const char* name : {"noscript", "noembed", "noframes"}) {
+    ValidateExpected(
+        name,
+        StrCat("<body><", name, ">a<script>x</script>b</", name,
+               "><script>y</script></body>"),
+        StrCat("<body><", name, ">a<script>x</script>b</", name, "></body>"));
+  }
 }
 
 }  // namespace net_instaweb

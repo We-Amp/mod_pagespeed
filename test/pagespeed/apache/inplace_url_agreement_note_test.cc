@@ -282,6 +282,60 @@ TEST_F(InPlaceUrlAgreementNoteTest, TheHostIsComparedWithoutCase) {
                     "www.example.com"));
 }
 
+// Only a request whose Host header names the host of the module's URL is
+// optimized in place.
+TEST_F(InPlaceUrlAgreementNoteTest,
+       OnlyAHostHeaderNamingTheKeyedHostIsInPlace) {
+  for (const char* host : {"www.example.com", "www.example.com:8080"}) {
+    request_rec* request = NewRequest("/js/app.js");
+    request->headers_in = apr_table_make(pool_, 1);
+    apr_table_set(request->headers_in, "Host", host);
+    EXPECT_TRUE(Save(request, "http://www.example.com/js/app.js")) << host;
+    EXPECT_TRUE(InstawebContext::InPlaceUrlAgreed(request)) << host;
+  }
+  for (const char* host :
+       {"other.example.com", "other.example.com:80", "www.example.com.",
+        "www.example.com.:80", "WWW.Example.com", "www.example.com:http",
+        "www.example.com.other.example", ""}) {
+    request_rec* request = NewRequest("/js/app.js");
+    request->headers_in = apr_table_make(pool_, 1);
+    apr_table_set(request->headers_in, "Host", host);
+    EXPECT_FALSE(Save(request, "http://www.example.com/js/app.js")) << host;
+    EXPECT_FALSE(InstawebContext::InPlaceUrlAgreed(request)) << host;
+  }
+  // Without a Host header the key's host is httpd's own name.
+  request_rec* none = NewRequest("/js/app.js");
+  none->headers_in = apr_table_make(pool_, 1);
+  EXPECT_TRUE(Save(none, "http://www.example.com/js/app.js"));
+}
+
+// A response is recorded only under a URL whose query is the one httpd
+// serves the request under.
+TEST_F(InPlaceUrlAgreementNoteTest, OnlyTheQueryHttpdServesIsRecorded) {
+  const struct {
+    const char* args;  // request->args; nullptr for no query
+    const char* key;   // the URL the response would be recorded under
+    bool records;
+  } kCases[] = {
+      {nullptr, "http://www.example.com/app.js", true},
+      {"", "http://www.example.com/app.js?", true},
+      {"", "http://www.example.com/app.js", true},
+      {"v=1", "http://www.example.com/app.js?v=1", true},
+      {"v=1&PageSpeed=noscript", "http://www.example.com/app.js?v=1", false},
+      {"PageSpeedNoop=1", "http://www.example.com/app.js", false},
+      {"v=1", "http://www.example.com/app.js", false},
+      {nullptr, "http://www.example.com/app.js?v=1", false},
+      {"q=\"x\"", "http://www.example.com/app.js?q=\"x\"", false},
+  };
+  for (const auto& c : kCases) {
+    request_rec* request = NewRequest("/app.js");
+    if (c.args != nullptr) request->args = apr_pstrdup(pool_, c.args);
+    EXPECT_EQ(c.records, InstawebContext::InPlaceRecordQueryAgrees(
+                             request, GoogleUrl(c.key)))
+        << (c.args == nullptr ? "(none)" : c.args) << " " << c.key;
+  }
+}
+
 TEST_F(InPlaceUrlAgreementNoteTest, TheSchemeIsPartOfTheReading) {
   // A request line naming another scheme than the one httpd serves the
   // request under is left to Apache; the same scheme agrees, in any case.
@@ -435,6 +489,49 @@ TEST_F(InPlaceUrlAgreementNoteTest, ASubrequestKeepsTheMainRequestsVerdict) {
   EXPECT_FALSE(Save(subrequest, "http://www.example.com/styles/site.css"));
 }
 
+// httpd answers a request with an error by redirecting it to the site's
+// local ErrorDocument: ap_die sets the status on the request that failed, and
+// the redirected request starts with that status.  Such a request, and every
+// subrequest made while serving it, is an error pass.
+TEST_F(InPlaceUrlAgreementNoteTest, AnErrorDocumentRequestIsAnErrorPass) {
+  request_rec* plain = NewRequest("/styles/site.css");
+  plain->status = HTTP_OK;
+  EXPECT_FALSE(InstawebContext::IsErrorPass(plain));
+
+  // An internal redirect without an error (a rewrite, a fallback resource).
+  request_rec* rewritten = NewRequest("/index.php");
+  rewritten->status = HTTP_OK;
+  rewritten->prev = plain;
+  EXPECT_FALSE(InstawebContext::IsErrorPass(rewritten));
+
+  request_rec* refused = NewRequest("/private/site.css");
+  refused->status = HTTP_FORBIDDEN;
+  EXPECT_TRUE(InstawebContext::IsErrorPass(refused));
+  request_rec* error_document = NewRequest("/errors/403.html");
+  error_document->status = HTTP_FORBIDDEN;
+  error_document->prev = refused;
+  EXPECT_TRUE(InstawebContext::IsErrorPass(error_document));
+  // Whatever the error, and whatever a handler set the status to since.
+  error_document->status = HTTP_OK;
+  EXPECT_TRUE(InstawebContext::IsErrorPass(error_document));
+
+  // A subrequest of the error document starts at HTTP_OK again.
+  request_rec* include = NewRequest("/errors/footer.html");
+  include->status = HTTP_OK;
+  include->main = error_document;
+  EXPECT_TRUE(InstawebContext::IsErrorPass(include));
+  request_rec* nested = NewRequest("/errors/logo.png");
+  nested->status = HTTP_OK;
+  nested->main = include;
+  EXPECT_TRUE(InstawebContext::IsErrorPass(nested));
+
+  // A subrequest of an ordinary page is not.
+  request_rec* page_include = NewRequest("/footer.html");
+  page_include->status = HTTP_OK;
+  page_include->main = plain;
+  EXPECT_FALSE(InstawebContext::IsErrorPass(page_include));
+}
+
 // --- The scheme of an origin-form request ----------------------------------
 
 class OriginFormSchemeTest : public RewriteTestBase {
@@ -567,23 +664,90 @@ TEST(InPlaceUrlAgreementWiringTest, TheMappingHooksAreRegisteredAndPlaced) {
       cc.find("InstawebHandler::NoteInPlaceTargetHookOrder();", post_config));
 }
 
-TEST(InPlaceUrlAgreementWiringTest, BothRecordersRequireAnUnrewrittenTarget) {
+TEST(InPlaceUrlAgreementWiringTest, NoInPlacePathRunsForAMovedTarget) {
   const GoogleString cc =
       ReadStrippedSource("pagespeed/apache/instaweb_handler.cc");
   const size_t handler = cc.find("boolInstawebHandler::HandleAsInPlace(){");
   ASSERT_NE(GoogleString::npos, handler);
+  const size_t gate =
+      cc.find("if(!InstawebContext::InPlaceTargetKept(request_)){", handler);
+  ASSERT_NE(GoogleString::npos, gate)
+      << "a request httpd redirected or rewrote is optimized in place";
+  const size_t gate_end = cc.find("}", gate);
+  EXPECT_NE(GoogleString::npos,
+            cc.substr(gate, gate_end - gate).find("returnhandled;"));
+  // Neither served nor recorded, on either substrate.
+  for (const char* path :
+       {"ServeFromDaemonSubstrate()", "MakeDaemonIproRecorderIfReady(",
+        "FetchInPlaceResource(", "MakeIproRecorderIfClassic("}) {
+    const size_t at = cc.find(path, handler);
+    ASSERT_NE(GoogleString::npos, at) << path;
+    EXPECT_LT(gate, at) << path << " runs for a request whose target moved";
+  }
+}
+
+// After the moved-target gate, both recorders also require the query httpd
+// serves to be the one the response is recorded under.
+TEST(InPlaceUrlAgreementWiringTest, BothRecordersRequireTheQueryToAgree) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/apache/instaweb_handler.cc");
+  const size_t handler = cc.find("boolInstawebHandler::HandleAsInPlace(){");
+  ASSERT_NE(GoogleString::npos, handler);
+  const size_t gate =
+      cc.find("if(!InstawebContext::InPlaceTargetKept(request_)){", handler);
+  ASSERT_NE(GoogleString::npos, gate);
   const size_t kept = cc.find(
-      "constboolmay_record=InstawebContext::InPlaceTargetKept(request_);",
+      "constboolmay_record="
+      "InstawebContext::InPlaceRecordQueryAgrees(request_,stripped_gurl_);",
       handler);
   ASSERT_NE(GoogleString::npos, kept);
-  EXPECT_NE(GoogleString::npos,
-            cc.find("if(!request_->header_only&&may_record){", kept));
-  EXPECT_NE(GoogleString::npos,
-            cc.find("!request_->header_only&&!may_record){", kept));
+  EXPECT_LT(gate, kept);
+  const size_t daemon_gate =
+      cc.find("if(!request_->header_only&&may_record){", kept);
+  ASSERT_NE(GoogleString::npos, daemon_gate);
+  const size_t classic_gate =
+      cc.find("!request_->header_only&&!may_record){", kept);
+  ASSERT_NE(GoogleString::npos, classic_gate);
   const size_t daemon = cc.find("MakeDaemonIproRecorderIfReady(", handler);
   const size_t classic = cc.find("MakeIproRecorderIfClassic(", handler);
-  EXPECT_LT(kept, daemon);
-  EXPECT_LT(cc.find("!request_->header_only&&!may_record){", kept), classic);
+  EXPECT_LT(daemon_gate, daemon);
+  EXPECT_LT(classic_gate, classic);
+}
+
+// The handler and the map_to_storage hook leave an ErrorDocument pass to
+// httpd: the handler before it reads the URL, the hook before it takes the
+// document off the filesystem.
+TEST(InPlaceUrlAgreementWiringTest, AnErrorPassIsLeftToHttpd) {
+  const GoogleString cc =
+      ReadStrippedSource("pagespeed/apache/instaweb_handler.cc");
+  const char kGate[] =
+      "if(InstawebContext::IsErrorPass(request)){returnDECLINED;}";
+  const size_t handler =
+      cc.find("apr_status_tInstawebHandler::instaweb_handler");
+  ASSERT_NE(GoogleString::npos, handler);
+  const size_t handler_gate = cc.find(kGate, handler);
+  ASSERT_NE(GoogleString::npos, handler_gate)
+      << "the handler answers an ErrorDocument pass";
+  const size_t url = cc.find("InstawebContext::MakeRequestUrl(", handler);
+  ASSERT_NE(GoogleString::npos, url);
+  EXPECT_LT(handler_gate, url);
+
+  const size_t hook =
+      cc.find("apr_status_tInstawebHandler::instaweb_map_to_storage(");
+  ASSERT_NE(GoogleString::npos, hook);
+  const size_t hook_gate = cc.find(kGate, hook);
+  ASSERT_NE(GoogleString::npos, hook_gate)
+      << "map_to_storage takes an ErrorDocument pass off the filesystem";
+  const size_t resource = cc.find("get_instaweb_resource_url(request,", hook);
+  ASSERT_NE(GoogleString::npos, resource);
+  EXPECT_LT(hook_gate, resource);
+
+  // The HTML cache's pass classification uses the same rule.
+  const GoogleString html =
+      ReadStrippedSource("pagespeed/apache/apache_daemon_html.cc");
+  EXPECT_NE(GoogleString::npos,
+            html.find("if(InstawebContext::IsErrorPass(r)){*cause="
+                      "\"error_document\";"));
 }
 
 }  // namespace

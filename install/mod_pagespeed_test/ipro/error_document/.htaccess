@@ -1,0 +1,6 @@
+# system/test_ipro.py (TestIproErrorDocument): keeps_writing.lua's response
+# is answered with this ErrorDocument.
+ErrorDocument 500 /mod_pagespeed_test/ipro/error_document/custom_500.html
+<Files "*.lua">
+  SetHandler lua-script
+</Files>

@@ -72,4 +72,19 @@ bool InPlaceRawTargetIsCanonical(StringPiece request_target,
          request_target == module_url.PathAndLeaf();
 }
 
+bool InPlaceHostHeaderAgrees(StringPiece host_header, StringPiece module_host) {
+  if (module_host.empty() || !host_header.starts_with(module_host)) {
+    return false;
+  }
+  // What may follow the name: nothing, or ':' and a decimal port.
+  host_header.remove_prefix(module_host.size());
+  return host_header.empty() ||
+         (host_header[0] == ':' &&
+          host_header.find_first_not_of("0123456789", 1) == StringPiece::npos);
+}
+
+bool InPlaceQueryAgrees(StringPiece server_query, const GoogleUrl& module_url) {
+  return module_url.IsWebValid() && module_url.Query() == server_query;
+}
+
 }  // namespace net_instaweb

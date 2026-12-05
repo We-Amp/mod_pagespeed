@@ -222,8 +222,16 @@ run_tests() {
     export PAGESPEED_HTTPS_HOST="${PAGESPEED_HTTPS_HOST:-localhost}"
     export PAGESPEED_HTTPS_PORT="${ENVOY_HTTPS_PORT:-${PAGESPEED_HTTPS_PORT:-8443}}"
 
+    # Lane fixture mode_vhosts (test/system/conftest.py KNOWN_LANE_FIXTURES):
+    # setup_envoy_test.sh configures pagespeed-off.example.com and
+    # pagespeed-standby.example.com as PageSpeed virtual hosts on the HTTP
+    # listener.
+    export PAGESPEED_MODE_VHOSTS_PORT="$PAGESPEED_PORT"
+    export PAGESPEED_LANE_FIXTURES="${PAGESPEED_LANE_FIXTURES:+$PAGESPEED_LANE_FIXTURES,}mode_vhosts"
+
     log_info "Test server: http://$PAGESPEED_HOST:$PAGESPEED_PORT (Envoy)"
     log_info "HTTPS server: https://$PAGESPEED_HTTPS_HOST:$PAGESPEED_HTTPS_PORT"
+    log_info "Lane fixtures: ${PAGESPEED_LANE_FIXTURES:-<none>}"
 
     # Default to running both automatic/ and envoy/ test directories:
     # - automatic/ contains the golden standard tests shared with Apache. These test

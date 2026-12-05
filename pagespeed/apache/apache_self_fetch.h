@@ -40,7 +40,9 @@ bool ApacheSelfFetchPeerIsThisServer(const apr_sockaddr_t* peer,
 // and authorization hooks treat it as a remote client.  Returns whether it
 // relabeled.  A request from any other address is left alone, whatever its
 // User-Agent, so the marker cannot be used to step around a rule that names
-// a client's address.
+// a client's address.  That holds for the address mod_remoteip gave the
+// request as well: a visitor forwarded by a proxy on this host has a peer
+// that is this server and a client address that is not, and is left alone.
 bool ApacheTreatSelfFetchAsRemote(request_rec* r);
 
 }  // namespace net_instaweb

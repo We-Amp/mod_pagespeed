@@ -126,6 +126,11 @@ class IproRecorder : public Writer {
     return origin_caching_headers_ != nullptr;
   }
 
+  // Whether the origin's headers, as SetOriginCachingHeaders last received
+  // them, set a cookie.  A response that sets a cookie is not recorded
+  // (ResponseHeaders::SetsCookie).
+  bool origin_sets_cookie() const { return origin_sets_cookie_; }
+
   // The names SetOriginCachingHeaders takes.  Vary is last: it is merged
   // into the final headers rather than replacing them.
   static const char* const kOriginCachingHeaderNames[];
@@ -148,6 +153,7 @@ class IproRecorder : public Writer {
 
  private:
   std::unique_ptr<ResponseHeaders> origin_caching_headers_;
+  bool origin_sets_cookie_ = false;
 };
 
 }  // namespace net_instaweb

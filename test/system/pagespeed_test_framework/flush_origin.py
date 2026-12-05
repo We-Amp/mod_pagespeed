@@ -32,8 +32,13 @@ Routes (the path after /mod_pagespeed_test/flush_origin/):
                                keep; with ?gate=K the second window
                                waits for a request to release?key=K (or
                                GATE_TIMEOUT_S) instead of FLUSH_PAUSE_S
-  release?key=K                opens gate K: the held split_head page sends
-                               its second window
+  release?key=K                opens gate K: the held split_head or
+                               doctype_flush page sends its second window
+  doctype_flush                Content-Security-Policy: script-src 'self'
+                               (left out with ?csp=none); the doctype is
+                               flushed on its own, before the first element,
+                               then comes a page with an inline script of
+                               more than 3000 bytes; ?gate=K as for split_head
   link_header                  one unflushed HTML response without a
                                canonical, whose Link header has a preload, a
                                stale canonical and a preconnect entry
@@ -105,6 +110,12 @@ SPLIT_HEAD_LINK = (
     "</mod_pagespeed_test/rule_packs/app.css>; rel=preload; as=style, "
     "<https://wrong.example.com/split>; rel=canonical"
 )
+
+# doctype_flush's policy, and its inline script: larger than the 3000 bytes
+# from which outline_javascript moves a script out of the page, and a string,
+# so that minifying leaves it that large.
+DOCTYPE_FLUSH_CSP = "script-src 'self'"
+DOCTYPE_FLUSH_SCRIPT = 'window.doctype_flush="' + "x" * 3000 + '";'
 
 XHTML_HEAD = (
     '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" '
@@ -297,6 +308,29 @@ class FlushOriginHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self._chunk(first, pause=FLUSH_PAUSE_S)
             self._chunk(b"</head>\n<body>\n<p>A head split by a flush.</p>\n</body>\n</html>\n")
+            self._end_chunks()
+        elif route == "doctype_flush":
+            # The doctype goes out on its own, before the first element.
+            extra = []
+            if query.get("csp", [""])[0] != "none":
+                extra.append(("Content-Security-Policy", DOCTYPE_FLUSH_CSP))
+            self._start("text/html; charset=UTF-8", extra)
+            gate = query.get("gate", [""])[0]
+            if gate:
+                # As for split_head: the rest waits until the client has the
+                # headers, so the flush falls between the two.
+                self._chunk(b"<!DOCTYPE html>\n")
+                self._gate(gate).wait(GATE_TIMEOUT_S)
+                with self.server.gate_lock:
+                    self.server.gates.pop(gate, None)
+            else:
+                self._chunk(b"<!DOCTYPE html>\n", pause=FLUSH_PAUSE_S)
+            self._chunk(
+                (
+                    "<html><head><title>Doctype flush</title></head><body>"
+                    "<script>%s</script></body></html>\n" % DOCTYPE_FLUSH_SCRIPT
+                ).encode()
+            )
             self._end_chunks()
         elif route == "release":
             self._gate(query.get("key", [""])[0]).set()

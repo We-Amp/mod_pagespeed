@@ -88,13 +88,6 @@ const EnvoyRewriteOptions* EnvoyServerContext::FindOptionsForHost(
 
 const RewriteOptions* EnvoyServerContext::GetOptionsForHost(
     StringPiece hostname) {
-  // Check if we have a cached merged options for this host.
-  GoogleString hostname_str = hostname.as_string();
-  auto it = merged_options_cache_.find(hostname_str);
-  if (it != merged_options_cache_.end()) {
-    return it->second.get();
-  }
-
   // Look up VHost-specific options.
   const EnvoyRewriteOptions* vhost_options = FindOptionsForHost(hostname);
   if (vhost_options == nullptr) {
@@ -102,15 +95,17 @@ const RewriteOptions* EnvoyServerContext::GetOptionsForHost(
     return global_options();
   }
 
-  // Create merged options: global + VHost.
-  auto* merged = EnvoyRewriteOptions::DynamicCast(global_options()->Clone());
-  merged->Merge(*vhost_options);
-  merged->Freeze();
-
-  // Cache the merged options.
-  merged_options_cache_[hostname_str] =
-      std::unique_ptr<EnvoyRewriteOptions>(merged);
-  return merged_options_cache_[hostname_str].get();
+  // One merged (global + VHost) copy per configured VHost, made on first use
+  // and kept for the lifetime of this server context.
+  std::lock_guard<std::mutex> lock(merged_options_mutex_);
+  std::unique_ptr<EnvoyRewriteOptions>& merged =
+      merged_options_cache_[vhost_options];
+  if (merged == nullptr) {
+    merged.reset(EnvoyRewriteOptions::DynamicCast(global_options()->Clone()));
+    merged->Merge(*vhost_options);
+    merged->Freeze();
+  }
+  return merged.get();
 }
 
 RewriteOptions* EnvoyServerContext::NewRequestOptions(

@@ -27,6 +27,8 @@
 #include "pagespeed/envoy/envoy_server_context.h"
 
 #include <memory>
+#include <thread>
+#include <vector>
 
 #include "gtest/gtest.h"
 #include "net/instaweb/rewriter/public/process_context.h"
@@ -279,6 +281,50 @@ TEST_F(EnvoyServerContextVHostTest, GetOptionsForHostCachesMergedOptions) {
 
   // Same hostname should return cached options (same pointer).
   EXPECT_EQ(opts1, opts2);
+}
+
+// Hosts that match the same virtual host share one merged copy, so the
+// number of copies is set by the configuration, not by the requests.
+TEST_F(EnvoyServerContextVHostTest, GetOptionsForHostSharesCopyPerVHost) {
+  const RewriteOptions* www =
+      server_context_->GetOptionsForHost("www.example.com");
+  const RewriteOptions* shop =
+      server_context_->GetOptionsForHost("shop.example.com");
+  const RewriteOptions* api =
+      server_context_->GetOptionsForHost("api.example.com");
+  EXPECT_EQ(www, shop);
+  EXPECT_NE(www, api);
+}
+
+// Lookups from several threads at once all get the same copy, and it stays
+// valid.  The server's options are frozen once configured, as at startup.
+TEST_F(EnvoyServerContextVHostTest, GetOptionsForHostFromManyThreads) {
+  server_context_->global_options()->ComputeSignature();
+  constexpr int kThreads = 8;
+  constexpr int kLookups = 200;
+  std::vector<const RewriteOptions*> seen(kThreads, nullptr);
+  std::vector<std::thread> threads;
+  for (int t = 0; t < kThreads; ++t) {
+    threads.emplace_back([this, t, &seen] {
+      for (int i = 0; i < kLookups; ++i) {
+        const RewriteOptions* opts = server_context_->GetOptionsForHost(
+            StrCat("host", IntegerToString(i), ".example.com"));
+        if (seen[t] == nullptr) {
+          seen[t] = opts;
+        }
+        EXPECT_EQ(seen[t], opts);
+        EXPECT_EQ(
+            2000,
+            EnvoyRewriteOptions::DynamicCast(opts)->html_rewrite_deadline_ms());
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  for (int t = 1; t < kThreads; ++t) {
+    EXPECT_EQ(seen[0], seen[t]);
+  }
 }
 
 // Test GetOptionsForHost with no VHost match returns global.

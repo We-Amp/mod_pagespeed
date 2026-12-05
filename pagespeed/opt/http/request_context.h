@@ -195,6 +195,16 @@ class RequestContext : public RefCounted<RequestContext> {
     x.CopyToString(&sticky_query_parameters_token_);
   }
 
+  // True when RewriteQuery::Scan() applied PageSpeed options that this
+  // request carried in its request headers or cookies.  In-place
+  // optimization then serves its optimized response private.
+  bool options_from_request_headers() const {
+    return options_from_request_headers_;
+  }
+  void set_options_from_request_headers(bool x) {
+    options_from_request_headers_ = x;
+  }
+
   // Authorized a particular external domain to be fetched from. The caller of
   // this method MUST ensure that the domain is not some internal site within
   // the firewall/LAN hosting the server. Note that this doesn't affect
@@ -290,6 +300,8 @@ class RequestContext : public RefCounted<RequestContext> {
   // The token specified by query parameter or header that must match the
   // configured value for options to be converted to cookies.
   GoogleString sticky_query_parameters_token_;
+
+  bool options_from_request_headers_;
 
   bool options_set_;
   HttpOptions options_;

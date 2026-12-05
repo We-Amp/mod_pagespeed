@@ -29,6 +29,7 @@ from pagespeed_test_framework.stats import settled_stats
 
 FONT_URL = "/modpagespeed_http/not_really_a_font.woff"
 FONT_TEXT = "This is not really font data"
+COOKIE_FONT_URL = "/modpagespeed_http/cookie/not_really_a_font.woff"
 
 
 @pytest.mark.requires_stats
@@ -39,9 +40,11 @@ class TestProxyNonPagespeedContent:
 
     The stand-in origin serves the font with an explicit Cache-Control
     lifetime, as the real origin did, because the module does not cache an
-    unknown content type heuristically. The origin also sets a cookie on
-    every response: the proxied copy must not carry it to browsers under
-    the proxying site's own domain.
+    unknown content type heuristically. Its /do_not_modify/cookie/ copy of
+    the same file also sets a cookie: that response is never stored (a
+    response that sets a cookie is fetched from the origin each time), and
+    the proxied copy must not carry the cookie to browsers under the proxying
+    site's own domain.
     """
 
     def test_proxied_non_pagespeed_content_is_cached_locally(
@@ -58,6 +61,20 @@ class TestProxyNonPagespeedContent:
         assert_stat_delta(before, after, "cache_hits", 1)
         assert_stat_delta(before, after, "cache_misses", 0)
 
+    def test_cookie_setting_proxied_content_is_not_cached_locally(
+        self, client: PageSpeedClient, stats_snapshot
+    ):
+        first = client.get(COOKIE_FONT_URL)
+        require_status_ok(first, COOKIE_FONT_URL)
+        assert FONT_TEXT in first.text, first.text[:200]
+        before = settled_stats(stats_snapshot, ["cache_hits", "cache_misses"])
+        second = client.get(COOKIE_FONT_URL)
+        require_status_ok(second, COOKIE_FONT_URL)
+        assert FONT_TEXT in second.text, second.text[:200]
+        after = stats_snapshot()
+        assert_stat_delta(before, after, "cache_hits", 0)
+        assert_stat_delta(before, after, "cache_misses", 1)
+
     def test_proxied_non_pagespeed_content_strips_origin_cookies(
         self, client: PageSpeedClient
     ):
@@ -67,8 +84,8 @@ class TestProxyNonPagespeedContent:
         not sanitize it (no cross-domain decode); the strip has to happen
         where the fetched headers are handed to Apache.
         """
-        response = client.get(FONT_URL)
-        require_status_ok(response, FONT_URL)
+        response = client.get(COOKIE_FONT_URL)
+        require_status_ok(response, COOKIE_FONT_URL)
         assert FONT_TEXT in response.text, response.text[:200]
         assert response.header_values("Set-Cookie") == [], (
             f"proxied passthrough leaks origin cookies: "
@@ -77,10 +94,10 @@ class TestProxyNonPagespeedContent:
         # The origin really does set the cookie, or the strip above proves
         # nothing.
         origin = client.get(
-            "/do_not_modify/not_really_a_font.woff",
+            "/do_not_modify/cookie/not_really_a_font.woff",
             headers={"Host": "selfsigned.modpagespeed.com"},
         )
-        require_status_ok(origin, "origin not_really_a_font.woff")
+        require_status_ok(origin, "origin cookie/not_really_a_font.woff")
         assert any(
             v.startswith("test-cookie") for v in origin.header_values("Set-Cookie")
         ), f"origin cookie missing: {origin.header_values('Set-Cookie')}"
@@ -151,6 +168,28 @@ class TestProxyContentTypeRequired:
     def test_content_with_content_type_is_proxied(self, client: PageSpeedClient):
         response = client.get("/content_type_present/")
         require_status_ok(response, "/content_type_present/")
+        assert "This file should be proxied" in response.text, response.text[:200]
+
+
+@pytest.mark.apache_only  # httpd's ErrorDocument after an access refusal
+@pytest.mark.requires_fixture("flush_origin", "debug_conf_dirs")
+class TestProxiedPathRefusedWithAnErrorDocument:
+    """A proxied path behind an access rule (X-Reading-Pass) whose refusal
+    the site answers with a local ErrorDocument: the refused client gets the
+    403 and the document, not the proxied content (setup_apache_test.sh,
+    configure_flush_origin_proxy)."""
+
+    PATH = "/mod_pagespeed_refused_proxy/"
+
+    def test_refused_client_gets_the_error_document(self, client: PageSpeedClient):
+        response = client.get(self.PATH)
+        assert response.status == 403, f"HTTP {response.status}: {response.text[:200]}"
+        assert "reading-refused" in response.text, response.text[:300]
+        assert "This file should be proxied" not in response.text
+
+    def test_admitted_client_gets_the_proxied_content(self, client: PageSpeedClient):
+        response = client.get(self.PATH, headers={"X-Reading-Pass": "granted"})
+        require_status_ok(response, self.PATH)
         assert "This file should be proxied" in response.text, response.text[:200]
 
 

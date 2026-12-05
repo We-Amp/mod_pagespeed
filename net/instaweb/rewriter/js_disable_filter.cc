@@ -34,19 +34,28 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// Holds an element's original onload handler for the deferJs runtime.
+const char kPagespeedOnload[] = "data-pagespeed-onload";
+
+}  // namespace
+
 const char JsDisableFilter::kEnableJsExperimental[] =
     "window.pagespeed = window.pagespeed || {};"
     "window.pagespeed.defer_js_experimental=true;";
 const char JsDisableFilter::kElementOnloadCode[] =
     "var elem=this;"
-    "if (this==window) elem=document.body;"
-    "elem.setAttribute('data-pagespeed-loaded', 1)";
+    "if (this==window) elem=document.querySelector('body');"
+    "elem.pagespeedLoaded=true";
 
-JsDisableFilter::JsDisableFilter(RewriteDriver* driver)
+JsDisableFilter::JsDisableFilter(RewriteDriver* driver,
+                                 bool after_defer_javascript)
     : CommonFilter(driver),
       script_tag_scanner_(driver),
       index_(0),
-      ie_meta_tag_written_(false) {}
+      ie_meta_tag_written_(false),
+      after_defer_javascript_(after_defer_javascript) {}
 
 JsDisableFilter::~JsDisableFilter() {}
 
@@ -217,8 +226,14 @@ void JsDisableFilter::StartElementImpl(HtmlElement* element) {
   // The replacement onload handler is an inline event-handler attribute
   // whose original is only re-triggered by the deferJs runtime; leave the
   // handler alone when the page's CSP forbids either.
-  if (onload != nullptr && CspPermitsInlineScript() &&
-      CspPermitsInlineScriptAttribute()) {
+  // After defer_javascript's instance, a handler that is already the
+  // replacement was moved by that instance and stays as it is.
+  const bool moved_by_earlier_instance =
+      after_defer_javascript_ && onload != nullptr &&
+      onload->DecodedValueOrNull() != nullptr &&
+      StringPiece(onload->DecodedValueOrNull()) == kElementOnloadCode;
+  if (onload != nullptr && !moved_by_earlier_instance &&
+      CspPermitsInlineScript() && CspPermitsInlineScriptAttribute()) {
     // The onload value can be any script. It's not necessary that it is
     // always javascript. But we don't have any way of identifying it.
     // For now let us assume it is JS, which is the case in majority.
@@ -226,7 +241,16 @@ void JsDisableFilter::StartElementImpl(HtmlElement* element) {
     // TODO(ksimbili): Call onloads on elements in the same order as they are
     // triggered.
     // See the test file js_defer_onload_in_html.html
-    onload->set_name(driver()->MakeName("data-pagespeed-onload"));
+    // The moved handler is the element's only data-pagespeed-onload.
+    HtmlElement::AttributeList* attrs = element->mutable_attributes();
+    for (HtmlElement::AttributeIterator i(attrs->begin()); i != attrs->end();) {
+      if (StringCaseEqual(i->name_str(), kPagespeedOnload)) {
+        attrs->Erase(&i);
+      } else {
+        ++i;
+      }
+    }
+    onload->set_name(driver()->MakeName(kPagespeedOnload));
     driver()->AddEscapedAttribute(element, HtmlName::kOnload,
                                   kElementOnloadCode);
     driver()->set_js_deferral_started();

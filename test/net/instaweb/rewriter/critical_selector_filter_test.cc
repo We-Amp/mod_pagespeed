@@ -1328,6 +1328,43 @@ TEST_F(CriticalSelectorFilterTest, ALinkWithAnEventHandlerIsLeftAlone) {
 }
 
 TEST_F(CriticalSelectorFilterTest,
+       ALinkWithANoscriptEndTagInAValueIsLeftAlone) {
+  // A link with "</noscript" in an attribute keeps its blocking form,
+  // whatever the attribute, the quoting and the letter case.
+  const char* const kAttributes[] = {
+      "data-x=\"</noscript><b>\"",   "data-x='</noscript><b>'",
+      "data-x=\"</NoScript ><b>\"",  "data-x=</noscript",
+      "id=\"</noscript><b>\"",       "class=\"a </noscript><b>\"",
+      "hreflang=\"</noscript><b>\"", "media=\"screen,</noscript><b>\"",
+  };
+  int n = 0;
+  for (const char* attribute : kAttributes) {
+    SCOPED_TRACE(attribute);
+    ValidateNoChanges(
+        StrCat("noscript_end_", IntegerToString(n++)),
+        StrCat("<link rel=stylesheet href=a.css ", attribute, ">"));
+  }
+}
+
+TEST_F(CriticalSelectorFilterTest, ALinkWithOtherMarkupInAValueIsDeferred) {
+  // Character references, and a '<' that starts no "</noscript", leave the
+  // link deferrable.
+  GoogleString link =
+      "<link rel=stylesheet href=a.css"
+      " data-x=\"&lt;/noscript>&lt;b> </no script> <noscript>\">";
+  ValidateExpected(
+      "other_markup", link,
+      StrCat("<style data-x=\"&lt;/noscript>&lt;b> </no script> <noscript>\">"
+             "div,*::first-letter{display:block}</style>",
+             JsLoader(),
+             "<link rel=preload href=a.css"
+             " data-x=\"&lt;/noscript>&lt;b> </no script> <noscript>\""
+             " as=\"style\" data-pagespeed-deferred-css>"
+             "<noscript>",
+             link, "</noscript>"));
+}
+
+TEST_F(CriticalSelectorFilterTest,
        AStylesheetThatIsNearlyAllCriticalStaysBlocking) {
   // Every rule of this stylesheet is critical. Deferring it would send
   // nearly the whole file inline and then again as a file.

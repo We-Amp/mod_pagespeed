@@ -52,9 +52,12 @@ void SupportNoscriptFilter::DetermineEnabled(GoogleString* disabled_reason) {
 
 void SupportNoscriptFilter::StartElement(HtmlElement* element) {
   // A <body> inside a <template> is template content, not the page's body:
-  // the redirect would not run there. The page's own <body> gets it.
+  // the redirect would not run there. Nor is one inside a noscript, noembed
+  // or noframes element, whose content browsers may read as text. The page's
+  // own <body> gets it.
   if (should_insert_noscript_ && element->keyword() == HtmlName::kBody &&
-      NearestTemplateAncestor(element) == nullptr) {
+      NearestTemplateAncestor(element) == nullptr &&
+      NearestSometimesLiteralAncestor(element) == nullptr) {
     std::unique_ptr<GoogleUrl> url_with_psa_off(
         rewrite_driver_->google_url().CopyAndAddQueryParam(
             RewriteQuery::kPageSpeed, RewriteQuery::kNoscriptValue));

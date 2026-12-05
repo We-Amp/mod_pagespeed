@@ -112,6 +112,7 @@ void IproRecorder::SetOriginCachingHeaders(const ResponseHeaders& origin) {
           StringCaseEqual(origin.Name(i), HttpAttributes::kPragma);
     }
   }
+  origin_sets_cookie_ = origin.SetsCookie();
   // An origin that said nothing about caching (a static file, most often)
   // has no statement to compare: the server's caching headers are then the
   // only statement there is, and the final headers decide alone.

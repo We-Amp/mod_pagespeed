@@ -43,6 +43,11 @@
 #   hash         x%23y.css gets x#y.css, never x's optimized entry
 #   pagespeed    INFO: .pagespeed. names with %3F, %23, %25 against the plain
 #                name
+#   host         open/h.asp (Classic ASP; skipped without Web-ASP) answers
+#                cacheable JavaScript naming the Host header it got.  A Host
+#                header naming another host, or the keyed host spelled with a
+#                trailing dot or in upper case, is left to IIS: the keyed
+#                host's own request afterwards gets its own answer
 #
 # Exit codes: 0 all checks passed; 1 a check failed; 2 precondition not met.
 #
@@ -97,7 +102,9 @@ function Invoke-Raw([string]$Ip, [int]$Port, [string]$Target, [hashtable]$Header
     $client.Connect($Ip, $Port)
     try {
         $stream = $client.GetStream()
-        $req = "GET $Target HTTP/1.1`r`nHost: localhost:$Port`r`nConnection: close`r`n"
+        $req = "GET $Target HTTP/1.1`r`n"
+        if (-not $Headers.ContainsKey("Host")) { $req += "Host: localhost:$Port`r`n" }
+        $req += "Connection: close`r`n"
         foreach ($k in $Headers.Keys) { $req += "${k}: $($Headers[$k])`r`n" }
         $req += "`r`n"
         $bytes = [Text.Encoding]::ASCII.GetBytes($req)
@@ -197,10 +204,21 @@ try {
         Css "$root\seq\heldseq.css" $Markers.seq
         Css "$root\hseg\held.css" $Markers.hseg
         [IO.File]::WriteAllText("$root\open\ready.txt", "ready`r`n")
+        $asp = [bool]((Get-WindowsFeature -Name Web-ASP).Installed)
+        if ($asp) {
+            [IO.File]::WriteAllText("$root\open\h.asp", (@(
+                '<%@ EnableSessionState=False %><%',
+                'Response.ContentType = "text/javascript"',
+                'Response.CacheControl = "public, max-age=600"',
+                'Response.Write "/* script */" & vbCrLf',
+                'Response.Write "var host  =  ""iua-host-marker " & Request.ServerVariables("HTTP_HOST") & """;" & vbCrLf',
+                '%>'
+            ) -join "`r`n") + "`r`n")
+        }
         [IO.File]::WriteAllText("$root\pagespeed.config", (@(
             "pagespeed on",
             "pagespeed RewriteLevel PassThrough",
-            "pagespeed EnableFilters rewrite_css",
+            "pagespeed EnableFilters rewrite_css,rewrite_javascript",
             "pagespeed InPlaceResourceOptimization on"
         ) -join "`r`n") + "`r`n")
         New-WebAppPool -Name $SiteName | Out-Null
@@ -236,12 +254,12 @@ try {
         $short = ""
         $line = (& cmd /c dir /x "$root\open\stylesheet-long.css") | Where-Object { $_ -match 'stylesheet-long\.css' } | Select-Object -First 1
         if ($line -match '\s([A-Z0-9~_]{1,8}\.[A-Z0-9]{1,3})\s+stylesheet-long\.css') { $short = $Matches[1] }
-        "ok $ip $urlAuth $short"
+        "ok $ip $urlAuth $asp $short"
     }
     if (-not ("$setup" -like "ok *")) { throw "PRECONDITION: $setup" }
     $parts = "$setup" -split " "
-    $GuestIp = $parts[1]; $UrlAuth = ($parts[2] -eq "True"); $Short = $(if ($parts.Count -gt 3) { $parts[3] } else { "" })
-    Say ("SETUP | guest {0}, site {1} on {2}, url authorization {3}, short name [{4}]" -f $GuestIp, $SiteName, $Port, $UrlAuth, $Short)
+    $GuestIp = $parts[1]; $UrlAuth = ($parts[2] -eq "True"); $Asp = ($parts[3] -eq "True"); $Short = $(if ($parts.Count -gt 4) { $parts[4] } else { "" })
+    Say ("SETUP | guest {0}, site {1} on {2}, url authorization {3}, asp {4}, short name [{5}]" -f $GuestIp, $SiteName, $Port, $UrlAuth, $Asp, $Short)
     $null = Wait-For { (Invoke-Raw $GuestIp $Port "/open/ready.txt").Status -eq 200 } "the site to answer the host"
     $Abs = "http://localhost:$Port"
 
@@ -348,6 +366,38 @@ try {
     for ($i = 0; $i -lt 3; $i++) {
         $r = Invoke-Raw $GuestIp $Port "/open/x%23y.css"
         Check "hash" ($r.Status -eq 200 -and (MarkersIn $r.Body) -eq "hash") ("host, /open/x%23y.css -> {0} [{1}]" -f $r.Status, (MarkersIn $r.Body))
+    }
+
+    # --- host ------------------------------------------------------------
+    # open/h.asp names the Host header it got.  Only a request whose Host
+    # header names the keyed host is optimized in place, so the keyed host's
+    # own request always gets its own answer.
+    if (-not $Asp) {
+        Say "host | Web-ASP not installed | SKIP"
+    } else {
+        $own = "localhost:$Port"
+        $run = Get-Random -Maximum 1000000
+        $ho = $null
+        try { $ho = Wait-For { $x = Invoke-Raw $GuestIp $Port "/open/h.asp?c=$run"; if (Optimized $x "iua-host-marker $own") { $x } } "h.asp optimized" } catch { }
+        Check "host control" ($ho -ne $null) ("host, /open/h.asp?c={0} optimized in place: {1}" -f $run, ($ho -ne $null))
+        if ($ho -eq $null) { Show-Diagnostics "/open/h.asp?c=$run" }
+        $cases = @(
+            @("other", "$Abs/open/h.asp?o=$run", "other.test:$Port", "/open/h.asp?o=$run"),
+            @("other", "/open/h.asp?p=$run", "other.test:$Port", "/open/h.asp?p=$run"),
+            @("dot", "/open/h.asp?d=$run", "localhost.:$Port", "/open/h.asp?d=$run"),
+            @("case", "/open/h.asp?u=$run", "LOCALHOST:$Port", "/open/h.asp?u=$run")
+        )
+        foreach ($c in $cases) {
+            $null = Invoke-Raw $GuestIp $Port $c[1] @{ Host = $c[2] }
+            Start-Sleep -Milliseconds 2000
+            for ($i = 0; $i -lt 2; $i++) {
+                $r = Invoke-Raw $GuestIp $Port $c[3]
+                $named = ""
+                if ($r.Body -match 'iua-host-marker ([^"]*)"') { $named = $Matches[1] }
+                Check ("host " + $c[0]) ($r.Status -eq 200 -and $named -ceq $own) ("{0} after Host [{1}] -> {2} names [{3}]" -f $c[3], $c[2], $r.Status, $named)
+                Start-Sleep -Milliseconds 500
+            }
+        }
     }
 
     # --- pagespeed names (report only) -------------------------------------

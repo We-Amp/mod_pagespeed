@@ -111,6 +111,12 @@ void HtmlWriterFilter::StartElement(HtmlElement* element) {
   EmitName(element->name());
 
   const HtmlElement::AttributeList& attrs = element->attributes();
+  // Whether the tag may end in "/>", in which case a '/' follows the last
+  // attribute.
+  const bool may_end_with_slash = element->start_tag_has_ignored_slash() ||
+                                  element_style == HtmlElement::BRIEF_CLOSE;
+  // Whether the attribute written last was a name without "=value".
+  bool after_bare_name = false;
   for (const auto& attribute : attrs) {
     // If the column has grown too large, insert a newline.  It's always safe
     // to insert whitespace in the middle of tag parameters.
@@ -123,11 +129,25 @@ void HtmlWriterFilter::StartElement(HtmlElement* element) {
         EmitBytes("\n");
       }
     }
-    EmitBytes(" ");
+    // After a name without a value, a following name that starts with '=' is
+    // written after a '/', so that the two stay separate attributes.
+    StringPiece name = attribute.name_str();
+    if (after_bare_name && !name.empty() && name[0] == '=') {
+      EmitBytes("/");
+    } else {
+      EmitBytes(" ");
+    }
     EmitName(attribute.name());
+    after_bare_name = (attribute.escaped_value() == nullptr);
     if (attribute.escaped_value() != nullptr) {
       EmitBytes("=");
       StringPiece quote = attribute.quote_str();
+      // An empty value is written without quotes only right before the '>'
+      // that ends the tag; anywhere else it is written as name="".
+      if (quote.empty() && attribute.escaped_value()[0] == '\0' &&
+          (&attribute != attrs.Last() || may_end_with_slash)) {
+        quote = "\"";
+      }
       EmitBytes(quote);
       EmitBytes(attribute.escaped_value());
       EmitBytes(quote);

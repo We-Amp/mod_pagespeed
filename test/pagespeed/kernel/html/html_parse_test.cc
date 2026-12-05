@@ -240,6 +240,137 @@ TEST_F(HtmlParseTest, AttrDecodeError) {
   EXPECT_EQ("<ERROR>", attr_saver.value());
 }
 
+// Removes link elements, and the tags (not the content) of span elements.
+class RemoveLinksAndSpanTagsFilter : public EmptyHtmlFilter {
+ public:
+  explicit RemoveLinksAndSpanTagsFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kLink) {
+      html_parse_->DeleteNode(element);
+    }
+  }
+  void EndElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kSpan) {
+      html_parse_->DeleteSavingChildren(element);
+    }
+  }
+  const char* Name() const override { return "RemoveLinksAndSpanTags"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// Removes the tags of em elements when it sees their start.
+class RemoveEmTagsAtStartFilter : public EmptyHtmlFilter {
+ public:
+  explicit RemoveEmTagsAtStartFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kEm) {
+      html_parse_->DeleteSavingChildren(element);
+    }
+  }
+  const char* Name() const override { return "RemoveEmTagsAtStart"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// Moves img elements into the first div.
+class MoveImagesIntoDivFilter : public EmptyHtmlFilter {
+ public:
+  explicit MoveImagesIntoDivFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse), div_(nullptr) {}
+
+  void StartDocument() override { div_ = nullptr; }
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kDiv && div_ == nullptr) {
+      div_ = element;
+    }
+  }
+  void EndElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kImg && div_ != nullptr) {
+      html_parse_->MoveCurrentInto(div_);
+    }
+  }
+  const char* Name() const override { return "MoveImagesIntoDiv"; }
+
+ private:
+  HtmlParse* html_parse_;
+  HtmlElement* div_;
+};
+
+TEST_F(HtmlParseTest, TextStaysTextAfterTagsRemovedAtStart) {
+  RemoveEmTagsAtStartFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  ValidateExpected("removed_em_tags", "<em>a<</em>b>c", "a<<!---->b>c");
+  ValidateExpected("removed_em_tags_unclosed_child", "<em><i>a<</em>b>c",
+                   "<i>a<<!---->b>c");
+}
+
+TEST_F(HtmlParseTest, TextStaysTextAfterMovedNode) {
+  // Text that a moved element separated in the input stays text.
+  MoveImagesIntoDivFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  ValidateExpected("moved_img", "<div></div>a<<img>b>c",
+                   "<div><img></div>a<<!---->b>c");
+}
+
+TEST_F(HtmlParseTest, TextStaysTextAfterRemovedNode) {
+  // Text that a removed element, or removed tags, separated in the input
+  // stays text in the output: an empty comment keeps a '<' before the
+  // removed part apart from the text after it.
+  RemoveLinksAndSpanTagsFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  ValidateExpected("removed_link", "a<<link>b>c</b>", "a<<!---->b>c</b>");
+  ValidateExpected("removed_link_end_tag", "a<<link>/p>c", "a<<!---->/p>c");
+  ValidateExpected("removed_span_tags", "a<<span>b</span>>c", "a<<!---->b>c");
+  ValidateExpected("removed_span_tags_last_child", "<span>a<</span>b>c",
+                   "a<<!---->b>c");
+  // An element closed without an end tag writes nothing after the text.
+  ValidateExpected("removed_span_tags_unclosed_child", "<span><i>a<</span>b>c",
+                   "<i>a<<!---->b>c");
+  // Without a '<' before it, a removed element leaves nothing behind.
+  ValidateExpected("removed_link_plain", "a<link>b", "ab");
+
+  // Likewise when the '<' was written in an earlier flush window.
+  const char kInput[] = "<div>a<<link>b>c</b></div>";
+  for (int i = 1; i < static_cast<int>(STATIC_STRLEN(kInput)); ++i) {
+    ParseWithFlush(kInput, i);
+    EXPECT_EQ(GoogleString::npos, output_buffer_.find("a<b"))
+        << "flush at " << i << ": " << output_buffer_;
+  }
+}
+
+TEST_F(HtmlParseTest, NulInAttrValue) {
+  // An attribute value with a NUL in it is written whole, with U+FFFD in
+  // place of the NUL, which is how an HTML tokenizer reads it.
+  const char kHtml[] = "<div title=\"a\0b\" lang='c\0d' id=e\0f\0></div>";
+  // Note: STATIC_STRLEN won't stop at embedded null.
+  ValidateExpected("nul_in_attr_value",
+                   GoogleString(kHtml, STATIC_STRLEN(kHtml)),
+                   "<div title=\"a&#65533;b\" lang='c&#65533;d'"
+                   " id=e&#65533;f&#65533;></div>");
+  // An unquoted value that is only a NUL is not written as empty.
+  const char kUnquoted[] = "<b title=\0 lang=\"en\">b</b>";
+  ValidateExpected("nul_unquoted_attr_value",
+                   GoogleString(kUnquoted, STATIC_STRLEN(kUnquoted)),
+                   "<b title=&#65533; lang=\"en\">b</b>");
+  // A numeric reference to 0 is written as it is.
+  ValidateNoChanges("numeric_nul_in_attr_value",
+                    "<div title=\"a&#0;b\"></div>");
+
+  // Neither has a decoded value.
+  AttrValuesSaverFilter attr_saver;
+  html_parse_.AddFilter(&attr_saver);
+  const char kImg[] = "<img src='a.png\0.gif' alt='a&#0;b' title='ok'/>";
+  Parse("nul_attr_not_decodable", GoogleString(kImg, STATIC_STRLEN(kImg)));
+  EXPECT_EQ("<ERROR><ERROR>ok", attr_saver.value());
+}
+
 TEST_F(HtmlParseTest, BooleanAttribute) {
   // A valueless (boolean) attribute must reach AddEscapedAttribute as a
   // piece whose data() is nullptr: constructing a StringPiece from a null
@@ -256,6 +387,9 @@ TEST_F(HtmlParseTest, BooleanAttribute) {
   // still round-trips without an added "=".
   ValidateExpected("bool_attr_brief_close", "<input disabled/>",
                    "<input disabled />");
+
+  // An empty unquoted value at the end of a tag round-trips unchanged.
+  ValidateNoChanges("empty_unquoted_value_last", "<input name=q disabled=>");
 
   // DecodedValueOrNull() must be null for the valueless attribute (the
   // CopyValue data()==nullptr branch), and empty-but-non-null for
@@ -2806,6 +2940,30 @@ TEST_F(HtmlAnnotationTest, AttrEqEndsWithSlash) {
   EXPECT_EQ("+body:title=x/ -body(e)", annotation());
 }
 
+TEST_F(HtmlAnnotationTest, AttrNameStartingWithEqAfterNameWithoutValue) {
+  // The '/' ends the name "title", and "=x" is the name of a second
+  // attribute.  Both are written back as two attributes.
+  ValidateNoChanges("attr_name_starts_with_eq", "<div title/=x></div>");
+  EXPECT_EQ("+div:title,=x -div(e)", annotation());
+  ResetAnnotation();
+
+  // Likewise when the second name is "=" alone, here with the value "x".
+  ValidateNoChanges("attr_name_is_eq", "<div title/==x></div>");
+  EXPECT_EQ("+div:title,==x -div(e)", annotation());
+  ResetAnnotation();
+
+  // A space after the '/' is not needed to keep the two apart.
+  ValidateExpected("attr_name_starts_with_eq_after_space",
+                   "<div title/ =x></div>", "<div title/=x></div>");
+  EXPECT_EQ("+div:title,=x -div(e)", annotation());
+}
+
+TEST_F(HtmlAnnotationTest, AttrNameStartingWithEqAfterValueOrTagName) {
+  // After a value, or directly after the tag name, a space is written.
+  ValidateNoChanges("attr_name_starts_with_eq_after_value",
+                    "<a id=\"b\" =x></a><a id=b =x></a><a =x></a>");
+}
+
 TEST_F(HtmlAnnotationTest, TableForm) {
   ValidateNoChanges("table_form", "<table><form><input></table><input></form>");
   EXPECT_EQ(
@@ -4073,6 +4231,40 @@ TEST_F(AttributeManipulationTest, AddAttribute) {
   CheckExpected(
       "<a href=\"http://www.google.com/\" id=37 class='search!'"
       " selected lang=\"ENG-US\"/>");
+}
+
+TEST_F(AttributeManipulationTest, AddAttributeAfterEmptyUnquotedValue) {
+  // An empty value followed by another attribute is written as alt="".
+  node_->AddAttribute(html_parse_.MakeName(HtmlName::kAlt), "",
+                      HtmlElement::NO_QUOTE);
+  html_parse_.AddAttribute(node_, HtmlName::kLang, "ENG-US");
+  CheckExpected(
+      "<a href=\"http://www.google.com/\" id=37 class='search!'"
+      " selected alt=\"\" lang=\"ENG-US\"/>");
+}
+
+TEST_F(AttributeManipulationTest, EmptyUnquotedValueBeforeBriefClose) {
+  // An empty value right before "/>" is written as alt="".
+  node_->AddAttribute(html_parse_.MakeName(HtmlName::kAlt), "",
+                      HtmlElement::NO_QUOTE);
+  CheckExpected(
+      "<a href=\"http://www.google.com/\" id=37 class='search!'"
+      " selected alt=\"\" />");
+}
+
+TEST_F(AttributeManipulationTest, DeleteAttributeBeforeNameStartingWithEq) {
+  // A name without a value and a following name that starts with '=' stay
+  // two attributes when the attribute between them is deleted.
+  html_parse_.AddAttribute(node_, HtmlName::kLang, "ENG-US");
+  node_->AddAttribute(html_parse_.MakeName("=x"), StringPiece(),
+                      HtmlElement::NO_QUOTE);
+  CheckExpected(
+      "<a href=\"http://www.google.com/\" id=37 class='search!'"
+      " selected lang=\"ENG-US\" =x />");
+  node_->DeleteAttribute(HtmlName::kLang);
+  CheckExpected(
+      "<a href=\"http://www.google.com/\" id=37 class='search!'"
+      " selected/=x />");
 }
 
 TEST_F(AttributeManipulationTest, DeleteAttribute) {

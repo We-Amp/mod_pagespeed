@@ -393,4 +393,31 @@ TEST_F(CriticalImagesFinderTest,
   EXPECT_TRUE(actual == nullptr);
 }
 
+TEST_F(CriticalImagesFinderTest,
+       JsonMapToRenderedImagesMapAcceptsPlainJsonOnly) {
+  // The beacon script sends the output of JSON.stringify.
+  std::unique_ptr<RenderedImages> actual(finder()->JsonMapToRenderedImagesMap(
+      "{\"2758473226\":{\"rw\":40,\"rh\":54,\"ow\":160,\"oh\":216}}",
+      options()));
+  ASSERT_TRUE(actual != nullptr);
+  ASSERT_EQ(1, actual->image_size());
+  EXPECT_EQ("2758473226", actual->image(0).src());
+  EXPECT_EQ(40, actual->image(0).rendered_width());
+  EXPECT_EQ(54, actual->image(0).rendered_height());
+
+  // Comments, duplicate keys and text after the map are not accepted.
+  actual.reset(finder()->JsonMapToRenderedImagesMap(
+      "{\"2758473226\":{\"rw\":40,\"rh\":54,\"ow\":160,\"oh\":216}/**/}",
+      options()));
+  EXPECT_TRUE(actual == nullptr);
+  actual.reset(finder()->JsonMapToRenderedImagesMap(
+      "{\"2758473226\":{} \n//\n}", options()));
+  EXPECT_TRUE(actual == nullptr);
+  actual.reset(finder()->JsonMapToRenderedImagesMap(
+      "{\"1\":{\"rw\":1},\"1\":{\"rw\":2}}", options()));
+  EXPECT_TRUE(actual == nullptr);
+  actual.reset(finder()->JsonMapToRenderedImagesMap("{} {}", options()));
+  EXPECT_TRUE(actual == nullptr);
+}
+
 }  // namespace net_instaweb

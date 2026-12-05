@@ -111,4 +111,13 @@ void DeferIframeFilter::EndElementImpl(HtmlElement* element) {
   }
 }
 
+void DeferIframeFilter::CharactersImpl(HtmlCharactersNode* characters) {
+  // A deferred iframe is restored from its attributes; its content is not
+  // kept.
+  const HtmlElement* parent = characters->parent();
+  if (parent != nullptr && parent->keyword() == HtmlName::kPagespeedIframe) {
+    driver()->DeleteNode(characters);
+  }
+}
+
 }  // namespace net_instaweb

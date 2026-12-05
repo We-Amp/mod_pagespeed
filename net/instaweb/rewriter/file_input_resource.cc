@@ -148,11 +148,16 @@ void FileInputResource::LoadAndCallback(
     // skew.
     // TODO(jefftk): Refactor the FileSystem API to allow you to Open() a handle
     // and then make a series of calls on it.  Probably caching stat responses.
+    //
+    // The file is read through the GoogleString flavor of ReadFile, which
+    // checks the size of the file against max_file_size_ before reading it.
     FileSystem* file_system = server_context_->file_system();
+    GoogleString contents;
     if (file_system->Mtime(filename_, &last_modified_time_sec_, handler) &&
         last_modified_time_sec_ != kTimestampUnset &&
-        file_system->ReadFile(filename_.c_str(), max_file_size_, &value_,
-                              handler)) {
+        file_system->ReadFile(filename_.c_str(), max_file_size_, &contents,
+                              handler) &&
+        value_.Write(contents, handler)) {
       SetDefaultHeaders(type_, &response_headers_, handler);
       value_.SetHeaders(&response_headers_);
     } else {

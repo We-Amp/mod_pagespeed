@@ -66,6 +66,18 @@ TEST_F(ElideAttributesFilterTest, RemoveValueFromAttr) {
                    "<input type=checkbox checked></form></body>");
 }
 
+TEST_F(ElideAttributesFilterTest, RemoveValueFromAttrBeforeNameStartingWithEq) {
+  // With its value removed, "checked" and "=x" stay two attributes.
+  SetDoctype(
+      "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\" "
+      "\"http://www.w3.org/TR/html4/strict.dtd\">");
+  ValidateExpected("remove_value_before_eq_name",
+                   "<head></head><body><form>"
+                   "<input type=checkbox checked=checked =x></form></body>",
+                   "<head></head><body><form>"
+                   "<input type=checkbox checked/=x></form></body>");
+}
+
 TEST_F(ElideAttributesFilterTest, DoNotRemoveValueFromAttrInXhtml) {
   SetDoctype(kXhtmlDtd);
   ValidateNoChanges("do_not_remove_value_from_attr_in_xhtml",

@@ -20,7 +20,9 @@
 #include <cstddef>
 
 #include "base/logging.h"
+#include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/counting_url_async_fetcher.h"
+#include "net/instaweb/http/public/wait_url_async_fetcher.h"
 #include "net/instaweb/rewriter/public/css_filter.h"
 #include "net/instaweb/rewriter/public/css_hierarchy.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -34,10 +36,13 @@
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/thread/queued_worker_pool.h"
 #include "test/net/instaweb/rewriter/css_rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
+#include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/html/html_parse_test_base.h"
+#include "test/pagespeed/kernel/thread/mock_scheduler.h"
 
 namespace net_instaweb {
 
@@ -934,6 +939,52 @@ TEST_F(CssFlattenImportsTest, FlattenSimpleRewriteOnTheFly) {
   EXPECT_EQ(0, lru_cache()->num_hits());
   EXPECT_EQ(0, lru_cache()->num_identical_reinserts());
   EXPECT_EQ(0, lru_cache()->num_deletes());
+}
+
+// When a nested flattening rewrite is too busy to run, the parent keeps the
+// @import.
+TEST_F(CssFlattenImportsTest, KeepImportWhenNestedRewriteIsTooBusy) {
+  const char css_import[] =
+      "@import url(http://test.com/simple.css) ;\n.a { color: red }\n";
+  SetResponseWithDefaultHeaders("import.css", kContentTypeCss, css_import, 100);
+  SetResponseWithDefaultHeaders(kSimpleCssFile, kContentTypeCss, kSimpleCss,
+                                100);
+
+  // While shutting down, the nested rewrite of simple.css is too busy to run.
+  server_context()->set_shutting_down();
+
+  GoogleString content;
+  EXPECT_TRUE(FetchResource(kTestDomain, RewriteOptions::kCssFilterId,
+                            "import.css", "css", &content));
+  EXPECT_EQ("@import url(http://test.com/simple.css);.a{color:red}", content);
+}
+
+// The same for a nested rewrite that is cancelled after it was partitioned.
+TEST_F(CssFlattenImportsTest, KeepImportWhenNestedRewriteIsDropped) {
+  const char css_import[] =
+      "@import url(http://test.com/simple.css) ;\n.a { color: red }\n";
+  SetResponseWithDefaultHeaders("import.css", kContentTypeCss, css_import, 100);
+  SetResponseWithDefaultHeaders(kSimpleCssFile, kContentTypeCss, kSimpleCss,
+                                100);
+
+  // Hold back simple.css until the rewrite of import.css waits for it.
+  SetupWaitFetcher();
+  factory()->wait_url_async_fetcher()->DoNotDelay(
+      StrCat(kTestDomain, "import.css"));
+  GoogleString content;
+  StringAsyncFetch async_fetch(CreateRequestContext(), &content);
+  rewrite_driver()->FetchResource(
+      Encode(kTestDomain, RewriteOptions::kCssFilterId, "0", "import.css",
+             "css"),
+      &async_fetch);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_FALSE(async_fetch.done());
+
+  // Shutting down the low-priority workers cancels the queued rewrite.
+  server_context()->low_priority_rewrite_workers()->ShutDown();
+  CallFetcherCallbacks();
+  EXPECT_TRUE(async_fetch.done());
+  EXPECT_EQ("@import url(http://test.com/simple.css);.a{color:red}", content);
 }
 
 TEST_F(CssFlattenImportsTest, FlattenNested) {

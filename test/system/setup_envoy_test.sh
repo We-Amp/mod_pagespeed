@@ -176,6 +176,10 @@ static_resources:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
                 stat_prefix: ingress_http
                 codec_type: AUTO
+                # Lane fixture mode_vhosts: its client sends the request
+                # target in absolute form (http://<host>/<path>).
+                http_protocol_options:
+                  allow_absolute_url: true
                 route_config:
                   name: local_route
                   virtual_hosts:
@@ -234,6 +238,41 @@ static_resources:
                           priority: 10
                           options:
                             rewrite_level: "CoreFilters"
+                            custom_options:
+                              AllowAllRequestOptions: "on"
+                        # Lane fixture mode_vhosts
+                        # (system/test_pagespeed_modes.py): the module off,
+                        # and on standby. They do not take the "*" host's
+                        # options, so they allow all request options here.
+                        - host_pattern: "pagespeed-off.example.com"
+                          priority: 10
+                          options:
+                            enabled: false
+                            enabled_filters: "collapse_whitespace"
+                            custom_options:
+                              AllowAllRequestOptions: "on"
+                        - host_pattern: "pagespeed-standby.example.com"
+                          priority: 10
+                          options:
+                            enabled_filters: "collapse_whitespace"
+                            custom_options:
+                              EnableRewriting: "standby"
+                              AllowAllRequestOptions: "on"
+                        # The shipped default, where a request may enable
+                        # core filters only
+                        # (system/test_request_options_default.py).
+                        - host_pattern: "request-options-default.example.com"
+                          priority: 1
+                          options:
+                            custom_options:
+                              AllowAllRequestOptions: "off"
+                        # Every other host: the tests enable non-core
+                        # filters and set options per request.
+                        - host_pattern: "*"
+                          priority: 100
+                          options:
+                            custom_options:
+                              AllowAllRequestOptions: "on"
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -314,6 +353,41 @@ static_resources:
                           priority: 10
                           options:
                             rewrite_level: "CoreFilters"
+                            custom_options:
+                              AllowAllRequestOptions: "on"
+                        # Lane fixture mode_vhosts
+                        # (system/test_pagespeed_modes.py): the module off,
+                        # and on standby. They do not take the "*" host's
+                        # options, so they allow all request options here.
+                        - host_pattern: "pagespeed-off.example.com"
+                          priority: 10
+                          options:
+                            enabled: false
+                            enabled_filters: "collapse_whitespace"
+                            custom_options:
+                              AllowAllRequestOptions: "on"
+                        - host_pattern: "pagespeed-standby.example.com"
+                          priority: 10
+                          options:
+                            enabled_filters: "collapse_whitespace"
+                            custom_options:
+                              EnableRewriting: "standby"
+                              AllowAllRequestOptions: "on"
+                        # The shipped default, where a request may enable
+                        # core filters only
+                        # (system/test_request_options_default.py).
+                        - host_pattern: "request-options-default.example.com"
+                          priority: 1
+                          options:
+                            custom_options:
+                              AllowAllRequestOptions: "off"
+                        # Every other host: the tests enable non-core
+                        # filters and set options per request.
+                        - host_pattern: "*"
+                          priority: 100
+                          options:
+                            custom_options:
+                              AllowAllRequestOptions: "on"
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

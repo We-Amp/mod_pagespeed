@@ -567,12 +567,37 @@ pagespeed_cc_test(
     ],
 )
 
+# A request's own options are merged over the site's configuration through
+# the merge that keeps a configured off or unplugged state (reads the port
+# source as data).
+pagespeed_cc_test(
+    name = "iis_request_options_pin_test",
+    srcs = ["iis_request_options_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The stage the module takes up a request at: after IIS authentication and
 # authorization, so nothing is served before IIS has admitted the request.
 # Reads the port source as data, so it builds and runs on every platform.
 pagespeed_cc_test(
     name = "iis_request_stage_pin_test",
     srcs = ["iis_request_stage_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# What a request may change follows the options of its site and match blocks.
+# Reads the port source as data, so it builds and runs on every platform.
+pagespeed_cc_test(
+    name = "iis_request_options_scope_test",
+    srcs = ["iis_request_options_scope_test.cc"],
     data = ["//pagespeed/iis:iis_module_srcs"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base_core",

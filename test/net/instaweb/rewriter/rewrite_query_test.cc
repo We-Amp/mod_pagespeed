@@ -37,6 +37,7 @@
 #include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "test/net/instaweb/rewriter/rewrite_test_base.h"
 #include "test/net/instaweb/rewriter/test_rewrite_driver_factory.h"
@@ -60,6 +61,10 @@ class RewriteQueryTest : public RewriteTestBase {
     RewriteTestBase::SetUp();
     allow_related_options_ = false;
     allow_options_to_be_set_by_cookies_ = false;
+    // Most tests below cover what each option does once it is applied, so
+    // they allow every option, as an operator can.  The tests named
+    // RequestOptionsCoreOnly* cover the default, core-only access.
+    allow_all_request_options_ = true;
     request_option_override_ = "";
     image_url_ = Encode(kTestDomain, "ic", "0", "image.jpg", "jpg");
   }
@@ -133,8 +138,9 @@ class RewriteQueryTest : public RewriteTestBase {
     RequestContextPtr null_request_context;
     RewriteQuery::Status status = rewrite_query_.Scan(
         allow_related_options_, allow_options_to_be_set_by_cookies_,
-        request_option_override_, null_request_context, factory(),
-        server_context(), &url, request_headers, response_headers, &handler_);
+        allow_all_request_options_, request_option_override_,
+        null_request_context, factory(), server_context(), &url,
+        request_headers, response_headers, &handler_);
     if (out_query != nullptr) {
       out_query->assign(url.Query().data(), url.Query().size());
     }
@@ -173,12 +179,12 @@ class RewriteQueryTest : public RewriteTestBase {
   void Incremental(const StringPiece& query, RewriteOptions* options) {
     GoogleUrl gurl(StrCat("http://example.com/?ModPagespeedFilters=", query));
     RequestContextPtr null_request_context;
-    ASSERT_EQ(
-        RewriteQuery::kSuccess,
-        rewrite_query_.Scan(
-            allow_related_options_, allow_options_to_be_set_by_cookies_,
-            request_option_override_, null_request_context, factory(),
-            server_context(), &gurl, nullptr, nullptr, message_handler()));
+    ASSERT_EQ(RewriteQuery::kSuccess,
+              rewrite_query_.Scan(
+                  allow_related_options_, allow_options_to_be_set_by_cookies_,
+                  allow_all_request_options_, request_option_override_,
+                  null_request_context, factory(), server_context(), &gurl,
+                  nullptr, nullptr, message_handler()));
     options->Merge(*rewrite_query_.options());
   }
 
@@ -249,6 +255,7 @@ class RewriteQueryTest : public RewriteTestBase {
   RewriteQuery rewrite_query_;
   bool allow_related_options_;
   bool allow_options_to_be_set_by_cookies_;
+  bool allow_all_request_options_;
   GoogleString request_option_override_;
   GoogleString image_url_;
 };
@@ -785,6 +792,45 @@ TEST_F(RewriteQueryTest, OutputQueryandHeadersPostRequestPageSpeed) {
   EXPECT_EQ(request_headers.message_body(), "pqr");
 }
 
+// Counts the mutations of the headers it holds.
+class CountingRequestHeaders : public RequestHeaders {
+ public:
+  int num_updates() const { return num_updates_; }
+
+ protected:
+  void UpdateHook() override {
+    ++num_updates_;
+    RequestHeaders::UpdateHook();
+  }
+
+ private:
+  int num_updates_ = 0;
+};
+
+// Many accepted option headers are removed together, with a number of header
+// updates that does not grow with the number of option headers, and the
+// headers that remain keep their order.
+TEST_F(RewriteQueryTest, ManyOptionHeadersAreRemovedInOnePass) {
+  const int kNumOptionHeaders = 500;
+  CountingRequestHeaders request_headers;
+  request_headers.Add("abc", "1");
+  for (int i = 0; i < kNumOptionHeaders; ++i) {
+    request_headers.Add(RewriteQuery::kPageSpeed,
+                        StrCat("noscript", IntegerToString(i)));
+  }
+  request_headers.Add("xyz", "6");
+  const int num_updates_before_scan = request_headers.num_updates();
+
+  GoogleString output_query, output_req_headers, output_resp_headers;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "", StringPiece(), &request_headers, nullptr,
+                   &output_query, &output_req_headers, &output_resp_headers);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kHandleNoscriptRedirect));
+  EXPECT_EQ(output_req_headers, "GET  HTTP/1.0\r\nabc: 1\r\nxyz: 6\r\n\r\n");
+  EXPECT_GE(10, request_headers.num_updates() - num_updates_before_scan);
+}
+
 // Tests the ability to add an additional filter on the command-line based
 // on whatever set is already installed in the configuration.
 TEST_F(RewriteQueryTest, IncrementalAdd) {
@@ -1070,11 +1116,11 @@ TEST_F(RewriteQueryTest, LoggedQueryValuesAreEscaped) {
   RequestContextPtr null_request_context;
   GoogleUrl bad_mode(StrCat(kHtmlUrl, "?PageSpeed=x%0Asecond"));
   EXPECT_EQ(RewriteQuery::kInvalid,
-            rewrite_query_.Scan(false, false, "", null_request_context,
+            rewrite_query_.Scan(false, false, false, "", null_request_context,
                                 factory(), server_context(), &bad_mode, nullptr,
                                 nullptr, message_handler()));
   GoogleUrl bad_filter(StrCat(kHtmlUrl, "?PageSpeedFilters=x%0Asecond"));
-  rewrite_query_.Scan(false, false, "", null_request_context, factory(),
+  rewrite_query_.Scan(false, false, false, "", null_request_context, factory(),
                       server_context(), &bad_filter, nullptr, nullptr,
                       message_handler());
 
@@ -1088,6 +1134,181 @@ TEST_F(RewriteQueryTest, LoggedQueryValuesAreEscaped) {
             messages.find("Invalid filter name: x\\nsecond"))
       << messages;
   EXPECT_EQ(GoogleString::npos, messages.find("\nWsecond")) << messages;
+}
+
+// The tests below cover the default access of a visitor's request: it may
+// switch PageSpeed off, disable filters and enable core filters, and nothing
+// else.  Every other filter or option in the request is stripped and
+// ignored, and the request is not refused.
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyIgnoresNonCoreFilterInQuery) {
+  allow_all_request_options_ = false;
+  GoogleString out_query, out_req;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "a=b&PageSpeedFilters=%2Bremove_quotes,%2Bdebug", "",
+      &out_query, &out_req);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kDebug));
+  EXPECT_STREQ("a=b", out_query);
+  EXPECT_EQ(1, rewrite_query_.pagespeed_query_params().size());
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyAppliesCoreFiltersInQuery) {
+  allow_all_request_options_ = false;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "PageSpeedFilters=%2Binline_css,-combine_css,%2Bremove_quotes",
+      "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kInlineCss));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kCombineCss));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRemoveQuotes));
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyListRunsOnlyItsCoreFilters) {
+  allow_all_request_options_ = false;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "PageSpeedFilters=rewrite_css,remove_quotes,testing", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRewriteCss));
+  // 'testing' names the core filters and some others; only the core ones
+  // are enabled.
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kCombineCss));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  for (int i = 0; i < RewriteOptions::kEndOfFilters; ++i) {
+    RewriteOptions::Filter filter = static_cast<RewriteOptions::Filter>(i);
+    if (filter != RewriteOptions::kHtmlWriterFilter &&
+        options->Enabled(filter)) {
+      EXPECT_TRUE(RewriteOptions::IsCoreFilter(filter))
+          << RewriteOptions::FilterName(filter);
+    }
+  }
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyIgnoresNonCoreFilterInHeader) {
+  allow_all_request_options_ = false;
+  GoogleString out_query, out_req;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "", "PageSpeedFilters:+remove_quotes,-inline_css",
+      &out_query, &out_req);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kInlineCss));
+  EXPECT_EQ(GoogleString::npos, out_req.find("PageSpeedFilters")) << out_req;
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyIgnoresNonCoreFilterInCookie) {
+  allow_all_request_options_ = false;
+  allow_options_to_be_set_by_cookies_ = true;
+  RequestHeaders request_headers;
+  GoogleString out_query, out_req, out_resp;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "", "PageSpeedFilters=%2bremove_quotes",
+                   &request_headers, nullptr, &out_query, &out_req, &out_resp);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRemoveQuotes));
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyIgnoresOtherOptions) {
+  allow_all_request_options_ = false;
+  allow_options_to_be_set_by_cookies_ = true;
+  RequestHeaders request_headers;
+  request_headers.Add("PageSpeedJsInlineMaxBytes", "7");
+  GoogleString out_query, out_req, out_resp;
+  // A value that would be refused if it were parsed is ignored as well: the
+  // request is still served.
+  EXPECT_EQ(
+      RewriteQuery::kSuccess,
+      Parse(kHtmlUrl,
+            "a=b&PageSpeedCssInlineMaxBytes=3&PageSpeedEnrollExperiment=on"
+            "&PageSpeedJpegRecompressionQuality=oops",
+            "PageSpeedMaxCombinedCssBytes=5", &request_headers, nullptr,
+            &out_query, &out_req, &out_resp));
+  const RewriteOptions* options = rewrite_query_.options();
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_EQ(RewriteOptions::kDefaultCssInlineMaxBytes,
+            options->css_inline_max_bytes());
+  EXPECT_EQ(RewriteOptions::kDefaultJsInlineMaxBytes,
+            options->js_inline_max_bytes());
+  EXPECT_EQ(RewriteOptions::kDefaultMaxCombinedCssBytes,
+            options->max_combined_css_bytes());
+  EXPECT_FALSE(options->enroll_experiment());
+  EXPECT_STREQ("a=b", out_query);
+  EXPECT_EQ(GoogleString::npos, out_req.find("PageSpeedJsInlineMaxBytes"))
+      << out_req;
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyKeepsOffNoscriptAndDisable) {
+  allow_all_request_options_ = false;
+  const RewriteOptions* options = ParseAndScan(kHtmlUrl, "PageSpeed=off", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->enabled());
+
+  options = ParseAndScan(kHtmlUrl, "PageSpeed=noscript", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kHandleNoscriptRedirect));
+
+  options = ParseAndScan(kHtmlUrl, "", "PageSpeedFilters:-rewrite_css");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRewriteCss));
+
+  options = ParseAndScan(kHtmlUrl, "PageSpeedFilters=", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRewriteCss));
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyStillRefusesUnknownFilter) {
+  allow_all_request_options_ = false;
+  EXPECT_TRUE(ParseAndScan(kHtmlUrl, "PageSpeedFilters=%2Bno_such_filter",
+                           "") == nullptr);
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsCoreOnlyAllowsResponseHeaderOptions) {
+  allow_all_request_options_ = false;
+  RequestHeaders request_headers;
+  ResponseHeaders response_headers;
+  response_headers.Add("PageSpeedFilters", "+remove_quotes");
+  response_headers.Add("PageSpeedCssInlineMaxBytes", "3");
+  GoogleString out_query, out_req, out_resp;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "", StringPiece(), &request_headers,
+                   &response_headers, &out_query, &out_req, &out_resp);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_EQ(3, options->css_inline_max_bytes());
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsAllowedByOperator) {
+  allow_all_request_options_ = true;
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl,
+      "PageSpeedFilters=%2Bremove_quotes&PageSpeedCssInlineMaxBytes=3", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_EQ(3, options->css_inline_max_bytes());
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsAllowedWithOverrideTokenInQuery) {
+  allow_all_request_options_ = false;
+  request_option_override_ = "abc";
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl,
+      "PageSpeedFilters=%2Bremove_quotes&PageSpeedCssInlineMaxBytes=3"
+      "&PageSpeedRequestOptionOverride=abc",
+      "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_EQ(3, options->css_inline_max_bytes());
+}
+
+TEST_F(RewriteQueryTest, RequestOptionsAllowedWithOverrideTokenInHeader) {
+  allow_all_request_options_ = false;
+  request_option_override_ = "abc";
+  const RewriteOptions* options = ParseAndScan(
+      kHtmlUrl, "",
+      "PageSpeedFilters:+remove_quotes;PageSpeedRequestOptionOverride:abc");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
 }
 
 TEST_F(RewriteQueryTest, GenerateEmptyResourceOption) {
@@ -1499,8 +1720,9 @@ TEST_F(RewriteQueryTest, PageSpeedQueryParamsAreExtracted) {
   EXPECT_EQ(RewriteQuery::kSuccess,
             rewrite_query_.Scan(
                 allow_related_options_, allow_options_to_be_set_by_cookies_,
-                request_option_override_, null_request_context, factory(),
-                server_context(), &gurl, nullptr, nullptr, message_handler()));
+                allow_all_request_options_, request_option_override_,
+                null_request_context, factory(), server_context(), &gurl,
+                nullptr, nullptr, message_handler()));
   EXPECT_STREQ("http://test.com/?a=b&x=y", gurl.Spec());
   EXPECT_EQ(2, rewrite_query_.pagespeed_query_params().size());
   EXPECT_STREQ(
@@ -1516,8 +1738,9 @@ TEST_F(RewriteQueryTest, PageSpeedStickyQueryParametersTokenIsExtracted) {
   EXPECT_EQ(RewriteQuery::kSuccess,
             rewrite_query_.Scan(
                 allow_related_options_, allow_options_to_be_set_by_cookies_,
-                request_option_override_, request_context, factory(),
-                server_context(), &gurl, nullptr, nullptr, message_handler()));
+                allow_all_request_options_, request_option_override_,
+                request_context, factory(), server_context(), &gurl, nullptr,
+                nullptr, message_handler()));
   EXPECT_STREQ("http://test.com/", gurl.Spec());
   EXPECT_EQ(1, rewrite_query_.pagespeed_query_params().size());
   EXPECT_STREQ("PageSpeedFilters=debug",
@@ -1531,13 +1754,60 @@ TEST_F(RewriteQueryTest, PageSpeedStickyQueryParametersTokenIsExtracted) {
   EXPECT_EQ(RewriteQuery::kSuccess,
             rewrite_query_.Scan(
                 allow_related_options_, allow_options_to_be_set_by_cookies_,
-                request_option_override_, request_context, factory(),
-                server_context(), &gurl, nullptr, nullptr, message_handler()));
+                allow_all_request_options_, request_option_override_,
+                request_context, factory(), server_context(), &gurl, nullptr,
+                nullptr, message_handler()));
   EXPECT_STREQ("http://test.com/", gurl.Spec());
   EXPECT_EQ(2, rewrite_query_.pagespeed_query_params().size());
   EXPECT_STREQ("PageSpeedFilters=debug&PageSpeedStickyQueryParameters=yadda",
                rewrite_query_.pagespeed_query_params().ToEscapedString());
   EXPECT_STREQ("yadda", request_context->sticky_query_parameters_token());
+}
+
+// The request context records options taken from the request's headers or
+// cookies, and not options from the query string or the response headers.
+TEST_F(RewriteQueryTest, OptionsFromRequestHeadersOrCookiesAreNoted) {
+  struct Case {
+    const char* query;
+    const char* request_header;  // a PageSpeedFilters value, or null
+    const char* cookie;          // a PageSpeedFilters cookie, or null
+    const char* response_header;
+    bool noted;
+  };
+  const Case kCases[] = {
+      {"PageSpeedFilters=rewrite_css", nullptr, nullptr, nullptr, false},
+      {"", "rewrite_css", nullptr, nullptr, true},
+      {"", nullptr, "rewrite_css", nullptr, true},
+      {"", nullptr, nullptr, "rewrite_css", false},
+      {"PageSpeedFilters=rewrite_css", "rewrite_css", nullptr, nullptr, true},
+      {"a=b", nullptr, nullptr, nullptr, false},
+  };
+  allow_options_to_be_set_by_cookies_ = true;
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(StrCat(c.query, c.request_header == nullptr ? "" : " header",
+                        c.cookie == nullptr ? "" : " cookie",
+                        c.response_header == nullptr ? "" : " response"));
+    RequestContextPtr request_context(CreateRequestContext());
+    GoogleUrl gurl(StrCat("http://test.com/a.css?", c.query));
+    RequestHeaders request_headers;
+    ResponseHeaders response_headers;
+    if (c.request_header != nullptr) {
+      request_headers.Add("PageSpeedFilters", c.request_header);
+    }
+    if (c.cookie != nullptr) {
+      request_headers.Add(HttpAttributes::kCookie,
+                          StrCat("PageSpeedFilters=", c.cookie));
+    }
+    if (c.response_header != nullptr) {
+      response_headers.Add("PageSpeedFilters", c.response_header);
+    }
+    rewrite_query_.Scan(
+        allow_related_options_, allow_options_to_be_set_by_cookies_,
+        allow_all_request_options_, request_option_override_, request_context,
+        factory(), server_context(), &gurl, &request_headers,
+        &response_headers, message_handler());
+    EXPECT_EQ(c.noted, request_context->options_from_request_headers());
+  }
 }
 
 }  // namespace net_instaweb

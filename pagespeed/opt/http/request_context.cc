@@ -69,6 +69,7 @@ void RequestContext::Init() {
   accepts_avif_via_accept_header_ = false;
   accepts_gzip_ = false;
   frozen_ = false;
+  options_from_request_headers_ = false;
 }
 
 RequestContext::~RequestContext() {

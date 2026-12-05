@@ -74,6 +74,10 @@ class LoopbackRouteFetcher : public UrlAsyncFetcher {
   // Returns true if the given address is an IPv4 or IPv6 loopback.
   static bool IsLoopbackAddr(const struct sockaddr* addr);
 
+  // Returns true if the given IPv4 or IPv6 address is configured on one of
+  // this host's interfaces.  Always false on Windows.
+  static bool IsAddressOfThisHost(const struct sockaddr* addr);
+
  private:
   const RewriteOptions* const options_;
   GoogleString own_ip_;
