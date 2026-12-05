@@ -334,6 +334,9 @@ class DomainLawyer::Domain {
   // AddProxyDomainMapping, and thus should not require a modified
   // Host header when fetching resources.
   bool is_proxy_;
+
+  // If you add more fields here, please be sure to update CopyFrom(), and
+  // DomainLawyer::Merge() through CloneAndAdd() where it applies.
 };
 
 DomainLawyer::~DomainLawyer() { Clear(); }
