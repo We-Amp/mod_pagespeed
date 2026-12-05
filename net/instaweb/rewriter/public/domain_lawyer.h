@@ -393,6 +393,13 @@ class DomainLawyer {
   Domain* AddDomainHelper(const StringPiece& domain_name,
                           bool warn_on_duplicate, bool authorize, bool is_proxy,
                           MessageHandler* handler);
+  // Removes a domain that nothing refers to, such as one added for a mapping
+  // that was then refused.
+  void RemoveDomain(Domain* domain);
+  // Copies this configuration into dst, which must be empty, domain by
+  // domain with the links between them as they are.
+  void CopyExactlyTo(DomainLawyer* dst) const;
+  void Swap(DomainLawyer* other);
   Domain* CloneAndAdd(const Domain* src);
 
   Domain* FindDomain(const GoogleUrl& gurl) const;
