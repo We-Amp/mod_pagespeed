@@ -414,6 +414,7 @@ TEST(IsAddressOfThisHostTest, OtherAddressesAreNotThisHost) {
 
 TEST(IsAddressOfThisHostTest, Ipv4LoopbackIsThisHost) {
   EXPECT_TRUE(IsOwn(V4Addr("127.0.0.1")));
+  EXPECT_TRUE(IsOwn(V6Addr("::ffff:127.0.0.1")));
 }
 
 TEST(IsAddressOfThisHostTest, Ipv6LoopbackIsThisHost) {
