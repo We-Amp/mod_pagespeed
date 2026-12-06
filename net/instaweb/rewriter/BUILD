@@ -1,6 +1,7 @@
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
+load("//pagespeed/kernel/http:url_backend.bzl", "URL_BACKEND_NO_MATCH")
 
 licenses(["notice"])  # Apache 2
 
@@ -386,10 +387,13 @@ cc_library(
 # (public/refused_base_policy.h); it depends on the URL parser the build uses.
 cc_library(
     name = "refused_base_policy",
-    srcs = select({
-        "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
-        "//conditions:default": ["refused_base_policy_gurl.cc"],
-    }),
+    srcs = select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
+            "//pagespeed/kernel/http:url_backend_gurl": ["refused_base_policy_gurl.cc"],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
     hdrs = ["public/refused_base_policy.h"],
     visibility = ["//visibility:public"],
 )
@@ -399,20 +403,26 @@ cc_library(
 # build uses (//pagespeed/kernel/http:url_backend).
 cc_library(
     name = "domain_lawyer_host",
-    srcs = select({
-        "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
-        "//conditions:default": ["domain_lawyer_host_gurl.cc"],
-    }),
+    srcs = select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
+            "//pagespeed/kernel/http:url_backend_gurl": ["domain_lawyer_host_gurl.cc"],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
     hdrs = ["public/domain_lawyer_host.h"],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
-    ] + select({
-        "//pagespeed/kernel/http:url_backend_ada": [
-            "//pagespeed/kernel/http:configured_host_ada",
-        ],
-        "//conditions:default": [],
-    }),
+    ] + select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": [
+                "//pagespeed/kernel/http:configured_host_ada",
+            ],
+            "//pagespeed/kernel/http:url_backend_gurl": [],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
 )
 
 # The rule_packs filter on a RewriteDriver: the PackHost over the driver, the

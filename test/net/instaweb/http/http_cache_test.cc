@@ -2412,9 +2412,9 @@ TEST_F(HTTPCacheHeaderParseCountTest, EntryInflatedOnRead) {
 // generation before it are not read any more, so every output found in the
 // cache was written with them.  Raising it again empties the cache again.
 TEST_F(HTTPCacheTest, KeysCarryTheCacheGeneration) {
-  EXPECT_STREQ("v6/www.test.com/http://www.test.com/",
+  EXPECT_STREQ("v7/www.test.com/http://www.test.com/",
                http_cache_->CompositeKey(kUrl, kFragment));
-  EXPECT_STREQ("v6/http://www.test.com/", http_cache_->CompositeKey(kUrl, ""));
+  EXPECT_STREQ("v7/http://www.test.com/", http_cache_->CompositeKey(kUrl, ""));
 }
 
 }  // namespace net_instaweb

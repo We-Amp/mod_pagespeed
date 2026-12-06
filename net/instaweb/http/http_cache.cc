@@ -54,7 +54,10 @@ namespace {
 // the cache was written with one.
 // 6: in-place entries are no longer recorded from responses that set a
 // cookie; starting empty drops those recorded before.
-const int kHttpCacheVersion = 6;
+// 7: URLs are parsed with ada (WHATWG URL Standard) by default, which spells
+// some URLs differently; starting empty drops entries keyed on the previous
+// parser's spelling.
+const int kHttpCacheVersion = 7;
 
 // Maximum size of response content in bytes. -1 indicates that there is no size
 // limit.

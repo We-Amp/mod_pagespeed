@@ -1652,6 +1652,10 @@ class TestFlushOriginAndFetchChunks:
         assert absent.status == 200
         assert absent.header("Content-Type") == ""
         assert b"This file should not be proxied" in absent.body
+        refused = self._fetch(origin_server, "refused_proxy/")
+        assert refused.status == 200
+        assert refused.header("Content-Type") == "text/plain"
+        assert b"This file should be proxied" in refused.body
 
 
 class TestResponseRawHeaders:

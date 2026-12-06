@@ -74,14 +74,12 @@ Comment: The authors of this software are Rob Pike and Ken Thompson. The
    REPRESENTATION OR WARRANTY OF ANY KIND CONCERNING THE MERCHANTABILITY
    OF THIS SOFTWARE OR ITS FITNESS FOR A PARTICULAR PURPOSE.
 
-Files: external/com_googlesource_googleurl (google/gurl, Bazel http_archive
-       pinned in bazel/repositories.bzl)
-Copyright: 2015 The Chromium Authors
-License: BSD-3-clause
-
-Files: external/com_googlesource_googleurl/url/third_party/mozilla/url_parse.cc
-Copyright: 1998 Netscape Communications Corporation
-License: MPL-1.1 or GPL-2+ or LGPL-2.1+
+Files: external/ada (ada-url/ada, Bazel http_archive pinned in
+       bazel/repositories.bzl)
+Copyright: 2023 Yagiz Nizipli and Daniel Lemire
+License: Apache-2.0 or MIT
+Comment: Built from the release archive with
+ third_party/ada-4.1.1-idna-long-label-perf.patch applied.
 
 Files: third_party/redis-crc/*
 Copyright: 2006-2015 Salvatore Sanfilippo
@@ -94,3 +92,16 @@ Comment: The rows whose source column is "wpt" are derived from
  web-platform-tests url/resources/urltestdata.json (tools/url-corpus/README.md);
  the corpus header quotes the license text in full. The other rows are
  covered by the "Files: *" stanza.
+
+Files: external/com_googlesource_googleurl (google/gurl, Bazel http_archive
+       pinned in bazel/repositories.bzl)
+Copyright: 2015 The Chromium Authors
+License: BSD-3-clause
+Comment: Not part of the shipped modules: linked only into builds from source
+ that select the previous URL parser
+ (--//pagespeed/kernel/http:url_backend=gurl).
+
+Files: external/com_googlesource_googleurl/url/third_party/mozilla/url_parse.cc
+Copyright: 1998 Netscape Communications Corporation
+License: MPL-1.1 or GPL-2+ or LGPL-2.1+
+Comment: Part of googleurl, above; not part of the shipped modules.

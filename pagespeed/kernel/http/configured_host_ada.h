@@ -3,7 +3,7 @@
 //
 // The host part of a configured domain or URL pattern, converted to the ASCII
 // form the ada URL parser reports for a URL's host.  Linked only into builds
-// with --//pagespeed/kernel/http:url_backend=ada.
+// with --//pagespeed/kernel/http:url_backend=ada (the default).
 
 #ifndef PAGESPEED_KERNEL_HTTP_CONFIGURED_HOST_ADA_H_
 #define PAGESPEED_KERNEL_HTTP_CONFIGURED_HOST_ADA_H_

@@ -59,6 +59,9 @@ Routes (the path after /mod_pagespeed_test/flush_origin/):
   gzip.css                     pre-gzipped CSS (Content-Encoding: gzip)
   content_type_present/        200 text/plain "This file should be proxied"
   content_type_absent/         200 without a Content-Type header (proxying.sh)
+  refused_proxy/               200 text/plain "This file should be proxied"
+                               (the origin of the access-controlled proxy
+                               path in system/test_proxying.py)
   abort_mid_body.css?key=K     cacheable text/css whose FIRST response for a
                                given key stops partway: the head of the
                                stylesheet is sent and flushed, then the
@@ -392,7 +395,7 @@ class FlushOriginHandler(http.server.BaseHTTPRequestHandler):
                     ("Content-Encoding", "gzip"),
                 ],
             )
-        elif route == "content_type_present/":
+        elif route in ("content_type_present/", "refused_proxy/"):
             self._whole("text/plain", b"This file should be proxied\n", [])
         elif route == "content_type_absent/":
             body = b"This file should not be proxied\n"

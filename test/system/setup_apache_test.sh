@@ -2154,8 +2154,9 @@ ModPagespeedMapProxyDomain http://localhost/content_type_absent http://127.0.0.1
 
 # system/test_proxying.py: a proxied path behind an access rule whose
 # refusal is answered with a local ErrorDocument (X-Reading-Pass grants it,
-# see configure_fixture_server_scope).
-ModPagespeedMapProxyDomain http://localhost/mod_pagespeed_refused_proxy http://127.0.0.1:@@FLUSH_ORIGIN_PORT@@/content_type_present
+# see configure_fixture_server_scope). It needs an origin path of its own:
+# a MapProxyDomain to an origin that already has a proxy path is refused.
+ModPagespeedMapProxyDomain http://localhost/mod_pagespeed_refused_proxy http://127.0.0.1:@@FLUSH_ORIGIN_PORT@@/refused_proxy
 <Location /mod_pagespeed_refused_proxy>
     Require env reading_pass
     ErrorDocument 403 /mod_pagespeed_test/ipro/reading/refused.html
