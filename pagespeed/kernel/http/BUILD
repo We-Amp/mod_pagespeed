@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
+load(":url_backend.bzl", "URL_BACKEND_NO_MATCH")
 
 licenses(["notice"])  # Apache 2
 
@@ -71,13 +72,13 @@ cc_library(
 )
 
 # GoogleUrl and the URL parser behind it.  The parser is chosen at build
-# time: --//pagespeed/kernel/http:url_backend=gurl (googleurl, the default)
-# or =ada.  A build links only the backend it selects; tests, benchmarks and
-# fuzzers may link both backend libraries and switch between them
-# (google_url_backend.h).
+# time: --//pagespeed/kernel/http:url_backend=ada (the WHATWG URL Standard
+# parser, the default) or =gurl (googleurl, the previous default).  A build
+# links only the backend it selects; tests, benchmarks and fuzzers may link
+# both backend libraries and switch between them (google_url_backend.h).
 string_flag(
     name = "url_backend",
-    build_setting_default = "gurl",
+    build_setting_default = "ada",
     values = [
         "ada",
         "gurl",
@@ -107,19 +108,25 @@ cc_library(
         "google_url.h",
         "query_params.h",
     ],
-    local_defines = select({
-        ":url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
-        "//conditions:default": [],
-    }),
+    local_defines = select(
+        {
+            ":url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
+            ":url_backend_gurl": [],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
     visibility = ["//visibility:public"],
     deps = [
         ":google_url_backend",
         "//pagespeed/kernel/base:pagespeed_base",
         "@com_google_absl//absl/strings",
-    ] + select({
-        ":url_backend_ada": [":google_url_ada"],
-        "//conditions:default": [":google_url_gurl"],
-    }),
+    ] + select(
+        {
+            ":url_backend_ada": [":google_url_ada"],
+            ":url_backend_gurl": [":google_url_gurl"],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
 )
 
 cc_library(
@@ -215,22 +222,28 @@ cc_library(
 # parser writes differently.
 cc_library(
     name = "url_spellings",
-    srcs = select({
-        ":url_backend_ada": ["url_spellings_ada.cc"],
-        "//conditions:default": ["url_spellings_gurl.cc"],
-    }),
+    srcs = select(
+        {
+            ":url_backend_ada": ["url_spellings_ada.cc"],
+            ":url_backend_gurl": ["url_spellings_gurl.cc"],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
     hdrs = ["url_spellings.h"],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "@com_google_absl//absl/functional:function_ref",
-    ] + select({
-        ":url_backend_ada": [
-            ":configured_host_ada",
-            "@ada",
-        ],
-        "//conditions:default": [],
-    }),
+    ] + select(
+        {
+            ":url_backend_ada": [
+                ":configured_host_ada",
+                "@ada",
+            ],
+            ":url_backend_gurl": [],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
 )
 
 # The known AI agent table (a build-time snapshot, known_agent_table.inc,

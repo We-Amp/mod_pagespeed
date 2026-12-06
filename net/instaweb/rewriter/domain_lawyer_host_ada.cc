@@ -7,7 +7,7 @@
 // converted, never the entry as a URL, so nothing in the entry can move the
 // host elsewhere.  An entry the conversion refuses (configured_host_ada.h) is
 // refused rather than kept in a form no URL host will ever equal.  Entries
-// written in ASCII are used as written, exactly as with the default parser.
+// written in ASCII are used as written, exactly as with googleurl.
 
 #include <cstddef>
 

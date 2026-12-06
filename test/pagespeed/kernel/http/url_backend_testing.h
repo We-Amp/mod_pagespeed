@@ -11,8 +11,8 @@
 
 namespace net_instaweb {
 
-// True when this build's GoogleUrl parses with ada (url_backend=ada), false
-// for googleurl (the default).
+// True when this build's GoogleUrl parses with ada (url_backend=ada, the
+// default), false for googleurl (url_backend=gurl).
 bool UrlBackendIsAda();
 
 }  // namespace net_instaweb

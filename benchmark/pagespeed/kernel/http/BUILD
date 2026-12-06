@@ -9,7 +9,7 @@ licenses(["notice"])  # Apache 2
 # (GoogleUrlSpeedTest.Operations), and on googleurl and ada side by side
 # (GoogleUrlSpeedTest.BothParsers):
 #   bazel run -c opt //benchmark/pagespeed/kernel/http:google_url_speed_test
-#   bazel run -c opt --//pagespeed/kernel/http:url_backend=ada \
+#   bazel run -c opt --//pagespeed/kernel/http:url_backend=gurl \
 #     //benchmark/pagespeed/kernel/http:google_url_speed_test
 # GOOGLE_URL_SPEED_CORPUS names corpus files (':'-separated; a line is a URL,
 # or a base and a reference separated by a tab); without it a built-in

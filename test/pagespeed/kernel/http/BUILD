@@ -3,6 +3,7 @@ load(
     "pagespeed_cc_test",
     "pagespeed_cc_test_library",
 )
+load("//pagespeed/kernel/http:url_backend.bzl", "URL_BACKEND_NO_MATCH")
 load(":url_backend_deps_test.bzl", "url_backend_deps_test")
 
 licenses(["notice"])  # Apache 2
@@ -36,10 +37,13 @@ pagespeed_cc_test_library(
     name = "url_backend_testing",
     srcs = ["url_backend_testing.cc"],
     hdrs = ["url_backend_testing.h"],
-    local_defines = select({
-        "//pagespeed/kernel/http:url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
-        "//conditions:default": [],
-    }),
+    local_defines = select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
+            "//pagespeed/kernel/http:url_backend_gurl": [],
+        },
+        no_match_error = URL_BACKEND_NO_MATCH,
+    ),
 )
 
 pagespeed_cc_test(
@@ -86,8 +90,8 @@ pagespeed_cc_test(
     ],
 )
 
-# The default build links googleurl into GoogleUrl and never ada; with
-# --//pagespeed/kernel/http:url_backend=ada it is the other way round.
+# The default build links ada into GoogleUrl and never googleurl; with
+# --//pagespeed/kernel/http:url_backend=gurl it is the other way round.
 url_backend_deps_test(
     name = "google_url_backend_deps_test",
     target = "//pagespeed/kernel/http:google_url",

@@ -148,6 +148,11 @@ deps:
     justification: "google/gurl (standalone mirror of Chromium's url/ library) has no NVD CPE of its own; google:chrome would false-positive against a 2025-08 snapshot that postdates the fixes those CVEs name"
     release_date: "2025-08-28"                  # e6c272102e — commit committer.date (GitHub API), the pin convention for commit-pinned deps
 
+  ada:
+    cpe: "N/A"
+    justification: "ada-url/ada (WHATWG URL Standard parser) has no NVD CPE and no NVD CVEs (CPE and CVE searches for ada-url, 2026-12-06)"
+    release_date: "2026-11-19"                  # v4.1.1 - GitHub release published 2026-11-19
+
   libpsl:
     cpe: "N/A"
     justification: "rockdaboot/libpsl (Public Suffix List parser) has no NVD CPE; replaced the dead apache/incubator-pagespeed-drp (SEC drp->libpsl)"

@@ -4,12 +4,12 @@
 // What a <base> the URL parser refuses means for the page's base URL.  The
 // answer depends on the parser the build uses
 // (--//pagespeed/kernel/http:url_backend):
-//  - googleurl (the default): the <base> is ignored and the document URL
-//    stays the base, as it always was;
-//  - ada: the parser refuses some URLs a browser accepts (a host longer than
-//    it reads, which a browser's host conversion shortens), so a refused
-//    <base> may be the one the browser uses: the page's base URL is not
-//    known, and nothing is made relative to it.
+//  - googleurl: the <base> is ignored and the document URL stays the base,
+//    as it always was;
+//  - ada (the default): the parser refuses some URLs a browser accepts (a
+//    host longer than it reads, which a browser's host conversion shortens),
+//    so a refused <base> may be the one the browser uses: the page's base URL
+//    is not known, and nothing is made relative to it.
 
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_REFUSED_BASE_POLICY_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_REFUSED_BASE_POLICY_H_
