@@ -1861,14 +1861,14 @@ jobs:
           docker rmi "${DEV_IMAGE}" >/dev/null 2>&1 || true
 
 
-  # The same unit suite with GoogleUrl on the ada URL parser
-  # (--//pagespeed/kernel/http:url_backend=ada), which no shipped build uses
-  # yet. It runs until ada is the only parser. Known differences that product
-  # code has not caught up with yet are excluded by name below.
-  linux-unit-tests-ada:
+  # The same unit suite with GoogleUrl on the previous URL parser, googleurl
+  # (--//pagespeed/kernel/http:url_backend=gurl), which source builds can
+  # still select. The default build, and so linux-unit-tests, uses ada. It
+  # runs until googleurl is removed.
+  linux-unit-tests-gurl:
     permissions:
       contents: read
-    name: Linux Unit Tests (ada URL parser)
+    name: Linux Unit Tests (googleurl URL parser)
     # Like linux-unit-tests, it builds its own test tree beside the build.
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
@@ -1876,11 +1876,6 @@ jobs:
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
-      # Test cases that still expect googleurl's answer, as a gtest negative
-      # filter: the in-place agreement cases with an escaped dot (%2E) in a
-      # request path, which ada keeps as written. They leave this list when
-      # product code is adapted to ada.
-      ADA_KNOWN_DIFFERENCES: "-InPlaceRawPathIsCanonicalTest.AnotherSpellingIsLeftToTheServer:InPlaceRawTargetIsCanonicalTest.PathAndQueryAreTheModulesOwn:InPlaceUrlAgreementNoteTest.OnlyTheCanonicalSpellingIsInPlace"
     steps:
       - name: Unlock a previous run's vendored toolchain files
         # bazel vendor leaves read-only toolchain directories under vendor/;
@@ -2000,10 +1995,10 @@ jobs:
           # Per-slot budget (CI_SLOT_CPUS / CI_SLOT_MEM_GB); legacy values when unset.
           source "${GITHUB_WORKSPACE}/tools/ci/slot-budget.sh"
           slot_budget 55g || exit 1
-          rm -rf "${GITHUB_WORKSPACE}/_failed-testlogs-ada"
+          rm -rf "${GITHUB_WORKSPACE}/_failed-testlogs-gurl"
           EXTRA_DOCKER=()
           BAZEL_CONFIG="--config=ci --config=ci_lock"
-          URL_BACKEND="--//pagespeed/kernel/http:url_backend=ada"
+          URL_BACKEND="--//pagespeed/kernel/http:url_backend=gurl"
           if [ -n "${BAZEL_CACHE_HOST:-}" ]; then
             source "${GITHUB_WORKSPACE}/tools/ci/remote-cache-docker-args.sh"
             remote_cache_docker_args EXTRA_DOCKER
@@ -2022,7 +2017,6 @@ jobs:
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -e BAZEL_CONFIG="${BAZEL_CONFIG}${SLOT_CPUS:+ --jobs=${SLOT_CPUS}} ${URL_BACKEND}" \
             -e REDIS_HOST="${TEST_REDIS}" -e MEMCACHED_HOST="${TEST_MEMCACHED}" \
-            -e ADA_KNOWN_DIFFERENCES="${ADA_KNOWN_DIFFERENCES}" \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
@@ -2038,7 +2032,6 @@ jobs:
                 --test_output=errors \
                 --action_env=CC=clang --action_env=CXX=clang++ \
                 --keep_going \
-                --test_arg=--gtest_filter="${ADA_KNOWN_DIFFERENCES}" \
                 --test_env=REDIS_HOST="${REDIS_HOST}" \
                 --test_env=REDIS_PORT=6379 \
                 --test_env=MEMCACHED_HOST="${MEMCACHED_HOST}" \
@@ -2060,9 +2053,9 @@ jobs:
                 # bazel-testlogs lives under the container-internal output
                 # base; copy onto the mounted volume so the upload step can
                 # pick it up. Best-effort.
-                mkdir -p /workspace/_failed-testlogs-ada
+                mkdir -p /workspace/_failed-testlogs-gurl
                 if [ -L /workspace/bazel-testlogs ]; then
-                  cp -rL /workspace/bazel-testlogs/* /workspace/_failed-testlogs-ada/ 2>/dev/null || true
+                  cp -rL /workspace/bazel-testlogs/* /workspace/_failed-testlogs-gurl/ 2>/dev/null || true
                 fi
               fi
               exit $rc
@@ -2075,8 +2068,8 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: linux-unit-tests-ada-bazel-testlogs
-          path: _failed-testlogs-ada/
+          name: linux-unit-tests-gurl-bazel-testlogs
+          path: _failed-testlogs-gurl/
           if-no-files-found: warn
           retention-days: 3
 
