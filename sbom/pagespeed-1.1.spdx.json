@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-06T14:29:14Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-06T14:40:20Z",
   "creationInfo": {
-    "created": "2026-12-06T14:29:14Z",
+    "created": "2026-12-06T14:40:20Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -344,7 +344,8 @@
           "referenceType": "purl",
           "referenceLocator": "pkg:github/google/gurl@e6c272102e0554e02c1bb317edff927ee56c7d0b"
         }
-      ]
+      ],
+      "comment": "Not contained in any binary artefact: linked only into builds from source that select the previous URL parser (--//pagespeed/kernel/http:url_backend=gurl)."
     },
     {
       "SPDXID": "SPDXRef-Package-ada",
@@ -692,9 +693,9 @@
       "relatedSpdxElement": "SPDXRef-Package-dav1d"
     },
     {
-      "spdxElementId": "SPDXRef-Package-pagespeed-1.1",
-      "relationshipType": "DEPENDS_ON",
-      "relatedSpdxElement": "SPDXRef-Package-gurl"
+      "spdxElementId": "SPDXRef-Package-gurl",
+      "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+      "relatedSpdxElement": "SPDXRef-Package-pagespeed-1.1"
     },
     {
       "spdxElementId": "SPDXRef-Package-pagespeed-1.1",

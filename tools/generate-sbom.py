@@ -87,6 +87,12 @@ def read_product_version():
 #                `patches` list the patches applied on top of the upstream
 #                release. A dep with patches is marked as modified in its
 #                package comment, naming each patch and its upstream change.
+#   build_option optional; True for a dep linked only into builds from source
+#                that select a non-default build option (gurl: the previous
+#                URL parser, --//pagespeed/kernel/http:url_backend=gurl). It
+#                stays a package, so the notices, CPE/NVD matcher and VEX
+#                statements keep matching, but it is an OPTIONAL_DEPENDENCY_OF
+#                the product, not a DEPENDS_ON: no binary artefact contains it.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -137,11 +143,14 @@ CPP_DEPS = [
      "purl": "pkg:generic/aom@v3.12.0"},
     {"name": "dav1d", "version": {"key": "DAV1D_VERSION"}, "license": "BSD-2-Clause",
      "holder": "VideoLAN and dav1d authors", "repo": "videolan/dav1d", "purl_version": None},
-    # gurl (Chromium's URL parser) ships statically linked into core code
-    # (pagespeed/kernel/http). It is declared in bazel/repositories.bzl like
-    # every other C++ dep precisely so this chain sees it.
+    # gurl (Chromium's URL parser) is the previous URL parser behind GoogleUrl.
+    # The default build links ada instead and never googleurl
+    # (test/pagespeed/kernel/http:google_url_backend_deps_test); googleurl is
+    # linked only into builds from source that select
+    # --//pagespeed/kernel/http:url_backend=gurl, until it is removed.
     {"name": "gurl", "version": {"key": "GOOGLEURL_COMMIT"}, "license": "BSD-3-Clause",
-     "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None},
+     "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None,
+     "build_option": True},
     # ada (WHATWG URL Standard parser), the URL parser behind GoogleUrl in
     # the default build (pagespeed/kernel/http). Built from the release
     # archive with the patches tools/sbom/ada-pin.json records.
@@ -207,6 +216,11 @@ ENVOY_FILTER_COMMENT = (
 SOURCE_ONLY_DEP_COMMENT = (
     "Required only by the source-only Envoy filter; not contained in any "
     "binary artefact."
+)
+BUILD_OPTION_DEP_COMMENT = (
+    "Not contained in any binary artefact: linked only into builds from "
+    "source that select the previous URL parser "
+    "(--//pagespeed/kernel/http:url_backend=gurl)."
 )
 ROOT_COMMENT = (
     "Covers the source release plus the binary artefacts; the binaries "
@@ -353,8 +367,17 @@ def generate_sbom():
     filter_pkg["comment"] = ENVOY_FILTER_COMMENT
     filter_id = filter_pkg["SPDXID"]
 
-    def add(pkg, source_only=False):
+    def add(pkg, source_only=False, build_option=False):
         packages.append(pkg)
+        if build_option:
+            # Linked only into an optional build from source: an optional
+            # dependency of the product, never one the binaries contain.
+            relationships.append({
+                "spdxElementId": pkg["SPDXID"],
+                "relationshipType": "OPTIONAL_DEPENDENCY_OF",
+                "relatedSpdxElement": root_id,
+            })
+            return
         # A source-only dep is a dependency of the filter source, not of the
         # shipped product.
         relationships.append({
@@ -379,12 +402,18 @@ def generate_sbom():
             download = download or f"https://github.com/{repo}"
         pkg = make_package(dep["name"], version, dep["license"], dep["holder"],
                            dep["holder"], download or "NOASSERTION", purl=purl)
+        comments = []
         if dep.get("source_only"):
-            pkg["comment"] = SOURCE_ONLY_DEP_COMMENT
+            comments.append(SOURCE_ONLY_DEP_COMMENT)
+        if dep.get("build_option"):
+            comments.append(BUILD_OPTION_DEP_COMMENT)
         modified = modified_comment(dep)
         if modified:
-            pkg["comment"] = modified
-        add(pkg, source_only=bool(dep.get("source_only")))
+            comments.append(modified)
+        if comments:
+            pkg["comment"] = " ".join(comments)
+        add(pkg, source_only=bool(dep.get("source_only")),
+            build_option=bool(dep.get("build_option")))
 
     # --- JavaScript dependencies (bundled admin console) ---
     for name, version, lic_expr, holder, _url in JS_DEPS:
@@ -447,8 +476,31 @@ def self_test():
     if (root, "CONTAINS", ids[ENVOY_FILTER_SOURCE]) not in rels:
         fails.append("product must CONTAIN the filter source package")
     for d in CPP_DEPS:
-        if not d.get("source_only") and (root, "DEPENDS_ON", ids[d["name"]]) not in rels:
+        shipped = not d.get("source_only") and not d.get("build_option")
+        if shipped and (root, "DEPENDS_ON", ids[d["name"]]) not in rels:
             fails.append(f"{d['name']}: shipped dep lost its DEPENDS_ON")
+    # googleurl is a build option, never a dependency of the binaries.
+    if (root, "DEPENDS_ON", ids["gurl"]) in rels:
+        fails.append("gurl: product must not DEPENDS_ON a build-option dep")
+    if (ids["gurl"], "OPTIONAL_DEPENDENCY_OF", root) not in rels:
+        fails.append("gurl: must be an OPTIONAL_DEPENDENCY_OF the product")
+    pkgs = {p["name"]: p for p in doc["packages"]}
+    if BUILD_OPTION_DEP_COMMENT not in pkgs["gurl"].get("comment", ""):
+        fails.append("gurl: package comment must say it is a build option")
+    # ada is built with a carried patch: marked modified, purl on the v-tag.
+    ada = pkgs["ada"]
+    if "Modified:" not in ada.get("comment", ""):
+        fails.append("ada: package comment must say 'Modified:'")
+    ada_purls = [r["referenceLocator"] for r in ada["externalRefs"]]
+    if ada_purls != [f"pkg:github/ada-url/ada@v{ada['versionInfo']}"]:
+        fails.append(f"ada: purl must be the v-prefixed release tag, got {ada_purls}")
+    # A dep that is both modified and source-only keeps both statements.
+    for d in CPP_DEPS:
+        comment = pkgs[d["name"]].get("comment", "")
+        if d.get("source_only") and SOURCE_ONLY_DEP_COMMENT not in comment:
+            fails.append(f"{d['name']}: lost its source-only comment")
+        if modified_comment(d) and modified_comment(d) not in comment:
+            fails.append(f"{d['name']}: lost its modified comment")
     if sum(p["name"] == "envoy" for p in doc["packages"]) != 1:
         fails.append("envoy package must stay exactly once (VEX/notices match it)")
     if fails:
