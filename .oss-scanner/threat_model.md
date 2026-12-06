@@ -72,8 +72,12 @@ Highest value, roughly in order of exposure:
   values, integer overflow in dimension arithmetic) is ours.
 - URL handling: `.pagespeed.` URL encoding and decoding (`net/instaweb/rewriter`
   resource namer, URL partnership and input resource code),
-  `pagespeed/kernel/http`, and our use of googleurl (an external Bazel
-  repository).
+  `pagespeed/kernel/http`, and our use of ada, the WHATWG URL Standard parser
+  behind `GoogleUrl` (an external Bazel repository, built from its release
+  archive with one carried IDNA patch,
+  `third_party/ada-4.1.1-idna-long-label-perf.patch`). googleurl remains an
+  alternate build option (`--//pagespeed/kernel/http:url_backend=gurl`) until
+  it is removed.
   Decoding is where a client can steer the server towards a fetch, a cache key
   or a file.
 - The HTTP cache layer and the Cyclone wrapper (`pagespeed/kernel/cache`,
