@@ -382,14 +382,22 @@ cc_library(
     ],
 )
 
+# Every select() on the URL backend names each value, so a value added to
+# url_backend without its own branch fails the build instead of silently
+# getting the googleurl code.
+_URL_BACKEND_NO_MATCH = "no branch for this --//pagespeed/kernel/http:url_backend value"
+
 # What a <base> the URL parser refuses means for the page's base URL
 # (public/refused_base_policy.h); it depends on the URL parser the build uses.
 cc_library(
     name = "refused_base_policy",
-    srcs = select({
-        "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
-        "//conditions:default": ["refused_base_policy_gurl.cc"],
-    }),
+    srcs = select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
+            "//pagespeed/kernel/http:url_backend_gurl": ["refused_base_policy_gurl.cc"],
+        },
+        no_match_error = _URL_BACKEND_NO_MATCH,
+    ),
     hdrs = ["public/refused_base_policy.h"],
     visibility = ["//visibility:public"],
 )
@@ -399,20 +407,26 @@ cc_library(
 # build uses (//pagespeed/kernel/http:url_backend).
 cc_library(
     name = "domain_lawyer_host",
-    srcs = select({
-        "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
-        "//conditions:default": ["domain_lawyer_host_gurl.cc"],
-    }),
+    srcs = select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
+            "//pagespeed/kernel/http:url_backend_gurl": ["domain_lawyer_host_gurl.cc"],
+        },
+        no_match_error = _URL_BACKEND_NO_MATCH,
+    ),
     hdrs = ["public/domain_lawyer_host.h"],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
-    ] + select({
-        "//pagespeed/kernel/http:url_backend_ada": [
-            "//pagespeed/kernel/http:configured_host_ada",
-        ],
-        "//conditions:default": [],
-    }),
+    ] + select(
+        {
+            "//pagespeed/kernel/http:url_backend_ada": [
+                "//pagespeed/kernel/http:configured_host_ada",
+            ],
+            "//pagespeed/kernel/http:url_backend_gurl": [],
+        },
+        no_match_error = _URL_BACKEND_NO_MATCH,
+    ),
 )
 
 # The rule_packs filter on a RewriteDriver: the PackHost over the driver, the
