@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 //
-// The default parser: configured domains are used as written.
+// googleurl: configured domains are used as written.
 
 #include "net/instaweb/rewriter/public/domain_lawyer_host.h"
 

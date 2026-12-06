@@ -71,13 +71,13 @@ cc_library(
 )
 
 # GoogleUrl and the URL parser behind it.  The parser is chosen at build
-# time: --//pagespeed/kernel/http:url_backend=gurl (googleurl, the default)
-# or =ada.  A build links only the backend it selects; tests, benchmarks and
-# fuzzers may link both backend libraries and switch between them
-# (google_url_backend.h).
+# time: --//pagespeed/kernel/http:url_backend=ada (the WHATWG URL Standard
+# parser, the default) or =gurl (googleurl, the previous default).  A build
+# links only the backend it selects; tests, benchmarks and fuzzers may link
+# both backend libraries and switch between them (google_url_backend.h).
 string_flag(
     name = "url_backend",
-    build_setting_default = "gurl",
+    build_setting_default = "ada",
     values = [
         "ada",
         "gurl",

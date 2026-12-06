@@ -719,7 +719,7 @@ TEST_F(EmittedUrlTest, EscapedDotsInPagespeedNames) {
 // A <base> the parser refuses is not used.  On ada, a refused <base> may
 // still be one a browser uses (a host longer than the parser accepts that the
 // browser's host conversion shortens), so the page's base URL is not known
-// and nothing is made relative to it; the default build keeps the page URL
+// and nothing is made relative to it; a googleurl build keeps the page URL
 // as the base, as before.
 TEST_F(EmittedUrlTest, RefusedBaseLeavesBaseUnknown) {
   // A soft hyphen written as "%C2%AD": the text is ASCII and over 1 KB, and

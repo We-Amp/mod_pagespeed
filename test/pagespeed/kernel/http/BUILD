@@ -86,8 +86,8 @@ pagespeed_cc_test(
     ],
 )
 
-# The default build links googleurl into GoogleUrl and never ada; with
-# --//pagespeed/kernel/http:url_backend=ada it is the other way round.
+# The default build links ada into GoogleUrl and never googleurl; with
+# --//pagespeed/kernel/http:url_backend=gurl it is the other way round.
 url_backend_deps_test(
     name = "google_url_backend_deps_test",
     target = "//pagespeed/kernel/http:google_url",
