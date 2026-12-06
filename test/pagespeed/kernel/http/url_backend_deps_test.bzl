@@ -4,11 +4,11 @@
 """Checks which URL parser a target links, in the configuration it is built in.
 
 The equivalent of
-  bazel cquery 'deps(<target>)' [--//pagespeed/kernel/http:url_backend=ada]
+  bazel cquery 'deps(<target>)' [--//pagespeed/kernel/http:url_backend=gurl]
 run as a test: it walks the configured dependency graph (select() already
 resolved), so it sees exactly what a build with the current flags links.
-With the default url_backend (gurl) the target must reach googleurl and not
-ada; with url_backend=ada it must reach ada and not googleurl.
+With the default url_backend (ada) the target must reach ada and not
+googleurl; with url_backend=gurl it must reach googleurl and not ada.
 """
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")

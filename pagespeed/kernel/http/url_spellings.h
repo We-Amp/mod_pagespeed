@@ -8,7 +8,7 @@
 // segment.  A pattern written for one form must keep matching a URL the other
 // parser wrote, so these checks ask about every spelling of the URL.
 //
-// With the default parser a URL has one spelling, its own text, and these
+// With googleurl a URL has one spelling, its own text, and these
 // functions only ever see that.
 
 #ifndef PAGESPEED_KERNEL_HTTP_URL_SPELLINGS_H_
@@ -39,8 +39,8 @@ bool EveryUrlPathSpelling(StringPiece path,
 // configured domains are; together with the Unicode spelling of a URL (above)
 // a pattern then matches the URL whichever way either is written.  A pattern
 // in Unicode that gets no punycode form (no scheme, or a host that cannot be
-// converted) is reported with a warning.  With the
-// default parser the pattern is added once, as written.
+// converted) is reported with a warning.  With googleurl the pattern is
+// added once, as written.
 void ForEachUrlPatternSpelling(StringPiece pattern,
                                absl::FunctionRef<void(StringPiece)> add);
 

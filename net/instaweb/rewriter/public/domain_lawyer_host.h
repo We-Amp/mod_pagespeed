@@ -5,11 +5,11 @@
 // equal to the host GoogleUrl reports for a URL on that domain.  The answer
 // depends on the URL parser the build uses
 // (--//pagespeed/kernel/http:url_backend):
-//  - googleurl (the default) refuses an internationalized host name in a URL,
-//    so a configured name is used as written, as it always was;
-//  - ada (WHATWG URL Standard) reports such a host in its ASCII (punycode)
-//    form, so a configured name written in Unicode is converted to that form
-//    when it is added, or refused with a message when it cannot be.
+//  - ada (WHATWG URL Standard, the default) reports such a host in its ASCII
+//    (punycode) form, so a configured name written in Unicode is converted to
+//    that form when it is added, or refused with a message when it cannot be;
+//  - googleurl refuses an internationalized host name in a URL, so a
+//    configured name is used as written, as it always was.
 
 #ifndef NET_INSTAWEB_REWRITER_PUBLIC_DOMAIN_LAWYER_HOST_H_
 #define NET_INSTAWEB_REWRITER_PUBLIC_DOMAIN_LAWYER_HOST_H_
