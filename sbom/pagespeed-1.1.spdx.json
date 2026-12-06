@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-05T14:08:51Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-06T14:29:14Z",
   "creationInfo": {
-    "created": "2026-12-05T14:08:51Z",
+    "created": "2026-12-06T14:29:14Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -347,6 +347,25 @@
       ]
     },
     {
+      "SPDXID": "SPDXRef-Package-ada",
+      "name": "ada",
+      "versionInfo": "4.1.1",
+      "supplier": "Organization: Yagiz Nizipli and Daniel Lemire",
+      "downloadLocation": "https://github.com/ada-url/ada",
+      "filesAnalyzed": false,
+      "licenseConcluded": "Apache-2.0 OR MIT",
+      "licenseDeclared": "Apache-2.0 OR MIT",
+      "copyrightText": "Copyright Yagiz Nizipli and Daniel Lemire",
+      "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:github/ada-url/ada@v4.1.1"
+        }
+      ],
+      "comment": "Modified: built from the upstream release archive with these patches applied: third_party/ada-4.1.1-idna-long-label-perf.patch (upstream: https://github.com/ada-url/idna/pull/112)."
+    },
+    {
       "SPDXID": "SPDXRef-Package-libpsl",
       "name": "libpsl",
       "versionInfo": "0.21.5",
@@ -676,6 +695,11 @@
       "spdxElementId": "SPDXRef-Package-pagespeed-1.1",
       "relationshipType": "DEPENDS_ON",
       "relatedSpdxElement": "SPDXRef-Package-gurl"
+    },
+    {
+      "spdxElementId": "SPDXRef-Package-pagespeed-1.1",
+      "relationshipType": "DEPENDS_ON",
+      "relatedSpdxElement": "SPDXRef-Package-ada"
     },
     {
       "spdxElementId": "SPDXRef-Package-pagespeed-1.1",
