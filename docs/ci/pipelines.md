@@ -66,7 +66,7 @@ tier.
 | `vendor` | `fleet-heavy` | `changes` | vendors the dependencies and asserts that every registry file `MODULE.bazel.lock` pins is in the repository cache; publishes the tarball (hub channel) or caches `vendor/` (cache channel). Runs only when the fleet scope is on (`needs.changes.outputs.fleet`), so a push the merge queue already proved can skip every build runner leg |
 | `linux-build` | `fleet-heavy` | `changes`, `vendor` | builds both server modules and the test targets in the dev image, checks the modules' symbols, uploads the `ci-artifacts-linux-x64` bundle |
 | `linux-unit-tests` | `fleet-heavy` | `changes`, `vendor` | unit tests against throw-away Redis and memcached containers. Starts beside `linux-build`, not after it: it uses none of that job's outputs and builds its own test tree |
-| `linux-unit-tests-ada` | `fleet-heavy` | `changes`, `vendor` | the same unit suite with GoogleUrl on the ada URL parser (`--//pagespeed/kernel/http:url_backend=ada`), until ada is the only parser; the test cases that still expect the other parser's answer are excluded by name (`ADA_KNOWN_DIFFERENCES`) |
+| `linux-unit-tests-gurl` | `fleet-heavy` | `changes`, `vendor` | the same unit suite with GoogleUrl on googleurl, the previous URL parser (`--//pagespeed/kernel/http:url_backend=gurl`), which source builds can still select; the default build, and so `linux-unit-tests`, uses ada. Runs until googleurl is removed |
 | `lint` | `fleet-heavy` | `changes`, `vendor` | clang-tidy (scoped to the pull request) and clang-format |
 | `js-minify-corpus` | `fleet-heavy` | `changes`, `vendor` | JS minifier oracles and goldens freshness gate |
 | `html-parse-corpus` | `fleet-heavy` | `changes`, `vendor` | HTML parse goldens freshness gate |
