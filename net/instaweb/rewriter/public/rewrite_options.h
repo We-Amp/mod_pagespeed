@@ -690,6 +690,17 @@ class RewriteOptions {
   // what bytes a client receives, and leave it when the change is invisible to
   // output.  Either way, decide explicitly; the failure mode of forgetting is
   // silent stale content, not an error.
+  //
+  // 19: URLs are parsed with ada by default instead of googleurl.  Recorded
+  // decision: kOptionContextFormatVersion is NOT bumped for it.  The option
+  // context carries option values as configured, not URLs the parser wrote,
+  // and what the daemon keys on is the admitting site plus a path that
+  // UrlIsKeySafe (pagespeed/system/daemon_record_arm.cc) accepts only without
+  // '%', '?' or '#'.  On such a path the two parsers never write the same URL
+  // differently: googleurl writes '|' as "%7C" (never key-safe) where ada
+  // keeps it (a key googleurl could not write, so no stored entry moves), and
+  // an escaped dot inside a segment is decoded by googleurl and kept escaped
+  // (refused) by ada.  No key the daemon holds is spelled differently.
   static constexpr int kOptionsVersion = 19;
 
   // Number of bytes used for signature hashing.
