@@ -2,6 +2,7 @@ load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
+load(":url_backend.bzl", "URL_BACKEND_NO_MATCH")
 
 licenses(["notice"])  # Apache 2
 
@@ -85,11 +86,6 @@ string_flag(
     visibility = ["//visibility:public"],
 )
 
-# Every select() on the URL backend names each value, so a value added to
-# url_backend without its own branch fails the build instead of silently
-# getting the googleurl code.
-_URL_BACKEND_NO_MATCH = "no branch for this --//pagespeed/kernel/http:url_backend value"
-
 config_setting(
     name = "url_backend_gurl",
     flag_values = {":url_backend": "gurl"},
@@ -117,7 +113,7 @@ cc_library(
             ":url_backend_ada": ["PAGESPEED_URL_BACKEND_ADA"],
             ":url_backend_gurl": [],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
     visibility = ["//visibility:public"],
     deps = [
@@ -129,7 +125,7 @@ cc_library(
             ":url_backend_ada": [":google_url_ada"],
             ":url_backend_gurl": [":google_url_gurl"],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
 )
 
@@ -231,7 +227,7 @@ cc_library(
             ":url_backend_ada": ["url_spellings_ada.cc"],
             ":url_backend_gurl": ["url_spellings_gurl.cc"],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
     hdrs = ["url_spellings.h"],
     visibility = ["//visibility:public"],
@@ -246,7 +242,7 @@ cc_library(
             ],
             ":url_backend_gurl": [],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
 )
 
