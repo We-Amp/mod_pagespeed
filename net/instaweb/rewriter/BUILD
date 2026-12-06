@@ -1,6 +1,7 @@
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
+load("//pagespeed/kernel/http:url_backend.bzl", "URL_BACKEND_NO_MATCH")
 
 licenses(["notice"])  # Apache 2
 
@@ -382,11 +383,6 @@ cc_library(
     ],
 )
 
-# Every select() on the URL backend names each value, so a value added to
-# url_backend without its own branch fails the build instead of silently
-# getting the googleurl code.
-_URL_BACKEND_NO_MATCH = "no branch for this --//pagespeed/kernel/http:url_backend value"
-
 # What a <base> the URL parser refuses means for the page's base URL
 # (public/refused_base_policy.h); it depends on the URL parser the build uses.
 cc_library(
@@ -396,7 +392,7 @@ cc_library(
             "//pagespeed/kernel/http:url_backend_ada": ["refused_base_policy_ada.cc"],
             "//pagespeed/kernel/http:url_backend_gurl": ["refused_base_policy_gurl.cc"],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
     hdrs = ["public/refused_base_policy.h"],
     visibility = ["//visibility:public"],
@@ -412,7 +408,7 @@ cc_library(
             "//pagespeed/kernel/http:url_backend_ada": ["domain_lawyer_host_ada.cc"],
             "//pagespeed/kernel/http:url_backend_gurl": ["domain_lawyer_host_gurl.cc"],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
     hdrs = ["public/domain_lawyer_host.h"],
     visibility = ["//visibility:public"],
@@ -425,7 +421,7 @@ cc_library(
             ],
             "//pagespeed/kernel/http:url_backend_gurl": [],
         },
-        no_match_error = _URL_BACKEND_NO_MATCH,
+        no_match_error = URL_BACKEND_NO_MATCH,
     ),
 )
 
