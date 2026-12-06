@@ -81,6 +81,12 @@ def read_product_version():
 #   holder       copyright holder (free text)
 #   repo         github "owner/repo" for the PURL, or None (no github PURL)
 #   purl_version explicit PURL/tag version; None → use the resolved version
+#   purl_version_prefix  optional; the PURL tag is this prefix + the resolved
+#                version (ada: "v" + ADA_VERSION), so it tracks the pin
+#   pin_record   optional; a JSON pin record (tools/sbom/ada-pin.json) whose
+#                `patches` list the patches applied on top of the upstream
+#                release. A dep with patches is marked as modified in its
+#                package comment, naming each patch and its upstream change.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -136,6 +142,12 @@ CPP_DEPS = [
     # every other C++ dep precisely so this chain sees it.
     {"name": "gurl", "version": {"key": "GOOGLEURL_COMMIT"}, "license": "BSD-3-Clause",
      "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None},
+    # ada (WHATWG URL Standard parser), the URL parser behind GoogleUrl in
+    # the default build (pagespeed/kernel/http). Built from the release
+    # archive with the patches tools/sbom/ada-pin.json records.
+    {"name": "ada", "version": {"key": "ADA_VERSION"}, "license": "Apache-2.0 OR MIT",
+     "holder": "Yagiz Nizipli and Daniel Lemire", "repo": "ada-url/ada", "purl_version": None,
+     "purl_version_prefix": "v", "pin_record": "tools/sbom/ada-pin.json"},
     {"name": "libpsl", "version": {"key": "LIBPSL_VERSION"}, "license": "MIT",
      "holder": "Tim Ruehsen and contributors", "repo": "rockdaboot/libpsl", "purl_version": "0.21.5"},
     {"name": "giflib", "version": {"key": "GIFLIB_COMMIT"}, "license": "MIT",
@@ -262,6 +274,23 @@ def resolve_version(dep, consts, resolved=None):
     return consts[key]
 
 
+def modified_comment(dep):
+    """Package comment for a dep built with patches on top of its release,
+    from its pin record; empty when it has none."""
+    record = dep.get("pin_record")
+    if not record:
+        return ""
+    with open(os.path.join(REPO_ROOT, record)) as f:
+        patches = json.load(f).get("patches") or []
+    if not patches:
+        return ""
+    applied = "; ".join(
+        f"{p['path']} (upstream: {p['upstream']})" if p.get("upstream") else p["path"]
+        for p in patches)
+    return ("Modified: built from the upstream release archive with these "
+            f"patches applied: {applied}.")
+
+
 def sanitize_spdx_id(name):
     """Create a valid SPDX identifier from a package name."""
     return re.sub(r"[^A-Za-z0-9._-]", "-", name)
@@ -343,7 +372,7 @@ def generate_sbom():
         purl = dep.get("purl", "")
         download = dep.get("download", "")
         if repo:
-            purl_ver = dep.get("purl_version") or version
+            purl_ver = dep.get("purl_version") or (dep.get("purl_version_prefix", "") + version)
             if dep.get("purl_module"):
                 purl_ver = "v" + resolved_module_version(dep["purl_module"], resolved)
             purl = f"pkg:github/{repo}@{purl_ver}"
@@ -352,6 +381,9 @@ def generate_sbom():
                            dep["holder"], download or "NOASSERTION", purl=purl)
         if dep.get("source_only"):
             pkg["comment"] = SOURCE_ONLY_DEP_COMMENT
+        modified = modified_comment(dep)
+        if modified:
+            pkg["comment"] = modified
         add(pkg, source_only=bool(dep.get("source_only")))
 
     # --- JavaScript dependencies (bundled admin console) ---
