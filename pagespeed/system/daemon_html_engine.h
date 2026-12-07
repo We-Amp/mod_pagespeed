@@ -813,7 +813,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // DaemonHtmlCacheAgentDefaultMaxAge: 0 = off.  The lifetime a page is
     // stored with when the origin sent no caching line at all
     // (DaemonHtmlIsCachingLine, including one the server hid, as the
-    // origin sent it and in both views; see AgentDefaultLifetime), for an
+    // origin sent it and in both views; see AgentDefaultLifetime), with or
+    // without a validator (ETag, Last-Modified), for an
     // anonymous request, in a configuration that serves under the agents
     // scope with the C API 1.15 set.  Capped by max_age_s.  Such a page is
     // recorded under its own stamp (DaemonHtmlAgentDefaultStamp), which only
@@ -1154,10 +1155,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Logs once, from the constructor, that DaemonHtmlCacheAgentDefaultMaxAge
   // is set but gives no lifetime here, and why.
   void NoteAgentDefaultIgnored() const;
-  // Whether `verdict` (a refusal of `r`'s view) is one the default lifetime
-  // lifts: no_lifetime with no caching line in the view or in the origin's
-  // lines, for an anonymous request evaluated under the 1.15 request
-  // policy.
+  // Whether `verdict` (of `r`'s view) is one the default lifetime lifts:
+  // no_lifetime, or a store with no lifetime kept for the validators alone
+  // (StoreVerdict::validators_only), with no caching line in the view or in
+  // the origin's lines, for an anonymous request evaluated under the 1.15
+  // request policy.
   bool AgentDefaultLifts(const DaemonHtmlRecording& r,
                          const StoreVerdict& verdict) const;
   // Classifies `view` again with the default lifetime stated, into `out`

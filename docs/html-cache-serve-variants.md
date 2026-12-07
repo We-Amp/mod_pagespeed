@@ -147,7 +147,8 @@ Do the steps in this order.
    gives the reason for each page. Read them before going on. If most of your
    pages are refused for `no_lifetime`, `vary`, `headers` or `private`, they
    would gain nothing from `serve-variants`. Pages counted in
-   `daemon_html_refused_no_lifetime_absent` can be stored for agents with
+   `daemon_html_refused_no_lifetime_absent` or
+   `daemon_html_would_store_validators_only` can be stored for agents with
    `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is stored and what is
    served").
 4. Change the value to `serve-variants` and reload. The log then says that the
@@ -193,8 +194,14 @@ A page is stored only when all of these hold:
   `Cache-Control: max-age=0, no-cache` on rewritten HTML is not the origin's
   and never counts. On nginx, an `add_header Cache-Control` beside the
   origin's own line leaves the page with no lifetime (see "nginx" below).
+  A page whose only such lines are validators (`ETag`, `Last-Modified`) is
+  the exception: it is stored with no lifetime, which means every use must
+  first be checked with the origin. The cache never does that check, so it
+  never answers from such an entry;
+  `daemon_html_would_store_validators_only` counts these pages.
 - Or, with `DaemonHtmlCacheAgentDefaultMaxAge` set (below), the page is one
-  refused for `no_lifetime_absent` alone.
+  refused for `no_lifetime_absent` alone, or one with validators and no
+  caching header (`daemon_html_would_store_validators_only`).
 - Its headers allow a shared cache to keep it: no `Set-Cookie`,
   `Cache-Control: private` or `no-store`, and no `Vary` naming anything other
   than `Accept-Encoding`.
@@ -216,13 +223,17 @@ to every HTML response gets no HTML cache.
 
 `DaemonHtmlCacheAgentDefaultMaxAge` (seconds, 0 to 86400; default 0, off) is a
 lifetime for pages whose origin sent no caching header at all, used only to
-answer AI agents. Set it at server or virtual host level (Apache), or in the
+answer AI agents. A page that sends only validators (`ETag`,
+`Last-Modified`) counts as one with no caching header: validators say how to
+check a copy, not how long it stays fresh, and HTTP caching (RFC 9111) lets a
+cache pick a lifetime for such a response itself. Set it at server or virtual host level (Apache), or in the
 `http` or `server` block (nginx); it is not accepted per directory or
 location. On IIS, in the configuration file:
 `pagespeed DaemonHtmlCacheAgentDefaultMaxAge 300`. IIS sends no
 `Cache-Control` for static `.html` files by default, so there the setting
 lifts every such page that nothing else in the IIS configuration gives a
-caching header.
+caching header (the `ETag` and `Last-Modified` IIS sends with them do not
+count).
 
 > **Only safe when every page without caching headers is the same for every
 > anonymous visitor.** Without this setting, the origin's own explicit
@@ -241,10 +252,11 @@ It applies only when all of these hold:
   that publishes C API 1.15 or later. Otherwise the module logs, when the
   configuration is loaded, once per server or virtual host and worker
   process, that the setting has no effect, and why.
-- The page would be refused for `no_lifetime_absent` and for nothing else:
-  every other condition above holds. A page with `no-cache`, `private`,
-  `no-store`, `Set-Cookie`, or any other caching header, is never stored
-  through it. The caching headers are `Cache-Control` and every targeted
+- The page would be refused for `no_lifetime_absent` and for nothing else,
+  or it is a page with validators and no caching header that would be stored
+  with no lifetime: every other condition above holds. A page with
+  `no-cache`, `private`, `no-store`, `Set-Cookie`, or any other caching
+  header, is never stored through it, with or without validators. The caching headers are `Cache-Control` and every targeted
   `...Cache-Control` (such as `CDN-Cache-Control`), `Edge-Control`,
   `Expires`, `Pragma`, `Surrogate-Control` and `X-Accel-Expires`, whether
   the origin sent them or your server configuration added them. On nginx a
@@ -261,7 +273,8 @@ It applies only when all of these hold:
 
 Such a page is stored with that lifetime, capped by `DaemonHtmlCacheMaxAge`
 when that is set. The stored headers are still the origin's, and no header is
-added to any response. The entry is marked with the lifetime it was stored
+added to any response. A page with validators keeps them on the entry, as any
+stored page does. The entry is marked with the lifetime it was stored
 with: only a lookup under `DaemonHtmlCacheServeScope agents` with the same
 lifetime ever uses it. Under `DaemonHtmlCacheServeScope all`, or after the
 value changes or is set back to 0, the entry is not served (it counts as a
@@ -277,9 +290,12 @@ above covers the Markdown copies too.
 
 `daemon_html_would_store_agent_default` counts the pages judged storable only
 through the setting (inside `daemon_html_would_store`; a page judged storable
-may still not be written, for example after a purge race). In `report-only`
-the setting has no effect, and `daemon_html_refused_no_lifetime_absent` counts
-the pages it could make storable. The decision log has no field of its own for
+may still not be written, for example after a purge race); a page with
+validators stored through it counts there, and not in
+`daemon_html_would_store_validators_only`. In `report-only` the setting has
+no effect, and `daemon_html_refused_no_lifetime_absent` and
+`daemon_html_would_store_validators_only` count the pages it could make
+storable. The decision log has no field of its own for
 these entries yet: an entry stored through the setting is logged `stored` with
 `lifetime_s` equal to the setting (or to the `DaemonHtmlCacheMaxAge` cap) for
 a path whose response carries no caching header. An origin `max-age` of the
@@ -434,6 +450,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_html_evaluated`, `daemon_html_would_store`, `daemon_html_refused`, `daemon_html_refused_<reason>` | The judgement of each HTML response, as in `report-only` (the engine's own refusals below excepted). A request the request policy refuses at the store (for its credentials, a request header or its path) counts once in `daemon_html_evaluated` and `daemon_html_refused`, in every mode. |
 | `daemon_html_refused_no_lifetime_absent`, `daemon_html_refused_no_lifetime_no_cache` | The two parts of `daemon_html_refused_no_lifetime`, which is their sum: no caching header from the origin or the server configuration, or one that gives no usable lifetime (see "What is stored and what is served"). The module's own `no-cache` on rewritten HTML counts as no header. |
 | `daemon_html_would_store_agent_default` | Inside `daemon_html_would_store`: pages judged storable only through `DaemonHtmlCacheAgentDefaultMaxAge` (not a count of entries written; `daemon_html_stored` counts those). |
+| `daemon_html_would_store_validators_only` | Inside `daemon_html_would_store`: pages judged storable with no lifetime, kept only for their `ETag` or `Last-Modified`, with no caching header. The cache never answers from such an entry; `DaemonHtmlCacheAgentDefaultMaxAge` stores these pages for agents with its lifetime instead (they then count in `daemon_html_would_store_agent_default`). |
 | `daemon_html_stored`, `daemon_html_removed`, `daemon_html_removed_on_refusal` | Entries written and removed. |
 | `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
 | `daemon_html_refused_request_header` | Requests refused for a request header (a script's request, or with optimizer C API 1.15 a header the cache key does not contain). This counter (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. Only the store's count is part of `daemon_html_evaluated` and `daemon_html_refused`. |
