@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "y4lZLsII/nOXUPYiSdufaHnglW2dmRDMSWkeQLcRS7Y=",
+        "bzlTransitiveDigest": "LoQu4P78/Xo5xGyv5pnglQM39vfYijrOuuVj3l7PrVQ=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
