@@ -442,6 +442,7 @@ describe("serve-cached-html", () => {
     expect(htmlCacheSettings(cfg("  DaemonHtmlCache (dhc)   serve-cached-html\n"))).toEqual({
       scope: "agents",
       maxAgeS: 3600,
+      agentDefaultMaxAgeS: 0,
       credentialed: "anonymous-only",
       ignoreList: true,
       additions: [],
@@ -453,6 +454,7 @@ describe("serve-cached-html", () => {
             "  DaemonHtmlCache (dhc)   serve-cached-html",
             "  DaemonHtmlCacheServeScope (dhcss)   all",
             "  DaemonHtmlCacheMaxAge (dhcma)   0",
+            "  DaemonHtmlCacheAgentDefaultMaxAge (dhcadma)   300",
             "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
             "  DaemonHtmlCacheIgnoreCookies (dhcics)   False",
             "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_*",
@@ -460,13 +462,26 @@ describe("serve-cached-html", () => {
           ].join("\n"),
         ),
       ),
-    ).toEqual({ scope: "all", maxAgeS: 0, credentialed: "explicit-public", ignoreList: false, additions: ["cc_consent", "trk_*"] });
+    ).toEqual({
+      scope: "all",
+      maxAgeS: 0,
+      agentDefaultMaxAgeS: 300,
+      credentialed: "explicit-public",
+      ignoreList: false,
+      additions: ["cc_consent", "trk_*"],
+    });
     expect(htmlCacheSettings(null)).toBeNull();
   });
 
   it("does not take a value it cannot read as a setting", () => {
-    const s = htmlCacheSettings(cfg("  DaemonHtmlCacheMaxAge (dhcma)   soon\n  DaemonHtmlCacheServeScope (dhcss)   <b>x</b>\n"));
+    const s = htmlCacheSettings(
+      cfg(
+        "  DaemonHtmlCacheMaxAge (dhcma)   soon\n  DaemonHtmlCacheServeScope (dhcss)   <b>x</b>\n" +
+          "  DaemonHtmlCacheAgentDefaultMaxAge (dhcadma)   -1\n",
+      ),
+    );
     expect(s?.maxAgeS).toBeNull();
+    expect(s?.agentDefaultMaxAgeS).toBeNull();
     expect(s?.scope).toBe("?");
   });
 

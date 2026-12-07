@@ -335,6 +335,11 @@ DaemonHtmlHeaderLines DaemonHtmlOriginLines(
   return origin;
 }
 
+bool DaemonHtmlUpstreamSentCachingLine(
+    bool has_upstream, const DaemonHtmlHeaderLines& upstream_lines) {
+  return has_upstream && DaemonHtmlHasCachingLine(upstream_lines);
+}
+
 NgxMarkdownLine ClassifyMarkdownLine(StringPiece name) {
   static const char* const kOwned[] = {"Content-Type",  "Content-Length",
                                        "Cache-Control", "Vary",

@@ -90,7 +90,9 @@ const StringSet kVhostKnobs = {"header_add",
                                "gunzip",
                                "error_page",
                                "credentialed",
-                               "front_controller"};
+                               "front_controller",
+                               "agent_default_max_age_s",
+                               "max_bytes"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",

@@ -69,7 +69,8 @@ const char kIproNotRewritable[] = "ipro_not_rewritable";
 // would_store; the refused_<reason> counters partition refused (but for
 // refused_no_lifetime_absent and refused_no_lifetime_no_cache, the two parts
 // of refused_no_lifetime).  would_store_agent_default is inside would_store:
-// pages storable only through DaemonHtmlCacheAgentDefaultMaxAge.  unavailable
+// pages judged storable (not entries written) only through
+// DaemonHtmlCacheAgentDefaultMaxAge.  unavailable
 // counts HTML responses no installed library could classify, and is not inside
 // evaluated.
 const char* const kDaemonHtmlCounters[] = {
@@ -285,9 +286,9 @@ const char* const RewriteStats::kDaemonHtmlRefusedReasons[] = {
     "no_lifetime",
     // The engine's two parts of no_lifetime, which sum to it (and are not
     // themselves members of the partition of refused): the origin sent no
-    // caching line at all (no Cache-Control, Expires, Pragma or targeted
-    // cache control, as the origin sent them and as the server sends them,
-    // the module's own lines left out), or it sent one that gives no usable
+    // caching line at all (DaemonHtmlIsCachingLine, as the origin sent them,
+    // including one the server hid, and as the server sends them, the
+    // module's own lines left out), or it sent one that gives no usable
     // lifetime (no-cache, max-age=0, an expired Expires, ...).
     "no_lifetime_absent",
     "no_lifetime_no_cache",

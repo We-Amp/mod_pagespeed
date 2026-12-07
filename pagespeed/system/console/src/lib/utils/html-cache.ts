@@ -86,6 +86,8 @@ export const HTML_CACHE_TEXT = {
   settingCap: "Longest a stored page is served",
   settingCapNone: "no cap (the origin's lifetime only)",
   settingCapDefault: "default",
+  settingAgentDefault: "Lifetime for pages with no caching header (agents only)",
+  settingAgentDefaultOff: "off",
   settingCredentialed: "Credentialed option",
   settingCredentialedNote: {
     "anonymous-only": "a request with a cookie is stored and served only when every cookie is on the ignore list",
@@ -182,6 +184,8 @@ export interface HtmlCacheSettings {
   scope: string;
   /** Seconds; 0 means no cap; null when the value could not be read. */
   maxAgeS: number | null;
+  /** DaemonHtmlCacheAgentDefaultMaxAge: seconds; 0 means off; null when the value could not be read. */
+  agentDefaultMaxAgeS: number | null;
   credentialed: string;
   ignoreList: boolean | null;
   /** Cookie names (never values) added to the ignore list. */
@@ -305,7 +309,8 @@ const MAX_ADDITIONS = 64;
 
 /**
  * The serve-cached-html settings from a GET /config answer, with the defaults
- * (agents, 3600 s, anonymous-only, ignore list on, no additions) for an option
+ * (agents, 3600 s, no agent default, anonymous-only, ignore list on, no
+ * additions) for an option
  * not listed; null when the configuration could not be read.
  */
 export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
@@ -323,6 +328,7 @@ export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
     return v === null ? fallback : SETTING_WORD.test(v) ? v : "?";
   };
   const cap = optionValue(text, "dhcma");
+  const agentDefault = optionValue(text, "dhcadma");
   const ignore = word("dhcics", "on").toLowerCase();
   // Space separated; Envoy writes a comma list. Names the panel cannot show are left out of the list.
   const additions = [
@@ -331,6 +337,7 @@ export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
   return {
     scope: word("dhcss", "agents"),
     maxAgeS: cap === null ? 3600 : /^\d{1,9}$/.test(cap) ? Number(cap) : null,
+    agentDefaultMaxAgeS: agentDefault === null ? 0 : /^\d{1,9}$/.test(agentDefault) ? Number(agentDefault) : null,
     credentialed: word("dhccr", "anonymous-only"),
     ignoreList: ignore === "on" || ignore === "true" ? true : ignore === "off" || ignore === "false" ? false : null,
     additions,

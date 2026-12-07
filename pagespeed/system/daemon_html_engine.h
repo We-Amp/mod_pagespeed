@@ -284,6 +284,21 @@ uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]);
 // record itself the same way, with its own domain string.
 uint64 DaemonHtmlAgentDefaultStamp(uint64 stamp, uint32_t lifetime_s);
 
+// `derived`, unless it is `stamp`: then another value that is neither
+// `stamp` nor 0 (DaemonHtmlAgentDefaultStamp's last step, exposed for its
+// test).
+uint64 DaemonHtmlStampOtherThan(uint64 derived, uint64 stamp);
+
+// Whether a response line of this name states, or denies, a lifetime:
+// Cache-Control and every targeted cache control (a name ending in
+// "Cache-Control", such as CDN-Cache-Control), Edge-Control, Expires,
+// Pragma, Surrogate-Control and X-Accel-Expires.  A response with any of
+// them, even an empty or unparseable one, is not a response with no caching
+// header at all (the no_lifetime_absent refusal, which
+// DaemonHtmlCacheAgentDefaultMaxAge lifts).
+bool DaemonHtmlIsCachingLine(StringPiece name);
+bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
+
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
 // absolute-form target taken off; "/" for an empty one.
@@ -663,6 +678,15 @@ class DaemonHtmlRecording {
   void set_status(int status) { status_ = status; }
   // The origin's headers at the rewriter's input.
   void SetOriginHeaders(DaemonHtmlHeaderLines lines);
+  // The port's word that the origin sent a caching line
+  // (DaemonHtmlIsCachingLine) that the origin headers above do not carry,
+  // because the server hid it before the module saw the response (nginx's
+  // proxy_hide_header, and the X-Accel-Expires nginx hides by default).
+  // Such a page is never one with no caching header; the views are
+  // unchanged.
+  void set_origin_sent_caching_line(bool sent) {
+    origin_sent_caching_line_ = sent;
+  }
   // The header set the rewriter started from; the origin's when not set.
   void SetBaselineHeaders(DaemonHtmlHeaderLines lines);
   // The lines this module itself added (X-Mod-Pagespeed, its Vary tokens).
@@ -709,6 +733,7 @@ class DaemonHtmlRecording {
   bool may_store_;
   int status_ = 0;
   DaemonHtmlHeaderLines origin_;
+  bool origin_sent_caching_line_ = false;
   DaemonHtmlHeaderLines baseline_;
   bool has_baseline_ = false;
   DaemonHtmlHeaderLines module_;
@@ -786,8 +811,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // lifetime, and only on the HTML path.
     uint32_t max_age_s = 3600;
     // DaemonHtmlCacheAgentDefaultMaxAge: 0 = off.  The lifetime a page is
-    // stored with when the origin sent no caching line at all (no
-    // Cache-Control, Expires, Pragma or targeted cache control, as the
+    // stored with when the origin sent no caching line at all
+    // (DaemonHtmlIsCachingLine, including one the server hid, as the
     // origin sent it and in both views; see AgentDefaultLifetime), for an
     // anonymous request, in a configuration that serves under the agents
     // scope with the C API 1.15 set.  Capped by max_age_s.  Such a page is

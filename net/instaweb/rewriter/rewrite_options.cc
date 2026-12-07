@@ -1532,13 +1532,16 @@ void RewriteOptions::AddProperties() {
                   "dhcadma", kDaemonHtmlCacheAgentDefaultMaxAge, kServerScope,
                   "The lifetime, in seconds, 0 to 86400 (default 0, off), "
                   "that DaemonHtmlCache (experimental) stores a page with "
-                  "when its origin sent no caching header at all (no "
-                  "Cache-Control, Expires or Pragma), for a request without "
-                  "credentials or a blocking cookie. Such a page is "
-                  "answered only to agents under DaemonHtmlCacheServeScope "
-                  "agents, never under all, and never past "
-                  "DaemonHtmlCacheMaxAge. Every other refusal still "
-                  "applies. Needs optimizer C API 1.15.",
+                  "when neither the origin nor the server configuration "
+                  "sent any caching header (no Cache-Control or targeted "
+                  "Cache-Control such as CDN-Cache-Control, Edge-Control, "
+                  "Expires, Pragma, Surrogate-Control or X-Accel-Expires), "
+                  "for a request without credentials or a blocking cookie. "
+                  "Such a page is answered only to agents under "
+                  "DaemonHtmlCacheServeScope agents, never under all, and "
+                  "never past DaemonHtmlCacheMaxAge. Every other refusal "
+                  "still applies. Safe only when such pages are the same "
+                  "for every anonymous visitor. Needs optimizer C API 1.15.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);

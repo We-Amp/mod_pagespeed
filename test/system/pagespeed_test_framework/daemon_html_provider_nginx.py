@@ -1561,6 +1561,9 @@ class NginxProvider(conf.Provider):
         lines: List[str] = []
         directives = (("serve_scope", "DaemonHtmlCacheServeScope", str),
                       ("max_age_s", "DaemonHtmlCacheMaxAge", int),
+                      ("agent_default_max_age_s",
+                       "DaemonHtmlCacheAgentDefaultMaxAge", int),
+                      ("max_bytes", "DaemonHtmlMaxBytes", int),
                       ("credentialed", "DaemonHtmlCacheCredentialed", str))
         for knob, directive, kind in directives:
             if knob in vhost:

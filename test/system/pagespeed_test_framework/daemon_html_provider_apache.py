@@ -79,6 +79,7 @@ KNOBS = frozenset([
     "chained_module_origin", "front_controller",
     # Serving cached HTML.
     "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
+    "agent_default_max_age_s", "max_bytes",
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
@@ -684,6 +685,11 @@ class ApacheProvider(conf.Provider):
             out.append(f"ModPagespeedDaemonHtmlCacheServeScope {knobs['serve_scope']}")
         if "max_age_s" in knobs:
             out.append(f"ModPagespeedDaemonHtmlCacheMaxAge {int(knobs['max_age_s'])}")
+        if "agent_default_max_age_s" in knobs:
+            out.append("ModPagespeedDaemonHtmlCacheAgentDefaultMaxAge "
+                       f"{int(knobs['agent_default_max_age_s'])}")
+        if "max_bytes" in knobs:
+            out.append(f"ModPagespeedDaemonHtmlMaxBytes {int(knobs['max_bytes'])}")
         if "credentialed" in knobs:
             out.append(f"ModPagespeedDaemonHtmlCacheCredentialed {knobs['credentialed']}")
         if "ignore_cookies" in knobs:

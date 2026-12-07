@@ -1800,9 +1800,6 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
   EXPECT_EQ(2, handler_.MessagesOfType(kInfo));
 }
 
-// The scheme nginx and IIS key a page on: the connection's, or with
-// RespectXForwardedProto the first X-Forwarded-Proto line naming http or
-// https, as the URL this module builds reads it.
 // --- the no_lifetime split and DaemonHtmlCacheAgentDefaultMaxAge --------
 
 class DaemonHtmlNoLifetimeTest : public DaemonHtmlEngineTest {
@@ -1810,23 +1807,28 @@ class DaemonHtmlNoLifetimeTest : public DaemonHtmlEngineTest {
   DaemonHtmlNoLifetimeTest() { abi_.by_lifetime = true; }
 
   // One captured 200: the origin's lines, the set the rewriter wrote back
-  // (the baseline; the origin's when null) and the set at the final view
-  // (the baseline when null).  The store snapshot is the baseline.
+  // (the baseline; the origin's when null), the set at the final view (the
+  // baseline when null) and the set at the store snapshot (the baseline
+  // when null).  `hidden_caching_line` is the port's word that the origin
+  // sent a caching line the server hid (set_origin_sent_caching_line).
   void Record(DaemonHtmlEngine* engine, DaemonHtmlPort* port,
               const DaemonHtmlHeaderLines& origin,
               const DaemonHtmlHeaderLines* baseline = nullptr,
               const DaemonHtmlHeaderLines* final_lines = nullptr,
-              const DaemonHtmlRequestFacts* facts = nullptr) {
+              const DaemonHtmlRequestFacts* facts = nullptr,
+              const DaemonHtmlHeaderLines* store_lines = nullptr,
+              bool hidden_caching_line = false) {
     std::unique_ptr<DaemonHtmlRecording> rec =
         engine->StartRecording(facts == nullptr ? MarkdownRequest() : *facts,
                                port);
     ASSERT_NE(nullptr, rec);
     rec->set_status(200);
     rec->SetOriginHeaders(origin);
+    rec->set_origin_sent_caching_line(hidden_caching_line);
     const DaemonHtmlHeaderLines& base =
         baseline == nullptr ? origin : *baseline;
     rec->SetBaselineHeaders(base);
-    rec->NoteStoreHeaders(base);
+    rec->NoteStoreHeaders(store_lines == nullptr ? base : *store_lines);
     rec->NoteFinalHeaders(final_lines == nullptr ? base : *final_lines);
     rec->AddBody(kBody, sizeof(kBody) - 1);
     rec->set_body_ended();
@@ -1874,43 +1876,62 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
       {"Content-Type", "text/html"}, {"Cache-Control", "max-age=0, no-cache"}};
   const DaemonHtmlHeaderLines kNoCache = {{"Content-Type", "text/html"},
                                           {"Cache-Control", "no-cache"}};
+  // mod_expires on Apache: a line the server added before the store
+  // snapshot, gone again from the final view the case states.
+  const DaemonHtmlHeaderLines kStoreExpires = {
+      {"Content-Type", "text/html"},
+      {"Expires", "Thu, 01 Jan 2099 00:00:00 GMT"}};
   struct Case {
     const char* what;
     DaemonHtmlHeaderLines origin;
     const DaemonHtmlHeaderLines* baseline;
     const DaemonHtmlHeaderLines* final_lines;
     bool absent;
+    const DaemonHtmlHeaderLines* store_lines = nullptr;
+    bool hidden = false;
+  };
+  // The fake library reads a lifetime from Cache-Control max-age alone, so
+  // every case below is refused for no_lifetime; only which part counts it
+  // is under test (a valid Expires is a lifetime to the real library, and
+  // still never a page without a caching header).
+  auto with = [](const char* name, const char* value) {
+    return DaemonHtmlHeaderLines{{"Content-Type", "text/html"}, {name, value}};
   };
   const Case kCases[] = {
       {"no caching header", kHtmlOnly, nullptr, nullptr, true},
       {"the module's own no-cache", kHtmlOnly, &kModuleRewrote,
        &kModuleRewrote, true},
       {"no-cache", kNoCache, nullptr, nullptr, false},
-      {"max-age=0",
-       {{"Content-Type", "text/html"}, {"Cache-Control", "max-age=0"}},
-       nullptr,
-       nullptr,
+      {"max-age=0", with("Cache-Control", "max-age=0"), nullptr, nullptr,
        false},
-      {"Cache-Control without a lifetime",
-       {{"Content-Type", "text/html"}, {"Cache-Control", "public"}},
-       nullptr,
-       nullptr,
-       false},
+      {"Cache-Control without a lifetime", with("Cache-Control", "public"),
+       nullptr, nullptr, false},
       {"an Expires in the past",
-       {{"Content-Type", "text/html"},
-        {"Expires", "Thu, 01 Jan 1970 00:00:00 GMT"}},
-       nullptr,
-       nullptr,
+       with("Expires", "Thu, 01 Jan 1970 00:00:00 GMT"), nullptr, nullptr,
        false},
-      {"Pragma",
-       {{"Content-Type", "text/html"}, {"Pragma", "no-cache"}},
-       nullptr,
-       nullptr,
+      {"a valid Expires", with("Expires", "Thu, 01 Jan 2099 00:00:00 GMT"),
+       nullptr, nullptr, false},
+      {"Pragma", with("Pragma", "no-cache"), nullptr, nullptr, false},
+      {"Surrogate-Control", with("Surrogate-Control", "max-age=60"), nullptr,
+       nullptr, false},
+      {"CDN-Cache-Control", with("CDN-Cache-Control", "max-age=60"), nullptr,
+       nullptr, false},
+      {"X-Accel-Expires", with("X-Accel-Expires", "0"), nullptr, nullptr,
        false},
+      {"Edge-Control", with("Edge-Control", "cache-maxage=60"), nullptr,
+       nullptr, false},
       // The server removed the origin's line: the origin still sent it.
       {"the origin's no-cache, removed", kNoCache, nullptr, &kHtmlOnly, false},
       // The server's configuration added one: the response carries it.
       {"a no-cache the server added", kHtmlOnly, nullptr, &kNoCache, false},
+      // Added before the store snapshot only (mod_expires): one view of the
+      // response has it, so the response is not one without.
+      {"an Expires in the store view only", kHtmlOnly, nullptr, &kHtmlOnly,
+       false, &kStoreExpires},
+      // nginx: the upstream sent it, proxy_hide_header (or nginx's default
+      // for X-Accel-Expires) took it off before any view.
+      {"a caching line the server hid", kHtmlOnly, nullptr, nullptr, false,
+       nullptr, true},
   };
   for (const DaemonHtmlMode mode :
        {DaemonHtmlMode::kReportOnly, DaemonHtmlMode::kServeVariants}) {
@@ -1921,7 +1942,8 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
       const int64 absent = Count("daemon_html_refused_no_lifetime_absent");
       const int64 no_cache = Count("daemon_html_refused_no_lifetime_no_cache");
       const int64 total = Count("daemon_html_refused_no_lifetime");
-      Record(engine.get(), &port, c.origin, c.baseline, c.final_lines);
+      Record(engine.get(), &port, c.origin, c.baseline, c.final_lines,
+             nullptr, c.store_lines, c.hidden);
       EXPECT_EQ(total + 1, Count("daemon_html_refused_no_lifetime")) << c.what;
       EXPECT_EQ(absent + (c.absent ? 1 : 0),
                 Count("daemon_html_refused_no_lifetime_absent"))
@@ -1934,9 +1956,10 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
               Count("daemon_html_refused_no_lifetime_absent") +
                   Count("daemon_html_refused_no_lifetime_no_cache"));
   }
-  // Two modes, nine responses each; nothing was stored or lifted.
-  EXPECT_EQ(18, Count("daemon_html_refused"));
-  EXPECT_EQ(18, Count("daemon_html_refused_no_lifetime"));
+  // Two modes, every case in each; nothing was stored or lifted.
+  const int64 kResponses = 2 * static_cast<int64>(std::size(kCases));
+  EXPECT_EQ(kResponses, Count("daemon_html_refused"));
+  EXPECT_EQ(kResponses, Count("daemon_html_refused_no_lifetime"));
   EXPECT_EQ(0, Count("daemon_html_would_store"));
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
 }
@@ -2051,6 +2074,158 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverForACredentialedRequest) {
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
 }
 
+// nginx reads every caching line but the refusal class after
+// proxy_hide_header, and hides X-Accel-Expires by default: an upstream's
+// X-Accel-Expires: 0 or Expires: 0 that no view carries still makes the
+// page one with a caching header, so the default never lifts it.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsAHiddenCachingLine) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  const DaemonHtmlHeaderLines kUpstreams[] = {
+      {{"Content-Type", "text/html"}, {"X-Accel-Expires", "0"}},
+      {{"Content-Type", "text/html"}, {"Expires", "0"}},
+  };
+  size_t views = 0;
+  for (const DaemonHtmlHeaderLines& upstream : kUpstreams) {
+    // What the nginx port passes: the views without the hidden line, and
+    // the upstream's own lines read for any caching line.
+    ASSERT_TRUE(DaemonHtmlHasCachingLine(upstream));
+    Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, nullptr, nullptr,
+           DaemonHtmlHasCachingLine(upstream));
+    views += 2;
+    // Never classified again with the default stated.
+    EXPECT_EQ(views, abi_.store_views.size());
+  }
+  EXPECT_EQ(2, Count("daemon_html_refused_no_lifetime_no_cache"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_stored"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+  // Without the port's word the same views are a page without one.
+  Record(engine.get(), &port, kHtmlOnly);
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+}
+
+// Every name that states or denies a lifetime, in any case; nothing else.
+TEST(DaemonHtmlCachingLineTest, NamesEveryCachingLine) {
+  for (const char* name :
+       {"Cache-Control", "cache-control", "CDN-Cache-Control",
+        "Cloudflare-CDN-Cache-Control", "Expires", "Pragma",
+        "Surrogate-Control", "X-Accel-Expires", "x-accel-expires",
+        "Edge-Control"}) {
+    EXPECT_TRUE(DaemonHtmlIsCachingLine(name)) << name;
+  }
+  for (const char* name : {"Content-Type", "Age", "ETag", "Last-Modified",
+                           "Vary", "Control", "X-Cache", "Expires-Not"}) {
+    EXPECT_FALSE(DaemonHtmlIsCachingLine(name)) << name;
+  }
+  EXPECT_FALSE(DaemonHtmlHasCachingLine({}));
+  EXPECT_TRUE(DaemonHtmlHasCachingLine(
+      {{"Content-Type", "text/html"}, {"edge-control", "no-store"}}));
+}
+
+// An agent-default entry on the lookups of serve-cached-html: the HTML
+// lookup (FinishHtmlServe) of an agent and the Markdown lookup's
+// html_fallback classification send the entry's stamp under the agents
+// scope, and the credentialed check that guards every emitted answer
+// (CredentialedForbids) accepts it there.  The shadow sample asks what the
+// scope all would answer, so it sends the request's own stamp.  Under the
+// scope all every lookup sends the own stamp, and a library that served
+// such an entry anyway is refused by the credentialed check.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultEntryOnTheCachedHtmlLookups) {
+  const uint64 kOwn = 0x5A5A;
+  const uint64 kAgent300 = DaemonHtmlAgentDefaultStamp(kOwn, 300);
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->facts.flags =
+      kPsHtmlFactsPresent | kPsHtmlFactsStoreV2 | kPsHtmlFactsAnonymousRecorded;
+  abi_.mutable_injection()->facts.entry_policy_stamp = kAgent300;
+  DaemonHtmlRequestFacts html = MarkdownRequest();
+  html.accept_lines = {"text/html"};
+  html.agent_class = 3;
+  const int64 credentialed_refused_at_start =
+      Count("daemon_html_served_credentialed_refused");
+
+  for (const int scope : {kPsHtmlServeScopeAgents, kPsHtmlServeScopeAll}) {
+    const bool agents = scope == kPsHtmlServeScopeAgents;
+    const uint64 sent = agents ? kAgent300 : kOwn;
+    const char* what = agents ? "agents" : "all";
+    ConfigureAgentDefault(300);
+    config_.serve_scope = scope;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+
+    // The HTML lookup, the library saying serve.
+    abi_.ResetHtmlCalls();
+    abi_.mutable_injection()->wants_markdown = 0;
+    abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+    const int64 refused_before =
+        Count("daemon_html_served_credentialed_refused");
+    const DaemonHtmlServeResult page = engine->Serve(html, &port);
+    ASSERT_EQ(1u, abi_.serve_requests().size()) << what;
+    EXPECT_EQ(sent, abi_.serve_requests()[0].policy_stamp) << what;
+    EXPECT_EQ(scope, abi_.serve_requests()[0].serve_scope) << what;
+    // Under agents the credentialed check passes the entry; under all it
+    // is the one that refuses what the library should not have served.
+    EXPECT_EQ(refused_before + (agents ? 0 : 1),
+              Count("daemon_html_served_credentialed_refused"))
+        << what;
+    EXPECT_EQ(!agents, page.reason == "credentialed") << what;
+
+    // The Markdown lookup falls through, and the page is classified once
+    // more with html_fallback under the same stamp.
+    abi_.ResetHtmlCalls();
+    abi_.mutable_injection()->wants_markdown = 1;
+    abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+    engine->Serve(MarkdownRequest(), &port);
+    ASSERT_EQ(2u, abi_.serve_requests().size()) << what;
+    EXPECT_EQ(0u, abi_.serve_requests()[0].request_flags &
+                      kPsHtmlServeRequestHtmlFallback)
+        << what;
+    EXPECT_NE(0u, abi_.serve_requests()[1].request_flags &
+                      kPsHtmlServeRequestHtmlFallback)
+        << what;
+    EXPECT_EQ(sent, abi_.serve_requests()[0].policy_stamp) << what;
+    EXPECT_EQ(sent, abi_.serve_requests()[1].policy_stamp) << what;
+
+    // The library saying serve the Markdown copy: the credentialed check
+    // of the Markdown path judges the entry the same way.
+    abi_.ResetHtmlCalls();
+    abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeMarkdown;
+    const int64 md_refused_before =
+        Count("daemon_html_served_credentialed_refused");
+    engine->Serve(MarkdownRequest(), &port);
+    ASSERT_FALSE(abi_.serve_requests().empty()) << what;
+    EXPECT_EQ(sent, abi_.serve_requests()[0].policy_stamp) << what;
+    EXPECT_EQ(md_refused_before + (agents ? 0 : 1),
+              Count("daemon_html_served_credentialed_refused"))
+        << what;
+  }
+  EXPECT_EQ(credentialed_refused_at_start + 2,
+            Count("daemon_html_served_credentialed_refused"));
+
+  // The shadow sample: an HTML request from no known agent under the
+  // agents scope is pre-gated, and one in kShadowSampleEvery is classified
+  // as the scope all would: with the request's own stamp.
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  abi_.ResetHtmlCalls();
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  DaemonHtmlRequestFacts unknown = html;
+  unknown.agent_class = 0;
+  const int64 sampled = Count("daemon_html_shadow_sampled");
+  for (uint64 i = 0; i < DaemonHtmlEngine::kShadowSampleEvery; ++i) {
+    EXPECT_EQ("scope", engine->Serve(unknown, &port).reason);
+  }
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+  EXPECT_EQ(kPsHtmlServeScopeAll, abi_.serve_requests()[0].serve_scope);
+  EXPECT_EQ(kOwn, abi_.serve_requests()[0].policy_stamp);
+  EXPECT_EQ(sampled + 1, Count("daemon_html_shadow_sampled"));
+}
+
 // The setting has no effect, and says so once, under the scope all, with a
 // library older than C API 1.15, and in report-only (where the absent count
 // is what it would store).
@@ -2139,6 +2314,21 @@ TEST_F(DaemonHtmlNoLifetimeTest, OnlyAnAgentsLookupSendsTheAgentDefaultStamp) {
 
 // The agent-default stamp: a function of the request's stamp and the
 // lifetime, domain-separated, never 0 and never the request's own.
+// The last step of the agent-default stamp: the derived value unless it is
+// the request's own, and then neither the own value nor 0 (1 ^ 1 would be
+// 0, "no stamp" to the library).
+TEST(DaemonHtmlAgentDefaultStampTest, NeverTheOwnStampNorZero) {
+  EXPECT_EQ(5u, DaemonHtmlStampOtherThan(5, 7));
+  EXPECT_EQ(1u, DaemonHtmlStampOtherThan(1, 7));
+  for (const uint64 v :
+       {uint64{1}, uint64{2}, uint64{3}, uint64{0x5A5A}, ~uint64{0}}) {
+    const uint64 other = DaemonHtmlStampOtherThan(v, v);
+    EXPECT_NE(v, other) << v;
+    EXPECT_NE(0u, other) << v;
+  }
+  EXPECT_EQ(2u, DaemonHtmlStampOtherThan(1, 1));
+}
+
 TEST(DaemonHtmlAgentDefaultStampTest, DerivedFromTheStampAndTheLifetime) {
   const uint64 stamp = 0x5a17c0de00000001ULL;
   const uint64 a = DaemonHtmlAgentDefaultStamp(stamp, 300);
@@ -2161,6 +2351,9 @@ TEST(DaemonHtmlAgentDefaultStampTest, DerivedFromTheStampAndTheLifetime) {
   EXPECT_EQ(DaemonHtmlStampFromDigest(digest), a);
 }
 
+// The scheme nginx and IIS key a page on: the connection's, or with
+// RespectXForwardedProto the first X-Forwarded-Proto line naming http or
+// https, as the URL this module builds reads it.
 TEST(DaemonHtmlKeyedSchemeTest, FollowsRespectXForwardedProto) {
   const DaemonHtmlHeaderLines https = {{"x-forwarded-proto", "HTTPS"}};
   EXPECT_EQ("http", DaemonHtmlKeyedScheme("http", https, false));

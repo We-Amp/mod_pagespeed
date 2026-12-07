@@ -372,29 +372,6 @@ DaemonHtmlHeaderLines BuildView(const DaemonHtmlHeaderLines& origin,
   return view;
 }
 
-// The lines that state, or deny, a lifetime: Cache-Control and every
-// targeted cache control (a name ending in "Cache-Control", such as
-// CDN-Cache-Control), Expires, Pragma, Surrogate-Control and
-// X-Accel-Expires.  A response with any of them, even an empty or
-// unparseable one, is not a response with no caching headers at all.
-bool IsCachingLine(StringPiece name) {
-  static const char* const kCachingLines[] = {
-      "Expires", "Pragma", "Surrogate-Control", "X-Accel-Expires"};
-  const StringPiece kSuffix("Cache-Control");
-  if (name.size() >= kSuffix.size() &&
-      StringCaseEqual(name.substr(name.size() - kSuffix.size()), kSuffix)) {
-    return true;
-  }
-  return NameIn(name, kCachingLines);
-}
-
-bool HasCachingLine(const DaemonHtmlHeaderLines& lines) {
-  for (const auto& line : lines) {
-    if (IsCachingLine(line.first)) return true;
-  }
-  return false;
-}
-
 // The final view as a store is classified on: without the lines the server
 // added after the store view whose names are not policy lines (see
 // kFinalViewPolicyLines).
@@ -923,6 +900,25 @@ GoogleString DaemonHtmlResolveReference(StringPiece scheme, StringPiece host,
   return StrCat(out_scheme, "://", authority, path, query);
 }
 
+bool DaemonHtmlIsCachingLine(StringPiece name) {
+  static const char* const kCachingLines[] = {"Edge-Control", "Expires",
+                                              "Pragma", "Surrogate-Control",
+                                              "X-Accel-Expires"};
+  const StringPiece kSuffix("Cache-Control");
+  if (name.size() >= kSuffix.size() &&
+      StringCaseEqual(name.substr(name.size() - kSuffix.size()), kSuffix)) {
+    return true;
+  }
+  return NameIn(name, kCachingLines);
+}
+
+bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines) {
+  for (const auto& line : lines) {
+    if (DaemonHtmlIsCachingLine(line.first)) return true;
+  }
+  return false;
+}
+
 uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]) {
   uint64 v = 0;
   for (int i = 0; i < 8; ++i) v = (v << 8) | digest[i];
@@ -958,10 +954,15 @@ uint64 DaemonHtmlAgentDefaultStamp(uint64 stamp, uint32_t lifetime_s) {
   }
   uint8_t digest[kPsHtmlHashBytes];
   Sha256(input, digest);
-  const uint64 derived = DaemonHtmlStampFromDigest(digest);
+  return DaemonHtmlStampOtherThan(DaemonHtmlStampFromDigest(digest), stamp);
+}
+
+uint64 DaemonHtmlStampOtherThan(uint64 derived, uint64 stamp) {
   // Never the request's own stamp, so an entry recorded under the default
-  // lifetime can never pass as one the origin gave a lifetime.
-  return derived == stamp ? derived ^ 1 : derived;
+  // lifetime can never pass as one the origin gave a lifetime; and never 0,
+  // "no stamp" to the library (1 ^ 1 would be).
+  if (derived != stamp) return derived;
+  return derived == 1 ? 2 : derived ^ 1;
 }
 
 GoogleString DaemonHtmlRawRequestPath(StringPiece target) {
@@ -1496,7 +1497,8 @@ struct DaemonHtmlEngine::StoreVerdict {
   int sidecar = 0;
   GoogleString content_type;
   // The classified view, and the origin's lines as the origin sent them,
-  // carry no caching line (HasCachingLine): what tells a no_lifetime
+  // carry no caching line (DaemonHtmlHasCachingLine), and the port saw none
+  // the server hid (set_origin_sent_caching_line): what tells a no_lifetime
   // refusal for an absent lifetime from one for a no-cache or unusable one.
   bool caching_lines_absent = false;
   // The verdict of the view classified with the agent-default lifetime
@@ -2736,8 +2738,9 @@ bool DaemonHtmlEngine::Classify(const DaemonHtmlRecording& r,
   // As the origin sent them and as this view reads them (the module's own
   // lines are in neither): a caching line the server removed still counts,
   // and so does one the server added.
-  out->caching_lines_absent =
-      !HasCachingLine(view) && !HasCachingLine(r.origin_);
+  out->caching_lines_absent = !DaemonHtmlHasCachingLine(view) &&
+                              !DaemonHtmlHasCachingLine(r.origin_) &&
+                              !r.origin_sent_caching_line_;
   return true;
 }
 
