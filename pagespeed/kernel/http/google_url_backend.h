@@ -125,6 +125,11 @@ struct UrlBackendOps {
 extern const UrlBackendOps kGurlUrlBackend;
 extern const UrlBackendOps kAdaUrlBackend;
 
+// Whether the ada backend refuses input, as written, for the length of its
+// host span (HostSpanTooLong in google_url_ada.cc), before parsing it.
+// Tests only.
+bool AdaHostSpanTooLongForTest(StringPiece input);
+
 // The backend GoogleUrl uses: the one the build selected, unless a test
 // replaced it.
 const UrlBackendOps& ActiveUrlBackend();

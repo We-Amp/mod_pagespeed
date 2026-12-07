@@ -215,8 +215,25 @@ of them fails, and so does one that keeps `third_party/ada.BUILD` or a
 `@bazel_tools//tools/build_defs/repo:http.bzl`, and the ada rule takes no
 `*` or `**` argument and sets only `name`, `url` or `urls`, `sha256`,
 `strip_prefix`, `build_file`, `patches` and `patch_args` (an allowlist: any
-other attribute, such as `files` or `strip_components`, fails). `--self-test` runs the check against broken copies of the tree
-and fails unless each one is caught.
+other attribute, such as `files` or `strip_components`, fails); `urls`, when
+used, is a list of exactly one literal URL. Whenever `third_party/ada.BUILD`
+exists, `ada-pin.json` must exist too. The corpus generator is parsed with
+Python's `ast` module (a syntax error fails), and the check requires exactly
+this of it: the name `ADA` is bound once, by one module-level `ADA = {...}`
+dict literal whose keys are all string constants (no `**` unpack), and is
+only ever read as the first positional argument of `fetch()`; `build_ada()`
+calls `fetch()` at least once and always with `ADA` itself as that argument;
+`fetch` is defined once, at module level, never rebound and only ever
+called; no attribute is named `ADA` or `fetch`; and the file uses none of
+`globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `exec`, `eval`,
+`compile` (`re.compile` apart, while `re` is bound only by `import re`),
+`__import__`, `__dict__`, `__builtins__`, `__setattr__`, `__delattr__` or
+`__globals__` (as a name or an attribute), no attribute named `modules`, no
+`from sys import modules`, and no import of `builtins`, `importlib` or
+`__main__`. What
+`fetch()`'s own body does with its argument is left to review.
+`--self-test` runs the check against broken copies of the tree and fails
+unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
 corpus generator, regenerate the record with
@@ -252,7 +269,7 @@ Carried now:
 - `ada-4.1.1-idna-long-label-perf.patch` (`src/ada_idna.cpp` only): punycode
   encoding and the canonical ordering of combining marks take O(n log n) in
   the label length instead of O(n^2), with the same output. It is the idna
-  library change 8085c16, proposed upstream as
-  [ada-url/idna#112](https://github.com/ada-url/idna/pull/112), applied to
-  ada's copy of idna. Drop it at the first ada release that
+  library change 8085c16, merged upstream as ff0825083
+  ([ada-url/idna#112](https://github.com/ada-url/idna/pull/112)), applied
+  to ada's copy of idna. Drop it at the first ada release that
   contains that change or its upstream equivalent.

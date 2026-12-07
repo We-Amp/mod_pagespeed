@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-// The shared URL corpus (testdata/url-corpus-v1.tsv) is checked into this
+// The shared URL corpus (testdata/url-corpus-v2.tsv) is checked into this
 // repository and into pagespeed-optimizer with the same bytes; the googleurl
-// reference file next to it (url-corpus-v1.gurl.tsv) is this repository's
+// reference file next to it (url-corpus-v2.gurl.tsv) is this repository's
 // only. Each file's .sha256 pins its bytes: an edit that does not come from
 // tools/url-corpus/generate.py, with the .sha256 files regenerated alongside,
 // fails here. The test also checks the tables' shape, so a runner reading
@@ -27,21 +27,21 @@ namespace net_instaweb {
 namespace {
 
 constexpr char kDir[] = "/test/pagespeed/kernel/http/testdata/";
-constexpr char kCorpusName[] = "url-corpus-v1.tsv";
-constexpr char kGurlName[] = "url-corpus-v1.gurl.tsv";
+constexpr char kCorpusName[] = "url-corpus-v2.tsv";
+constexpr char kGurlName[] = "url-corpus-v2.gurl.tsv";
 constexpr char kCorpusHeader[] = "id\tbase\tinput\tvalid\thref\tclass\tsource";
 constexpr char kGurlHeader[] = "id\tgurl_valid\tgurl_href";
 // The reference file's header names the corpus it was generated with.
-constexpr char kCorpusShaPrefix[] = "# url-corpus-v1.tsv sha256: ";
+constexpr char kCorpusShaPrefix[] = "# url-corpus-v2.tsv sha256: ";
 
 // The values the class and source columns may take (tools/url-corpus/README.md).
 const char* const kClasses[] = {
-    "non-web-scheme", "ipv6-host-form",   "idn-host",
-    "star-host",      "space-in-host",    "quote-in-userinfo",
-    "pipe-in-path",   "pct2e-in-segment", "pct2e2e-segment"};
-const char* const kSources[] = {"curated",      "wpt",
-                                "module-edge",  "module-golden-rel",
-                                "module-tests", "module-sweep"};
+    "long-host",        "non-web-scheme", "ipv6-host-form",    "idn-host",
+    "star-host",        "space-in-host",  "quote-in-userinfo", "pipe-in-path",
+    "pct2e-in-segment", "pct2e2e-segment"};
+const char* const kSources[] = {
+    "curated",      "wpt",          "module-edge", "module-golden-rel",
+    "module-tests", "module-sweep", "long-host"};
 
 template <size_t N>
 bool OneOf(const char* const (&values)[N], const GoogleString& value) {

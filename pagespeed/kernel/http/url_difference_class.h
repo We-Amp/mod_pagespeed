@@ -23,6 +23,13 @@ namespace net_instaweb {
 // when the input is parsed on its own.
 const char* UrlDifferenceClass(const StringPiece* base, StringPiece input);
 
+// The class the input would have without the long-host class: the class
+// of the rest of the input when its host is long.  The differential fuzz
+// mode compares a long host as it compares a short one (ada's own 1 KB
+// limit is allowed for apart), so it asks for this class instead.
+const char* UrlDifferenceClassWithoutLongHost(const StringPiece* base,
+                                              StringPiece input);
+
 }  // namespace net_instaweb
 
 #endif  // PAGESPEED_KERNEL_HTTP_URL_DIFFERENCE_CLASS_H_

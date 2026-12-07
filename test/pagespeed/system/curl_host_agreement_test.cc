@@ -111,7 +111,7 @@ TEST(CurlHostAgreementTest, CurlConnectsWhereGoogleUrlSays) {
   NullMessageHandler handler;
   GoogleString text;
   const GoogleString path = StrCat(
-      GTestSrcDir(), "/test/pagespeed/kernel/http/testdata/url-corpus-v1.tsv");
+      GTestSrcDir(), "/test/pagespeed/kernel/http/testdata/url-corpus-v2.tsv");
   ASSERT_TRUE(file_system.ReadFile(path.c_str(), &text, &handler)) << path;
   StringPieceVector lines;
   SplitStringPieceToVector(text, "\n", &lines, true);

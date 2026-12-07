@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 //
-// Reading the shared URL corpus (testdata/url-corpus-v1.tsv) and its
-// googleurl reference file (url-corpus-v1.gurl.tsv) for the tests that run
+// Reading the shared URL corpus (testdata/url-corpus-v2.tsv) and its
+// googleurl reference file (url-corpus-v2.gurl.tsv) for the tests that run
 // it through GoogleUrl.  tools/url-corpus/README.md describes the format.
 
 #ifndef TEST_PAGESPEED_KERNEL_HTTP_URL_CORPUS_TEST_UTIL_H_
@@ -31,8 +31,8 @@ struct Row {
 };
 
 // The file names, under testdata/.
-inline constexpr char kCorpusName[] = "url-corpus-v1.tsv";
-inline constexpr char kGurlName[] = "url-corpus-v1.gurl.tsv";
+inline constexpr char kCorpusName[] = "url-corpus-v2.tsv";
+inline constexpr char kGurlName[] = "url-corpus-v2.gurl.tsv";
 
 // The corpus file's path in the test's runfiles.
 GoogleString TestDataPath(StringPiece name);

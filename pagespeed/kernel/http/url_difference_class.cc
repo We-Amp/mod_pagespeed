@@ -133,6 +133,46 @@ bool IdnHost(StringPiece host) {
   return false;
 }
 
+// The schemes whose host the URL Standard reads as a domain (_SPECIAL).
+bool IsSpecialScheme(const GoogleString& scheme) {
+  return scheme == "http" || scheme == "https" || scheme == "ws" ||
+         scheme == "wss" || scheme == "ftp" || scheme == "file";
+}
+
+// LONG_HOST_BYTES and LONG_LABEL_CODE_POINTS.
+constexpr size_t kLongHostBytes = 256;
+constexpr int kLongLabelCodePoints = 64;
+
+// _long_host(): a host (port left out) written kLongHostBytes or longer, or
+// with a label of kLongLabelCodePoints or more non-ASCII code points,
+// counted as the UTF-8 lead bytes (0xC0 to 0xFF) in it.
+bool LongHost(StringPiece host) {
+  size_t name_end;
+  if (!host.empty() && host[0] == '[') {
+    const size_t close = host.find(']', 1);
+    name_end = close == StringPiece::npos ? host.size() : close + 1;
+  } else {
+    name_end = host.find(':');
+    if (name_end == StringPiece::npos) {
+      name_end = host.size();
+    }
+  }
+  const StringPiece name = host.substr(0, name_end);
+  if (name.size() >= kLongHostBytes) {
+    return true;
+  }
+  int lead_bytes = 0;
+  for (const char c : name) {
+    if (c == '.') {
+      lead_bytes = 0;
+    } else if (static_cast<unsigned char>(c) >= 0xC0 &&
+               ++lead_bytes >= kLongLabelCodePoints) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // "(\.|%2e){1,2}" over the whole of a lowercased segment.
 bool IsDotSegment(StringPiece seg) {
   int units = 0;
@@ -150,9 +190,10 @@ bool IsDotSegment(StringPiece seg) {
   return units >= 1 && units <= 2;
 }
 
-}  // namespace
-
-const char* UrlDifferenceClass(const StringPiece* base, StringPiece input) {
+// classify(), or with with_long_host false, classify() as it would be
+// without the long-host class.
+const char* Classify(const StringPiece* base, StringPiece input,
+                     bool with_long_host) {
   const GoogleString s = Strip(input);
   GoogleString scheme;
   size_t end = 0;
@@ -177,15 +218,30 @@ const char* UrlDifferenceClass(const StringPiece* base, StringPiece input) {
   if (!has_scheme) {
     return "-";
   }
-  if (scheme != "http" && scheme != "https") {
+  if (!IsSpecialScheme(scheme)) {
     return "non-web-scheme";
   }
 
   bool has_authority = false;
   StringPiece authority;
   const bool scheme_differs = !has_base_scheme || scheme != base_scheme;
-  if ((rest.size() >= 2 && IsSlash(rest[0]) && IsSlash(rest[1])) ||
-      (absolute && scheme_differs)) {
+  const bool two_slashes =
+      rest.size() >= 2 && IsSlash(rest[0]) && IsSlash(rest[1]);
+  if (scheme == "file") {
+    // A file URL has a host only after exactly two slashes.
+    if (two_slashes) {
+      rest = rest.substr(2);
+      const size_t stop = rest.find_first_of("/\\?#");
+      has_authority = true;
+      if (stop == StringPiece::npos) {
+        authority = rest;
+        rest = StringPiece();
+      } else {
+        authority = rest.substr(0, stop);
+        rest = rest.substr(stop);
+      }
+    }
+  } else if (two_slashes || (absolute && scheme_differs)) {
     size_t skip = 0;
     while (skip < rest.size() && IsSlash(rest[skip])) {
       ++skip;
@@ -215,6 +271,12 @@ const char* UrlDifferenceClass(const StringPiece* base, StringPiece input) {
       userinfo = authority.substr(0, at);
       host = authority.substr(at + 1);
     }
+  }
+  if (with_long_host && has_authority && LongHost(host)) {
+    return "long-host";
+  }
+  if (scheme != "http" && scheme != "https") {
+    return "non-web-scheme";
   }
 
   if (Ipv6HostForm(host)) {
@@ -256,6 +318,17 @@ const char* UrlDifferenceClass(const StringPiece* base, StringPiece input) {
     start = stop + 1;
   }
   return dot_segment ? "pct2e2e-segment" : "-";
+}
+
+}  // namespace
+
+const char* UrlDifferenceClass(const StringPiece* base, StringPiece input) {
+  return Classify(base, input, /*with_long_host=*/true);
+}
+
+const char* UrlDifferenceClassWithoutLongHost(const StringPiece* base,
+                                              StringPiece input) {
+  return Classify(base, input, /*with_long_host=*/false);
 }
 
 }  // namespace net_instaweb

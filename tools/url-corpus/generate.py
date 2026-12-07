@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
-"""Generate the shared URL corpus (url-corpus-v1.tsv) from its inputs.
+"""Generate the shared URL corpus (url-corpus-v2.tsv) from its inputs.
 
 The corpus is one file, kept byte-identical in pagespeed-optimizer and
 mod_pagespeed. This script is identical in both repositories too. It:
@@ -28,6 +28,7 @@ file) and off in pagespeed-optimizer.
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -36,10 +37,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
-VERSION = "v1"
+VERSION = "v2"
 CORPUS_NAME = f"url-corpus-{VERSION}.tsv"
 GURL_NAME = f"url-corpus-{VERSION}.gurl.tsv"
 
@@ -82,9 +84,15 @@ SOURCES = [
     ("module-golden-rel", "inputs/module-golden-rel.txt"),
     ("module-tests", "inputs/module-tests.txt"),
     ("module-sweep", "inputs/module-sweep.txt"),
+    ("long-host", "inputs/long-host.txt"),
 ]
 
+# Sources whose input file names the class of each row (<class><TAB><base>
+# <TAB><input>); generate.py fails when classify() disagrees.
+CLASSED_SOURCES = ("curated", "long-host")
+
 CLASSES = [
+    "long-host",
     "non-web-scheme",
     "ipv6-host-form",
     "idn-host",
@@ -186,6 +194,13 @@ def unescape(text: str) -> bytes:
 
 _SCHEME = re.compile(rb"^([A-Za-z][A-Za-z0-9+.\-]*):")
 _WEB = (b"http", b"https")
+# The schemes whose host the URL Standard reads as a domain.
+_SPECIAL = (b"http", b"https", b"ws", b"wss", b"ftp", b"file")
+
+# long-host: a host written this many bytes or longer, or a label with this
+# many non-ASCII code points or more.
+LONG_HOST_BYTES = 256
+LONG_LABEL_CODE_POINTS = 64
 
 
 def _scheme_of(data: bytes):
@@ -219,6 +234,17 @@ def _ipv6_host_form(host: bytes) -> bool:
         len(n) > 1 and n.startswith(b"0") for n in v4.group(1).split(b"."))
 
 
+def _long_host(host: bytes) -> bool:
+    """A host (port left out) written LONG_HOST_BYTES or longer, or with a
+    label of LONG_LABEL_CODE_POINTS or more non-ASCII code points, counted
+    as the UTF-8 lead bytes (0xC0 to 0xFF) in it."""
+    name = re.match(rb"\[[^\]]*\]?|[^:]*", host).group(0)
+    if len(name) >= LONG_HOST_BYTES:
+        return True
+    return any(sum(1 for b in label if b >= 0xC0) >= LONG_LABEL_CODE_POINTS
+               for label in name.split(b"."))
+
+
 def classify(base, data: bytes) -> str:
     """Names the known difference class an input belongs to ("-" for none).
 
@@ -236,15 +262,26 @@ def classify(base, data: bytes) -> str:
         rest, absolute = s[end:], True
     if scheme is None:
         return "-"
-    if scheme not in _WEB:
+    if scheme not in _SPECIAL:
         return "non-web-scheme"
 
     authority = None
-    if re.match(rb"^[/\\]{2}", rest) or (absolute and scheme != base_scheme):
+    if scheme == b"file":
+        # A file URL has a host only after exactly two slashes.
+        if re.match(rb"^[/\\]{2}", rest):
+            rest = rest[2:]
+            m = re.search(rb"[/\\?#]", rest)
+            authority = rest[: m.start()] if m else rest
+            rest = rest[m.start() :] if m else b""
+    elif re.match(rb"^[/\\]{2}", rest) or (absolute and scheme != base_scheme):
         rest = rest.lstrip(b"/\\")
         m = re.search(rb"[/\\?#]", rest)
         authority = rest[: m.start()] if m else rest
         rest = rest[m.start() :] if m else b""
+    if authority is not None and _long_host(authority.rpartition(b"@")[2]):
+        return "long-host"
+    if scheme not in _WEB:
+        return "non-web-scheme"
     m = re.search(rb"[?#]", rest)
     path = rest[: m.start()] if m else rest
 
@@ -320,12 +357,32 @@ def read_wpt(path: Path):
 # ------------------------------------------------------------------- build --
 
 
+# A download is tried this many times, waiting 5, 10, 20, ... seconds in
+# between; the SHA-256 check is never retried.
+DOWNLOAD_ATTEMPTS = 4
+
+
+def download(url: str) -> bytes:
+    delay = 5
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp:
+                return resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                sys.exit(f"download of {url} failed {attempt} times: {e}")
+            print(f"download of {url} failed ({e}); retrying in {delay} s",
+                  file=sys.stderr)
+            time.sleep(delay)
+            delay *= 2
+    raise AssertionError("unreachable")
+
+
 def fetch(spec, dest: Path) -> Path:
     if dest.exists() and hashlib.sha256(dest.read_bytes()).hexdigest() == spec["sha256"]:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(spec["url"], timeout=120) as resp:
-        data = resp.read()
+    data = download(spec["url"])
     got = hashlib.sha256(data).hexdigest()
     if got != spec["sha256"]:
         sys.exit(f"sha256 mismatch for {spec['url']}: got {got}, want {spec['sha256']}")
@@ -466,7 +523,7 @@ def generate(work: Path, cxx: str, with_gurl: bool):
         if source == "wpt":
             got, wpt_expected = read_wpt(fetch(WPT, work / "dl/urltestdata.json"))
         else:
-            got = read_input_file(HERE / rel, curated=(source == "curated"))
+            got = read_input_file(HERE / rel, curated=(source in CLASSED_SOURCES))
         for base, data, want, where in got:
             if (base, data) in seen:
                 continue
