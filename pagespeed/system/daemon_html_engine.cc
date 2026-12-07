@@ -42,6 +42,9 @@ constexpr uint32_t kStoreFlagExplicitShared = 8u;
 constexpr uint32_t kStoreFlagSidecarEvaluated = 16u;
 // ps_html_store_classify's out flag saying the origin stated the lifetime.
 constexpr uint32_t kStoreFlagLifetimeExplicit = 1u;
+// ps_html_store_classify's out flag saying the response carries a validator
+// (a non-empty ETag or Last-Modified).
+constexpr uint32_t kStoreFlagHasValidators = 4u;
 constexpr int kSidecarEligible = 0;
 constexpr int kSidecarFallThrough = 1;
 constexpr int kSidecarNever = 2;
@@ -1286,6 +1289,8 @@ struct DaemonHtmlEngine::Counters {
             s->GetVariable("daemon_html_would_store_no_notify")),
         would_store_agent_default(
             s->GetVariable("daemon_html_would_store_agent_default")),
+        would_store_validators_only(
+            s->GetVariable("daemon_html_would_store_validators_only")),
         would_store_bytes(s->GetVariable("daemon_html_would_store_bytes")),
         refused(s->GetVariable("daemon_html_refused")),
         refused_other(s->GetVariable("daemon_html_refused_other")),
@@ -1395,6 +1400,12 @@ struct DaemonHtmlEngine::Counters {
   // Inside would_store: stored (or, while serving is unavailable, judged
   // storable) only through DaemonHtmlCacheAgentDefaultMaxAge.
   Variable* would_store_agent_default;
+  // Inside would_store: judged storable only with a lifetime of 0 that every
+  // use must validate, kept for an ETag or Last-Modified alone, with no
+  // caching line (StoreVerdict::validators_only).  The lookups are
+  // fresh-only, so such an entry is never served; these are the pages
+  // DaemonHtmlCacheAgentDefaultMaxAge stores with its lifetime.
+  Variable* would_store_validators_only;
   Variable* would_store_bytes;
   Variable* refused;
   Variable* refused_other;
@@ -1520,6 +1531,22 @@ struct DaemonHtmlEngine::StoreVerdict {
   bool no_notify() const {
     return action == kPsHtmlStoreActionStoreNoNotify ||
            action == kPsHtmlStoreActionWouldStoreNoNotify;
+  }
+  // A store the library allows only for the response's validators: no
+  // caching line anywhere (caching_lines_absent), no lifetime the origin
+  // stated, so a lifetime of 0 that every use must validate, kept because an
+  // ETag or Last-Modified would let it.  Every rule after the lifetime (the
+  // size, the body scan, no-transform) passed.  RFC 9111 calls such a
+  // response heuristically cacheable; the library never applies a
+  // heuristic, and the module's lookups are fresh-only, so the entry is
+  // never served.  Under DaemonHtmlCacheAgentDefaultMaxAge it is the other
+  // page the default lifts (AgentDefaultLifts), like a no_lifetime refusal
+  // with no caching line.
+  bool validators_only() const {
+    return would_store() && !agent_default && caching_lines_absent &&
+           lifetime_s == 0 && (flags & kStoreFlagLifetimeExplicit) == 0 &&
+           (flags & kStoreFlagNeedsValidation) != 0 &&
+           (flags & kStoreFlagHasValidators) != 0;
   }
 };
 
@@ -1680,7 +1707,8 @@ void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
   const char* why =
       config_.mode < DaemonHtmlMode::kServeVariants || !config_.agent_optimize
           ? "it applies only when DaemonHtmlCache serves, with AgentOptimize "
-            "on (daemon_html_refused_no_lifetime_absent counts the pages it "
+            "on (daemon_html_refused_no_lifetime_absent and "
+            "daemon_html_would_store_validators_only count the pages it "
             "would store)"
       : config_.serve_scope != kPsHtmlServeScopeAgents
           ? "it applies only under DaemonHtmlCacheServeScope agents"
@@ -2782,14 +2810,16 @@ uint32_t DaemonHtmlEngine::AgentDefaultLifetime() const {
 bool DaemonHtmlEngine::AgentDefaultLifts(const DaemonHtmlRecording& r,
                                          const StoreVerdict& v) const {
   if (AgentDefaultLifetime() == 0) return false;
-  // Only a refusal for the lifetime alone: every earlier rule (method,
+  // Only a refusal for the lifetime alone, or a store with no lifetime kept
+  // for the validators alone (validators_only): every earlier rule (method,
   // status, credentials, Set-Cookie, private, no-store, the cookie rule,
   // Vary, the header set) passed, and nothing in the view or the origin's
-  // lines speaks of caching.
-  if (v.would_store() || v.reason != kNoLifetimeReason ||
-      !v.caching_lines_absent) {
-    return false;
-  }
+  // lines speaks of caching.  An ETag or Last-Modified is not a caching line
+  // (DaemonHtmlIsCachingLine): it states no lifetime.
+  const bool absent_refusal = !v.would_store() &&
+                              v.reason == kNoLifetimeReason &&
+                              v.caching_lines_absent;
+  if (!absent_refusal && !v.validators_only()) return false;
   // An anonymous request, by the library's reading and the engine's own:
   // no credential, no blocking cookie, evaluated under the 1.15 request
   // policy.
@@ -2818,9 +2848,11 @@ bool DaemonHtmlEngine::ClassifyWithAgentDefault(
   // second classification's, but without its explicit-lifetime bit, which
   // only the stated line set: nothing reads it today (the write parameters
   // and the decision line do not), and cleared it can never present the
-  // default as a lifetime the origin chose.  The other bits (validators,
-  // needs-validation, the request's anonymity) do not depend on the stated
-  // line and are kept.
+  // default as a lifetime the origin chose.  The other bits are kept: the
+  // validators and the request's anonymity do not depend on the stated
+  // line, and needs-validation is the stated lifetime's (clear: a page kept
+  // for its validators alone is fresh for the default lifetime, as a page
+  // with no caching line is).
   v.flags &= ~kStoreFlagLifetimeExplicit;
   v.cc_flags = plain.cc_flags;
   v.caching_lines_absent = plain.caching_lines_absent;
@@ -2864,6 +2896,7 @@ void DaemonHtmlEngine::Report(const DaemonHtmlRecording& r,
     counters_->would_store_bytes->Add(static_cast<int64>(r.body_bytes_));
     if (v.no_notify()) counters_->would_store_no_notify->Add(1);
     if (v.agent_default) counters_->would_store_agent_default->Add(1);
+    if (v.validators_only()) counters_->would_store_validators_only->Add(1);
   } else {
     counters_->refused->Add(1);
     auto found = counters_->refused_by_reason.find(v.reason);
@@ -3058,11 +3091,12 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     store.caching_lines_absent = absent;
     fin.caching_lines_absent = absent;
   }
-  // DaemonHtmlCacheAgentDefaultMaxAge: a page both views refuse for an
-  // absent lifetime alone is classified again, in both, with the default
-  // stated.  Also while this configuration's serving is unavailable (a
-  // report), so the report says what a store would do.  Whatever the second
-  // classification refuses for is the reason.
+  // DaemonHtmlCacheAgentDefaultMaxAge: a page that each view refuses for an
+  // absent lifetime alone, or stores with no lifetime for its validators
+  // alone (StoreVerdict::validators_only), is classified again, in both,
+  // with the default stated.  Also while this configuration's serving is
+  // unavailable (a report), so the report says what a store would do.
+  // Whatever the second classification refuses for is the reason.
   if (store_ok && final_ok && AgentDefaultLifts(*r, store) &&
       AgentDefaultLifts(*r, fin)) {
     StoreVerdict store_default;

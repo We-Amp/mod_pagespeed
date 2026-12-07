@@ -3026,7 +3026,8 @@ class RewriteOptions {
   static constexpr int64 kDaemonHtmlCacheMaxAgeLimitS = 86400;
   // DaemonHtmlCacheAgentDefaultMaxAge: seconds, 0 to
   // kDaemonHtmlCacheMaxAgeLimitS (default 0, off).  The lifetime a page
-  // whose origin sent no caching header at all is stored with, for an
+  // whose origin sent no caching header at all (validators aside) is stored
+  // with, for an
   // anonymous request, to be answered only under the agents scope; see
   // DaemonHtmlEngine::Config::agent_default_max_age_s.
   int64 daemon_html_cache_agent_default_max_age_s() const {

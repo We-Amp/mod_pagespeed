@@ -60,6 +60,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Would-store responses that forbid transformation, so the optimizer would not be told about them. Inside the would-store count.",
   daemon_html_would_store_agent_default:
     "Pages judged storable (not entries written) only through the agents-only default lifetime (DaemonHtmlCacheAgentDefaultMaxAge): neither the origin nor the server configuration sent a caching header. Inside the would-store count.",
+  daemon_html_would_store_validators_only:
+    "Pages judged storable with no lifetime, kept only for their ETag or Last-Modified with no caching header, so never answered from. The agents-only default lifetime stores these for agents instead. Inside the would-store count.",
   daemon_html_would_store_bytes:
     "Total body bytes of the responses the policy would store.",
   daemon_html_refused:

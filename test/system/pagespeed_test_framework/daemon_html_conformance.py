@@ -750,10 +750,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 162
+LIVE_ROWS_THAT_RUN = 164
 LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 336
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 338
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -817,13 +817,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 139
+MODE_AUDIT_ROWS = 140
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "088c74bc65ebddb9d5dc8bcdb5e7ef4950950f954a5204036c8f1645711a7a6b"
+MODE_AUDIT_IDS_SHA256 = "09dd75629dad16aaf71d515c2edebc84b93ca3ed5ed3de6ef2e73dddef5a80d4"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:

@@ -438,10 +438,21 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
 
   // When set, the store classifier answers from the view instead of the
   // queue, as the library's lifetime rule does in outline: a positive
-  // max-age without no-cache stores (refused for `refuse_with_lifetime`
-  // when that is set, as a later rule would); anything else refuses as
-  // no_lifetime.  The request is anonymous unless it carried a credential
-  // or a blocking cookie.
+  // max-age without no-cache stores, and so does any response with a
+  // validator (a non-empty ETag or Last-Modified), with the lifetime it
+  // states (0 without a max-age) and needs-validation when that is 0 or
+  // no-cache is present (refused for `refuse_with_lifetime` when that is
+  // set, as a later rule would); anything else refuses as no_lifetime.  An
+  // Expires line states a lifetime the fake never parses: 0.  The request
+  // is anonymous unless it carried a credential or a blocking cookie.
+  //
+  // It is an outline, not the library: it sets the out flags (anonymous,
+  // needs-validation, has-validators) on a refusal too, where the library
+  // leaves them clear; it compares header names and values as given, with
+  // no TrimOws, so a validator of only whitespace counts as present; and it
+  // reads max-age alone, ignoring s-maxage (and every other directive but
+  // no-cache).  A test that depends on any of these differences tests the
+  // fake, not the engine.
   bool by_lifetime = false;
   const char* refuse_with_lifetime = nullptr;
 
@@ -452,9 +463,18 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
                          uint16_t* out_cc_flags, int* out_sidecar, char* detail,
                          size_t capacity, size_t* out_detail_len) const {
     uint32_t max_age = 0;
+    bool max_age_present = false;
+    bool expires = false;
+    bool has_validators = false;
     bool no_cache = false;
     uint16_t cc = 0;
     for (const auto& [name, value] : view) {
+      if ((StringCaseEqual(name, "ETag") ||
+           StringCaseEqual(name, "Last-Modified")) &&
+          !value.empty()) {
+        has_validators = true;
+      }
+      if (StringCaseEqual(name, "Expires")) expires = true;
       if (!StringCaseEqual(name, "Cache-Control")) continue;
       cc |= kPsCcOriginHeaderPresent;
       if (value.find("no-cache") != GoogleString::npos) {
@@ -463,11 +483,16 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
       }
       const size_t at = value.find("max-age=");
       if (at != GoogleString::npos) {
+        max_age_present = true;
         max_age = static_cast<uint32_t>(atoi(value.c_str() + at + 8));
       }
     }
+    const bool lifetime_explicit = max_age_present || expires;
+    const bool needs_validation = max_age == 0 || no_cache;
     *out_flags = (request_flags & 7u) == 0 ? kPsHtmlStoreFlagRequestAnonymous
                                            : 0u;
+    if (needs_validation) *out_flags |= kNeedsValidationBit;
+    if (has_validators) *out_flags |= kHasValidatorsBit;
     *out_cc_flags = cc;
     *out_sidecar = 0;
     *out_detail_len = 0;
@@ -475,9 +500,12 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
     const char* reason = "no_lifetime";
     int action = kPsHtmlStoreActionRefuse;
     *out_lifetime_s = 0;
-    if (max_age > 0 && !no_cache) {
+    if ((lifetime_explicit || has_validators) &&
+        (!needs_validation || has_validators)) {
       *out_lifetime_s = max_age;
-      *out_flags |= 1u;  // PS_HTML_STORE_FLAG_LIFETIME_EXPLICIT
+      if (lifetime_explicit) {
+        *out_flags |= 1u;  // PS_HTML_STORE_FLAG_LIFETIME_EXPLICIT
+      }
       if (refuse_with_lifetime != nullptr) {
         reason = refuse_with_lifetime;
       } else {
@@ -497,6 +525,14 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
 
   static constexpr const char* kReasons[] = {"none", "mode", "private",
                                              "no_lifetime", "size"};
+
+ public:
+  // PS_HTML_STORE_FLAG_NEEDS_VALIDATION and PS_HTML_STORE_FLAG_HAS_VALIDATORS;
+  // the binding names no constant for them.
+  static constexpr uint32_t kNeedsValidationBit = 2u;
+  static constexpr uint32_t kHasValidatorsBit = 4u;
+
+ private:
   mutable std::vector<std::pair<int, const char*>> verdicts_;
 };
 
@@ -622,6 +658,9 @@ class DaemonHtmlEngineTest : public testing::Test {
   // the engine's own kStoreRequestHasCookie; the binding names no constant
   // for it.
   static constexpr uint32_t kStoreRequestHasCookieBit = 4u;
+  // PS_HTML_STORE_REQUEST_HAS_AUTHORIZATION, the engine's own
+  // kStoreRequestHasAuthorization.
+  static constexpr uint32_t kStoreRequestHasAuthorizationBit = 1u;
   static constexpr char kBody[] = "<html><body>hello</body></html>";
   const DaemonHtmlHeaderLines kOrigin = {{"Content-Type", "text/html"},
                                          {"Cache-Control", "max-age=300"}};
@@ -1948,10 +1987,11 @@ TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
     const DaemonHtmlHeaderLines* store_lines = nullptr;
     bool hidden = false;
   };
-  // The fake library reads a lifetime from Cache-Control max-age alone, so
-  // every case below is refused for no_lifetime; only which part counts it
-  // is under test (a valid Expires is a lifetime to the real library, and
-  // still never a page without a caching header).
+  // The fake library reads a lifetime from Cache-Control max-age alone (an
+  // Expires is a lifetime of 0 to it), and none of the cases carries a
+  // validator, so every case below is refused for no_lifetime; only which
+  // part counts it is under test (a valid Expires is a lifetime to the real
+  // library, and still never a page without a caching header).
   auto with = [](const char* name, const char* value) {
     return DaemonHtmlHeaderLines{{"Content-Type", "text/html"}, {name, value}};
   };
@@ -2190,6 +2230,233 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsALineAddedAfterStore) {
   EXPECT_EQ(0, Count("daemon_html_stored"));
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
   EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
+}
+
+// A page whose only caching-related lines are validators (an ETag, a
+// Last-Modified, or both) is one the library stores with a lifetime of 0
+// that every use must validate, which no fresh-only lookup ever serves.
+// With DaemonHtmlCacheAgentDefaultMaxAge it is lifted as a page with no
+// caching line is: classified again with the default stated, stored with
+// that lifetime under the agent-default stamp, its validators kept (the
+// store flags and the store view the header block is written from), never
+// presented as a lifetime the origin chose.  The same when only one view
+// carries the validator (the server removed it after the store view).
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAValidatorOnlyPage) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  const DaemonHtmlHeaderLines kNoValidator = kHtmlOnly;
+  struct Case {
+    const char* what;
+    const char* path;
+    DaemonHtmlHeaderLines origin;
+    const DaemonHtmlHeaderLines* final_lines;
+    // The validator the store view, and so the header block, carries.
+    const char* name;
+    const char* value;
+  };
+  const Case kCases[] = {
+      {"ETag", "/etag",
+       {{"Content-Type", "text/html"}, {"ETag", "\"v1\""}},
+       nullptr, "ETag", "\"v1\""},
+      {"Last-Modified", "/last-modified",
+       {{"Content-Type", "text/html"},
+        {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}},
+       nullptr, "Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"},
+      {"both", "/both",
+       {{"Content-Type", "text/html"},
+        {"ETag", "W/\"v2\""},
+        {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}},
+       nullptr, "ETag", "W/\"v2\""},
+      {"an ETag the server removes after the store view", "/removed",
+       {{"Content-Type", "text/html"}, {"ETag", "\"v3\""}}, &kNoValidator,
+       "ETag", "\"v3\""},
+  };
+  int64 lifted = 0;
+  for (const Case& c : kCases) {
+    abi_.ResetHtmlCalls();
+    abi_.store_views.clear();
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.path = c.path;
+    Record(engine.get(), &port, c.origin, nullptr, c.final_lines, &facts);
+    ++lifted;
+    // Both views plain, then both with the default stated.
+    ASSERT_EQ(4u, abi_.store_views.size()) << c.what;
+    EXPECT_FALSE(HasLine(abi_.store_views[0], "Cache-Control", "max-age=300"))
+        << c.what;
+    EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=300"))
+        << c.what;
+    EXPECT_TRUE(HasLine(abi_.store_views[3], "Cache-Control", "max-age=300"))
+        << c.what;
+    const std::vector<GoogleString> args = WriteParamsArgs();
+    ASSERT_GE(args.size(), 4u) << c.what;
+    EXPECT_EQ("300", args[1]) << c.what;  // lifetime_s
+    // store_flags: anonymous, with the validators, without needs-validation
+    // (the default lifetime is fresh) and without the explicit-lifetime bit.
+    EXPECT_EQ(IntegerToString(kPsHtmlStoreFlagRequestAnonymous |
+                              StoreAbi::kHasValidatorsBit),
+              args[2])
+        << c.what;
+    EXPECT_EQ("0", args[3]) << c.what;  // cc_flags: no Cache-Control sent
+    ASSERT_EQ(1u, abi_.sidecar_writes().size()) << c.what;
+    EXPECT_TRUE(HasLine(abi_.sidecar_writes()[0], c.name, c.value)) << c.what;
+    for (const auto& line : abi_.sidecar_writes()[0]) {
+      EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control"))
+          << c.what << ": " << line.second;
+    }
+    ASSERT_EQ(1u, abi_.sidecar_stamps().size()) << c.what;
+    EXPECT_EQ(DaemonHtmlAgentDefaultStamp(0x5A5A, 300),
+              abi_.sidecar_stamps()[0])
+        << c.what;
+    EXPECT_EQ(lifted, Count("daemon_html_stored")) << c.what;
+    EXPECT_EQ(lifted, Count("daemon_html_would_store_agent_default"))
+        << c.what;
+  }
+  EXPECT_EQ(lifted, Count("daemon_html_would_store"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_validators_only"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime"));
+}
+
+// A validator beside a caching line that gives no usable lifetime
+// (Cache-Control: no-cache, Expires: 0) is a page the library stores with a
+// lifetime of 0, as without the setting: never lifted, never classified
+// again, stored under the request's own stamp, and not counted as a page
+// kept for its validators alone.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsValidatorsWithALine) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  struct Case {
+    const char* what;
+    const char* path;
+    DaemonHtmlHeaderLines origin;
+  };
+  const Case kCases[] = {
+      {"no-cache", "/no-cache",
+       {{"Content-Type", "text/html"},
+        {"ETag", "\"v1\""},
+        {"Cache-Control", "no-cache"}}},
+      {"Expires: 0", "/expires",
+       {{"Content-Type", "text/html"},
+        {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"},
+        {"Expires", "0"}}},
+  };
+  int64 stored = 0;
+  for (const Case& c : kCases) {
+    abi_.ResetHtmlCalls();
+    abi_.store_views.clear();
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.path = c.path;
+    Record(engine.get(), &port, c.origin, nullptr, nullptr, &facts);
+    ++stored;
+    // Both views plain; never classified again with the default stated.
+    ASSERT_EQ(2u, abi_.store_views.size()) << c.what;
+    const std::vector<GoogleString> args = WriteParamsArgs();
+    ASSERT_GE(args.size(), 3u) << c.what;
+    EXPECT_EQ("0", args[1]) << c.what;  // the library's lifetime
+    EXPECT_NE(0u, static_cast<uint32_t>(atoi(args[2].c_str())) &
+                      StoreAbi::kNeedsValidationBit)
+        << c.what;
+    ASSERT_EQ(1u, abi_.sidecar_stamps().size()) << c.what;
+    EXPECT_EQ(0x5A5Au, abi_.sidecar_stamps()[0]) << c.what;
+    EXPECT_EQ(stored, Count("daemon_html_would_store")) << c.what;
+  }
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_validators_only"));
+}
+
+// Without the default lifetime in force (the setting off, in report-only
+// and when storing, or under the scope all) a validator-only page is what
+// it has always been: judged storable with a lifetime of 0 under the
+// request's own stamp, counted inside would_store as a page kept for its
+// validators alone, never as a no_lifetime refusal.  Under the scope all
+// it is never classified again.
+TEST_F(DaemonHtmlNoLifetimeTest, ValidatorOnlyPageWithoutTheDefault) {
+  const DaemonHtmlHeaderLines kValidatorOnly = {{"Content-Type", "text/html"},
+                                                {"ETag", "\"v1\""}};
+  struct Case {
+    const char* what;
+    DaemonHtmlMode mode;
+    uint32_t seconds;
+    int scope;
+  };
+  const Case kCases[] = {
+      {"off, report-only", DaemonHtmlMode::kReportOnly, 0,
+       kPsHtmlServeScopeAgents},
+      {"off, serve-variants", DaemonHtmlMode::kServeVariants, 0,
+       kPsHtmlServeScopeAgents},
+      {"scope all", DaemonHtmlMode::kServeVariants, 300, kPsHtmlServeScopeAll},
+  };
+  int64 counted = 0;
+  for (const Case& c : kCases) {
+    config_.mode = c.mode;
+    ConfigureAgentDefault(c.seconds);
+    config_.serve_scope = c.scope;
+    abi_.ResetHtmlCalls();
+    abi_.store_views.clear();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    Record(engine.get(), &port, kValidatorOnly);
+    ++counted;
+    ASSERT_EQ(2u, abi_.store_views.size()) << c.what;
+    EXPECT_EQ(counted, Count("daemon_html_would_store")) << c.what;
+    EXPECT_EQ(counted, Count("daemon_html_would_store_validators_only"))
+        << c.what;
+    if (c.mode == DaemonHtmlMode::kReportOnly) {
+      EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site")) << c.what;
+      continue;
+    }
+    const std::vector<GoogleString> args = WriteParamsArgs();
+    ASSERT_GE(args.size(), 2u) << c.what;
+    EXPECT_EQ("0", args[1]) << c.what;
+    ASSERT_EQ(1u, abi_.sidecar_stamps().size()) << c.what;
+    EXPECT_EQ(0x5A5Au, abi_.sidecar_stamps()[0]) << c.what;
+  }
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime"));
+}
+
+// Every refusal still applies to a validator-only page: a later rule (the
+// size) refuses it for itself, and a credentialed request is never lifted.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultValidatorOnlyKeepsEveryRefusal) {
+  ConfigureAgentDefault(300);
+  const DaemonHtmlHeaderLines kValidatorOnly = {{"Content-Type", "text/html"},
+                                                {"ETag", "\"v1\""}};
+  {
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    abi_.refuse_with_lifetime = "size";
+    Record(engine.get(), &port, kValidatorOnly);
+    abi_.refuse_with_lifetime = nullptr;
+    EXPECT_EQ(2u, abi_.store_views.size());
+    EXPECT_EQ(1, Count("daemon_html_refused_size"));
+    EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime"));
+    EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  }
+  {
+    // An Authorization request.  The request policy refuses one before any
+    // read; with that skip turned off the request reaches the library, which
+    // reads it as not anonymous, so the only thing that can keep the default
+    // from lifting it is its credential (a blocking cookie under the
+    // explicit-public policy would leave the library's later rules, not the
+    // credential, as the reason).
+    abi_.store_views.clear();
+    abi_.store_request_flags.clear();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    engine->set_credential_skip_disabled_for_testing(true);
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_authorization = true;
+    Record(engine.get(), &port, kValidatorOnly, nullptr, nullptr, &facts);
+    ASSERT_EQ(2u, abi_.store_views.size());
+    for (const uint32_t flags : abi_.store_request_flags) {
+      EXPECT_NE(0u, flags & kStoreRequestHasAuthorizationBit);
+    }
+    for (const uint64 stamp : abi_.sidecar_stamps()) {
+      EXPECT_NE(DaemonHtmlAgentDefaultStamp(0x5A5A, 300), stamp);
+    }
+  }
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
 }
 
 // Every name that states or denies a lifetime, in any case; nothing else.

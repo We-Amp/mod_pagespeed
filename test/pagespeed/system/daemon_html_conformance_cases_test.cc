@@ -94,7 +94,8 @@ const StringSet kVhostKnobs = {"header_add",
                                "front_controller",
                                "serve_scope",
                                "agent_default_max_age_s",
-                               "max_bytes"};
+                               "max_bytes",
+                               "rewriter_declines"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
                                "echo_conditionals", "truncate_body"};
 const StringSet kLiveStepKeys = {"request",    "pre",    "process",
@@ -169,7 +170,6 @@ const StringSet kVhostKnobsM2 = {"max_age_s",
                                  "proxy_html",
                                  "sub_filter",
                                  "rewriter_off_for_type",
-                                 "rewriter_declines",
                                  "disable_rewrite_on_no_transform",
                                  "tls_front",
                                  "redirect",
