@@ -67,8 +67,10 @@ Overrides() {
 // Failures printed per test before the rest are only counted.
 constexpr int kMaxReported = 25;
 
-// A row is an http(s) row unless the corpus puts it in the non-web-scheme
-// class (its input, or its base, has another scheme).
+// The rows that may not have an override on ada: every row outside the
+// non-web-scheme class.  These are the http(s) rows and the long-host rows,
+// which include rows of the other special schemes (ws, wss, ftp, file): a
+// long host is long-host whatever its special scheme.
 bool IsHttpRow(const Row& row) { return row.cls != "non-web-scheme"; }
 
 constexpr char kLongHost[] = "long-host";
@@ -78,31 +80,59 @@ constexpr char kLongHost[] = "long-host";
 // URL whose host span, as written or as serialized, is longer.
 constexpr size_t kMaxHostSpan = 1024;
 
+// The long-host rows of url-corpus-v2.tsv GoogleUrl on ada must refuse,
+// counted from the rows with the runner's own host span (HostSpanText()),
+// and of those, the rows refused for their written span alone (over the
+// bound as written, within it as ada serializes it).
+constexpr int kLongHostRefusals = 17;
+constexpr int kLongHostWrittenOnlyRefusals = 4;
+
 bool IsSpecialScheme(StringPiece scheme) {
   return StringCaseEqual(scheme, "http") || StringCaseEqual(scheme, "https") ||
          StringCaseEqual(scheme, "ws") || StringCaseEqual(scheme, "wss") ||
          StringCaseEqual(scheme, "ftp") || StringCaseEqual(scheme, "file");
 }
 
-// The host span of a serialized URL (tools/url-corpus/README.md): what
-// follows a special scheme's ':' and the slashes after it, up to the next
-// '/', '\\', '?' or '#', userinfo and port included.  Zero for a URL of
-// another scheme.
-size_t HostSpan(StringPiece href) {
-  const size_t colon = href.find(':');
-  if (colon == StringPiece::npos || !IsSpecialScheme(href.substr(0, colon))) {
-    return 0;
+// The host span of a URL or reference (tools/url-corpus/README.md): what
+// follows a special scheme's ':', or a leading "//", and the slashes after
+// it, up to the next '/', '\\', '?' or '#', userinfo and port included.
+// Empty for a URL of another scheme and for a reference without an
+// authority.  The text is read as HostSpanTooLong reads an input: tabs and
+// newlines removed, leading C0 controls and spaces skipped.
+GoogleString HostSpanText(StringPiece text) {
+  GoogleString t;
+  for (const char c : text) {
+    if (c != '\t' && c != '\n' && c != '\r') {
+      t.push_back(c);
+    }
   }
-  size_t begin = colon + 1;
-  while (begin < href.size() && (href[begin] == '/' || href[begin] == '\\')) {
+  size_t begin = 0;
+  while (begin < t.size() && static_cast<unsigned char>(t[begin]) <= 0x20) {
     ++begin;
   }
-  size_t end = href.find_first_of("/\\?#", begin);
-  if (end == StringPiece::npos) {
-    end = href.size();
+  const auto is_slash = [](char c) { return c == '/' || c == '\\'; };
+  if (begin + 1 < t.size() && is_slash(t[begin]) && is_slash(t[begin + 1])) {
+    begin += 2;
+  } else {
+    const size_t colon = t.find(':', begin);
+    if (colon == GoogleString::npos ||
+        !IsSpecialScheme(StringPiece(t).substr(begin, colon - begin))) {
+      return GoogleString();
+    }
+    begin = colon + 1;
   }
-  return end - begin;
+  while (begin < t.size() && is_slash(t[begin])) {
+    ++begin;
+  }
+  size_t end = t.find_first_of("/\\?#", begin);
+  if (end == GoogleString::npos) {
+    end = t.size();
+  }
+  return t.substr(begin, end - begin);
 }
+
+// The length of HostSpanText() of a serialized URL.
+size_t HostSpan(StringPiece href) { return HostSpanText(href).size(); }
 
 // Whether GoogleUrl on ada must refuse a long-host row: when the written
 // span of its input (the backend's own measure, AdaHostSpanTooLongForTest)
@@ -123,18 +153,11 @@ bool LongHostRuleHolds(const Row& row, bool valid, const GoogleString& href) {
   return valid == row.valid && href == row.href;
 }
 
-// Whether the host of the input as written (after its first "//", up to the
-// next '/', '\\', '?' or '#', after any userinfo) holds a byte outside ASCII.
+// Whether the host of the input as written (its host span, HostSpanText(),
+// after any userinfo) holds a byte outside ASCII.
 bool InputHostIsNonAscii(StringPiece input) {
-  const size_t slashes = input.find("//");
-  if (slashes == StringPiece::npos) {
-    return false;
-  }
-  StringPiece authority = input.substr(slashes + 2);
-  const size_t end = authority.find_first_of("/\\?#");
-  if (end != StringPiece::npos) {
-    authority = authority.substr(0, end);
-  }
+  const GoogleString span = HostSpanText(input);
+  const StringPiece authority(span);
   const size_t at = authority.rfind('@');
   const StringPiece host =
       at == StringPiece::npos ? authority : authority.substr(at + 1);
@@ -235,6 +258,8 @@ TEST_P(UrlCorpusTest, EveryRowGivesTheParsersAnswer) {
   int long_host_rows = 0;
   int long_host_refusals = 0;
   GoogleString refused_ids;
+  int required_refusals = 0;
+  int written_only_refusals = 0;
   std::map<GoogleString, int> mismatches_per_class;
   for (const Row& row : rows()) {
     const auto it = Overrides().find(std::make_pair(parser, row.id));
@@ -251,8 +276,19 @@ TEST_P(UrlCorpusTest, EveryRowGivesTheParsersAnswer) {
     if (row.cls == kLongHost) {
       ++long_host_rows;
       long_host_refusals += !valid;
-      if (IsAda() && LongHostMustRefuse(row)) {
-        StrAppend(&refused_ids, " ", row.id);
+      if (IsAda()) {
+        // The written span as the runner measures it, and as the backend
+        // does.
+        const bool written_over = HostSpan(row.input) > kMaxHostSpan;
+        EXPECT_EQ(written_over, AdaHostSpanTooLongForTest(row.input))
+            << "row " << row.id << ": the runner and the ada backend measure "
+            << "the written span differently";
+        const bool href_over = row.valid && HostSpan(row.href) > kMaxHostSpan;
+        required_refusals += written_over || href_over;
+        written_only_refusals += written_over && !href_over;
+        if (LongHostMustRefuse(row)) {
+          StrAppend(&refused_ids, " ", row.id);
+        }
       }
       const bool holds =
           IsAda() ? LongHostRuleHolds(row, valid, href)
@@ -291,7 +327,10 @@ TEST_P(UrlCorpusTest, EveryRowGivesTheParsersAnswer) {
   EXPECT_LT(0, long_host_refusals);
   EXPECT_LT(long_host_refusals, long_host_rows);
   if (IsAda()) {
-    EXPECT_EQ(0, overridden_http) << "an http(s) row has an override on ada";
+    EXPECT_EQ(kLongHostRefusals, required_refusals);
+    EXPECT_EQ(kLongHostWrittenOnlyRefusals, written_only_refusals);
+    EXPECT_EQ(0, overridden_http)
+        << "a row outside non-web-scheme has an override on ada";
   }
 }
 
@@ -395,8 +434,8 @@ TEST(UrlCorpusLongHostTest, RuleFailsWrongAnswers) {
     }
   }
   EXPECT_LT(0, within);
-  EXPECT_LT(0, written_over);
-  EXPECT_LT(0, href_over);
+  EXPECT_EQ(kLongHostWrittenOnlyRefusals, written_over);
+  EXPECT_EQ(kLongHostRefusals - kLongHostWrittenOnlyRefusals, href_over);
   EXPECT_LT(0, ascii);
 }
 
