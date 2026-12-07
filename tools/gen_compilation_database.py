@@ -19,6 +19,8 @@ from pathlib import Path
 # the database and clang-tidy would never see them. Name each such C++
 # target under the recursive patterns explicitly. A failed query stops the
 # run: a database that silently lost them is what this is here to prevent.
+# Only patterns ending in /... count as recursive; //pkg:all, //pkg:* and
+# //pkg/...:all are not looked into (no caller passes them).
 def manualTargets(bazel_options, patterns):
   recursive = [p for p in patterns if p.endswith("/...") and not p.startswith("-")]
   if not recursive:
@@ -50,9 +52,13 @@ def generateCompilationDatabase(args):
       "--remote_download_outputs=all",
   ]
 
+  # @@@ The manual targets are named explicitly, and Bazel refuses an
+  # explicitly named target that is incompatible with this platform (a
+  # Windows-only test on Linux) unless told to skip it.
   result = subprocess.run(["bazel", "build"] + bazel_options + [
       "--aspects=@bazel_compdb//:aspects.bzl%compilation_database_aspect",
       "--output_groups=compdb_files,header_files",
+      "--skip_incompatible_explicit_targets",
       "--"  # separator: target patterns (including negations) follow here
   ] + args.bazel_targets + manualTargets(bazel_options, args.bazel_targets))
   if result.returncode != 0:
