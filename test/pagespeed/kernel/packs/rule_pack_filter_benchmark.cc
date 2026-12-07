@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -151,7 +152,8 @@ double RunOnce(const Packs& packs, Mode mode, const std::string& url,
 
 double Percentile(std::vector<double> v, double p) {
   std::sort(v.begin(), v.end());
-  const size_t i = static_cast<size_t>(p * (v.size() - 1) + 0.5);
+  const size_t i =
+      static_cast<size_t>(std::lround(p * static_cast<double>(v.size() - 1)));
   return v[i];
 }
 
@@ -201,7 +203,7 @@ int main(int argc, char** argv) {
       std::make_shared<const Pack>(*std::move(canonical_title));
   auto description_pack = pagespeed::packs::WithId(
       std::make_shared<const Pack>(*std::move(description)), "fixture-second");
-  const std::string html = pagespeed::packs::MakePage(100 * 1024);
+  const std::string html = pagespeed::packs::MakePage(size_t{100} * 1024);
   std::printf("page: %zu bytes, %d iterations each\n", html.size(),
               iterations);
   pagespeed::packs::Measure("example pack, /shop/blue-widget (report)",
