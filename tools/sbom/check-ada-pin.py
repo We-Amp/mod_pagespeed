@@ -26,12 +26,16 @@ what the build reads:
 A tree with neither an ada pin nor ada-pin.json passes: removing ada removes
 both, with third_party/ada.BUILD and any third_party/ada-*.patch. A tree with
 only one of them fails, and so does one whose ada BUILD file or patches are
-left without a pin the check can read. The name `http_archive` must be bound
+left without a pin the check can read. Whenever third_party/ada.BUILD exists,
+the record must exist too. The name `http_archive` must be bound
 once, to the rule of @bazel_tools//tools/build_defs/repo:http.bzl. The build files are read with their
 `#` comments removed. The ada rule must be one `http_archive` with exactly one
-sha256 and one URL (the ada-url/ada release archive), no inline BUILD file,
-second integrity value or patch other than `patches` + `patch_args = ["-p1"]`;
-any other rule named "ada" fails the check.
+sha256 and one URL (the ada-url/ada release archive; `urls`, when used, is a
+list of exactly that one literal), no inline BUILD file, second integrity value
+or patch other than `patches` + `patch_args = ["-p1"]`; any other rule named
+"ada" fails the check. The corpus generator's `ADA = {...}` archive is bound
+once and never changed afterwards (reassigned, item-assigned, updated or
+deleted), so the archive the check reads is the one the generator downloads.
 
 The same file is carried, byte for byte, by both repositories.
 
@@ -39,9 +43,12 @@ Usage:
     tools/sbom/check-ada-pin.py               # check this repository
     tools/sbom/check-ada-pin.py --root DIR    # check another tree
     tools/sbom/check-ada-pin.py --print       # print only the record the tree implies
-                                              # (JSON on stdout, exit 0; no check;
-                                              # a patch's upstream and drop_when are
-                                              # copied from the committed record)
+                                              # (JSON on stdout and exit 0; exit 1
+                                              # with the errors on stderr and no
+                                              # JSON when the pin cannot be read;
+                                              # the record is not compared with the
+                                              # committed one, whose upstream and
+                                              # drop_when per patch are copied)
     tools/sbom/check-ada-pin.py --self-test   # prove the check fails where it should
 
 Exit status: 0 on a match (or no ada at all), 1 on any mismatch.
@@ -241,6 +248,10 @@ def common_block_errors(src, body):
         errors.append(f"{src}: the ada http_archive must set sha256 exactly once")
     if re.search(r"\burls\s*=", body) and re.search(r"\burl\s*=", body):
         errors.append(f"{src}: the ada http_archive sets both url and urls")
+    if re.search(r"\burls\s*=", body) and not re.search(
+            r'\burls\s*=\s*\[\s*"[^"]*"\s*,?\s*\]\s*[,)]', body):
+        errors.append(f"{src}: the ada http_archive's urls must be a list of exactly "
+                      "one literal URL")
     if len(re.findall(r'"https?://', body)) != 1:
         errors.append(f"{src}: the ada http_archive must name exactly one URL, the "
                       "ada-url/ada release archive")
@@ -436,16 +447,47 @@ def pin_from_repositories_bzl(text):
     }
 
 
+# Every way Python code can bind, change or delete the name ADA (or an item
+# of the dict it names) after the one `ADA = {...}` the check reads: a second
+# assignment (plain, annotated, augmented, walrus, chained or in a tuple), an
+# item assignment or deletion, a mutating dict method, `global`, `del`, a
+# `for`/`with`/`import`/`except` target.
+ADA_REBINDINGS = (
+    r"(?m)^[ \t]*ADA\s*(?::[^=\n]*)?=(?!=)",
+    r"\bADA\s*(?:\+|-|\||&|\^|\*|/|%|<<|>>|//|\*\*|@)=",
+    r"\bADA\s*:=",
+    r"=\s*ADA\s*=(?!=)",
+    r"(?m)^[ \t]*\(?[ \t]*(?:[A-Za-z_*][A-Za-z0-9_]*[ \t]*,[ \t]*)+\(?ADA\b[^=\n]*=(?!=)",
+    r"(?m)^[ \t]*\(?[ \t]*\(?ADA[ \t]*,[^=\n]*=(?!=)",
+    r"\bADA\s*\[[^\]]*\]\s*(?:[-+|&^*/%@]|<<|>>|//|\*\*)?=(?!=)",
+    r"\bADA\s*\.\s*(?:update|setdefault|pop|popitem|clear|__setitem__|"
+    r"__delitem__|__ior__)\b",
+    r"\bglobal\b[^\n]*\bADA\b",
+    r"\bdel\b[^\n]*\bADA\b",
+    r"\bfor\b[^\n]*\bADA\b[^\n]*\bin\b",
+    r"\bas\s+ADA\b",
+    r"\bimport\s+ADA\b",
+    r"\bimport\b[^\n]*,\s*ADA\b",
+)
+
+
 def pin_from_corpus_generator(text):
-    """The ADA = {...} archive the URL corpus generator downloads, or None."""
+    """The ADA = {...} archive the URL corpus generator downloads, or None.
+    "errors" lists any other binding or change of the name ADA."""
     text = strip_comments(text)
     m = re.search(r'^ADA\s*=\s*\{(.*?)^\}', text, re.S | re.M)
     if not m:
         return None
+    rest = text[:m.start()] + text[m.end():]
+    errors = []
+    if any(re.search(p, rest) for p in ADA_REBINDINGS):
+        errors.append(f"{CORPUS_GENERATOR}: ADA is bound or changed again after "
+                      "its ADA = {...}; keep one literal archive pin")
     urls = re.findall(r'"url":\s*"([^"]+)"', m.group(1))
     shas = re.findall(rf'"sha256":\s*"({HEX64})"', m.group(1))
     return {"url": urls[0] if len(urls) == 1 else None,
-            "sha256": shas[0] if len(shas) == 1 else None}
+            "sha256": shas[0] if len(shas) == 1 else None,
+            "errors": errors}
 
 
 def build_pin(root):
@@ -538,6 +580,9 @@ def check(root):
     raw = read(root, PIN_JSON)
     build = read(root, BUILD_FILE)
 
+    if build is not None and raw is None and pins:
+        errors.append(f"{BUILD_FILE} exists but {PIN_JSON} is missing; every tree "
+                      "that builds ada carries the record (write it with --print)")
     if not pins and raw is None:
         stray = ([BUILD_FILE] if build is not None else []) + sorted(
             os.path.relpath(p, root) for p in
@@ -566,8 +611,9 @@ def check(root):
     errors.extend(patch_file_errors(pin, root))
     record = implied_record(pin, build, root)
     if raw is None:
-        errors.append(f"{pin['source']} pins ada {pin['version']} but {PIN_JSON} is "
-                      "missing; write it with --print")
+        if build is None:
+            errors.append(f"{pin['source']} pins ada {pin['version']} but {PIN_JSON} "
+                          "is missing; write it with --print")
         return errors
 
     try:
@@ -604,6 +650,7 @@ def check(root):
         if gen is None:
             errors.append(f"{CORPUS_GENERATOR}: no ADA archive pin found")
         else:
+            errors.extend(gen["errors"])
             if gen["url"] != record["url"]:
                 errors.append(f"{CORPUS_GENERATOR}: downloads {gen['url']!r}, "
                               f"the build pins {record['url']!r}")
@@ -756,6 +803,19 @@ def self_test(root):
         return text.replace(rule_form,
                             'http_archive = use_repo_rule("//bazel:other.bzl", "http_archive")')
 
+    def two_element_urls(text):
+        # The ada rule's one URL becomes a list with a second, non-literal
+        # element: the check sees one "https://" string either way.
+        m = re.search(r'http_archive\(\s*name\s*=\s*"ada"\s*,.*?\n\s*\)', text, re.S)
+        assert m
+        rule, n = re.subn(r'\burls\s*=\s*\[\s*("[^"]*")\s*,?\s*\]',
+                          r"urls = [\1, ADA_MIRROR]", m.group(0), count=1)
+        if not n:
+            rule, n = re.subn(r'\burl\s*=\s*("[^"]*"\s*%\s*ADA_VERSION)',
+                              r"urls = [\1, ADA_MIRROR]", m.group(0), count=1)
+        assert n == 1
+        return text[:m.start()] + rule + text[m.end():]
+
     cases += [
         ("http_archive rebound to another file", text_edit(rebind_http_archive), False),
         ("http_archive bound a second time",
@@ -788,6 +848,9 @@ def self_test(root):
          text_edit(insert_in_rule("    *ADA_ARGS,")), False),
         ("build_file_content on the ada rule",
          text_edit(insert_in_rule('    build_file_content = "",')), False),
+        ("urls with a second element that is not a literal",
+         text_edit(two_element_urls), False),
+        ("record deleted, BUILD file kept", remove(PIN_JSON), False),
         ("ada declared by git_repository",
          text_edit(lambda t: re.sub(r'http_archive\((\s*name\s*=\s*"ada")', r"git_repository(\1",
                                     t, count=1)), False),
@@ -883,6 +946,29 @@ def self_test(root):
                            lambda d: d.replace(json.loads(read(root, PIN_JSON))["sha256"].encode(),
                                                b"2" * 64)), False))
 
+        def after_ada(line):
+            # A statement after the generator's ADA = {...} that changes it.
+            def fn(data):
+                text = data.decode("utf-8")
+                m = re.search(r"^ADA\s*=\s*\{.*?^\}\n", text, re.S | re.M)
+                assert m
+                return (text[:m.end()] + line + "\n" + text[m.end():]).encode()
+            return fn
+
+        other = '{"url": "https://mirror.example/ada.tar.gz", "sha256": "%s"}' % ("4" * 64)
+        for name, line in [
+                ("ADA assigned again", "ADA = " + other),
+                ("ADA assigned again, annotated", "ADA: dict = " + other),
+                ("ADA's sha256 item assigned", 'ADA["sha256"] = "%s"' % ("4" * 64)),
+                ("ADA updated", "ADA.update(" + other + ")"),
+                ("ADA merged in place", "ADA |= " + other),
+                ("ADA in a tuple assignment", "ADA, _ = " + other + ", None"),
+                ("ADA rebound in a function", "def _f():\n    global ADA\n    ADA = {}"),
+                ("ADA deleted", "del ADA"),
+                ("ADA imported under its name", "from os import path as ADA"),
+        ]:
+            cases.append((name, edit(CORPUS_GENERATOR, after_ada(line)), False))
+
     failures = 0
     for name, mutate, want_pass in cases:
         tree = tempfile.mkdtemp(prefix="ada-pin-self-test-")
@@ -930,7 +1016,8 @@ def main():
     parser.add_argument("--root", default=os.path.dirname(os.path.dirname(
         os.path.dirname(os.path.abspath(__file__)))), help="tree to check")
     parser.add_argument("--print", action="store_true",
-                        help="print the record the tree's pin and BUILD file imply")
+                        help="print the record the tree's pin and BUILD file imply "
+                        "(exit 1 when the pin cannot be read); no check")
     parser.add_argument("--self-test", action="store_true",
                         help="run the check against broken copies of this tree")
     args = parser.parse_args()
