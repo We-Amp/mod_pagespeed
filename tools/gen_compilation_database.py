@@ -17,8 +17,10 @@ from pathlib import Path
 # @@@ A recursive pattern such as //pagespeed/... leaves out targets tagged
 # `manual` (the fuzz harnesses, for one), so their sources would never reach
 # the database and clang-tidy would never see them. Name each such C++
-# target under the recursive patterns explicitly. A failed query stops the
-# run: a database that silently lost them is what this is here to prevent.
+# target under the recursive patterns explicitly. A failed listing stops the
+# run, rather than leaving them out without a word. A listed target that then
+# fails analysis is, like every other target, only warned about by the
+# --keep_going build below, and its sources are missing from the database.
 # Only patterns ending in /... count as recursive; //pkg:all, //pkg:* and
 # //pkg/...:all are not looked into (no caller passes them).
 def manualTargets(bazel_options, patterns):
@@ -32,10 +34,12 @@ def manualTargets(bazel_options, patterns):
     expr = "(%s) - (%s)" % (expr, " + ".join(negated))
   # query, not cquery: it only loads the packages, so an analysis error in an
   # unrelated target (a test that depends on a deleted package) cannot fail
-  # the listing. Of the build options it takes only --deleted_packages; the
-  # others (--config=vendored among them) are build options, and the build
-  # below applies them.
-  query_options = [o for o in bazel_options if o.startswith("--deleted_packages=")]
+  # the listing. Of the build options it takes --deleted_packages and
+  # --config=vendored (a `common:` config, so the listing resolves the same
+  # vendored repositories offline); the others are build-only.
+  query_options = [
+      o for o in bazel_options if o.startswith("--deleted_packages=") or o == "--config=vendored"
+  ]
   result = subprocess.run(["bazel", "query"] + query_options + ["--output=label", expr],
                           stdout=subprocess.PIPE,
                           universal_newlines=True)

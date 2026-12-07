@@ -124,21 +124,24 @@ build:clang-libstdcxx15 --linkopt=-L/usr/lib/gcc/x86_64-linux-gnu/15
 # (content-addressed by their sha256), so --registry must stay as committed for
 # offline resolution; tools/vendor-deps.sh asserts they are all vendored.
 #
+# `common:`, not `build:`, so that `bazel query` (tools/gen_compilation_database.py
+# lists the manual targets with it) resolves the same repositories offline.
+#
 # Examples:
 #   Linux:   bazel build --config=vendored --config=clang-libstdcxx13 -c opt //:libmod_pagespeed.so
 #   Windows: bazel build --config=vendored --config=windows --config=clang-cl -c opt //pagespeed/iis:pagespeed_iis.dll
 # =============================================================================
-build:vendored --repository_cache=vendor/repo-cache
+common:vendored --repository_cache=vendor/repo-cache
 # Bazel 9 turns the repo contents cache on by default, under
 # --repository_cache. Here that is vendor/repo-cache, inside the source tree,
-# which Bazel refuses. Keep it off for the vendored build (a no-op on 8.8.1,
+# which Bazel refuses. Keep it off for the vendored config (a no-op on 8.8.1,
 # where it is off by default).
-build:vendored --repo_contents_cache=
+common:vendored --repo_contents_cache=
 # The git_repository deps live in the non_bcr_deps module extension, and Bazel
 # applies --override_repository by canonical repo name only (an apparent name
 # such as `cyclone` is silently ignored and the build would git-clone).
-build:vendored --override_repository=+non_bcr_deps+cyclone=vendor/cyclone
-build:vendored --override_repository=+non_bcr_deps+aom_src=vendor/aom
+common:vendored --override_repository=+non_bcr_deps+cyclone=vendor/cyclone
+common:vendored --override_repository=+non_bcr_deps+aom_src=vendor/aom
 
 # =============================================================================
 # Windows performance tuning for high-core-count machines
