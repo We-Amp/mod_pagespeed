@@ -41,12 +41,13 @@ bound once, by one module-level `ADA = {...}` dict literal whose keys are all
 string constants (no ** unpack), and is only ever read as the first
 positional argument of fetch(); build_ada() calls fetch() at least once and
 always with ADA itself as that argument; fetch is defined once, at module
-level, never rebound and only ever called; no attribute is named ADA; and the
-file uses none of globals, locals, vars, getattr, setattr, delattr, exec,
-eval, compile (re.compile apart), __import__, __dict__, __builtins__,
-__setattr__, __delattr__ or __globals__ (as a name or an attribute), nor
-sys.modules, nor an import of builtins or importlib. What fetch()'s own body
-does with its argument is left to review.
+level, never rebound and only ever called; no attribute is named ADA or
+fetch; and the file uses none of globals, locals, vars, getattr, setattr,
+delattr, exec, eval, compile (re.compile apart, while re is bound only by
+`import re`), __import__, __dict__, __builtins__, __setattr__, __delattr__ or
+__globals__ (as a name or an attribute), no attribute named modules, no
+`from sys import modules`, and no import of builtins, importlib or __main__.
+What fetch()'s own body does with its argument is left to review.
 
 The same file is carried, byte for byte, by both repositories.
 
@@ -467,10 +468,11 @@ GENERATOR_FORBIDDEN_NAMES = frozenset((
     "__setattr__", "__delattr__", "__globals__",
 ))
 # The one attribute use of a forbidden name the generator makes: re.compile,
-# the regular expression compiler, not the builtin.
+# the regular expression compiler, not the builtin. Allowed only while `re`
+# is bound by a plain `import re` and nothing else.
 GENERATOR_ALLOWED_ATTRIBUTES = frozenset((("re", "compile"),))
 # Modules the corpus generator may not import (any alias, import or from-import).
-GENERATOR_FORBIDDEN_MODULES = frozenset(("builtins", "importlib"))
+GENERATOR_FORBIDDEN_MODULES = frozenset(("builtins", "importlib", "__main__"))
 # Match pattern nodes (Python 3.10 and later; an older Python cannot parse a
 # match statement at all, which fails the check as a syntax error).
 MATCH_CAPTURES = tuple(getattr(ast, n) for n in ("MatchAs", "MatchStar") if hasattr(ast, n))
@@ -506,14 +508,37 @@ def name_binding_errors(tree, name, bad):
             bad(node, f"binds {name} in a match pattern")
 
 
+def only_plain_import_binds(tree, name):
+    """Whether `name` is bound in the tree only by `import <name>` (no alias),
+    at least once, and by nothing else."""
+    plain = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == name and alias.asname is None:
+                    plain += 1
+                elif (alias.asname or alias.name.split(".")[0]) == name:
+                    return False
+        elif isinstance(node, ast.ImportFrom):
+            if any((a.asname or a.name) == name for a in node.names):
+                return False
+        elif isinstance(node, ast.Name) and node.id == name and \
+                not isinstance(node.ctx, ast.Load):
+            return False
+    found = []
+    name_binding_errors(tree, name, lambda node, what: found.append(node))
+    return plain > 0 and all(isinstance(n, ast.alias) for n in found)
+
+
 def corpus_generator_ada_errors(tree, pin_node):
     """Errors unless, in the parsed corpus generator, the name ADA is bound
     only by `pin_node` and read only as the first positional argument of
     fetch(); fetch
     is defined once at module level, never rebound and only ever called;
-    build_ada() fetches ADA itself; and the file uses none of
-    GENERATOR_FORBIDDEN_NAMES (but re.compile), sys.modules, or an import of
-    GENERATOR_FORBIDDEN_MODULES. What fetch() does with its argument is not
+    build_ada() fetches ADA itself; no attribute is named ADA or fetch; and
+    the file uses none of GENERATOR_FORBIDDEN_NAMES (but re.compile while
+    `re` is bound only by `import re`), no attribute named modules, no
+    `from sys import modules`, and no import of GENERATOR_FORBIDDEN_MODULES. What fetch() does with its argument is not
     checked."""
     src = CORPUS_GENERATOR
     errors = []
@@ -554,6 +579,8 @@ def corpus_generator_ada_errors(tree, pin_node):
                 "itself")
 
     pin_target = pin_node.targets[0]
+    allowed_attributes = (GENERATOR_ALLOWED_ATTRIBUTES
+                          if only_plain_import_binds(tree, "re") else frozenset())
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
             if node.id in GENERATOR_FORBIDDEN_NAMES:
@@ -564,15 +591,13 @@ def corpus_generator_ada_errors(tree, pin_node):
                 bad(node, "binds or uses fetch other than by calling it")
         elif isinstance(node, ast.Attribute):
             owner = node.value.id if isinstance(node.value, ast.Name) else None
-            if node.attr == "ADA":
-                bad(node, "uses an attribute named ADA")
+            if node.attr in ("ADA", GENERATOR_FETCH):
+                bad(node, f"uses an attribute named {node.attr}")
             elif node.attr in GENERATOR_FORBIDDEN_NAMES and \
-                    (owner, node.attr) not in GENERATOR_ALLOWED_ATTRIBUTES:
+                    (owner, node.attr) not in allowed_attributes:
                 bad(node, f"uses .{node.attr}")
-            elif node.attr == "modules" and (
-                    owner == "sys" or (isinstance(node.value, ast.Attribute)
-                                       and node.value.attr == "sys")):
-                bad(node, "uses sys.modules")
+            elif node.attr == "modules":
+                bad(node, "uses an attribute named modules")
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name.split(".")[0] in GENERATOR_FORBIDDEN_MODULES:
@@ -580,6 +605,8 @@ def corpus_generator_ada_errors(tree, pin_node):
         elif isinstance(node, ast.ImportFrom):
             if (node.module or "").split(".")[0] in GENERATOR_FORBIDDEN_MODULES:
                 bad(node, f"imports from {node.module}")
+            elif node.module == "sys" and any(a.name == "modules" for a in node.names):
+                bad(node, "imports modules from sys")
     return errors
 
 
@@ -1135,6 +1162,20 @@ def self_test(root):
                  'fetch.__globals__["ADA"] = {}'),
                 ("__main__ imported through importlib",
                  'import importlib\nimportlib.import_module("__main__").ADA = {}'),
+                ("fetch rebound through __main__",
+                 "import __main__\n__main__.fetch = lambda spec, dest: dest"),
+                ("fetch rebound through sys.modules",
+                 "sys.modules[__name__].fetch = lambda spec, dest: dest"),
+                ("modules imported from sys",
+                 'from sys import modules\nmodules[__name__].fetch = None'),
+                ("modules imported from sys under an alias",
+                 'from sys import modules as m\nm[__name__].fetch = None'),
+                ("sys.modules through an aliased sys",
+                 'import sys as s\ns.modules[__name__].fetch = None'),
+                ("re rebound, then .compile called",
+                 'import builtins as re\nre.compile("ADA = {}", "x", "exec")'),
+                ("re assigned, then .compile called",
+                 're = __builtins__\nre.compile("ADA = {}", "x", "exec")'),
         ]:
             cases.append((name, edit(CORPUS_GENERATOR, after_ada(line)), False))
 

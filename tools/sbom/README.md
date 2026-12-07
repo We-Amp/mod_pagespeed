@@ -224,11 +224,13 @@ dict literal whose keys are all string constants (no `**` unpack), and is
 only ever read as the first positional argument of `fetch()`; `build_ada()`
 calls `fetch()` at least once and always with `ADA` itself as that argument;
 `fetch` is defined once, at module level, never rebound and only ever
-called; no attribute is named `ADA`; and the file uses none of `globals`,
-`locals`, `vars`, `getattr`, `setattr`, `delattr`, `exec`, `eval`, `compile`
-(`re.compile` apart), `__import__`, `__dict__`, `__builtins__`,
-`__setattr__`, `__delattr__` or `__globals__` (as a name or an attribute),
-nor `sys.modules`, nor an import of `builtins` or `importlib`. What
+called; no attribute is named `ADA` or `fetch`; and the file uses none of
+`globals`, `locals`, `vars`, `getattr`, `setattr`, `delattr`, `exec`, `eval`,
+`compile` (`re.compile` apart, while `re` is bound only by `import re`),
+`__import__`, `__dict__`, `__builtins__`, `__setattr__`, `__delattr__` or
+`__globals__` (as a name or an attribute), no attribute named `modules`, no
+`from sys import modules`, and no import of `builtins`, `importlib` or
+`__main__`. What
 `fetch()`'s own body does with its argument is left to review.
 `--self-test` runs the check against broken copies of the tree and fails
 unless each one is caught.
