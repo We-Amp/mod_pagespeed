@@ -16,7 +16,7 @@
     "",
     "engine body: config (overrides of mode, agent_optimize, max_bytes,",
     "host_names, budget_bytes, sites), library (overrides of minor, set_bound,",
-    "html_mode, agent_entitled for the fake library), volume (entries present",
+    "html_mode, agent_entitled, module_markdown, set_16 for the fake library), volume (entries present",
     "before the first step: kind original | sidecar | markdown | withheld | epoch),",
     "verdicts (results the fake library returns, consumed in order per fn; a",
     "store verdict may carry the reason detail, such as request for a request",
@@ -11379,6 +11379,159 @@
               ],
               "serve": {"kind": "fall_through"},
               "log_lines": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "degrade-worker-states-no-module-markdown",
+      "runners": ["engine"],
+      "why": "degrade: report-only when a 1.17 worker states it derives no Markdown copies",
+      "engine": {
+        "library": {"minor": 17, "set_16": true, "html_mode": "full", "module_markdown": 0},
+        "verdicts": [],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                ["Content-Type", "text/html; charset=utf-8"],
+                ["Cache-Control", "max-age=300"],
+                ["ETag", "\"v1\""]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_store_classify",
+                  "args": {
+                    "view": "store",
+                    "mode": 1
+                  }
+                },
+                {
+                  "fn": "ps_html_store_classify",
+                  "args": {
+                    "view": "final",
+                    "mode": 1
+                  }
+                }
+              ],
+              "calls_exclude": [
+                "ps_cache_write_original_site",
+                "ps_cache_write_headers_sidecar_site",
+                "ps_notify_worker_ex",
+                "ps_cache_read_best_site",
+                "ps_cache_read_alternate_site",
+                "ps_headers_sidecar_read",
+                "ps_html_store_write_params",
+                "ps_cache_remove_site"
+              ],
+              "counters": {"daemon_html_serve_unavailable": 1},
+              "log_lines": 1,
+              "log_contains": "states it does not derive Markdown copies"
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"]
+            },
+            "expect": {
+              "calls_exclude": [
+                "ps_html_serve_classify",
+                "ps_wants_agent_markdown",
+                "ps_cache_read_best_site",
+                "ps_cache_read_alternate_site",
+                "ps_headers_sidecar_read",
+                "ps_html_stored_facts_from_reads",
+                "ps_html_markdown_etag",
+                "ps_if_none_match_matches_weak"
+              ],
+              "serve": {"kind": "fall_through"},
+              "log_lines": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "worker-states-module-markdown-in-full-serves",
+      "runners": ["engine"],
+      "why": "a 1.17 worker in html_mode full that states it derives Markdown copies allows serving",
+      "engine": {
+        "library": {"minor": 17, "set_16": true, "html_mode": "full", "module_markdown": 1},
+        "config": {"policy_stamp": "5a17c0de00000001"},
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["X-Frame-Options", "DENY"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "fresh",
+            "wants_markdown": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/markdown"]
+            },
+            "expect": {
+              "calls": [{"fn": "ps_html_serve_classify"}],
+              "serve": {"kind": "final"},
+              "counters": {"daemon_html_serve_unavailable": 0}
             }
           }
         ]

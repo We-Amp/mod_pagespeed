@@ -424,6 +424,25 @@ TEST_F(InjectedVerdictDaemonAbiTest, TheFifteenSetIsInjectable) {
   EXPECT_EQ(0u, fake_->serve_requests()[1].policy_stamp);
 }
 
+// The 1.17 set: off by default (-1, an older library), then the worker's
+// statement as injected, including -1 for a worker that states nothing.
+TEST_F(InjectedVerdictDaemonAbiTest, TheSeventeenSetIsInjectable) {
+  HtmlServeInjection* in = fake_->mutable_injection();
+  in->module_markdown = 1;
+  EXPECT_FALSE(fake_->HasHtmlServe17Set());
+  EXPECT_EQ(-1, fake_->ReadSharedConfigModuleMarkdown("/c"));
+  in->has_set_15 = true;
+  in->has_set_16 = true;
+  EXPECT_FALSE(fake_->HasHtmlServe17Set()) << "off until a case turns it on";
+  in->has_set_17 = true;
+  EXPECT_TRUE(fake_->HasHtmlServe17Set());
+  EXPECT_EQ("", fake_->HtmlServe17SetUnavailableReason());
+  for (int stated : {1, 0, -1}) {
+    in->module_markdown = stated;
+    EXPECT_EQ(stated, fake_->ReadSharedConfigModuleMarkdown("/c"));
+  }
+}
+
 // The 1.16 set answers what a case injects: off by default, then the order,
 // the coded facts bits for a coded read only, one tag per coding, the
 // published codings, and successive verdicts.

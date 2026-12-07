@@ -153,6 +153,11 @@
 //                                with PS_STUB_HTML_SERVE_16: the 1.16 set
 //                                without ps_markdown_select_encoding, the
 //                                LAST one bound, so none of it is used.
+//   PS_STUB_HTML_SERVE_17        with PS_STUB_HTML_SERVE_16: also the 1.17
+//                                set, the worker's statement that it derives
+//                                Markdown copies of module-stored pages
+//                                (PS_STUB_MODULE_MARKDOWN, default 1).
+//                                Bound only from minor 17.
 //   PS_STUB_ECHO_SIZES (setting) every serve verdict carries the request's
 //                                struct_size in age_s and the facts'
 //                                struct_size in not_modified, so a test sees
@@ -1852,6 +1857,15 @@ int ps_read_shared_config_markdown_codings(const char* cache_path) {
   if (cache_path == nullptr) return -1;
   return static_cast<int>(EnvOr("PS_STUB_MARKDOWN_CODINGS", 6));
 }
+
+#ifdef PS_STUB_HTML_SERVE_17
+// The 1.17 set: the worker's statement that it derives the Markdown copies
+// of pages a module stores.
+int ps_read_shared_config_module_markdown(const char* cache_path) {
+  if (cache_path == nullptr) return -1;
+  return static_cast<int>(EnvOr("PS_STUB_MODULE_MARKDOWN", 1));
+}
+#endif  // PS_STUB_HTML_SERVE_17
 #endif  // PS_STUB_HTML_SERVE_16
 #endif  // PS_STUB_HTML_SERVE_15
 

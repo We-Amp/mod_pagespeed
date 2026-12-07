@@ -1778,19 +1778,35 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
         "settings were not applied)";
   } else {
     const char* path = deps_.substrate.cache_path.c_str();
-    const int mode = abi->ReadSharedConfigHtmlMode(path);
-    markdown = mode == kPsHtmlModeMarkdownStatic ||
-               mode == kPsHtmlModeMarkdownRendered;
+    // Whether the worker derives the Markdown copies of pages this module
+    // stores: its own statement (C API 1.17; from then on it does so in
+    // html_mode full too), or, when it states nothing (an older worker or
+    // library: -1), the earlier rule that only a markdown-* html_mode does.
+    const int stated = abi->ReadSharedConfigModuleMarkdown(path);
+    if (stated >= 0) {
+      markdown = stated == 1;
+    } else {
+      const int mode = abi->ReadSharedConfigHtmlMode(path);
+      markdown = mode == kPsHtmlModeMarkdownStatic ||
+                 mode == kPsHtmlModeMarkdownRendered;
+    }
     entitled = abi->ReadSharedConfigAgentEntitled(path) == 1;
     codings = abi->HasHtmlServe16Set()
                   ? abi->ReadSharedConfigMarkdownCodings(path)
                   : -1;
-    if (!markdown) {
+    if (!markdown && stated < 0) {
       reason =
           "the optimizer worker's html_mode is not markdown-static or "
-          "markdown-rendered";
+          "markdown-rendered (a worker or library from before C API 1.17 "
+          "derives Markdown copies only in those modes)";
     } else if (!entitled) {
       reason = "the optimizer worker reports agent-optimize off";
+    } else if (!markdown) {
+      // The module knows only the worker's statement, not why (agent
+      // optimization off, html_mode off, or anything else): it says no more.
+      reason =
+          "the optimizer worker states it does not derive Markdown copies of "
+          "pages this module stores";
     }
   }
   bool log = false;

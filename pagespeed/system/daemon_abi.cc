@@ -419,6 +419,15 @@ struct HtmlServe16SetFns {
       nullptr;
 };
 
+// The 1.17 set.
+using ReadSharedConfigModuleMarkdownFn = int (*)(const char*);
+
+// The resolved 1.17 set.  Filled as a whole or left empty: see
+// LibraryDaemonAbi::BindHtmlServe17Set.
+struct HtmlServe17SetFns {
+  ReadSharedConfigModuleMarkdownFn read_shared_config_module_markdown = nullptr;
+};
+
 // The resolved 1.15 set.  Filled as a whole or left empty: see
 // LibraryDaemonAbi::BindHtmlServe15Set.
 struct HtmlServe15SetFns {
@@ -726,6 +735,19 @@ class LibraryDaemonAbi : public DaemonAbi {
   int ReadSharedConfigMarkdownCodings(const char* cache_path) const override {
     if (!HasHtmlServe16Set()) return -1;
     return html_serve16_.read_shared_config_markdown_codings(cache_path);
+  }
+
+  bool HasHtmlServe17Set() const override {
+    return html_serve17_.read_shared_config_module_markdown != nullptr;
+  }
+
+  GoogleString HtmlServe17SetUnavailableReason() const override {
+    return html_serve17_unavailable_;
+  }
+
+  int ReadSharedConfigModuleMarkdown(const char* cache_path) const override {
+    if (!HasHtmlServe17Set()) return -1;
+    return html_serve17_.read_shared_config_module_markdown(cache_path);
   }
 
   int HtmlMarkdownEtag(const uint8_t* binding_hash,
@@ -1329,6 +1351,33 @@ class LibraryDaemonAbi : public DaemonAbi {
     }
     html_serve16_ = fns;
     html_serve16_unavailable_.clear();
+    BindHtmlServe17Set();
+  }
+
+  // The 1.17 set, ALL OR NOTHING and only on top of a bound 1.16 set, under
+  // the same rules.
+  void BindHtmlServe17Set() {
+    const int minor = version_minor_();
+    if (minor < kHtmlServe17SetMinor) {
+      html_serve17_unavailable_ = StrCat(
+          "the optimizer library reports C API ",
+          IntegerToString(version_major_()), ".", IntegerToString(minor),
+          "; the worker's statement that it derives Markdown copies needs ",
+          IntegerToString(kRequiredAbiMajor), ".",
+          IntegerToString(kHtmlServe17SetMinor), " or a later minor");
+      return;
+    }
+    HtmlServe17SetFns fns;
+    GoogleString missing;
+    const bool bound = Bind("ps_read_shared_config_module_markdown",
+                            &fns.read_shared_config_module_markdown, &missing);
+    if (!bound) {
+      html_serve17_unavailable_ =
+          StrCat(missing, "; the C API 1.17 set is not used");
+      return;
+    }
+    html_serve17_ = fns;
+    html_serve17_unavailable_.clear();
   }
 
  private:
@@ -1366,6 +1415,9 @@ class LibraryDaemonAbi : public DaemonAbi {
   HtmlServe16SetFns html_serve16_;
   GoogleString html_serve16_unavailable_ =
       "the C API 1.15 set was not bound, so neither is the C API 1.16 set";
+  HtmlServe17SetFns html_serve17_;
+  GoogleString html_serve17_unavailable_ =
+      "the C API 1.16 set was not bound, so neither is the C API 1.17 set";
   WriteParamsInitSizedFn write_params_init_sized_ = nullptr;
   NotifyParamsInitSizedFn notify_params_init_sized_ = nullptr;
   CacheWriteOriginalSiteFn cache_write_original_site_ = nullptr;

@@ -1095,6 +1095,74 @@ TEST_F(HtmlServe16SetTest, ASixteenLibraryWithoutTheSetKeepsTheFifteenSet) {
   ExpectUnbound16Answers(*abi);
 }
 
+class HtmlServe17SetTest : public HtmlServe16SetTest {
+ protected:
+  void SetUp() override {
+    HtmlServe16SetTest::SetUp();
+    unsetenv("PS_STUB_MODULE_MARKDOWN");
+  }
+  void TearDown() override {
+    unsetenv("PS_STUB_MODULE_MARKDOWN");
+    HtmlServe16SetTest::TearDown();
+  }
+
+  // No call into an unbound 1.17 set reaches anything: the worker states
+  // nothing, so the caller keeps the html_mode rule.
+  static void ExpectUnbound17Answers(const DaemonAbi& abi) {
+    EXPECT_FALSE(abi.HasHtmlServe17Set());
+    EXPECT_FALSE(abi.HtmlServe17SetUnavailableReason().empty());
+    EXPECT_EQ(-1, abi.ReadSharedConfigModuleMarkdown("/unused"));
+  }
+};
+
+TEST_F(HtmlServe17SetTest, ASeventeenLibraryBindsEverySet) {
+  std::unique_ptr<DaemonAbi> abi =
+      Load("17", "libdaemon_stub_html_serve_17.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  EXPECT_TRUE(abi->HasHtmlServeSet());
+  EXPECT_TRUE(abi->HasHtmlServe15Set());
+  EXPECT_TRUE(abi->HasHtmlServe16Set());
+  EXPECT_TRUE(abi->HasHtmlServe17Set());
+  EXPECT_EQ("", abi->HtmlServe17SetUnavailableReason());
+  // The worker's statement reaches the caller as the library answers it.
+  EXPECT_EQ(1, abi->ReadSharedConfigModuleMarkdown("/unused"));
+  for (const char* stated : {"0", "-1", "1"}) {
+    setenv("PS_STUB_MODULE_MARKDOWN", stated, 1);
+    EXPECT_EQ(atoi(stated), abi->ReadSharedConfigModuleMarkdown("/unused"));
+  }
+  EXPECT_EQ(-1, abi->ReadSharedConfigModuleMarkdown(nullptr));
+}
+
+// The same library reporting 1.16: the 1.17 set stays unbound and the
+// reason names the minor.
+TEST_F(HtmlServe17SetTest, ASixteenLibraryLeavesTheSeventeenSetUnbound) {
+  std::unique_ptr<DaemonAbi> abi =
+      Load("16", "libdaemon_stub_html_serve_17.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  EXPECT_TRUE(abi->HasHtmlServe16Set());
+  const GoogleString reason = abi->HtmlServe17SetUnavailableReason();
+  EXPECT_NE(GoogleString::npos, reason.find("reports C API 1.16")) << reason;
+  ExpectUnbound17Answers(*abi);
+}
+
+// A library that reports 1.17 without exporting the entry point keeps the
+// 1.16 set; without the 1.16 set there is no 1.17 set either.
+TEST_F(HtmlServe17SetTest, ASeventeenLibraryWithoutTheSetKeepsTheSixteenSet) {
+  std::unique_ptr<DaemonAbi> abi =
+      Load("17", "libdaemon_stub_html_serve_16.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  EXPECT_TRUE(abi->HasHtmlServe16Set());
+  const GoogleString reason = abi->HtmlServe17SetUnavailableReason();
+  EXPECT_NE(GoogleString::npos,
+            reason.find("ps_read_shared_config_module_markdown"))
+      << reason;
+  ExpectUnbound17Answers(*abi);
+  abi = Load("17", "libdaemon_stub_html_serve_16_partial.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  EXPECT_FALSE(abi->HasHtmlServe16Set());
+  ExpectUnbound17Answers(*abi);
+}
+
 }  // namespace
 
 }  // namespace net_instaweb

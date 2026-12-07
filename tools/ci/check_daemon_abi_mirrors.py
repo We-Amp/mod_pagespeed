@@ -183,6 +183,7 @@ SETS = (
     ("BindHtmlServeSet", "HtmlServeSetFns", "kHtmlServeSetMinor"),
     ("BindHtmlServe15Set", "HtmlServe15SetFns", "kHtmlServe15SetMinor"),
     ("BindHtmlServe16Set", "HtmlServe16SetFns", "kHtmlServe16SetMinor"),
+    ("BindHtmlServe17Set", "HtmlServe17SetFns", "kHtmlServe17SetMinor"),
 )
 
 # Array lengths spelled with a constant on either side.
