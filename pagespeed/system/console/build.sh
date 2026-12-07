@@ -34,9 +34,39 @@ fi
 # match a tag). For developer workflows we fall back to `git describe`, then
 # to "dev" if we're outside a git checkout. Picked up by Vite via
 # import.meta.env.VITE_APP_VERSION.
-VITE_APP_VERSION="${VITE_APP_VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+#
+# "-dirty" is decided like `git describe --dirty` (tracked changes against
+# HEAD), except that this script's own outputs do not count: rebuilding after
+# a previous build left them modified would otherwise always stamp "-dirty".
+# A "-dirty" bundle must not be committed (check-bundle-stamp.sh rejects it in
+# CI); the build still runs, so the edit-build-test loop keeps working.
+if [ -z "${VITE_APP_VERSION:-}" ]; then
+  if VITE_APP_VERSION="$(git describe --tags --always 2>/dev/null)"; then
+    if ! git diff --quiet HEAD -- ':/' \
+        ":(exclude)admin_console.html" \
+        ":(exclude)admin_console.html.srchash"; then
+      VITE_APP_VERSION="${VITE_APP_VERSION}-dirty"
+    fi
+  else
+    VITE_APP_VERSION=dev
+  fi
+fi
 export VITE_APP_VERSION
 echo "Stamping version: ${VITE_APP_VERSION}"
+if [[ "$VITE_APP_VERSION" == *-dirty ]]; then
+  cat >&2 <<'WARN'
+################################################################################
+WARNING: the working tree has uncommitted changes, so this bundle is stamped
+"-dirty" and the console will show a "Development build" finding. Fine for
+local testing, but do NOT commit this admin_console.html: CI rejects it
+(check-bundle-stamp.sh). To produce a committable bundle:
+  1. commit the console source changes (without the bundle);
+  2. commit or stash everything else, so the tree is clean;
+  3. re-run pagespeed/system/console/build.sh and commit
+     admin_console.html + admin_console.html.srchash.
+################################################################################
+WARN
+fi
 
 echo "Building admin console SPA..."
 npx vite build

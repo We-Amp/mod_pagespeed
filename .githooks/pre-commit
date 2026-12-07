@@ -10,6 +10,21 @@
 
 set -eu
 
+# A staged admin console bundle must not carry a "-dirty" version stamp (the
+# CI console-drift step rejects it too). Checks the staged blob, not the
+# working-tree file.
+BUNDLE=pagespeed/system/console/admin_console.html
+if git diff --cached --name-only --diff-filter=ACMR | grep -qx "$BUNDLE"; then
+  TMP_BUNDLE=$(mktemp)
+  git show ":$BUNDLE" > "$TMP_BUNDLE"
+  if ! bash pagespeed/system/console/check-bundle-stamp.sh "$TMP_BUNDLE" >&2; then
+    rm -f "$TMP_BUNDLE"
+    echo "pre-commit: bypass with --no-verify." >&2
+    exit 1
+  fi
+  rm -f "$TMP_BUNDLE"
+fi
+
 STAGED=$(
   git diff --cached --name-only --diff-filter=ACMR \
     | grep -E '^(pagespeed|net)/.*\.(cc|cpp|h|hpp)$' \
