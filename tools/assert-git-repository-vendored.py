@@ -14,7 +14,7 @@ cannot clone it. That is exactly how the AVIF `aom_src` dep bit r20 attempt 1.
 
 The fix is "the cyclone pattern": every `git_repository` is redirected to a
 vendored source copy via a
-`build:vendored --override_repository=+non_bcr_deps+<name>=<path>` line in
+`common:vendored --override_repository=+non_bcr_deps+<name>=<path>` line in
 pagespeed.bazelrc, and `tools/vendor-deps.sh` populates that path. The
 release build runs `--config=ci`, which pulls in `--config=vendored`, so the
 override is what actually keeps `git` off the release critical path. This guard
@@ -60,7 +60,8 @@ from pathlib import Path
 # under docs/ are deliberately NOT part of the real build graph and excluded.
 MACRO_GLOB_DIR = "bazel"
 
-# Bazelrc files that may carry the `build:vendored` override config.
+# Bazelrc files that may carry the `common:vendored` (or `build:vendored`)
+# override config.
 BAZELRC_FILES = ("pagespeed.bazelrc", ".bazelrc")
 
 # The vendoring script that must populate each override's target directory.
@@ -132,7 +133,8 @@ def find_git_repositories(bzl_texts: dict[str, str]) -> dict[str, str]:
 
 
 def parse_vendored_overrides(bazelrc_texts: dict[str, str]) -> dict[str, str]:
-    """Map repo name -> vendored path for every `build:<vendored> ...
+    """Map repo name -> vendored path for every `build:<vendored> ...` or
+    `common:<vendored> ...
     --override_repository=+non_bcr_deps+<name>=<path>` line across the bazelrc
     files. Overrides spelled with any other repo name do not reach the
     extension's repos and are not counted."""
@@ -140,7 +142,7 @@ def parse_vendored_overrides(bazelrc_texts: dict[str, str]) -> dict[str, str]:
     override_re = re.compile(
         r"--override_repository[=\s]+([^=\s]+)=(\S+)"
     )
-    config_re = re.compile(rf"^\s*build:{re.escape(VENDOR_CONFIG)}\b")
+    config_re = re.compile(rf"^\s*(?:build|common):{re.escape(VENDOR_CONFIG)}\b")
     for text in bazelrc_texts.values():
         for raw in text.splitlines():
             line = _strip_comment(raw)
@@ -179,7 +181,7 @@ def evaluate(
                 f"git_repository '{name}' (declared in {declared_in}) has NO "
                 f"vendored override.\n"
                 f"      Add to {BAZELRC_FILES[0]} (the cyclone pattern):\n"
-                f"        build:{VENDOR_CONFIG} --override_repository="
+                f"        common:{VENDOR_CONFIG} --override_repository="
                 f"{EXTENSION_PREFIX}{name}=vendor/{name}\n"
                 f"      (the canonical name: an apparent-name override is "
                 f"ignored for extension repos)\n"
@@ -193,7 +195,7 @@ def evaluate(
         vendored_path = overrides[name]
         if not vendor_script_populates(vendor_text, vendored_path):
             failures.append(
-                f"git_repository '{name}' has a build:{VENDOR_CONFIG} override to "
+                f"git_repository '{name}' has a {VENDOR_CONFIG} override to "
                 f"'{vendored_path}', but {VENDOR_SCRIPT}\n"
                 f"      does not appear to populate that directory — the override "
                 f"would resolve to an empty\n"
@@ -255,9 +257,9 @@ def deps():
 '''
 
 _COMPLIANT_RC = (
-    "build:vendored --repository_cache=vendor/repo-cache\n"
-    "build:vendored --override_repository=+non_bcr_deps+cyclone=vendor/cyclone\n"
-    "build:vendored --override_repository=+non_bcr_deps+aom_src=vendor/aom\n"
+    "common:vendored --repository_cache=vendor/repo-cache\n"
+    "common:vendored --override_repository=+non_bcr_deps+cyclone=vendor/cyclone\n"
+    "common:vendored --override_repository=+non_bcr_deps+aom_src=vendor/aom\n"
 )
 
 _COMPLIANT_VENDOR = (
@@ -283,6 +285,11 @@ def self_test() -> int:
     # 1. The compliant current state passes.
     check("both deps overridden + vendored",
           _run_case(_COMPLIANT_BZL, _COMPLIANT_RC, _COMPLIANT_VENDOR), False)
+
+    # 1b. The same overrides declared as `build:vendored` pass too.
+    check("overrides declared under build:vendored",
+          _run_case(_COMPLIANT_BZL, _COMPLIANT_RC.replace("common:", "build:"),
+                    _COMPLIANT_VENDOR), False)
 
     # 2. A git_repository with no override fails (the r20 shape).
     rc_no_aom = (
@@ -383,7 +390,7 @@ def main(argv: list[str]) -> int:
         print("OK: no git_repository dependencies declared.")
         return 0
     listed = ", ".join(sorted(git_repos))
-    print(f"OK: every git_repository carries a build:{VENDOR_CONFIG} vendored "
+    print(f"OK: every git_repository carries a {VENDOR_CONFIG} "
           f"override populated by {VENDOR_SCRIPT}.\n    Checked: {listed}")
     return 0
 
