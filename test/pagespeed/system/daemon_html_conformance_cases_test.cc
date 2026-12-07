@@ -91,6 +91,7 @@ const StringSet kVhostKnobs = {"header_add",
                                "error_page",
                                "credentialed",
                                "front_controller",
+                               "serve_scope",
                                "agent_default_max_age_s",
                                "max_bytes"};
 const StringSet kOriginKeys = {"status", "headers", "body_ref",
@@ -158,8 +159,7 @@ const StringSet kServeKindsM2 = {"as_origin"};
 const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
 const StringSet kModesM2 = {"serve-cached-html"};
-const StringSet kVhostKnobsM2 = {"serve_scope",
-                                 "max_age_s",
+const StringSet kVhostKnobsM2 = {"max_age_s",
                                  "ignore_cookies",
                                  "expires_by_type",
                                  "deflate",
@@ -728,7 +728,7 @@ TEST(DaemonHtmlConformanceCasesTest, OnlyPendingRowsUseTheServeCachedHtmlKeys) {
   live["agent_optimize"] = true;
   live["origin"]["app"] = "adversarial";
   live["origin"]["kind"] = "proxy";
-  live["vhost"]["serve_scope"] = "agents";
+  live["vhost"]["max_age_s"] = 600;
   Json::Value step(Json::objectValue);
   step["request"]["method"] = "GET";
   step["request"]["path"] = "/fresh";

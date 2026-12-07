@@ -2198,6 +2198,21 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultEntryOnTheCachedHtmlLookups) {
               Count("daemon_html_served_credentialed_refused"))
         << what;
     EXPECT_EQ(!agents, page.reason == "credentialed") << what;
+    if (agents) {
+      EXPECT_EQ(DaemonHtmlBreakerState::kArmed, engine->BreakerStatus().state);
+    } else {
+      // The refusal is an invariant move: the content breaker trips at
+      // once, and the site serves nothing more (no lookup is even sent).
+      EXPECT_EQ(DaemonHtmlBreakerState::kContent,
+                engine->BreakerStatus().state);
+      EXPECT_STREQ("report-only", engine->BreakerModeName());
+      abi_.ResetHtmlCalls();
+      engine->Serve(html, &port);
+      EXPECT_TRUE(abi_.serve_requests().empty());
+      // The breaker's record is in memory here, so a new engine is a
+      // process that never tripped: the lookups below run on it.
+      engine = NewEngine();
+    }
 
     // The Markdown lookup falls through, and the page is classified once
     // more with html_fallback under the same stamp.
