@@ -15425,12 +15425,12 @@
     {
       "id": "live-agent-default-stores-validator-only-page",
       "runners": ["live"],
-      "why": "store: agent default lifetime for a page whose only caching-related lines are validators (RFC 9111 4.2.2)",
+      "why": "store: agent default lifetime for a page served with only its validators (RFC 9111 4.2.2)",
       "ports": ["apache", "nginx"],
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
-        "vhost": {"agent_default_max_age_s": 300},
+        "vhost": {"agent_default_max_age_s": 300, "rewriter_declines": true},
         "origin": {
           "status": 200,
           "headers": [
@@ -15443,12 +15443,38 @@
         "steps": [
           {
             "request": {"method": "GET", "path": "/page", "headers": []},
-            "expect": {"status": 200, "content_type": "text/html", "stored": true, "stored_lifetime_s": 300, "counter_delta": {"daemon_html_stored": 1, "daemon_html_would_store_agent_default": 1, "daemon_html_would_store_validators_only": 0, "daemon_html_refused_no_lifetime": 0}}
+            "expect": {"status": 200, "content_type": "text/html", "headers_exact": {"ETag": {"count": 1}, "Last-Modified": {"count": 1}}, "stored": true, "stored_lifetime_s": 300, "counter_delta": {"daemon_html_stored": 1, "daemon_html_would_store_agent_default": 1, "daemon_html_would_store_validators_only": 0, "daemon_html_refused_no_lifetime": 0}}
           },
           {
             "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
             "pre": [{"wait_markdown": {"timeout_s": 30}}],
             "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "headers_exact": {"Cache-Control": {"count": 1, "value": "private"}, "Vary": {"count": 1, "tokens": ["Accept", "Accept-Encoding"]}, "Age": {"count": 1}, "ETag": {"count": 1}}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-validator-only-page-counted-without-agent-default",
+      "runners": ["live"],
+      "why": "store: setting at 0, a page served with only its validators is counted validators_only, not no_lifetime",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"rewriter_declines": true},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["ETag", "\"v1\""],
+            ["Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "headers_exact": {"ETag": {"count": 1}, "Last-Modified": {"count": 1}}, "counter_delta": {"daemon_html_would_store": 1, "daemon_html_would_store_validators_only": 1, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime": 0}}
           }
         ]
       }

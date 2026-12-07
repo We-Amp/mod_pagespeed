@@ -445,6 +445,14 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   // set, as a later rule would); anything else refuses as no_lifetime.  An
   // Expires line states a lifetime the fake never parses: 0.  The request
   // is anonymous unless it carried a credential or a blocking cookie.
+  //
+  // It is an outline, not the library: it sets the out flags (anonymous,
+  // needs-validation, has-validators) on a refusal too, where the library
+  // leaves them clear; it compares header names and values as given, with
+  // no TrimOws, so a validator of only whitespace counts as present; and it
+  // reads max-age alone, ignoring s-maxage (and every other directive but
+  // no-cache).  A test that depends on any of these differences tests the
+  // fake, not the engine.
   bool by_lifetime = false;
   const char* refuse_with_lifetime = nullptr;
 
@@ -650,6 +658,9 @@ class DaemonHtmlEngineTest : public testing::Test {
   // the engine's own kStoreRequestHasCookie; the binding names no constant
   // for it.
   static constexpr uint32_t kStoreRequestHasCookieBit = 4u;
+  // PS_HTML_STORE_REQUEST_HAS_AUTHORIZATION, the engine's own
+  // kStoreRequestHasAuthorization.
+  static constexpr uint32_t kStoreRequestHasAuthorizationBit = 1u;
   static constexpr char kBody[] = "<html><body>hello</body></html>";
   const DaemonHtmlHeaderLines kOrigin = {{"Content-Type", "text/html"},
                                          {"Cache-Control", "max-age=300"}};
@@ -2406,8 +2417,7 @@ TEST_F(DaemonHtmlNoLifetimeTest, ValidatorOnlyPageWithoutTheDefault) {
 }
 
 // Every refusal still applies to a validator-only page: a later rule (the
-// size) refuses it for itself, and a request that is not anonymous is
-// never lifted.
+// size) refuses it for itself, and a credentialed request is never lifted.
 TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultValidatorOnlyKeepsEveryRefusal) {
   ConfigureAgentDefault(300);
   const DaemonHtmlHeaderLines kValidatorOnly = {{"Content-Type", "text/html"},
@@ -2424,16 +2434,24 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultValidatorOnlyKeepsEveryRefusal) {
     EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
   }
   {
+    // An Authorization request.  The request policy refuses one before any
+    // read; with that skip turned off the request reaches the library, which
+    // reads it as not anonymous, so the only thing that can keep the default
+    // from lifting it is its credential (a blocking cookie under the
+    // explicit-public policy would leave the library's later rules, not the
+    // credential, as the reason).
     abi_.store_views.clear();
     abi_.store_request_flags.clear();
-    config_.credentialed = kPsHtmlCredentialedExplicitPublic;
-    abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    engine->set_credential_skip_disabled_for_testing(true);
     InlinePort port;
-    const DaemonHtmlRequestFacts facts = AnalyticsCookieRequest();
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.has_authorization = true;
     Record(engine.get(), &port, kValidatorOnly, nullptr, nullptr, &facts);
     ASSERT_EQ(2u, abi_.store_views.size());
-    EXPECT_NE(0u, abi_.store_request_flags[0] & kStoreRequestHasCookieBit);
+    for (const uint32_t flags : abi_.store_request_flags) {
+      EXPECT_NE(0u, flags & kStoreRequestHasAuthorizationBit);
+    }
     for (const uint64 stamp : abi_.sidecar_stamps()) {
       EXPECT_NE(DaemonHtmlAgentDefaultStamp(0x5A5A, 300), stamp);
     }
