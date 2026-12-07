@@ -14,6 +14,43 @@ import subprocess
 from pathlib import Path
 
 
+# @@@ A recursive pattern such as //pagespeed/... leaves out targets tagged
+# `manual` (the fuzz harnesses, for one), so their sources would never reach
+# the database and clang-tidy would never see them. Name each such C++
+# target under the recursive patterns explicitly. A failed listing stops the
+# run, rather than leaving them out without a word. A listed target that then
+# fails analysis is, like every other target, only warned about by the
+# --keep_going build below, and its sources are missing from the database.
+# Only patterns ending in /... count as recursive; //pkg:all, //pkg:* and
+# //pkg/...:all are not looked into (no caller passes them).
+def manualTargets(bazel_options, patterns):
+  recursive = [p for p in patterns if p.endswith("/...") and not p.startswith("-")]
+  if not recursive:
+    return []
+  expr = 'attr(tags, "\\bmanual\\b", kind("cc_(binary|library|test) rule", %s))' % " + ".join(
+      recursive)
+  negated = [p[1:] for p in patterns if p.startswith("-")]
+  if negated:
+    expr = "(%s) - (%s)" % (expr, " + ".join(negated))
+  # query, not cquery: it only loads the packages, so an analysis error in an
+  # unrelated target (a test that depends on a deleted package) cannot fail
+  # the listing. Of the build options it takes --deleted_packages and
+  # --config=vendored (a `common:` config, so the listing resolves the same
+  # vendored repositories offline); the others are build-only.
+  query_options = [
+      o for o in bazel_options if o.startswith("--deleted_packages=") or o == "--config=vendored"
+  ]
+  result = subprocess.run(["bazel", "query"] + query_options + ["--output=label", expr],
+                          stdout=subprocess.PIPE,
+                          universal_newlines=True)
+  if result.returncode != 0:
+    raise SystemExit("listing the manual targets failed (bazel exited %d)" % result.returncode)
+  labels = sorted({line.strip() for line in result.stdout.splitlines() if line.strip()})
+  logging.warning("adding %d manual target(s) to the compilation database: %s", len(labels),
+                  " ".join(labels))
+  return labels
+
+
 # This method is equivalent to https://github.com/grailbio/bazel-compilation-database/blob/master/generate.sh
 def generateCompilationDatabase(args):
   # We need to download all remote outputs for generated source code. This option lives here to override those
@@ -23,11 +60,15 @@ def generateCompilationDatabase(args):
       "--remote_download_outputs=all",
   ]
 
+  # @@@ The manual targets are named explicitly, and Bazel refuses an
+  # explicitly named target that is incompatible with this platform (a
+  # Windows-only test on Linux) unless told to skip it.
   result = subprocess.run(["bazel", "build"] + bazel_options + [
       "--aspects=@bazel_compdb//:aspects.bzl%compilation_database_aspect",
       "--output_groups=compdb_files,header_files",
+      "--skip_incompatible_explicit_targets",
       "--"  # separator: target patterns (including negations) follow here
-  ] + args.bazel_targets)
+  ] + args.bazel_targets + manualTargets(bazel_options, args.bazel_targets))
   if result.returncode != 0:
     logging.warning("bazel build exited with code %d; collecting partial compdb", result.returncode)
 

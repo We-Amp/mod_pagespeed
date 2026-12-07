@@ -48,7 +48,9 @@
     "entry it needs no header block. A header value $len:<body> is the byte",
     "length of that entry of bodies.",
     "",
-    "live body: mode, agent_optimize, vhost (knobs: header_add, header_always,",
+    "live body: mode, agent_optimize, worker {html_mode, agent_optimize} (the",
+    "state the lane's optimizer worker must publish for the row; checked, never",
+    "applied), vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
     "pagespeed_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
     "poll_interval_s, respect_xfp, chained_module_origin, front_controller,",
@@ -14553,6 +14555,44 @@
               },
               "headers_only": true,
               "headers_absent": ["X-T"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-markdown-from-full-worker",
+      "runners": ["live"],
+      "why": "markdown: a worker in html_mode full (the default) derives the copy of a page the module stored; it is served",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "worker": {"html_mode": "full", "agent_optimize": true},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/full-worker", "headers": [["Accept", "text/markdown"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/full-worker", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "headers_exact": {
+                "Content-Type": {"count": 1, "value": "text/markdown; charset=utf-8"},
+                "X-Robots-Tag": {"count": 1, "value": "noindex"}
+              }
             }
           }
         ]

@@ -30,7 +30,7 @@ done
 cd "$(bazel info workspace)"
 
 echo "Generating compile_commands.json..."
-BAZEL_BUILD_OPTIONS="--deleted_packages=pagespeed/envoy" \
+BAZEL_BUILD_OPTIONS="--deleted_packages=pagespeed/envoy,pagespeed/iis,pagespeed/windows --keep_going" \
   tools/gen_compilation_database.py -- //pagespeed/... //net/...
 
 echo "Running clang-tidy-20 (fix=$([[ -n "$FIX_FLAG" ]] && echo yes || echo no))..."

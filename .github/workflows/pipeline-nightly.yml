@@ -109,7 +109,7 @@ jobs:
 
   # ---------------------------------------------------------------------
   # The vendored tree. Every Linux and Windows job below builds from it
-  # (build:vendored in pagespeed.bazelrc): the git-only dependencies are
+  # (common:vendored in pagespeed.bazelrc): the git-only dependencies are
   # cloned once, here, with whatever git identity the runner host holds, and
   # the rest of the nightly runs offline. The tree reaches the consumer jobs
   # through a runner-local or hub tarball when the runner environment offers
