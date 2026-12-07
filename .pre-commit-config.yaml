@@ -28,3 +28,8 @@ repos:
         language: script
         pass_filenames: false
         files: '^(CLAUDE\.md|AGENTS\.md|\.pre-commit-config\.yaml)$'
+      - id: console-bundle-stamp
+        name: Admin console bundle is not stamped -dirty
+        entry: pagespeed/system/console/check-bundle-stamp.sh
+        language: script
+        files: '^pagespeed/system/console/admin_console\.html$'

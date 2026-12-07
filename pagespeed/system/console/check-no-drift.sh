@@ -22,6 +22,11 @@ cd "$SCRIPT_DIR"
 
 SENTINEL="admin_console.html.srchash"
 
+# The source hash deliberately ignores the version stamp, so a bundle built
+# from a dirty tree (stamp "...-dirty") passes the hash check below while the
+# console shows a "Development build" finding. Reject it here.
+bash "$SCRIPT_DIR/check-bundle-stamp.sh"
+
 # The synced product-facts copy has its own drift guard against the canonical
 # source; run it first so a stale facts copy is reported as such rather than
 # surfacing later as an opaque srchash mismatch.
