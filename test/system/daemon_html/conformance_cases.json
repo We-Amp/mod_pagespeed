@@ -16,7 +16,7 @@
     "",
     "engine body: config (overrides of mode, agent_optimize, max_bytes,",
     "host_names, budget_bytes, sites), library (overrides of minor, set_bound,",
-    "html_mode, agent_entitled, module_markdown for the fake library), volume (entries present",
+    "html_mode, agent_entitled, module_markdown, set_16 for the fake library), volume (entries present",
     "before the first step: kind original | sidecar | markdown | withheld | epoch),",
     "verdicts (results the fake library returns, consumed in order per fn; a",
     "store verdict may carry the reason detail, such as request for a request",
@@ -11386,7 +11386,7 @@
       "runners": ["engine"],
       "why": "degrade: report-only when a 1.17 worker states it derives no Markdown copies",
       "engine": {
-        "library": {"minor": 17, "html_mode": "full", "module_markdown": 0},
+        "library": {"minor": 17, "set_16": true, "html_mode": "full", "module_markdown": 0},
         "verdicts": [],
         "steps": [
           {
@@ -11441,7 +11441,7 @@
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
               "log_lines": 1,
-              "log_contains": "its html_mode is off"
+              "log_contains": "states it does not derive Markdown copies"
             }
           },
           {
@@ -11478,7 +11478,7 @@
       "runners": ["engine"],
       "why": "a 1.17 worker in html_mode full that states it derives Markdown copies allows serving",
       "engine": {
-        "library": {"minor": 17, "html_mode": "full", "module_markdown": 1},
+        "library": {"minor": 17, "set_16": true, "html_mode": "full", "module_markdown": 1},
         "config": {"policy_stamp": "5a17c0de00000001"},
         "volume": [
           {

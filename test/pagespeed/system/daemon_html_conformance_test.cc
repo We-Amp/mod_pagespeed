@@ -772,6 +772,10 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     if (library.isMember("module_markdown")) {
       module_markdown_ = library["module_markdown"].asBool() ? 1 : 0;
     }
+    // The 1.16 set, bound only where the row says so (and never over the
+    // stub, which answers for its own binding).
+    mutable_injection()->has_set_16 =
+        stub == nullptr && library.get("set_16", false).asBool();
   }
 
   std::vector<Call>& calls() { return calls_; }
@@ -818,6 +822,17 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     return StrCat(
         "the optimizer library lacks ",
         missing_.empty() ? GoogleString("the 1.14 set") : missing_.front());
+  }
+  // The 1.16 set: the row's set_16 from minor 16 on, over a bound 1.15 set.
+  bool HasHtmlServe16Set() const override {
+    return InjectedVerdictDaemonAbi::HasHtmlServe16Set() &&
+           minor_ >= kHtmlServe16SetMinor;
+  }
+  // The 1.17 set: bound with the 1.16 set from minor 17 on, as a real
+  // binding is (it never binds 1.17 without 1.16).
+  bool HasHtmlServe17Set() const override {
+    if (stub_ != nullptr) return stub_->HasHtmlServe17Set();
+    return HasHtmlServe16Set() && minor_ >= kHtmlServe17SetMinor;
   }
   GoogleString HtmlServeSetUnavailableReason() const override {
     if (stub_ != nullptr) return stub_->HtmlServeSetUnavailableReason();
@@ -1099,6 +1114,26 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
                            out);
   }
 
+  // The 1.16 form, recorded under the same name (with block set).  The fake
+  // models no coded copy: a coded read adds no COPY_BOUND or NOT_SMALLER bit,
+  // so only the plain copy is ever served.
+  int HtmlStoredFactsFromReadsCoded(const void* original, const void* markdown,
+                                    const void* withheld, int sidecar_present,
+                                    const void* block, const void* coded,
+                                    int coding,
+                                    PsHtmlStoredFacts* out) const override {
+    RecordFacts(original, markdown, withheld, sidecar_present, block,
+                /*ex=*/true);
+    if (stub_ != nullptr) {
+      return stub_->HtmlStoredFactsFromReadsCoded(original, markdown, withheld,
+                                                  sidecar_present, block,
+                                                  coded, coding, out);
+    }
+    if (!HasHtmlServe16Set()) return -1;
+    return FactsFromVolume(original, markdown, withheld, sidecar_present, block,
+                           out);
+  }
+
   void RecordFacts(const void* original, const void* markdown,
                    const void* withheld, int sidecar_present, const void* block,
                    bool ex) const {
@@ -1182,6 +1217,29 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     inj->etag_rc = 0;
     return InjectedVerdictDaemonAbi::HtmlMarkdownEtag(binding, markdown, buf,
                                                       capacity, out_len);
+  }
+
+  // The 1.16 form, recorded under the same name; the plain copy's tag is the
+  // row's, as above, and a coded copy's the injected default.
+  int HtmlMarkdownEtagCoded(const uint8_t* binding, const uint8_t* markdown,
+                            int coding, char* buf, size_t capacity,
+                            size_t* out_len) const override {
+    Call c = Rec("ps_html_markdown_etag");
+    c.args["binding_hash"] = HashName(binding);
+    c.args["markdown_hash"] = HashName(markdown);
+    calls_.push_back(c);
+    if (stub_ != nullptr) {
+      return stub_->HtmlMarkdownEtagCoded(binding, markdown, coding, buf,
+                                          capacity, out_len);
+    }
+    Json::Value v = Pop("ps_html_markdown_etag");
+    HtmlServeInjection* inj =
+        const_cast<ConformanceAbi*>(this)->mutable_injection();
+    inj->etag = v.isMember("etag") ? v["etag"].asString()
+                                   : GoogleString("W/\"psm-0123456789abcdef\"");
+    inj->etag_rc = 0;
+    return InjectedVerdictDaemonAbi::HtmlMarkdownEtagCoded(
+        binding, markdown, coding, buf, capacity, out_len);
   }
 
   int IfNoneMatchMatchesWeak(const char* inm, const char* etag) const override {
@@ -1314,13 +1372,14 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     return v.isNull() ? agent_entitled_ : (v["value"].asBool() ? 1 : 0);
   }
 
-  // The 1.17 statement: the row's module_markdown from minor 17 on; -1 (the
-  // worker states nothing) for an earlier library or a row that sets none, so
-  // the engine falls back to the html_mode rule.
+  // The 1.17 statement: the row's module_markdown when the 1.17 set is
+  // bound (the 1.16 set, set_16, and minor 17 on); -1 (the worker states
+  // nothing) for an earlier library or a row that sets none, so the engine
+  // falls back to the html_mode rule.
   int ReadSharedConfigModuleMarkdown(const char* path) const override {
     calls_.push_back(Rec("ps_read_shared_config_module_markdown"));
     if (stub_ != nullptr) return stub_->ReadSharedConfigModuleMarkdown(path);
-    return minor_ >= kHtmlServe17SetMinor ? module_markdown_ : -1;
+    return HasHtmlServe17Set() ? module_markdown_ : -1;
   }
 
   int WantsAgentMarkdown(const char* accept) const override {
@@ -3203,7 +3262,7 @@ class RunnerShape {
           {"anonymous-only", "explicit-public"});
     Keys("library", e["library"],
          {"minor", "set_bound", "html_mode", "agent_entitled", "missing",
-          "module_markdown"});
+          "module_markdown", "set_16"});
     // A row of the cached-HTML settings states its library: the 1.15 rules
     // and the earlier ones differ, so the minor is never implied.
     if (NamesServeCachedHtmlSettings(e["config"]) &&
@@ -3720,7 +3779,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(525, kRegisteredRows);
+  EXPECT_EQ(527, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);

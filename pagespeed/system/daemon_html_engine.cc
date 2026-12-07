@@ -1710,9 +1710,11 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
     } else if (!entitled) {
       reason = "the optimizer worker reports agent-optimize off";
     } else if (!markdown) {
+      // The module knows only the worker's statement, not why (agent
+      // optimization off, html_mode off, or anything else): it says no more.
       reason =
-          "the optimizer worker does not derive Markdown copies of pages "
-          "this module stores (its html_mode is off)";
+          "the optimizer worker states it does not derive Markdown copies of "
+          "pages this module stores";
     }
   }
   bool log = false;

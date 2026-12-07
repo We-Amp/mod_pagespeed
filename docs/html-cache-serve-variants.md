@@ -149,8 +149,8 @@ Do the steps in this order.
    would gain nothing from `serve-variants`.
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
-   why (for example, that the worker does not derive Markdown copies of pages
-   this module stores because its `html_mode` is `off`, that an optimizer from
+   why (for example, that the worker states it does not derive Markdown copies
+   of pages this module stores, that an optimizer from
    before C API 1.17 is not in a Markdown mode, or that the optimizer library
    is older than C API 1.15) each time that state
    changes, and keeps running as `report-only`;
