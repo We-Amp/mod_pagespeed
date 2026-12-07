@@ -925,6 +925,14 @@ which a hosted dependency-update pull request for the images cannot afford
 inside the job's 120 minute timeout, and the nightly full-tree lint is the
 backstop for image changes.
 
+A recursive target pattern such as `//pagespeed/...` leaves out targets
+tagged `manual`, such as the fuzz harnesses. `tools/gen_compilation_database.py`
+therefore lists the `manual` C++ targets under each recursive pattern it is
+given (with `bazel cquery` and the same build options) and adds them to the
+build, so every caller's compilation database includes their sources. If that
+listing fails, the generator fails, rather than building a database without
+them.
+
 Census use: dispatch with `fix: false`, `tests: true` and a check list. The
 job fails when it finds diagnostics (it is a gate), but the job summary lists
 the unique diagnostics per directory and per check, and the `hits.txt` and
