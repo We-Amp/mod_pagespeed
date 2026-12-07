@@ -14,6 +14,33 @@ import subprocess
 from pathlib import Path
 
 
+# @@@ A recursive pattern such as //pagespeed/... leaves out targets tagged
+# `manual` (the fuzz harnesses, for one), so their sources would never reach
+# the database and clang-tidy would never see them. Name each such C++
+# target under the recursive patterns explicitly. A failed query stops the
+# run: a database that silently lost them is what this is here to prevent.
+def manualTargets(bazel_options, patterns):
+  recursive = [p for p in patterns if p.endswith("/...") and not p.startswith("-")]
+  if not recursive:
+    return []
+  expr = 'attr(tags, "\\bmanual\\b", kind("cc_(binary|library|test) rule", %s))' % " + ".join(
+      recursive)
+  negated = [p[1:] for p in patterns if p.startswith("-")]
+  if negated:
+    expr = "(%s) - (%s)" % (expr, " + ".join(negated))
+  # cquery, not query: it takes the same build options as the build below.
+  result = subprocess.run(["bazel", "cquery"] + bazel_options + ["--output=label", expr],
+                          stdout=subprocess.PIPE,
+                          universal_newlines=True)
+  if result.returncode != 0:
+    raise SystemExit("listing the manual targets failed (bazel exited %d)" % result.returncode)
+  # Each line is "<label> (<configuration>)".
+  labels = sorted({line.split()[0] for line in result.stdout.splitlines() if line.strip()})
+  logging.warning("adding %d manual target(s) to the compilation database: %s", len(labels),
+                  " ".join(labels))
+  return labels
+
+
 # This method is equivalent to https://github.com/grailbio/bazel-compilation-database/blob/master/generate.sh
 def generateCompilationDatabase(args):
   # We need to download all remote outputs for generated source code. This option lives here to override those
@@ -27,7 +54,7 @@ def generateCompilationDatabase(args):
       "--aspects=@bazel_compdb//:aspects.bzl%compilation_database_aspect",
       "--output_groups=compdb_files,header_files",
       "--"  # separator: target patterns (including negations) follow here
-  ] + args.bazel_targets)
+  ] + args.bazel_targets + manualTargets(bazel_options, args.bazel_targets))
   if result.returncode != 0:
     logging.warning("bazel build exited with code %d; collecting partial compdb", result.returncode)
 
