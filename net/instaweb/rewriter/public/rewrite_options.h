@@ -701,11 +701,12 @@ class RewriteOptions {
   // keeps it (a key googleurl could not write, so no stored entry moves), and
   // an escaped dot inside a segment is decoded by googleurl and kept escaped
   // (refused) by ada.  No key the daemon holds is spelled differently.  The
-  // host part of the key (the request's host and port, which the nginx
-  // recorder takes from the parsed URL) can be: googleurl escapes some
+  // host part of the key (the request's host and port, which the nginx and
+  // Apache record and serve arms take from the parsed URL; the HTML engine
+  // keys on the Host header as sent) can be: googleurl escapes some
   // characters ada keeps, '*' as "%2A" for example.  Such a host only leaves
   // the entries written under its old spelling unread; it cannot make two
-  // hosts share a key.
+  // hosts share a key, because ada never writes a '%' in a host.
   static constexpr int kOptionsVersion = 19;
 
   // Number of bytes used for signature hashing.
