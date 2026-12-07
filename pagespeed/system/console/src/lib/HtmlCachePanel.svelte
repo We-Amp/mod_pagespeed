@@ -154,6 +154,9 @@
             <li>{text.settingScope}: <code>{st.scope}</code>{#if st.scope === "agents" || st.scope === "all"} ({text.settingScopeNote[st.scope]}){/if}</li>
             <li>{text.settingCap}: {st.maxAgeS === null ? text.settingUnknown : st.maxAgeS === 0 ? text.settingCapNone : `${formatCount(st.maxAgeS)} s`}</li>
           {/if}
+          {#if servesFromStore(view.mode)}
+            <li>{text.settingAgentDefault}: {st.agentDefaultMaxAgeS === null ? text.settingUnknown : st.agentDefaultMaxAgeS === 0 ? text.settingAgentDefaultOff : `${formatCount(st.agentDefaultMaxAgeS)} s`}</li>
+          {/if}
           <li>{text.settingCredentialed}: <code>{st.credentialed}</code>{#if st.credentialed === "anonymous-only" || st.credentialed === "explicit-public"} ({text.settingCredentialedNote[st.credentialed]}){/if}</li>
           <li>{text.settingIgnoreList}: {st.ignoreList === null ? text.settingUnknown : st.ignoreList ? text.settingIgnoreOn : text.settingIgnoreOff}</li>
           <li>{text.settingAdditions}: {#if st.additions.length === 0}{text.settingNone}{:else}{#each st.additions as name, i (name)}{i > 0 ? ", " : ""}<code>{name}</code>{/each}{/if}</li>

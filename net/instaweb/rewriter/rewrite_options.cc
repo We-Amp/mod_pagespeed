@@ -297,6 +297,8 @@ const char RewriteOptions::kRewriteUncacheableResources[] =
 const char RewriteOptions::kRulePackFile[] = "RulePackFile";
 const char RewriteOptions::kRulePackMode[] = "RulePackMode";
 const char RewriteOptions::kDaemonHtmlCache[] = "DaemonHtmlCache";
+const char RewriteOptions::kDaemonHtmlCacheAgentDefaultMaxAge[] =
+    "DaemonHtmlCacheAgentDefaultMaxAge";
 const char RewriteOptions::kDaemonHtmlCacheCredentialed[] =
     "DaemonHtmlCacheCredentialed";
 const char RewriteOptions::kDaemonHtmlCacheIgnoreCookie[] =
@@ -1522,6 +1524,24 @@ void RewriteOptions::AddProperties() {
                   "lifetime the origin gives a page, never extends it. "
                   "Applies to the stored-page answer, which Apache and "
                   "nginx give.",
+                  true);
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
+  AddBaseProperty(int64{0},
+                  &RewriteOptions::daemon_html_cache_agent_default_max_age_,
+                  "dhcadma", kDaemonHtmlCacheAgentDefaultMaxAge, kServerScope,
+                  "The lifetime, in seconds, 0 to 86400 (default 0, off), "
+                  "that DaemonHtmlCache (experimental) stores a page with "
+                  "when neither the origin nor the server configuration "
+                  "sent any caching header (no Cache-Control or targeted "
+                  "Cache-Control such as CDN-Cache-Control, Edge-Control, "
+                  "Expires, Pragma, Surrogate-Control or X-Accel-Expires), "
+                  "for a request without credentials or a blocking cookie. "
+                  "Such a page is answered only to agents under "
+                  "DaemonHtmlCacheServeScope agents, never under all, and "
+                  "never past DaemonHtmlCacheMaxAge. Every other refusal "
+                  "still applies. Safe only when such pages are the same "
+                  "for every anonymous visitor. Needs optimizer C API 1.15.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
@@ -3038,6 +3058,17 @@ RewriteOptions::OptionSettingResult RewriteOptions::SetOptionFromNameInternal(
           return kOptionValueInvalid;
         }
         set_option(seconds, &daemon_html_cache_max_age_);
+        return kOptionOk;
+      } else if (option == &daemon_html_cache_agent_default_max_age_) {
+        int64 seconds = 0;
+        if (!StringToInt64(value, &seconds) || seconds < 0 ||
+            seconds > kDaemonHtmlCacheMaxAgeLimitS) {
+          StrAppend(error_detail, kDaemonHtmlCacheAgentDefaultMaxAge,
+                    " takes a number of seconds from 0 to ",
+                    Integer64ToString(kDaemonHtmlCacheMaxAgeLimitS));
+          return kOptionValueInvalid;
+        }
+        set_option(seconds, &daemon_html_cache_agent_default_max_age_);
         return kOptionOk;
       } else if (option == &daemon_html_cache_ignore_cookie_) {
         if (!IsValidDaemonHtmlCacheIgnoreCookie(value)) {

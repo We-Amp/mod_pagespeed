@@ -1809,11 +1809,12 @@ exit "$EXIT"
 #: CriticalImagesBeaconEnabled CssFlattenMaxBytes CssImageInlineMaxBytes
 #: CssInlineMaxBytes CssOutlineMinBytes CssParseMaxBytes CssPreserveURLs
 #: CustomFetchHeader CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
-#: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheCredentialed
-#: DaemonHtmlCacheIgnoreCookie DaemonHtmlCacheIgnoreCookies
-#: DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope DaemonHtmlMaxBytes
-#: DaemonServeHonorRequestFreshness DaemonServeStoredEncodings DaemonSocketPath
-#: DaemonVolumePath DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
+#: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheIgnoreCookie
+#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
+#: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
+#: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
+#: DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
 #: DisableBackgroundFetchesForBots DisableFilters DisableRewriteOnNoTransform
 #: Disallow DocumentImageInlineMaxBytes Domain DomainRewriteCookies
 #: DomainRewriteHyperlinks DomainShardCount DownstreamCachePurgeLocationPrefix
@@ -1929,7 +1930,8 @@ exit "$EXIT"
 #: BlockingRewriteKey BlockingRewriteRefererUrls CacheFlushFilename
 #: CacheFlushPollIntervalSec CompressMetadataCache ConsolePath
 #: CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe DaemonApiSocketPath
-#: DaemonHtmlCache DaemonHtmlCacheCredentialed DaemonHtmlCacheIgnoreCookie
+#: DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheIgnoreCookie
 #: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
 #: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
 #: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath

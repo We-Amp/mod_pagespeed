@@ -147,6 +147,8 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
       {"DaemonHtmlCacheMaxAge", "0", true},
       {"DaemonHtmlCacheMaxAge", "86400", true},
       {"DaemonHtmlCacheMaxAge", "-5", false},
+      {"DaemonHtmlCacheAgentDefaultMaxAge", "300", true},
+      {"DaemonHtmlCacheAgentDefaultMaxAge", "86401", false},
       {"DaemonHtmlCacheCredentialed", "anonymous-only", true},
       {"DaemonHtmlCacheCredentialed", "explicit-public", true},
       {"DaemonHtmlCacheCredentialed", "nobody", false},
@@ -170,10 +172,11 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
     failures += rec.Count("Failed to set option");
   }
   EXPECT_EQ(0, warnings);
-  EXPECT_EQ(5, failures);
+  EXPECT_EQ(6, failures);
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeScopeAll,
             options.daemon_html_cache_serve_scope());
   EXPECT_EQ(86400, options.daemon_html_cache_max_age_s());
+  EXPECT_EQ(300, options.daemon_html_cache_agent_default_max_age_s());
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheCredentialedExplicitPublic,
             options.daemon_html_cache_credentialed());
   EXPECT_FALSE(options.daemon_html_cache_ignore_cookies());

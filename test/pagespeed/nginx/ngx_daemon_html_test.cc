@@ -389,6 +389,27 @@ TEST_F(NgxDaemonHtmlTest, TheRefusalClassComesFromTheUpstream) {
   EXPECT_EQ(out, DaemonHtmlOriginLines(out, /*has_upstream=*/false, upstream));
 }
 
+// Every other caching line is read after proxy_hide_header, and nginx
+// hides X-Accel-Expires by default: the upstream's own lines say whether it
+// sent one (the recording's set_origin_sent_caching_line), so a page whose
+// X-Accel-Expires: 0 or Expires: 0 nginx hid is never one without a caching
+// header.
+TEST_F(NgxDaemonHtmlTest, AHiddenCachingLineIsStillSeen) {
+  const DaemonHtmlHeaderLines out = {{"Content-Type", "text/html"}};
+  for (const char* name : {"X-Accel-Expires", "Expires", "Surrogate-Control",
+                           "CDN-Cache-Control", "Edge-Control"}) {
+    const DaemonHtmlHeaderLines upstream = {{"Content-Type", "text/html"},
+                                            {name, "0"}};
+    // The store view does not change: the hidden line is not in it.
+    EXPECT_EQ(out, DaemonHtmlOriginLines(out, /*has_upstream=*/true, upstream))
+        << name;
+    EXPECT_TRUE(DaemonHtmlUpstreamSentCachingLine(true, upstream)) << name;
+    EXPECT_FALSE(DaemonHtmlUpstreamSentCachingLine(false, upstream)) << name;
+  }
+  EXPECT_FALSE(DaemonHtmlUpstreamSentCachingLine(true, out));
+  EXPECT_FALSE(DaemonHtmlUpstreamSentCachingLine(true, {}));
+}
+
 TEST_F(NgxDaemonHtmlTest, MarkdownLinesAreOwnedKeptOrRemoved) {
   for (const char* name : {"Content-Type", "content-length", "Cache-Control",
                            "Vary", "X-Robots-Tag", "Age", "ETag"}) {

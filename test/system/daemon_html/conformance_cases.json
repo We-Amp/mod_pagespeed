@@ -51,7 +51,9 @@
     "live body: mode, agent_optimize, vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
     "pagespeed_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
-    "poll_interval_s, respect_xfp, chained_module_origin, front_controller), origin {status, headers, body_ref,",
+    "poll_interval_s, respect_xfp, chained_module_origin, front_controller,",
+    "serve_scope (agents | all), agent_default_max_age_s, max_bytes), origin",
+    "{status, headers, body_ref,",
     "echo_conditionals, truncate_body (the body ends before its Content-Length)},",
     "and steps [{request {method, path, host, headers}, pre,",
     "process, background, window, expect}]. live pre ops: purge_url {url, form PURGE |",
@@ -172,7 +174,7 @@
     "(serve-cached-html) live body: origin may be {app adversarial, kind static |",
     "cgi | proxy}: test/system/daemon_html/adversarial_origin.py (and its static",
     "pages) behind the server, request paths naming its endpoints. Vhost knobs",
-    "add serve_scope, max_age_s, credentialed, ignore_cookies, expires_by_type,",
+    "add max_age_s, credentialed, ignore_cookies, expires_by_type,",
     "deflate, ssi, substitute, proxy_html, sub_filter, rewriter_off_for_type,",
     "rewriter_declines, disable_rewrite_on_no_transform, tls_front,",
     "redirect; nginx adds serve_read_delay_ms, probe_204, proxy_cache {use_stale",
@@ -214,7 +216,8 @@
     "page_echo_encoded": "<!doctype html><html><head><title>Fixture page</title></head><body><main><h1>Fixture page</h1><p><a href=\"/t?v=GA1.2.1234567890%20x\">t</a><a href=\"/u?v=GA1%2E2%2E1234567890\">u</a></p></main></body></html>",
     "page_echo_encoded_only": "<!doctype html><html><head><title>Fixture page</title></head><body><main><h1>Fixture page</h1><p><a href=\"/u?v=GA1%2E2%2E1234567890\">u</a></p></main></body></html>",
     "page_echo_8": "<!doctype html><html><head><title>Fixture page</title></head><body><main><h1>Fixture page</h1><p>Visitor GA1.2.34 seen.</p></main></body></html>",
-    "page_echo_short": "<!doctype html><html><head><title>Fixture page</title></head><body><main><h1>Fixture page</h1><p>Visitor GA1.2.3 seen.</p></main></body></html>"
+    "page_echo_short": "<!doctype html><html><head><title>Fixture page</title></head><body><main><h1>Fixture page</h1><p>Visitor GA1.2.3 seen.</p></main></body></html>",
+    "page_csrf": "<!doctype html><html><head><title>Fixture page</title><meta name=\"csrf-token\" content=\"c2f1a7e09b3d4c58\"></head><body><main><h1>Fixture page</h1><p>This fixture page carries enough plain text for a Markdown copy to be derived from it, and a CSRF meta tag.</p></main></body></html>"
   },
   "rows": [
     {
@@ -15233,6 +15236,186 @@
             "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
             "pre": [{"sleep_s": {"s": 2}}],
             "expect": {"status": 200, "content_type": "text/html", "stored": false}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-stores-absent-page",
+      "runners": ["live"],
+      "why": "store: agent default lifetime for a page with no caching header",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "stored_lifetime_s": 300, "counter_delta": {"daemon_html_stored": 1, "daemon_html_would_store_agent_default": 1, "daemon_html_refused_no_lifetime": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "headers_exact": {"Cache-Control": {"count": 1, "value": "private"}, "Vary": {"count": 1, "tokens": ["Accept", "Accept-Encoding"]}, "Age": {"count": 1}, "ETag": {"count": 1}}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-scope-all-never-stores",
+      "runners": ["live"],
+      "why": "store: agent default has no effect under serve scope all; an agent's Markdown request falls through",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300, "serve_scope": "all"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime_absent": 1}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-nginx-hidden-x-accel-expires",
+      "runners": ["live"],
+      "why": "store: nginx hides the upstream's X-Accel-Expires: 0, which still refuses for no_cache and is never lifted",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["X-Accel-Expires", "0"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime_no_cache": 1, "daemon_html_refused_no_lifetime_absent": 0}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-set-cookie-refuses",
+      "runners": ["live"],
+      "why": "store: agent default never lifts Set-Cookie",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Set-Cookie", "sid=1"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_refused_set_cookie": 1, "daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime": 0}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-vary-cookie-refuses",
+      "runners": ["live"],
+      "why": "store: agent default never lifts Vary",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Vary", "Cookie"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_refused_vary": 1, "daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime": 0}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-csrf-refuses",
+      "runners": ["live"],
+      "why": "store: agent default never lifts a personalisation signal",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"]
+          ],
+          "body_ref": "page_csrf"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_refused_personalisation_signal": 1, "daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime": 0}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-size-refuses",
+      "runners": ["live"],
+      "why": "store: agent default never lifts the size cap",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300, "max_bytes": 200},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_refused_size": 1, "daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime": 0}}
           }
         ]
       }

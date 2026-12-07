@@ -274,6 +274,31 @@ uint64 DaemonHtmlBoundPolicyStamp(uint64 stamp, StringPiece target);
 // stamp) read as 1 (exposed for its test).
 uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]);
 
+// The stamp a page stored under DaemonHtmlCacheAgentDefaultMaxAge records in
+// place of the request's own `stamp` (DaemonHtmlBoundPolicyStamp's value):
+// the first 8 bytes, read big-endian, of SHA-256("mod_pagespeed html agent
+// default v1" NUL, `stamp` as 8 bytes big-endian, `lifetime_s` as 4 bytes
+// big-endian), never 0, and never `stamp` itself.  A lookup sends it only
+// under the agents scope with the same lifetime configured, so such a page
+// is a policy_mismatch for every other lookup.  A later per-path rule can
+// record itself the same way, with its own domain string.
+uint64 DaemonHtmlAgentDefaultStamp(uint64 stamp, uint32_t lifetime_s);
+
+// `derived`, unless it is `stamp`: then another value that is neither
+// `stamp` nor 0 (DaemonHtmlAgentDefaultStamp's last step, exposed for its
+// test).
+uint64 DaemonHtmlStampOtherThan(uint64 derived, uint64 stamp);
+
+// Whether a response line of this name states, or denies, a lifetime:
+// Cache-Control and every targeted cache control (a name ending in
+// "Cache-Control", such as CDN-Cache-Control), Edge-Control, Expires,
+// Pragma, Surrogate-Control and X-Accel-Expires.  A response with any of
+// them, even an empty or unparseable one, is not a response with no caching
+// header at all (the no_lifetime_absent refusal, which
+// DaemonHtmlCacheAgentDefaultMaxAge lifts).
+bool DaemonHtmlIsCachingLine(StringPiece name);
+bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
+
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
 // absolute-form target taken off; "/" for an empty one.
@@ -653,6 +678,15 @@ class DaemonHtmlRecording {
   void set_status(int status) { status_ = status; }
   // The origin's headers at the rewriter's input.
   void SetOriginHeaders(DaemonHtmlHeaderLines lines);
+  // The port's word that the origin sent a caching line
+  // (DaemonHtmlIsCachingLine) that the origin headers above do not carry,
+  // because the server hid it before the module saw the response (nginx's
+  // proxy_hide_header, and the X-Accel-Expires nginx hides by default).
+  // Such a page is never one with no caching header; the views are
+  // unchanged.
+  void set_origin_sent_caching_line(bool sent) {
+    origin_sent_caching_line_ = sent;
+  }
   // The header set the rewriter started from; the origin's when not set.
   void SetBaselineHeaders(DaemonHtmlHeaderLines lines);
   // The lines this module itself added (X-Mod-Pagespeed, its Vary tokens).
@@ -699,6 +733,7 @@ class DaemonHtmlRecording {
   bool may_store_;
   int status_ = 0;
   DaemonHtmlHeaderLines origin_;
+  bool origin_sent_caching_line_ = false;
   DaemonHtmlHeaderLines baseline_;
   bool has_baseline_ = false;
   DaemonHtmlHeaderLines module_;
@@ -775,6 +810,17 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // DaemonHtmlCacheMaxAge: 0 = no cap; it only shortens the origin's
     // lifetime, and only on the HTML path.
     uint32_t max_age_s = 3600;
+    // DaemonHtmlCacheAgentDefaultMaxAge: 0 = off.  The lifetime a page is
+    // stored with when the origin sent no caching line at all
+    // (DaemonHtmlIsCachingLine, including one the server hid, as the
+    // origin sent it and in both views; see AgentDefaultLifetime), for an
+    // anonymous request, in a configuration that serves under the agents
+    // scope with the C API 1.15 set.  Capped by max_age_s.  Such a page is
+    // recorded under its own stamp (DaemonHtmlAgentDefaultStamp), which only
+    // a lookup under the agents scope sends, so it is never answered under
+    // the scope all, nor after the value changes.  Every other refusal
+    // still applies.
+    uint32_t agent_default_max_age_s = 0;
     // DaemonHtmlCacheCredentialed: kPsHtmlCredentialedAnonymousOnly or
     // ...ExplicitPublic.
     int credentialed = 0;
@@ -1101,6 +1147,35 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   void FinishRecording(DaemonHtmlRecording* recording, bool aborted);
   bool Classify(const DaemonHtmlRecording& r, const DaemonHtmlHeaderLines& view,
                 int mode, bool body_complete, StoreVerdict* out);
+  // The lifetime DaemonHtmlCacheAgentDefaultMaxAge gives a page, capped by
+  // DaemonHtmlCacheMaxAge; 0 when it gives none in this configuration (off,
+  // the scope all, no C API 1.15 set or no policy stamp).
+  uint32_t AgentDefaultLifetime() const;
+  // Logs once, from the constructor, that DaemonHtmlCacheAgentDefaultMaxAge
+  // is set but gives no lifetime here, and why.
+  void NoteAgentDefaultIgnored() const;
+  // Whether `verdict` (a refusal of `r`'s view) is one the default lifetime
+  // lifts: no_lifetime with no caching line in the view or in the origin's
+  // lines, for an anonymous request evaluated under the 1.15 request
+  // policy.
+  bool AgentDefaultLifts(const DaemonHtmlRecording& r,
+                         const StoreVerdict& verdict) const;
+  // Classifies `view` again with the default lifetime stated, into `out`
+  // (agent_default set), keeping `plain`'s Cache-Control bits: the stored
+  // entry records the lifetime, never a directive the origin did not send,
+  // and the stored header block is the view itself.  False, with `out`
+  // untouched, when the call fails.
+  bool ClassifyWithAgentDefault(const DaemonHtmlRecording& r,
+                                const DaemonHtmlHeaderLines& view, int mode,
+                                bool body_complete, const StoreVerdict& plain,
+                                StoreVerdict* out);
+  // The stamp a lookup sends for an entry with these stored facts: the
+  // request's own (RequestPolicy::stamp), or the agent-default stamp when
+  // the entry records it and this lookup runs under the agents scope with
+  // the same default lifetime (never for the shadow sample, which asks what
+  // the scope all would answer).
+  uint64 ServeStamp(const RequestPolicy& policy,
+                    const PsHtmlStoredFacts& stored, bool shadow) const;
   // The report of one recording: the counters, and a decision line.
   void Report(const DaemonHtmlRecording& r, const StoreVerdict& verdict,
               bool classified, const DaemonHtmlHeaderLines& store_view,

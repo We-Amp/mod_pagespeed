@@ -215,12 +215,18 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
   sidecar_writes() const {
     return sidecar_writes_;
   }
+  // The params' policy stamp of every sidecar write, in call order (0 for
+  // a write without params).
+  const std::vector<uint64_t>& sidecar_stamps() const {
+    return sidecar_stamps_;
+  }
   int live_blocks() const { return live_blocks_; }
   void ResetHtmlCalls() {
     html_calls_.clear();
     serve_requests_.clear();
     serve_facts_.clear();
     sidecar_writes_.clear();
+    sidecar_stamps_.clear();
     next_verdict_ = 0;
   }
 
@@ -556,6 +562,7 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
       lines.emplace_back(Str(names[i]), Str(values[i]));
     }
     sidecar_writes_.push_back(lines);
+    sidecar_stamps_.push_back(params == nullptr ? 0 : params->policy_stamp);
     if (params == nullptr) {
       Record("ps_cache_write_headers_sidecar_site", {"null"});
     } else {
@@ -713,6 +720,7 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
   mutable std::vector<PsHtmlStoredFacts> serve_facts_;
   mutable std::vector<std::vector<std::pair<GoogleString, GoogleString>>>
       sidecar_writes_;
+  mutable std::vector<uint64_t> sidecar_stamps_;
   mutable std::vector<std::unique_ptr<InjectedHeaderBlock>> blocks_;
   mutable int live_blocks_ = 0;
 };

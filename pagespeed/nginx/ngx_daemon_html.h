@@ -232,6 +232,16 @@ DaemonHtmlHeaderLines DaemonHtmlOriginLines(
     const DaemonHtmlHeaderLines& out_lines, bool has_upstream,
     const DaemonHtmlHeaderLines& upstream_lines);
 
+// Whether the upstream's own lines as received carry a caching line
+// (DaemonHtmlIsCachingLine), for DaemonHtmlRecording::
+// set_origin_sent_caching_line.  Only the refusal class comes from the
+// upstream (DaemonHtmlOriginLines); every other caching line is read after
+// proxy_hide_header and the like, and nginx hides X-Accel-Expires by
+// default, so a page whose upstream sent one is never taken for one with no
+// caching header.  False without an upstream.
+bool DaemonHtmlUpstreamSentCachingLine(
+    bool has_upstream, const DaemonHtmlHeaderLines& upstream_lines);
+
 // What the Markdown answer's final enforcement does with one header line it
 // finds on the response (after every other header stage has run).
 enum class NgxMarkdownLine {

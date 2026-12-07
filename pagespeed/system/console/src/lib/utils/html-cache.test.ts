@@ -61,6 +61,24 @@ describe("htmlCacheView", () => {
     ]);
   });
 
+  it("shows the two parts of the no-lifetime refusals in its place", () => {
+    const view = htmlCacheView({
+      daemon_html_evaluated: 8,
+      daemon_html_refused: 8,
+      daemon_html_refused_no_lifetime: 6,
+      daemon_html_refused_no_lifetime_absent: 5,
+      daemon_html_refused_no_lifetime_no_cache: 1,
+      daemon_html_refused_vary: 2,
+    });
+    expect(view.reasons).toEqual([
+      { name: "no_lifetime_absent", count: 5 },
+      { name: "vary", count: 2 },
+      { name: "no_lifetime_no_cache", count: 1 },
+    ]);
+    // The rows still add up to the refusals.
+    expect(view.reasons.reduce((sum, r) => sum + r.count, 0)).toBe(8);
+  });
+
   it("takes the state from the configured mode when it is known", () => {
     expect(htmlCacheView({}, "report-only").state).toBe("waiting");
     expect(htmlCacheView({ daemon_html_evaluated: 4 }, "off").state).toBe("off");
@@ -424,6 +442,7 @@ describe("serve-cached-html", () => {
     expect(htmlCacheSettings(cfg("  DaemonHtmlCache (dhc)   serve-cached-html\n"))).toEqual({
       scope: "agents",
       maxAgeS: 3600,
+      agentDefaultMaxAgeS: 0,
       credentialed: "anonymous-only",
       ignoreList: true,
       additions: [],
@@ -435,6 +454,7 @@ describe("serve-cached-html", () => {
             "  DaemonHtmlCache (dhc)   serve-cached-html",
             "  DaemonHtmlCacheServeScope (dhcss)   all",
             "  DaemonHtmlCacheMaxAge (dhcma)   0",
+            "  DaemonHtmlCacheAgentDefaultMaxAge (dhcadma)   300",
             "  DaemonHtmlCacheCredentialed (dhccr)   explicit-public",
             "  DaemonHtmlCacheIgnoreCookies (dhcics)   False",
             "  DaemonHtmlCacheIgnoreCookie (dhcic)   cc_consent trk_*",
@@ -442,13 +462,26 @@ describe("serve-cached-html", () => {
           ].join("\n"),
         ),
       ),
-    ).toEqual({ scope: "all", maxAgeS: 0, credentialed: "explicit-public", ignoreList: false, additions: ["cc_consent", "trk_*"] });
+    ).toEqual({
+      scope: "all",
+      maxAgeS: 0,
+      agentDefaultMaxAgeS: 300,
+      credentialed: "explicit-public",
+      ignoreList: false,
+      additions: ["cc_consent", "trk_*"],
+    });
     expect(htmlCacheSettings(null)).toBeNull();
   });
 
   it("does not take a value it cannot read as a setting", () => {
-    const s = htmlCacheSettings(cfg("  DaemonHtmlCacheMaxAge (dhcma)   soon\n  DaemonHtmlCacheServeScope (dhcss)   <b>x</b>\n"));
+    const s = htmlCacheSettings(
+      cfg(
+        "  DaemonHtmlCacheMaxAge (dhcma)   soon\n  DaemonHtmlCacheServeScope (dhcss)   <b>x</b>\n" +
+          "  DaemonHtmlCacheAgentDefaultMaxAge (dhcadma)   -1\n",
+      ),
+    );
     expect(s?.maxAgeS).toBeNull();
+    expect(s?.agentDefaultMaxAgeS).toBeNull();
     expect(s?.scope).toBe("?");
   });
 

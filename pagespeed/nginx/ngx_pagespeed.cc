@@ -2240,6 +2240,9 @@ struct PsDaemonHtmlRequest {
   // The origin's lines at the first header filter (the store view).
   bool has_origin_lines = false;
   DaemonHtmlHeaderLines origin_lines;
+  // The upstream sent a caching line, perhaps one nginx hides
+  // (DaemonHtmlUpstreamSentCachingLine).
+  bool upstream_caching_line = false;
   // Outlives the recording, which borrows it.
   NgxDaemonHtmlStorePort store_port;
   // The Markdown answer this response carries, once the engine had it sent:
@@ -3349,6 +3352,8 @@ void ps_daemon_html_take_origin_lines(ngx_http_request_t* r,
   }
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
   state->origin_lines = DaemonHtmlOriginLines(out, has_upstream, upstream);
+  state->upstream_caching_line =
+      DaemonHtmlUpstreamSentCachingLine(has_upstream, upstream);
   state->has_origin_lines = true;
 }
 
@@ -5738,6 +5743,8 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   // The store view: the origin's lines at the first header filter.
   recording->SetOriginHeaders(state->has_origin_lines ? state->origin_lines
                                                       : final_lines);
+  recording->set_origin_sent_caching_line(state->has_origin_lines &&
+                                          state->upstream_caching_line);
   recording->NoteFinalHeaders(std::move(final_lines));
   return recording;
 }

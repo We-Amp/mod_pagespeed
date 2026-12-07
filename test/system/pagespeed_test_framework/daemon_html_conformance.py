@@ -131,6 +131,10 @@ VHOST_KNOBS = frozenset(
         "serve_scope",
         "max_age_s",
         "ignore_cookies",
+        # DaemonHtmlCacheAgentDefaultMaxAge and DaemonHtmlMaxBytes (both at
+        # the row's server or virtual host).
+        "agent_default_max_age_s",
+        "max_bytes",
         # The server's own stages around the rewriter: an ExpiresByType line,
         # compression of text/html (deflate: gzip; brotli: br where the lane
         # has it), SSI ({by_type_before, by_type_after, set_output_filter} on
@@ -715,10 +719,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 154
+LIVE_ROWS_THAT_RUN = 161
 LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 328
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 335
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -782,13 +786,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 136
+MODE_AUDIT_ROWS = 138
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "c27e3e0d4c850c83eb25049fe8317514147d3679e67254d45c6fbc58e9ed3300"
+MODE_AUDIT_IDS_SHA256 = "c68fa5167b37d9a031870780c9d8f52c728da75b1c6566827c0532dfbe14103f"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:

@@ -937,6 +937,18 @@ const LaterReleaseLine kLaterReleaseLines[] = {
     {"DaemonHtmlCacheIgnoreCookie _my*ab", false},
 };
 
+// DaemonHtmlCacheAgentDefaultMaxAge, added after the release the table above
+// is shared with (so not part of it): the same server scope and the same
+// number grammar as DaemonHtmlCacheMaxAge.
+const LaterReleaseLine kAgentDefaultMaxAgeLines[] = {
+    {"DaemonHtmlCacheAgentDefaultMaxAge 0", true},
+    {"DaemonHtmlCacheAgentDefaultMaxAge 86400", true},
+    {"DaemonHtmlCacheAgentDefaultMaxAge 300", true},
+    {"DaemonHtmlCacheAgentDefaultMaxAge 86401", false},
+    {"DaemonHtmlCacheAgentDefaultMaxAge -1", false},
+    {"DaemonHtmlCacheAgentDefaultMaxAge 300s", false},
+};
+
 class LegacyConfigCompatTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -1194,6 +1206,39 @@ TEST_F(LegacyConfigCompatTest, NginxServeCachedHtmlDirectivesLoad) {
   EXPECT_EQ("_my_ab _my_prefix*", options.daemon_html_cache_ignore_cookie());
 }
 
+// DaemonHtmlCacheAgentDefaultMaxAge loads in an http and a server block, with
+// no warning, through the one RewriteOptions definition; a location block
+// refuses it.
+TEST_F(LegacyConfigCompatTest, NginxAgentDefaultMaxAgeLoads) {
+  const NgxTables tables = ReadNgxTables();
+  std::unique_ptr<OptionParsingFactory> factory = NewFactory();
+  RecordingHandler handler;
+  SystemRewriteOptions options("agent-default-nginx", &thread_system_);
+  EXPECT_EQ(0, options.daemon_html_cache_agent_default_max_age_s());
+  for (const LaterReleaseLine& c : kAgentDefaultMaxAgeLines) {
+    Directive d;
+    d.text = c.line;
+    d.args = Words(c.line);
+    for (RewriteOptions::OptionScope scope :
+         {RewriteOptions::kProcessScopeStrict, RewriteOptions::kServerScope}) {
+      d.scope = scope;
+      const Result result =
+          ApplyNginx(d, tables, &options, factory.get(), &handler);
+      EXPECT_EQ(c.loads ? Outcome::kAccepted : Outcome::kRefused,
+                result.outcome)
+          << c.line << " [" << result.message << "]";
+      if (c.loads) {
+        EXPECT_EQ(0, handler.warnings()) << c.line;
+      }
+    }
+    d.scope = RewriteOptions::kDirectoryScope;
+    EXPECT_EQ(Outcome::kRefused,
+              ApplyNginx(d, tables, &options, factory.get(), &handler).outcome)
+        << c.line << " in a location block";
+  }
+  EXPECT_EQ(300, options.daemon_html_cache_agent_default_max_age_s());
+}
+
 #endif  // !LEGACY_CONFIG_APACHE
 
 #ifdef LEGACY_CONFIG_APACHE
@@ -1270,6 +1315,40 @@ TEST_F(LegacyConfigCompatTest, ApacheServeCachedHtmlDirectivesLoad) {
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheCredentialedExplicitPublic,
             config.daemon_html_cache_credentialed());
   EXPECT_FALSE(config.daemon_html_cache_ignore_cookies());
+}
+
+// DaemonHtmlCacheAgentDefaultMaxAge is a command httpd knows, and loads in the
+// main server configuration and in a <VirtualHost>, with no warning;
+// <Directory> refuses it.
+TEST_F(LegacyConfigCompatTest, ApacheAgentDefaultMaxAgeLoads) {
+  const GoogleString mod_instaweb = ReadSource(kModInstawebCc);
+  std::unique_ptr<OptionParsingFactory> factory = NewFactory();
+  RecordingHandler handler;
+  ApacheConfig config("agent-default-apache", &thread_system_);
+  EXPECT_EQ(0, config.daemon_html_cache_agent_default_max_age_s());
+  for (const LaterReleaseLine& c : kAgentDefaultMaxAgeLines) {
+    const GoogleString line = StrCat("ModPagespeed", c.line);
+    Directive d;
+    d.text = line;
+    d.args = Words(line);
+    for (ApacheWhere where :
+         {ApacheWhere::kServerConfig, ApacheWhere::kVirtualHost}) {
+      const Result result =
+          ApplyApache(d, mod_instaweb, &config, factory.get(), &handler, where);
+      EXPECT_EQ(c.loads ? Outcome::kAccepted : Outcome::kRefused,
+                result.outcome)
+          << line << " [" << result.message << "]";
+      if (c.loads) {
+        EXPECT_EQ(0, handler.warnings()) << line;
+      }
+    }
+    EXPECT_EQ(Outcome::kRefused,
+              ApplyApache(d, mod_instaweb, &config, factory.get(), &handler,
+                          ApacheWhere::kDirectory)
+                  .outcome)
+        << line << " in <Directory>";
+  }
+  EXPECT_EQ(300, config.daemon_html_cache_agent_default_max_age_s());
 }
 
 #endif  // LEGACY_CONFIG_APACHE

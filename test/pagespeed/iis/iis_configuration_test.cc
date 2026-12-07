@@ -461,6 +461,35 @@ TEST_F(IisConfigurationTest, DaemonHtmlCacheLaterReleaseLineTable) {
   }
 }
 
+// DaemonHtmlCacheAgentDefaultMaxAge loads from pagespeed.config in both line
+// forms through the one RewriteOptions definition, refuses a value outside 0
+// to 86400 with the parser's warning, and reaches the HTML cache engine's
+// configuration.
+TEST_F(IisConfigurationTest, DaemonHtmlCacheAgentDefaultMaxAgeLoads) {
+  for (const char* form : {"pagespeed ", ""}) {
+    RecordingMessageHandler recorder;
+    ConfigurationFile* cf = CreateTestConfigFile(
+        std::string(form) + "DaemonHtmlCacheAgentDefaultMaxAge 300\n" + form +
+            "DaemonHtmlCacheAgentDefaultMaxAge 86401\n",
+        &recorder, global_config_, nullptr);
+    std::map<std::string, std::string> input;
+    input["config"] = "base";
+    IisRewriteOptions rwo(nullptr);
+    EXPECT_EQ(0, rwo.daemon_html_cache_agent_default_max_age_s());
+    TestConfigFileGetConfig(cf, input, rwo);
+    TestConfigFileRelease(cf);
+    EXPECT_EQ(0, recorder.CountContaining("takes effect with")) << form;
+    EXPECT_LE(1, recorder.CountContaining(
+                     "DaemonHtmlCacheAgentDefaultMaxAge 86401") +
+                     recorder.CountContaining("Failed to set option"))
+        << form;
+    EXPECT_EQ(300, rwo.daemon_html_cache_agent_default_max_age_s()) << form;
+    net_instaweb::DaemonHtmlEngine::Config config;
+    net_instaweb::FillDaemonHtmlServeSettings(rwo, &config);
+    EXPECT_EQ(300u, config.agent_default_max_age_s) << form;
+  }
+}
+
 // A quoted value with spaces and a backslash path survives byte for byte:
 // the config tokenizer keeps a double-quoted token verbatim.
 TEST_F(IisConfigurationTest, DaemonOptionQuotedValueWithSpacesVerbatim) {

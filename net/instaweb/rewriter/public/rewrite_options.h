@@ -492,6 +492,7 @@ class RewriteOptions {
   static const char kRulePackFile[];
   static const char kRulePackMode[];
   static const char kDaemonHtmlCache[];
+  static const char kDaemonHtmlCacheAgentDefaultMaxAge[];
   static const char kDaemonHtmlCacheCredentialed[];
   static const char kDaemonHtmlCacheIgnoreCookie[];
   static const char kDaemonHtmlCacheIgnoreCookies[];
@@ -3023,6 +3024,14 @@ class RewriteOptions {
     return daemon_html_cache_max_age_.value();
   }
   static constexpr int64 kDaemonHtmlCacheMaxAgeLimitS = 86400;
+  // DaemonHtmlCacheAgentDefaultMaxAge: seconds, 0 to
+  // kDaemonHtmlCacheMaxAgeLimitS (default 0, off).  The lifetime a page
+  // whose origin sent no caching header at all is stored with, for an
+  // anonymous request, to be answered only under the agents scope; see
+  // DaemonHtmlEngine::Config::agent_default_max_age_s.
+  int64 daemon_html_cache_agent_default_max_age_s() const {
+    return daemon_html_cache_agent_default_max_age_.value();
+  }
   DaemonHtmlCacheCredentialed daemon_html_cache_credentialed() const {
     return daemon_html_cache_credentialed_.value();
   }
@@ -4662,6 +4671,7 @@ class RewriteOptions {
   Option<DaemonHtmlCacheMode> daemon_html_cache_;
   Option<DaemonHtmlCacheServeScope> daemon_html_cache_serve_scope_;
   Option<int64> daemon_html_cache_max_age_;
+  Option<int64> daemon_html_cache_agent_default_max_age_;
   Option<DaemonHtmlCacheCredentialed> daemon_html_cache_credentialed_;
   Option<bool> daemon_html_cache_ignore_cookies_;
   Option<GoogleString> daemon_html_cache_ignore_cookie_;

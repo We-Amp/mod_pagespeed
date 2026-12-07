@@ -86,6 +86,8 @@ export const HTML_CACHE_TEXT = {
   settingCap: "Longest a stored page is served",
   settingCapNone: "no cap (the origin's lifetime only)",
   settingCapDefault: "default",
+  settingAgentDefault: "Lifetime for pages with no caching header (agents only)",
+  settingAgentDefaultOff: "off",
   settingCredentialed: "Credentialed option",
   settingCredentialedNote: {
     "anonymous-only": "a request with a cookie is stored and served only when every cookie is on the ignore list",
@@ -182,6 +184,8 @@ export interface HtmlCacheSettings {
   scope: string;
   /** Seconds; 0 means no cap; null when the value could not be read. */
   maxAgeS: number | null;
+  /** DaemonHtmlCacheAgentDefaultMaxAge: seconds; 0 means off; null when the value could not be read. */
+  agentDefaultMaxAgeS: number | null;
   credentialed: string;
   ignoreList: boolean | null;
   /** Cookie names (never values) added to the ignore list. */
@@ -305,7 +309,8 @@ const MAX_ADDITIONS = 64;
 
 /**
  * The serve-cached-html settings from a GET /config answer, with the defaults
- * (agents, 3600 s, anonymous-only, ignore list on, no additions) for an option
+ * (agents, 3600 s, no agent default, anonymous-only, ignore list on, no
+ * additions) for an option
  * not listed; null when the configuration could not be read.
  */
 export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
@@ -323,6 +328,7 @@ export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
     return v === null ? fallback : SETTING_WORD.test(v) ? v : "?";
   };
   const cap = optionValue(text, "dhcma");
+  const agentDefault = optionValue(text, "dhcadma");
   const ignore = word("dhcics", "on").toLowerCase();
   // Space separated; Envoy writes a comma list. Names the panel cannot show are left out of the list.
   const additions = [
@@ -331,6 +337,7 @@ export function htmlCacheSettings(config: unknown): HtmlCacheSettings | null {
   return {
     scope: word("dhcss", "agents"),
     maxAgeS: cap === null ? 3600 : /^\d{1,9}$/.test(cap) ? Number(cap) : null,
+    agentDefaultMaxAgeS: agentDefault === null ? 0 : /^\d{1,9}$/.test(agentDefault) ? Number(agentDefault) : null,
     credentialed: word("dhccr", "anonymous-only"),
     ignoreList: ignore === "on" || ignore === "true" ? true : ignore === "off" || ignore === "false" ? false : null,
     additions,
@@ -349,6 +356,19 @@ function withPrefix(stats: Record<string, unknown>, prefix: string): HtmlCacheRe
     if (value > 0) rows.push({ name: name.slice(prefix.length), count: value });
   }
   return byCount(rows);
+}
+
+/**
+ * The module's two parts of the no_lifetime refusals (no caching header at
+ * all, or one that gives no usable lifetime). They sum to no_lifetime, so a
+ * module that counts them shows them in its place; an older one shows
+ * no_lifetime alone.
+ */
+const NO_LIFETIME_PARTS: ReadonlyArray<string> = ["no_lifetime_absent", "no_lifetime_no_cache"];
+
+function withNoLifetimeParts(rows: HtmlCacheReason[]): HtmlCacheReason[] {
+  const split = rows.some((r) => NO_LIFETIME_PARTS.includes(r.name));
+  return split ? rows.filter((r) => r.name !== "no_lifetime") : rows;
 }
 
 const ENGINE_REFUSALS: ReadonlyArray<readonly [string, string]> = [
@@ -436,7 +456,7 @@ export function htmlCacheView(
     unavailable,
     wouldStorePercent: evaluated > 0 ? Math.min(100, Math.round((wouldStore / evaluated) * 100)) : null,
     // The engine's own refusals are their own counters, not report reasons.
-    reasons: reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name)),
+    reasons: withNoLifetimeParts(reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name))),
     mode: effective,
     stored,
     removed: count(stats, "daemon_html_removed"),
