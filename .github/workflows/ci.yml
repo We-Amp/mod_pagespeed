@@ -192,6 +192,9 @@ jobs:
       # built for (fixtures, then the doc).
       - name: nginx.org version in the install docs
         run: tools/ci/test_check_nginx_doc_version.sh
+      # The -dirty stamp guard run by check-no-drift.sh (fixtures).
+      - name: Admin console bundle stamp guard fixtures
+        run: bash pagespeed/system/console/check-bundle-stamp.sh --self-test
 
   ci-tooling-tests:
     permissions:
