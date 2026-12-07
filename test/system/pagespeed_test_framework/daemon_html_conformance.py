@@ -91,6 +91,14 @@ TRANSPORT_LINES = frozenset(
 VOLATILE_LINES = frozenset(["date"])
 
 LIVE_KEYS = frozenset(["mode", "agent_optimize", "worker", "vhost", "origin", "steps"])
+# A row's "worker": the state the lane's optimizer worker must be in for the
+# row, as the worker itself publishes it in its shared config (the module
+# reads the same file): its html_mode, and whether agent optimization is on.
+# The provider does not change the worker for the row; it reads what the
+# worker states and fails the row when that is another state, so a row
+# written for one worker mode can never pass against another.
+WORKER_KEYS = frozenset(["html_mode", "agent_optimize"])
+WORKER_HTML_MODES = ("off", "markdown-static", "markdown-rendered", "full")
 VHOST_KNOBS = frozenset(
     [
         "header_add",
@@ -395,6 +403,29 @@ class StoredEntry:
 class ProviderUnsupported(Exception):
     """A provider cannot do what a row asks. The row fails; it is never
     skipped."""
+
+
+def worker_state_mismatches(want: dict, stated: dict) -> List[str]:
+    """What keeps the worker's stated state from the row's "worker" (see
+    WORKER_KEYS). `stated` is what the worker publishes, as the module reads
+    it through the client library: "html_mode" (a WORKER_HTML_MODES name, or
+    None when unpublished), "agent_optimize" (bool, or None) and
+    "module_markdown" (ps_read_shared_config_module_markdown: 1, 0, or -1
+    when the worker or library predates the statement).
+
+    A row that names a mode in which the worker derives the Markdown copy of
+    a page the module stored (agent optimization on, any html_mode but off)
+    also needs the worker to say so (module_markdown 1): that statement is
+    what the module serves the copy on, in full as in the markdown modes."""
+    out = []
+    for key in sorted(WORKER_KEYS & set(want)):
+        if stated.get(key) != want[key]:
+            out.append(f"worker {key} is {stated.get(key)!r}, the row needs {want[key]!r}")
+    if want.get("agent_optimize") and want.get("html_mode") not in (None, "off"):
+        if stated.get("module_markdown") != 1:
+            out.append("the worker does not state that it derives the Markdown copy of "
+                       f"module-stored pages (module_markdown {stated.get('module_markdown')!r})")
+    return out
 
 
 class Provider(abc.ABC):
@@ -719,10 +750,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 161
+LIVE_ROWS_THAT_RUN = 162
 LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 335
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 336
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -786,13 +817,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 138
+MODE_AUDIT_ROWS = 139
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "c68fa5167b37d9a031870780c9d8f52c728da75b1c6566827c0532dfbe14103f"
+MODE_AUDIT_IDS_SHA256 = "088c74bc65ebddb9d5dc8bcdb5e7ef4950950f954a5204036c8f1645711a7a6b"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -877,6 +908,16 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
         if port not in PORTS:
             errors.append(f"{rid}: port {port}")
     unknown("vhost", live.get("vhost", {}), VHOST_KNOBS)
+    if "worker" in live:
+        worker = live["worker"]
+        unknown("worker", worker, WORKER_KEYS)
+        if isinstance(worker, dict):
+            if not worker:
+                errors.append(f"{rid}: worker names no state")
+            if "html_mode" in worker and worker["html_mode"] not in WORKER_HTML_MODES:
+                errors.append(f"{rid}: worker html_mode {worker['html_mode']}")
+            if "agent_optimize" in worker and not isinstance(worker["agent_optimize"], bool):
+                errors.append(f"{rid}: worker agent_optimize is not a boolean")
     origin = live.get("origin", {})
     if isinstance(origin, dict) and "app" in origin:
         unknown("origin", origin, ADVERSARIAL_ORIGIN_KEYS)

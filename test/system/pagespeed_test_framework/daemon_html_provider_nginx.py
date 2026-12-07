@@ -7,8 +7,9 @@ The provider runs servers of its own, apart from the lane's main nginx, so a
 row's configuration, purges and worker state touch nothing another test
 reads:
 
-  * one optimizer worker, in markdown-static mode with agent-optimize on,
-    with its own socket and volume;
+  * one optimizer worker, in html_mode full (the worker's default) with
+    agent-optimize on, with its own socket and volume; a row's "worker" is
+    checked against the state that worker publishes, never applied;
   * two nginx masters, "a" and "b", each with one worker process, on the
     same file cache and the same volume: a step without a `process` goes to
     "a", and the cross-process rows send "a" and "b" where they say;
@@ -79,6 +80,7 @@ from urllib.parse import quote, urlsplit
 
 from pagespeed_test_framework import daemon_html_adversarial as adversarial
 from pagespeed_test_framework import daemon_html_conformance as conf
+from pagespeed_test_framework import daemon_html_volume_probe as volume_probe
 from pagespeed_test_framework.stats import parse_statistics
 
 HeaderLines = List[Tuple[str, str]]
@@ -893,7 +895,7 @@ class NginxProvider(conf.Provider):
         proc = subprocess.Popen(
             [os.path.join(self.daemon_dir, "factory_worker"),
              "--cache-dir", cache_root, "--socket", self.socket_path,
-             "--cache-size", "536870912", "--html-mode", "markdown-static",
+             "--cache-size", "536870912", "--html-mode", "full",
              "--agent-optimize", "--log-level", "info",
              "--gzip-level", str(levels[0]), "--brotli-level", str(levels[1])],
             stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
@@ -1800,7 +1802,13 @@ http {{
         applied = set(applied)
         applied |= {f"origin.{k}" for k in origin}  # status, headers, body_ref, echo
         if "worker" in live:
-            raise conf.ProviderUnsupported("worker state per row is not implemented")
+            # The provider's worker runs in one state for every row: a row
+            # that names one is checked against what the worker states.
+            wrong = conf.worker_state_mismatches(
+                live["worker"], volume_probe.worker_state(self.volume.lib, self.volume_path))
+            if wrong:
+                raise conf.ProviderUnsupported("; ".join(wrong))
+            applied.add("worker")
         return applied
 
     def teardown(self) -> None:

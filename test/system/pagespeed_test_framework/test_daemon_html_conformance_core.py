@@ -1146,6 +1146,68 @@ class TestAppliedKnobs:
                             "origin.body_ref, origin.headers, origin.status"], failures
 
 
+class TestWorkerState:
+    FULL = {"html_mode": "full", "agent_optimize": True}
+
+    def test_the_full_worker_row_names_the_full_worker(self):
+        row = ROWS["live-markdown-from-full-worker"]
+        assert row["live"]["worker"] == self.FULL
+        assert set(row["ports"]) == conf.CACHED_HTML_PORTS
+        assert conf.validate_row(row, BODIES) == []
+
+    def test_a_worker_in_that_state_that_says_so_matches(self):
+        stated = {"html_mode": "full", "agent_optimize": True, "module_markdown": 1}
+        assert conf.worker_state_mismatches(self.FULL, stated) == []
+
+    def test_another_mode_does_not_match(self):
+        stated = {"html_mode": "markdown-static", "agent_optimize": True, "module_markdown": 1}
+        assert conf.worker_state_mismatches(self.FULL, stated) == [
+            "worker html_mode is 'markdown-static', the row needs 'full'"]
+
+    def test_a_worker_that_does_not_state_module_markdown_does_not_match(self):
+        # An older worker or library (-1), or a worker that says no (0): the
+        # module would not serve the copy on its statement.
+        for module_markdown in (-1, 0):
+            stated = {"html_mode": "full", "agent_optimize": True,
+                      "module_markdown": module_markdown}
+            wrong = conf.worker_state_mismatches(self.FULL, stated)
+            assert len(wrong) == 1 and "module_markdown" in wrong[0], wrong
+
+    def test_without_agent_optimization_no_statement_is_needed(self):
+        want = {"html_mode": "full", "agent_optimize": False}
+        stated = {"html_mode": "full", "agent_optimize": False, "module_markdown": 0}
+        assert conf.worker_state_mismatches(want, stated) == []
+
+    def test_the_probe_reads_the_state_through_the_module_calls(self):
+        from pagespeed_test_framework import daemon_html_volume_probe as probe
+
+        def lib(mode, entitled, module_markdown=None):
+            fake = type("Lib", (), {})()
+            fake.ps_read_shared_config_html_mode = lambda path: mode
+            fake.ps_read_shared_config_agent_entitled = lambda path: entitled
+            if module_markdown is not None:
+                fake.ps_read_shared_config_module_markdown = lambda path: module_markdown
+            return fake
+
+        assert probe.worker_state(lib(3, 1, 1), "/v") == {
+            "html_mode": "full", "agent_optimize": True, "module_markdown": 1}
+        assert probe.worker_state(lib(1, 0, 0), "/v") == {
+            "html_mode": "markdown-static", "agent_optimize": False, "module_markdown": 0}
+        # A library before C API 1.17, and a bad argument.
+        assert probe.worker_state(lib(-1, -1), "/v") == {
+            "html_mode": None, "agent_optimize": None, "module_markdown": -1}
+
+    @pytest.mark.parametrize("worker,error", [
+        ({"html_mode": "fast"}, "worker html_mode fast"),
+        ({"agent_optimize": "yes"}, "worker agent_optimize is not a boolean"),
+        ({}, "worker names no state"),
+        ({"gzip_level": 1}, "unknown worker key gzip_level"),
+    ])
+    def test_a_malformed_worker_is_refused(self, worker, error):
+        row = synthetic([{"request": GET_PAGE, "expect": {"status": 200}}], worker=worker)
+        assert f"synthetic: {error}" in conf.validate_row(row, BODIES)
+
+
 class TestProviderPorts:
     def test_every_provider_module_has_its_port_listed_and_back(self):
         import os
