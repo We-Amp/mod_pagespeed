@@ -4214,7 +4214,7 @@ jobs:
   # URL corpus check. Downloads the pinned ada release, the googleurl
   # snapshot, abseil and the web-platform-tests data again (SHA-256
   # verified), rebuilds both corpus drivers and regenerates
-  # test/pagespeed/kernel/http/testdata/url-corpus-v1.tsv and its googleurl
+  # test/pagespeed/kernel/http/testdata/url-corpus-v2.tsv and its googleurl
   # reference file; the job fails unless every byte matches the committed
   # files. A changed upstream archive or a corpus that drifted from its
   # generator shows up within a day. Builds nothing of the product; findings

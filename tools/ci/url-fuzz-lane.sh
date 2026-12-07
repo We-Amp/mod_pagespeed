@@ -111,7 +111,7 @@ mkdir -p "${WORK}/seeds" "${WORK}/corpus" "${WORK}/crashes"
 
 # 1. Seeds. -n: never overwrite what the persisted corpus grew.
 python3 tools/url-corpus/fuzz_seeds.py \
-  test/pagespeed/kernel/http/testdata/url-corpus-v1.tsv "${WORK}/seeds" \
+  test/pagespeed/kernel/http/testdata/url-corpus-v2.tsv "${WORK}/seeds" \
   >> "${WORK}/replay.log" 2>&1
 "${BIN}/url_fuzz_replay" --dump_corpus="${WORK}/seeds" >> "${WORK}/replay.log" 2>&1
 cp -n "${WORK}/seeds"/* "${WORK}/corpus"/ 2>/dev/null

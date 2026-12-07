@@ -27,7 +27,7 @@ pagespeed_cc_test_library(
 # The shared URL corpus, for tests in other packages.
 filegroup(
     name = "url_corpus",
-    srcs = ["testdata/url-corpus-v1.tsv"],
+    srcs = ["testdata/url-corpus-v2.tsv"],
     visibility = ["//visibility:public"],
 )
 
@@ -125,7 +125,7 @@ pagespeed_cc_test(
 pagespeed_cc_test(
     name = "url_corpus_checksum_test",
     srcs = ["url_corpus_checksum_test.cc"],
-    data = glob(["testdata/url-corpus-v1*"]),
+    data = glob(["testdata/url-corpus-v2*"]),
     shard_count = 1,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
@@ -150,7 +150,7 @@ pagespeed_cc_test_library(
     name = "url_corpus_test_util",
     srcs = ["url_corpus_test_util.cc"],
     hdrs = ["url_corpus_test_util.h"],
-    data = glob(["testdata/url-corpus-v1*"]),
+    data = glob(["testdata/url-corpus-v2*"]),
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "//test/pagespeed/kernel/base:pagespeed_gtest",

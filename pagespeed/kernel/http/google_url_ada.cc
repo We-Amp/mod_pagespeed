@@ -361,4 +361,8 @@ constinit const UrlBackendOps kAdaUrlBackend = {
     "ada", &NewEmpty, &Parse, &CanonicalizePath, &DefaultPortForScheme,
 };
 
+bool AdaHostSpanTooLongForTest(StringPiece input) {
+  return HostSpanTooLong(input);
+}
+
 }  // namespace net_instaweb

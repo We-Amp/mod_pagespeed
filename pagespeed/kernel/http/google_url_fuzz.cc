@@ -407,16 +407,18 @@ const char* FuzzFoundClass(const std::string_view* base,
 }
 
 // The class of an input: a corpus class, else a class found by fuzzing,
-// else "-".
+// else "-".  The corpus's long-host class is left out: a long host is
+// compared as a short one is, with ada's 1 KB limit allowed for by
+// long-host-span, and a long IDNA host still falls in idn-host.
 const char* DifferenceClass(const std::string_view* base,
                             std::string_view input) {
   const StringPiece input_sp(input.data(), input.size());
   const char* cls;
   if (base == nullptr) {
-    cls = net_instaweb::UrlDifferenceClass(nullptr, input_sp);
+    cls = net_instaweb::UrlDifferenceClassWithoutLongHost(nullptr, input_sp);
   } else {
     const StringPiece base_sp(base->data(), base->size());
-    cls = net_instaweb::UrlDifferenceClass(&base_sp, input_sp);
+    cls = net_instaweb::UrlDifferenceClassWithoutLongHost(&base_sp, input_sp);
   }
   if (std::strcmp(cls, "-") != 0) return cls;
   const char* found = FuzzFoundClass(base, input);

@@ -27,10 +27,11 @@
 //
 // On each parser every URL must parse as a valid http(s) URL and decode to
 // the same filter, hash and original URLs; a signed URL's signature must
-// still verify.  Two known difference classes are the exception on ada,
+// still verify.  Known difference classes are the exception on ada,
 // each with its own expectation: a host with a space (the URL is invalid,
 // so it is refused) and a host with %2A (ada reads it as '*', so the URL
 // decodes to that host and a signature over the old spelling is refused).
+// A long-host URL whose host span is over 1 KB is refused on ada too.
 //
 // To write the file again (only ever on purpose: it pins what released
 // builds wrote), on the googleurl parser:
@@ -263,6 +264,19 @@ struct Expected {
   GoogleString decoded;
 };
 
+// Whether the host span of a URL (what follows "scheme://" up to the next
+// '/', '\\', '?' or '#', userinfo and port included) is longer than the
+// 1 KB ada accepts.
+bool HostSpanOverLimit(StringPiece spec) {
+  const size_t start = spec.find("://");
+  if (start == StringPiece::npos) {
+    return false;
+  }
+  const StringPiece rest = spec.substr(start + 3);
+  const size_t end = rest.find_first_of("/\\?#");
+  return (end == StringPiece::npos ? rest.size() : end) > 1024;
+}
+
 // Whether got, the decoding of url on the parser under test, is the one
 // expected for a URL of corpus class cls ("-" for none).  *classed is set
 // when the answer is the class's own expectation rather than the same one.
@@ -277,6 +291,13 @@ bool Matches(const Expected& want, const GoogleString& cls, bool ada,
   if (ada && cls == "space-in-host") {
     // The URL is invalid on ada: such URLs are no longer rewritten or
     // served (they fail closed).
+    *classed = true;
+    return !url.IsWebValid() && !got.named && !got.resource;
+  }
+  if (ada && cls == "long-host" && HostSpanOverLimit(url.UncheckedSpec())) {
+    // ada refuses a URL whose host span is over 1 KB (HostSpanTooLong in
+    // google_url_ada.cc), so a URL googleurl wrote with such a host is
+    // refused: it fails closed.
     *classed = true;
     return !url.IsWebValid() && !got.named && !got.resource;
   }
@@ -507,10 +528,13 @@ TEST_P(PagespeedUrlStabilityTest, WriteData) {
   GoogleString text = StrCat(
       "# .pagespeed. URL stability data, version 1.  Written by\n"
       "# pagespeed_url_stability_test.cc (its header says how) on the\n"
-      "# googleurl parser; do not edit by hand.  url-corpus-v1.tsv sha256: ",
+      "# googleurl parser; do not edit by hand.  ",
+      url_corpus::kCorpusName, " sha256: ",
       url_corpus::Sha256Hex(url_corpus::ReadTestData(url_corpus::kCorpusName)),
       "\n#\n# SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause\n"
-      "# Part 2 is derived from url-corpus-v1.tsv: same sources and licenses\n"
+      "# Part 2 is derived from ",
+      url_corpus::kCorpusName,
+      ": same sources and licenses\n"
       "# (see its header).\n",
       kHeader, "\n", out);
   FILE* f = fopen(out_path, "wb");

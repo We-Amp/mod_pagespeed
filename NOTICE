@@ -85,7 +85,7 @@ Files: third_party/redis-crc/*
 Copyright: 2006-2015 Salvatore Sanfilippo
 License: BSD-3-clause
 
-Files: test/pagespeed/kernel/http/testdata/url-corpus-v1*.tsv
+Files: test/pagespeed/kernel/http/testdata/url-corpus-v2*.tsv
 Copyright: web-platform-tests contributors
 License: BSD-3-clause
 Comment: The rows whose source column is "wpt" are derived from
