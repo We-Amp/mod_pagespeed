@@ -593,6 +593,35 @@ cc_binary(
     win_def_file = "daemon_stub_html_serve_16.def",
 )
 
+# The 1.16 set and the C API 1.17 set (the worker's statement that it derives
+# Markdown copies of module-stored pages). The 1.17 set is bound only when the
+# reported minor is 17 or later.
+cc_binary(
+    name = "libdaemon_stub_html_serve_17.so",
+    testonly = True,
+    srcs = ["daemon_stub_lib.cc"],
+    defines = [
+        "PS_STUB_HTML_POLICY",
+        "PS_STUB_HTML_SERVE",
+        "PS_STUB_HTML_SERVE_15",
+        "PS_STUB_HTML_SERVE_16",
+        "PS_STUB_HTML_SERVE_17",
+    ],
+    linkopts = select({
+        "@platforms//os:linux": ["-nostdlib++"],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    linkstatic = True,
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "@platforms//os:windows": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = ["//visibility:public"],
+    win_def_file = "daemon_stub_html_serve_17.def",
+)
+
 # The 1.16 set less ps_markdown_select_encoding (the last symbol the binding
 # resolves), while reporting 1.16: the 1.15 set is bound and none of the 1.16
 # one is.
@@ -690,6 +719,7 @@ pagespeed_cc_test(
         ":libdaemon_stub_html_serve_15_partial.so",
         ":libdaemon_stub_html_serve_16.so",
         ":libdaemon_stub_html_serve_16_partial.so",
+        ":libdaemon_stub_html_serve_17.so",
         ":libdaemon_stub_html_serve_partial.so",
         ":libdaemon_stub_no_site.so",
     ],

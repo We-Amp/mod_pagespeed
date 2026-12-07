@@ -614,6 +614,64 @@ TEST_F(DaemonHtmlEngineTest, AnOlderLibraryMakesNoVolumeCallAtAll) {
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
 }
 
+// C API 1.17: the worker states whether it derives the Markdown copies of
+// pages this module stores, and from then on it does so in html_mode full
+// too.  Its statement decides; its html_mode is not consulted.
+TEST_F(DaemonHtmlEngineTest, TheWorkersStatementDecidesNotItsHtmlMode) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
+  abi_.mutable_injection()->module_markdown = 1;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_TRUE(engine->serving()) << "full, with the copies stated";
+  EXPECT_EQ(1, CallsOf("ps_read_shared_config_module_markdown"));
+  EXPECT_EQ(0, CallsOf("ps_read_shared_config_html_mode"));
+
+  // The worker stops deriving them (its html_mode went to off): report-only,
+  // with a reason that says so, even though the fake's mode reads markdown.
+  abi_.mutable_injection()->html_mode = kPsHtmlModeMarkdownStatic;
+  abi_.mutable_injection()->module_markdown = 0;
+  engine->OnPurgePollTick();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_NE(GoogleString::npos,
+            Logged().find("does not derive Markdown copies of pages this "
+                          "module stores"))
+      << Logged();
+
+  // And back.
+  abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
+  abi_.mutable_injection()->module_markdown = 1;
+  engine->OnPurgePollTick();
+  EXPECT_TRUE(engine->serving());
+  EXPECT_NE(GoogleString::npos, Logged().find("allow serving")) << Logged();
+}
+
+// A worker that states nothing (-1: it predates C API 1.17), or a library
+// without the 1.17 set, keeps the earlier rule: only a markdown-* html_mode
+// means the worker derives the copies, so full runs report-only.
+TEST_F(DaemonHtmlEngineTest, WithoutTheStatementOnlyAMarkdownModeServes) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
+  for (const bool set17 : {true, false}) {
+    SCOPED_TRACE(set17 ? "older worker" : "older library");
+    abi_.mutable_injection()->has_set_17 = set17;
+    // Without the set the library is never asked, whatever the worker says.
+    abi_.mutable_injection()->module_markdown = set17 ? -1 : 1;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    EXPECT_FALSE(engine->serving()) << "full";
+    abi_.mutable_injection()->html_mode = kPsHtmlModeMarkdownRendered;
+    engine->OnPurgePollTick();
+    EXPECT_TRUE(engine->serving()) << "markdown-rendered";
+    abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
+    engine->OnPurgePollTick();
+    EXPECT_FALSE(engine->serving());
+    EXPECT_NE(GoogleString::npos,
+              Logged().find("html_mode is not markdown-static or "
+                            "markdown-rendered"))
+        << Logged();
+  }
+}
+
 TEST_F(DaemonHtmlEngineTest, TheCommitRunsOnThePortAndReleasesTheBudget) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   class DeferringPort : public InlinePort {

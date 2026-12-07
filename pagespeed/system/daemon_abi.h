@@ -756,6 +756,19 @@ inline constexpr int kHtmlServe15SetMinor = 15;
 // request bits.
 inline constexpr int kHtmlServe16SetMinor = 16;
 
+// The 1.17 set: the worker's own statement that it derives the Markdown copy
+// of pages this module stores (ps_read_shared_config_module_markdown).  From
+// 1.17 the worker does so whenever agent optimization is on and its html_mode
+// is not off, full included; its html_mode then governs only the optimizer's
+// own nginx front.
+//
+// BOUND OPTIONALLY, AS ONE SET, AND ONLY ON TOP OF THE 1.16 SET.  Without it,
+// or when the worker states nothing (-1: a worker that predates the key), the
+// HTML cache keeps the earlier rule: only a markdown-* html_mode
+// (ReadSharedConfigHtmlMode) means the worker derives the copies, which is
+// exact for such a worker.
+inline constexpr int kHtmlServe17SetMinor = 17;
+
 // Sentinel-shaped alternate ids the HTML cache reads by exact id.  The
 // content-hash record (0x3C) and the Markdown copy (0x7C) are the
 // optimizer's; the withheld marker (0xCC, published at 1.13) is its record
@@ -884,9 +897,10 @@ inline constexpr size_t kPsHtmlHashBytes = 32;
 // closing quote, not counting the NUL.
 inline constexpr size_t kPsHtmlMarkdownEtagChars = 24;
 
-// The worker's HTML mode as ReadSharedConfigHtmlMode reports it.  Only the
-// two MARKDOWN values mean the worker derives a copy of a page this module
-// stored.
+// The worker's HTML mode as ReadSharedConfigHtmlMode reports it.  For a
+// worker that does not state ReadSharedConfigModuleMarkdown (it answers -1),
+// only the two MARKDOWN values mean the worker derives a copy of a page this
+// module stored.
 inline constexpr int kPsHtmlModeOff = 0;
 inline constexpr int kPsHtmlModeMarkdownStatic = 1;
 inline constexpr int kPsHtmlModeMarkdownRendered = 2;
@@ -1484,6 +1498,29 @@ class DaemonAbi {
   // timer, never per request.
   virtual int ReadSharedConfigMarkdownCodings(
       const char* /*cache_path*/) const {
+    return -1;
+  }
+
+  // ---------------------------------------------------------------------
+  // The 1.17 set (see kHtmlServe17SetMinor).
+  //
+  // True only when HasHtmlServe16Set() is, the library reports minor
+  // kHtmlServe17SetMinor or later, AND it exports the entry point below.
+  virtual bool HasHtmlServe17Set() const { return false; }
+
+  // Why HasHtmlServe17Set() is false, as one clause for an operator's log.
+  // Empty when the set is bound.
+  virtual GoogleString HtmlServe17SetUnavailableReason() const {
+    return "the optimizer library binding does not provide C API 1.17";
+  }
+
+  // ps_read_shared_config_module_markdown: 1 when the worker derives the
+  // Markdown copy of pages this module stores (agent optimization on and an
+  // html_mode other than off), 0 when it does not, -1 when it states nothing
+  // (a worker that predates the key, a missing config) or the set is
+  // unbound.  On -1 the caller applies the earlier rule (a markdown-*
+  // ReadSharedConfigHtmlMode).  Reads a file: on a timer, never per request.
+  virtual int ReadSharedConfigModuleMarkdown(const char* /*cache_path*/) const {
     return -1;
   }
 

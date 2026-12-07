@@ -86,17 +86,27 @@ module and the worker have to agree:
   URL Rewrite) and carries the record of the policy it was stored under, which
   needs it. With an older library the module logs one warning and stays in
   `report-only`: nothing is stored or served, Markdown copies included.
-- The optimizer worker must run with `--html-mode markdown-static` (or
-  `markdown-rendered`) and `--agent-optimize`. `html_mode` is a setting of the
-  whole worker, not of one site. The worker derives the copy from the stored
-  page alone: no browser runs and no request leaves the worker.
-  The Docker images set `--agent-optimize` with `PAGESPEED_AGENT_OPTIMIZE=true`
-  but have no variable for the HTML mode yet, and they do not pass arguments
-  through. Set the mode with the `html_mode` key in `pagespeed.json`, which the
-  worker reads at start from the directory that holds its cache volume (the
-  data directory, `/data` by default, in the images), or with
-  `PATCH /v1/config` on the worker's management API (enabled with
-  `PAGESPEED_API_PORT` or `PAGESPEED_API_SOCKET` in the images).
+- The optimizer worker must run with `--agent-optimize` and must derive the
+  Markdown copies of pages this module stores. The worker derives the copy
+  from the stored page alone: no browser runs, no request leaves the worker
+  and no optimized HTML variant is written, whatever its `html_mode`.
+  - An optimizer whose library publishes C API 1.17 states this itself
+    (`derives_module_markdown` in `pagespeed-shared.conf`, read with
+    `ps_read_shared_config_module_markdown`): it derives the copies in every
+    `html_mode` but `off`, `full` (the default) included. `html_mode` then
+    governs only the optimizer's own nginx front, so a worker that also
+    serves that front keeps optimizing its HTML. Nothing more to set.
+  - With an older optimizer (worker or library), the module falls back to the
+    earlier rule: the worker must run with `--html-mode markdown-static` (or
+    `markdown-rendered`). `html_mode` is a setting of the whole worker, not of
+    one site. The Docker images set `--agent-optimize` with
+    `PAGESPEED_AGENT_OPTIMIZE=true` but have no variable for the HTML mode
+    yet, and they do not pass arguments through. Set the mode with the
+    `html_mode` key in `pagespeed.json`, which the worker reads at start from
+    the directory that holds its cache volume (the data directory, `/data` by
+    default, in the images), or with `PATCH /v1/config` on the worker's
+    management API (enabled with `PAGESPEED_API_PORT` or
+    `PAGESPEED_API_SOCKET` in the images).
 - The module needs `AgentOptimize on` and `DaemonHtmlCache serve-variants`.
 - A `LogDir` is needed for the decision log (below).
 - nginx must be 1.13.10 or later.
@@ -107,8 +117,9 @@ Do the steps in this order.
 
 1. Install the optimizer and restart it before you reload the web server. A
    worker from before this release refuses the module's notifications.
-2. Start the worker with `--html-mode markdown-static` and `--agent-optimize`
-   (or set `html_mode` as described above).
+2. Start the worker with `--agent-optimize`. With an optimizer from before
+   C API 1.17, also set `--html-mode markdown-static` (or set `html_mode` as
+   described above).
 3. Set `report-only` first, with `AgentOptimize on`, and let traffic run:
 
    Apache. Set both directives in the `VirtualHost` (or at server level, which
@@ -138,8 +149,10 @@ Do the steps in this order.
    would gain nothing from `serve-variants`.
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
-   why (for example, that the worker's `html_mode` is not a Markdown mode, or
-   that the optimizer library is older than C API 1.15) each time that state
+   why (for example, that the worker does not derive Markdown copies of pages
+   this module stores because its `html_mode` is `off`, that an optimizer from
+   before C API 1.17 is not in a Markdown mode, or that the optimizer library
+   is older than C API 1.15) each time that state
    changes, and keeps running as `report-only`;
    `daemon_html_serve_unavailable` counts the HTML responses seen in that
    state.

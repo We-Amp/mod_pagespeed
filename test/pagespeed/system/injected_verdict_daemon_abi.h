@@ -133,6 +133,12 @@ struct HtmlServeInjection {
   // ps_read_shared_config_markdown_codings.
   int markdown_codings =
       (1 << kPsMarkdownEncodingGzip) | (1 << kPsMarkdownEncodingBr);
+
+  // The 1.17 set.  Off by default; with it,
+  // ps_read_shared_config_module_markdown answers module_markdown (1, 0, or
+  // -1 for a worker that states nothing).
+  bool has_set_17 = false;
+  int module_markdown = -1;
   // ps_html_serve_classify: the verdicts of successive calls; once used up,
   // `verdict` answers every further call.
   std::vector<PsHtmlServeVerdict> verdicts;
@@ -432,6 +438,20 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
     Record("ps_read_shared_config_markdown_codings", {Str(cache_path)});
     if (!HasHtmlServe16Set()) return -1;
     return injection_.markdown_codings;
+  }
+
+  // The 1.17 set.
+  bool HasHtmlServe17Set() const override {
+    return HasHtmlServe16Set() && injection_.has_set_17;
+  }
+  GoogleString HtmlServe17SetUnavailableReason() const override {
+    return HasHtmlServe17Set() ? GoogleString()
+                               : "the fake library reports C API 1.16";
+  }
+  int ReadSharedConfigModuleMarkdown(const char* cache_path) const override {
+    Record("ps_read_shared_config_module_markdown", {Str(cache_path)});
+    if (!HasHtmlServe17Set()) return -1;
+    return injection_.module_markdown;
   }
 
   int HtmlRequestGuard(const char* raw_path, const char* const* names,
