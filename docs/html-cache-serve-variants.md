@@ -135,7 +135,10 @@ Do the steps in this order.
    `<LogDir>/daemon-html`
    gives the reason for each page. Read them before going on. If most of your
    pages are refused for `no_lifetime`, `vary`, `headers` or `private`, they
-   would gain nothing from `serve-variants`.
+   would gain nothing from `serve-variants`. Pages counted in
+   `daemon_html_refused_no_lifetime_absent` can be stored for agents with
+   `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is stored and what is
+   served").
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
    why (for example, that the worker's `html_mode` is not a Markdown mode, or
@@ -166,9 +169,18 @@ A page is stored only when all of these hold:
   an exact `ServerAlias`; nginx an exact `server_name`). Wildcard aliases and
   requests that reach the default host are not stored.
 - The origin gave it an explicit lifetime (`max-age`, `s-maxage` or
-  `Expires`). A page without one, and a `no-cache` page, gains nothing yet.
-  On nginx, an `add_header Cache-Control` beside the origin's own line leaves
-  the page with no lifetime (see "nginx" below).
+  `Expires`). A page without one, and a `no-cache` page, is refused for
+  `no_lifetime`, counted in two parts: `no_lifetime_absent` when neither the
+  origin nor your server configuration sent any caching header
+  (`Cache-Control` or a targeted one such as `CDN-Cache-Control`, `Expires`,
+  `Pragma`, `Surrogate-Control`, `X-Accel-Expires`), and
+  `no_lifetime_no_cache` when one was sent that gives no usable lifetime
+  (`no-cache`, `max-age=0`, an `Expires` in the past). The module's own
+  `Cache-Control: max-age=0, no-cache` on rewritten HTML is not the origin's
+  and never counts. On nginx, an `add_header Cache-Control` beside the
+  origin's own line leaves the page with no lifetime (see "nginx" below).
+- Or, with `DaemonHtmlCacheAgentDefaultMaxAge` set (below), the page is one
+  refused for `no_lifetime_absent` alone.
 - Its headers allow a shared cache to keep it: no `Set-Cookie`,
   `Cache-Control: private` or `no-store`, and no `Vary` naming anything other
   than `Accept-Encoding`.
@@ -187,6 +199,33 @@ A page is stored only when all of these hold:
 A page whose response carries a `CDN-Cache-Control` or `Surrogate-Control`
 header added by your server configuration is refused, so a site that adds one
 to every HTML response gets no HTML cache.
+
+`DaemonHtmlCacheAgentDefaultMaxAge` (seconds, 0 to 86400; default 0, off) is a
+lifetime for pages whose origin sent no caching header at all, used only to
+answer AI agents. Set it at server or virtual host level (Apache), or in the
+`http` or `server` block (nginx); it is not accepted per directory or
+location. It applies only when all of these hold:
+
+- `DaemonHtmlCache` serves (not `report-only`), with `AgentOptimize on`,
+  `DaemonHtmlCacheServeScope agents` (the default) and an optimizer library
+  that publishes C API 1.15 or later. Otherwise the module logs once, when the
+  configuration is loaded, that the setting has no effect, and why.
+- The page would be refused for `no_lifetime_absent` and for nothing else:
+  every other condition above holds. A page with `no-cache`, `private`,
+  `no-store`, `Set-Cookie`, or any other caching header, is never stored
+  through it.
+- The request that stores the page is anonymous: no cookie that is not
+  ignored, no `Authorization`, no authenticated user.
+
+Such a page is stored with that lifetime, capped by `DaemonHtmlCacheMaxAge`
+when that is set. The stored headers are still the origin's, and no header is
+added to any response. The entry is marked with the setting: only a lookup
+under `DaemonHtmlCacheServeScope agents` with the same value ever uses it.
+Under `DaemonHtmlCacheServeScope all`, or after the value changes or is set
+back to 0, the entry is not served (it counts as a policy mismatch) until the
+page is stored again. `daemon_html_would_store_agent_default` counts these
+stores. In `report-only`, `daemon_html_refused_no_lifetime_absent` counts the
+pages the setting would make storable.
 
 The Markdown copy is served only for a `GET` or `HEAD` request that prefers it
 (`text/markdown` listed with a q-value at least that of `text/html`). A request
@@ -334,6 +373,8 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | Counter | Meaning |
 |---|---|
 | `daemon_html_evaluated`, `daemon_html_would_store`, `daemon_html_refused`, `daemon_html_refused_<reason>` | The judgement of each HTML response, as in `report-only` (the engine's own refusals below excepted). A request the request policy refuses at the store (for its credentials, a request header or its path) counts once in `daemon_html_evaluated` and `daemon_html_refused`, in every mode. |
+| `daemon_html_refused_no_lifetime_absent`, `daemon_html_refused_no_lifetime_no_cache` | The two parts of `daemon_html_refused_no_lifetime`, which is their sum: no caching header from the origin or the server configuration, or one that gives no usable lifetime (see "What is stored and what is served"). The module's own `no-cache` on rewritten HTML counts as no header. |
+| `daemon_html_would_store_agent_default` | Inside `daemon_html_would_store`: pages stored only through `DaemonHtmlCacheAgentDefaultMaxAge`. |
 | `daemon_html_stored`, `daemon_html_removed`, `daemon_html_removed_on_refusal` | Entries written and removed. |
 | `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
 | `daemon_html_refused_request_header` | Requests refused for a request header (a script's request, or with optimizer C API 1.15 a header the cache key does not contain). This counter (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. Only the store's count is part of `daemon_html_evaluated` and `daemon_html_refused`. |

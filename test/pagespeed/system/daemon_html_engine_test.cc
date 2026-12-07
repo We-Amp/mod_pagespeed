@@ -9,6 +9,7 @@
 #include "pagespeed/system/daemon_html_engine.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -19,6 +20,7 @@
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/cache/purge_set.h"
@@ -359,15 +361,23 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   }
 
   int HtmlStoreClassify(int mode, const char*, const char*,
-                        uint32_t request_flags, int, const char* const*,
-                        const char* const*, size_t, uint64_t, int, const char*,
-                        size_t, uint64_t, uint32_t, int* out_reason,
-                        uint32_t* out_lifetime_s, uint32_t* out_flags,
-                        uint16_t* out_cc_flags, int* out_sidecar, char* detail,
-                        size_t capacity,
+                        uint32_t request_flags, int, const char* const* names,
+                        const char* const* values, size_t count, uint64_t, int,
+                        const char*, size_t, uint64_t, uint32_t,
+                        int* out_reason, uint32_t* out_lifetime_s,
+                        uint32_t* out_flags, uint16_t* out_cc_flags,
+                        int* out_sidecar, char* detail, size_t capacity,
                         size_t* out_detail_len) const override {
     store_modes.push_back(mode);
     store_request_flags.push_back(request_flags);
+    DaemonHtmlHeaderLines view;
+    for (size_t i = 0; i < count; ++i) view.emplace_back(names[i], values[i]);
+    store_views.push_back(view);
+    if (by_lifetime) {
+      return ClassifyByLifetime(mode, request_flags, view, out_reason,
+                                out_lifetime_s, out_flags, out_cc_flags,
+                                out_sidecar, detail, capacity, out_detail_len);
+    }
     std::pair<int, const char*> v = {kPsHtmlStoreActionRefuse, "mode"};
     if (!verdicts_.empty()) {
       v = verdicts_.front();
@@ -420,12 +430,73 @@ class StoreAbi : public InjectedVerdictDaemonAbi {
   }
   GoogleString ignorable_value;
 
-  // The mode and request flags of every store classification, in order.
+  // The mode, request flags and header view of every store classification,
+  // in order.
   mutable std::vector<int> store_modes;
   mutable std::vector<uint32_t> store_request_flags;
+  mutable std::vector<DaemonHtmlHeaderLines> store_views;
+
+  // When set, the store classifier answers from the view instead of the
+  // queue, as the library's lifetime rule does in outline: a positive
+  // max-age without no-cache stores (refused for `refuse_with_lifetime`
+  // when that is set, as a later rule would); anything else refuses as
+  // no_lifetime.  The request is anonymous unless it carried a credential
+  // or a blocking cookie.
+  bool by_lifetime = false;
+  const char* refuse_with_lifetime = nullptr;
 
  private:
-  static constexpr const char* kReasons[] = {"none", "mode", "private"};
+  int ClassifyByLifetime(int mode, uint32_t request_flags,
+                         const DaemonHtmlHeaderLines& view, int* out_reason,
+                         uint32_t* out_lifetime_s, uint32_t* out_flags,
+                         uint16_t* out_cc_flags, int* out_sidecar, char* detail,
+                         size_t capacity, size_t* out_detail_len) const {
+    uint32_t max_age = 0;
+    bool no_cache = false;
+    uint16_t cc = 0;
+    for (const auto& [name, value] : view) {
+      if (!StringCaseEqual(name, "Cache-Control")) continue;
+      cc |= kPsCcOriginHeaderPresent;
+      if (value.find("no-cache") != GoogleString::npos) {
+        no_cache = true;
+        cc |= kPsCcOriginNoCache;
+      }
+      const size_t at = value.find("max-age=");
+      if (at != GoogleString::npos) {
+        max_age = static_cast<uint32_t>(atoi(value.c_str() + at + 8));
+      }
+    }
+    *out_flags = (request_flags & 7u) == 0 ? kPsHtmlStoreFlagRequestAnonymous
+                                           : 0u;
+    *out_cc_flags = cc;
+    *out_sidecar = 0;
+    *out_detail_len = 0;
+    if (capacity > 0) detail[0] = '\0';
+    const char* reason = "no_lifetime";
+    int action = kPsHtmlStoreActionRefuse;
+    *out_lifetime_s = 0;
+    if (max_age > 0 && !no_cache) {
+      *out_lifetime_s = max_age;
+      *out_flags |= 1u;  // PS_HTML_STORE_FLAG_LIFETIME_EXPLICIT
+      if (refuse_with_lifetime != nullptr) {
+        reason = refuse_with_lifetime;
+      } else {
+        reason = "none";
+        action = mode == kPsHtmlCacheReportOnly ? kPsHtmlStoreActionWouldStore
+                                                : kPsHtmlStoreActionStore;
+      }
+    }
+    *out_reason = 0;
+    for (size_t i = 0; i < std::size(kReasons); ++i) {
+      if (GoogleString(kReasons[i]) == reason) {
+        *out_reason = static_cast<int>(i);
+      }
+    }
+    return action;
+  }
+
+  static constexpr const char* kReasons[] = {"none", "mode", "private",
+                                             "no_lifetime", "size"};
   mutable std::vector<std::pair<int, const char*>> verdicts_;
 };
 
@@ -1732,6 +1803,364 @@ TEST_F(DaemonHtmlEngineTest, ApplyPolicySettingsForPortLogsGuardWarnings) {
 // The scheme nginx and IIS key a page on: the connection's, or with
 // RespectXForwardedProto the first X-Forwarded-Proto line naming http or
 // https, as the URL this module builds reads it.
+// --- the no_lifetime split and DaemonHtmlCacheAgentDefaultMaxAge --------
+
+class DaemonHtmlNoLifetimeTest : public DaemonHtmlEngineTest {
+ protected:
+  DaemonHtmlNoLifetimeTest() { abi_.by_lifetime = true; }
+
+  // One captured 200: the origin's lines, the set the rewriter wrote back
+  // (the baseline; the origin's when null) and the set at the final view
+  // (the baseline when null).  The store snapshot is the baseline.
+  void Record(DaemonHtmlEngine* engine, DaemonHtmlPort* port,
+              const DaemonHtmlHeaderLines& origin,
+              const DaemonHtmlHeaderLines* baseline = nullptr,
+              const DaemonHtmlHeaderLines* final_lines = nullptr,
+              const DaemonHtmlRequestFacts* facts = nullptr) {
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts == nullptr ? MarkdownRequest() : *facts,
+                               port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(200);
+    rec->SetOriginHeaders(origin);
+    const DaemonHtmlHeaderLines& base =
+        baseline == nullptr ? origin : *baseline;
+    rec->SetBaselineHeaders(base);
+    rec->NoteStoreHeaders(base);
+    rec->NoteFinalHeaders(final_lines == nullptr ? base : *final_lines);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->set_body_ended();
+    rec->Finish(false);
+  }
+
+  int64 Count(const char* name) { return stats_.GetVariable(name)->Get(); }
+
+  // Whether `view` holds the line exactly.
+  static bool HasLine(const DaemonHtmlHeaderLines& view, const char* name,
+                      const char* value) {
+    for (const auto& line : view) {
+      if (StringCaseEqual(line.first, name) && line.second == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // The arguments of the first ps_html_store_write_params call.
+  std::vector<GoogleString> WriteParamsArgs() const {
+    for (const InjectedHtmlCall& c : abi_.html_calls()) {
+      if (c.fn == "ps_html_store_write_params") return c.args;
+    }
+    return {};
+  }
+
+  // An agent-default store: serve-variants under the agents scope, with the
+  // default lifetime set.
+  void ConfigureAgentDefault(uint32_t seconds) {
+    config_.serve_scope = kPsHtmlServeScopeAgents;
+    config_.agent_default_max_age_s = seconds;
+  }
+
+  const DaemonHtmlHeaderLines kHtmlOnly = {{"Content-Type", "text/html"}};
+};
+
+// Every no_lifetime refusal is counted in one of its two parts, which sum to
+// it, in report-only and when storing: no caching line at all, or one that
+// gives no usable lifetime.  The lines are read as the origin sent them and
+// as the server sends them, never the module's own: its max-age=0, no-cache
+// on rewritten HTML leaves a page with no caching header absent.
+TEST_F(DaemonHtmlNoLifetimeTest, NoLifetimeSplitsByWhatTheOriginSent) {
+  const DaemonHtmlHeaderLines kModuleRewrote = {
+      {"Content-Type", "text/html"}, {"Cache-Control", "max-age=0, no-cache"}};
+  const DaemonHtmlHeaderLines kNoCache = {{"Content-Type", "text/html"},
+                                          {"Cache-Control", "no-cache"}};
+  struct Case {
+    const char* what;
+    DaemonHtmlHeaderLines origin;
+    const DaemonHtmlHeaderLines* baseline;
+    const DaemonHtmlHeaderLines* final_lines;
+    bool absent;
+  };
+  const Case kCases[] = {
+      {"no caching header", kHtmlOnly, nullptr, nullptr, true},
+      {"the module's own no-cache", kHtmlOnly, &kModuleRewrote,
+       &kModuleRewrote, true},
+      {"no-cache", kNoCache, nullptr, nullptr, false},
+      {"max-age=0",
+       {{"Content-Type", "text/html"}, {"Cache-Control", "max-age=0"}},
+       nullptr,
+       nullptr,
+       false},
+      {"Cache-Control without a lifetime",
+       {{"Content-Type", "text/html"}, {"Cache-Control", "public"}},
+       nullptr,
+       nullptr,
+       false},
+      {"an Expires in the past",
+       {{"Content-Type", "text/html"},
+        {"Expires", "Thu, 01 Jan 1970 00:00:00 GMT"}},
+       nullptr,
+       nullptr,
+       false},
+      {"Pragma",
+       {{"Content-Type", "text/html"}, {"Pragma", "no-cache"}},
+       nullptr,
+       nullptr,
+       false},
+      // The server removed the origin's line: the origin still sent it.
+      {"the origin's no-cache, removed", kNoCache, nullptr, &kHtmlOnly, false},
+      // The server's configuration added one: the response carries it.
+      {"a no-cache the server added", kHtmlOnly, nullptr, &kNoCache, false},
+  };
+  for (const DaemonHtmlMode mode :
+       {DaemonHtmlMode::kReportOnly, DaemonHtmlMode::kServeVariants}) {
+    config_.mode = mode;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    for (const Case& c : kCases) {
+      const int64 absent = Count("daemon_html_refused_no_lifetime_absent");
+      const int64 no_cache = Count("daemon_html_refused_no_lifetime_no_cache");
+      const int64 total = Count("daemon_html_refused_no_lifetime");
+      Record(engine.get(), &port, c.origin, c.baseline, c.final_lines);
+      EXPECT_EQ(total + 1, Count("daemon_html_refused_no_lifetime")) << c.what;
+      EXPECT_EQ(absent + (c.absent ? 1 : 0),
+                Count("daemon_html_refused_no_lifetime_absent"))
+          << c.what;
+      EXPECT_EQ(no_cache + (c.absent ? 0 : 1),
+                Count("daemon_html_refused_no_lifetime_no_cache"))
+          << c.what;
+    }
+    EXPECT_EQ(Count("daemon_html_refused_no_lifetime"),
+              Count("daemon_html_refused_no_lifetime_absent") +
+                  Count("daemon_html_refused_no_lifetime_no_cache"));
+  }
+  // Two modes, nine responses each; nothing was stored or lifted.
+  EXPECT_EQ(18, Count("daemon_html_refused"));
+  EXPECT_EQ(18, Count("daemon_html_refused_no_lifetime"));
+  EXPECT_EQ(0, Count("daemon_html_would_store"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+}
+
+// With DaemonHtmlCacheAgentDefaultMaxAge, a page with no caching header, for
+// an anonymous request, is stored with that lifetime: classified again with
+// it stated, recorded with the lifetime but no directive the origin did not
+// send, its header block the origin's lines, under the agent-default stamp.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAnAbsentPageForAgents) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+  InlinePort port;
+  Record(engine.get(), &port, kHtmlOnly);
+  // Both views plain, then both with the default stated.
+  ASSERT_EQ(4u, abi_.store_views.size());
+  EXPECT_FALSE(HasLine(abi_.store_views[0], "Cache-Control", "max-age=300"));
+  EXPECT_FALSE(HasLine(abi_.store_views[1], "Cache-Control", "max-age=300"));
+  EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=300"));
+  EXPECT_TRUE(HasLine(abi_.store_views[3], "Cache-Control", "max-age=300"));
+  const std::vector<GoogleString> args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 4u);
+  EXPECT_EQ("300", args[1]);  // lifetime_s
+  EXPECT_EQ("0", args[3]);    // cc_flags: the origin sent no Cache-Control
+  ASSERT_EQ(1u, abi_.sidecar_writes().size());
+  for (const auto& line : abi_.sidecar_writes()[0]) {
+    EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
+  }
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(0x5A5A, 300),
+            abi_.sidecar_stamps()[0]);
+  EXPECT_NE(0x5A5Au, abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_stored"));
+  EXPECT_EQ(1, Count("daemon_html_would_store"));
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime_absent"));
+
+  // A page the origin gave a lifetime is stored as before: its own
+  // lifetime, the request's own stamp, no second classification.
+  abi_.ResetHtmlCalls();
+  abi_.store_views.clear();
+  Record(engine.get(), &port, kOrigin);
+  EXPECT_EQ(2u, abi_.store_views.size());
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(0x5A5Au, abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+}
+
+// DaemonHtmlCacheMaxAge caps the default lifetime, and the stamp records the
+// capped value.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIsCappedByMaxAge) {
+  ConfigureAgentDefault(300);
+  config_.max_age_s = 60;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  Record(engine.get(), &port, kHtmlOnly);
+  ASSERT_EQ(4u, abi_.store_views.size());
+  EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=60"));
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(0x5A5A, 60), abi_.sidecar_stamps()[0]);
+  const std::vector<GoogleString> args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 2u);
+  EXPECT_EQ("60", args[1]);
+}
+
+// Never for a page that sent a caching line (no-cache, or one the module's
+// own rewrite does not explain), and every other refusal still applies to a
+// page the default would lift.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsAnotherRefusal) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  Record(engine.get(), &port,
+         {{"Content-Type", "text/html"}, {"Cache-Control", "no-cache"}});
+  EXPECT_EQ(2u, abi_.store_views.size());
+  EXPECT_EQ(1, Count("daemon_html_refused_no_lifetime_no_cache"));
+  // The origin's no-cache that the server removed still counts.
+  const DaemonHtmlHeaderLines kRemoved = kHtmlOnly;
+  Record(engine.get(), &port,
+         {{"Content-Type", "text/html"}, {"Cache-Control", "no-cache"}},
+         nullptr, &kRemoved);
+  EXPECT_EQ(4u, abi_.store_views.size());
+  EXPECT_EQ(2, Count("daemon_html_refused_no_lifetime_no_cache"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+
+  // A later rule refuses the page the default would lift: that refusal is
+  // the reason, and nothing is stored.
+  abi_.refuse_with_lifetime = "size";
+  Record(engine.get(), &port, kHtmlOnly);
+  EXPECT_EQ(8u, abi_.store_views.size());
+  EXPECT_EQ(1, Count("daemon_html_refused_size"));
+  EXPECT_EQ(2, Count("daemon_html_refused_no_lifetime"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+}
+
+// Only for an anonymous request: a request with a blocking cookie that the
+// explicit-public policy lets reach the library is not lifted.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverForACredentialedRequest) {
+  ConfigureAgentDefault(300);
+  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  const DaemonHtmlRequestFacts facts = AnalyticsCookieRequest();
+  Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, &facts);
+  ASSERT_EQ(2u, abi_.store_views.size());
+  EXPECT_NE(0u, abi_.store_request_flags[0] & kStoreRequestHasCookieBit);
+  EXPECT_EQ(1, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+}
+
+// The setting has no effect, and says so once, under the scope all, with a
+// library older than C API 1.15, and in report-only (where the absent count
+// is what it would store).
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIgnoredLogsOnce) {
+  struct Case {
+    const char* what;
+    int scope;
+    bool set_15;
+    DaemonHtmlMode mode;
+    const char* logged;
+  };
+  const Case kCases[] = {
+      {"scope all", kPsHtmlServeScopeAll, true, DaemonHtmlMode::kServeVariants,
+       "only under DaemonHtmlCacheServeScope agents"},
+      {"below 1.15", kPsHtmlServeScopeAgents, false,
+       DaemonHtmlMode::kServeVariants, "older than C API 1.15"},
+      {"report-only", kPsHtmlServeScopeAgents, true,
+       DaemonHtmlMode::kReportOnly, "only when DaemonHtmlCache serves"},
+  };
+  for (const Case& c : kCases) {
+    abi_.mutable_injection()->has_set_15 = c.set_15;
+    config_.mode = c.mode;
+    ConfigureAgentDefault(300);
+    config_.serve_scope = c.scope;
+    const size_t mark = Logged().size();
+    const size_t views = abi_.store_views.size();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    Record(engine.get(), &port, kHtmlOnly);
+    Record(engine.get(), &port, kHtmlOnly);
+    const GoogleString logged = Logged().substr(mark);
+    EXPECT_NE(GoogleString::npos,
+              logged.find("DaemonHtmlCacheAgentDefaultMaxAge 300 has no "
+                          "effect"))
+        << c.what << ": " << logged;
+    EXPECT_NE(GoogleString::npos, logged.find(c.logged)) << c.what;
+    // Once, not per response.
+    EXPECT_EQ(logged.find("has no effect"), logged.rfind("has no effect"))
+        << c.what;
+    // Never classified again: two views per response.
+    EXPECT_EQ(views + 4, abi_.store_views.size()) << c.what;
+    EXPECT_EQ(0, Count("daemon_html_stored")) << c.what;
+  }
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+}
+
+// A lookup sends the agent-default stamp only for an entry that records it,
+// and only while the same default applies under the agents scope; any other
+// lookup sends the request's own stamp, which the entry does not match
+// (policy_mismatch): never served under the scope all, nor once the setting
+// changed.
+TEST_F(DaemonHtmlNoLifetimeTest, OnlyAnAgentsLookupSendsTheAgentDefaultStamp) {
+  const uint64 kOwn = 0x5A5A;
+  const uint64 kAgent300 = DaemonHtmlAgentDefaultStamp(kOwn, 300);
+  abi_.mutable_injection()->facts.flags =
+      kPsHtmlFactsPresent | kPsHtmlFactsStoreV2 | kPsHtmlFactsAnonymousRecorded;
+  struct Case {
+    const char* what;
+    int scope;
+    uint32_t seconds;
+    uint64 entry_stamp;
+    uint64 sent;
+  };
+  const Case kCases[] = {
+      {"agent-default entry, agents", kPsHtmlServeScopeAgents, 300, kAgent300,
+       kAgent300},
+      {"ordinary entry, agents", kPsHtmlServeScopeAgents, 300, kOwn, kOwn},
+      {"agent-default entry, all", kPsHtmlServeScopeAll, 300, kAgent300, kOwn},
+      {"agent-default entry, setting changed", kPsHtmlServeScopeAgents, 600,
+       kAgent300, kOwn},
+      {"agent-default entry, setting off", kPsHtmlServeScopeAgents, 0,
+       kAgent300, kOwn},
+  };
+  for (const Case& c : kCases) {
+    ConfigureAgentDefault(c.seconds);
+    config_.serve_scope = c.scope;
+    abi_.mutable_injection()->facts.entry_policy_stamp = c.entry_stamp;
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    engine->Serve(MarkdownRequest(), &port);
+    ASSERT_EQ(1u, abi_.serve_requests().size()) << c.what;
+    EXPECT_EQ(c.sent, abi_.serve_requests()[0].policy_stamp) << c.what;
+  }
+}
+
+// The agent-default stamp: a function of the request's stamp and the
+// lifetime, domain-separated, never 0 and never the request's own.
+TEST(DaemonHtmlAgentDefaultStampTest, DerivedFromTheStampAndTheLifetime) {
+  const uint64 stamp = 0x5a17c0de00000001ULL;
+  const uint64 a = DaemonHtmlAgentDefaultStamp(stamp, 300);
+  EXPECT_EQ(a, DaemonHtmlAgentDefaultStamp(stamp, 300));
+  EXPECT_NE(stamp, a);
+  EXPECT_NE(0u, a);
+  EXPECT_NE(a, DaemonHtmlAgentDefaultStamp(stamp, 301));
+  EXPECT_NE(a, DaemonHtmlAgentDefaultStamp(stamp + 1, 300));
+  // Not the target binding's value for any spelling of the same input.
+  EXPECT_NE(a, DaemonHtmlBoundPolicyStamp(stamp, "300"));
+  GoogleString input("mod_pagespeed html agent default v1", 36);
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((stamp >> shift) & 0xff));
+  }
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((300u >> shift) & 0xff));
+  }
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  SHA256(reinterpret_cast<const uint8_t*>(input.data()), input.size(), digest);
+  EXPECT_EQ(DaemonHtmlStampFromDigest(digest), a);
+}
+
 TEST(DaemonHtmlKeyedSchemeTest, FollowsRespectXForwardedProto) {
   const DaemonHtmlHeaderLines https = {{"x-forwarded-proto", "HTTPS"}};
   EXPECT_EQ("http", DaemonHtmlKeyedScheme("http", https, false));
@@ -1773,6 +2202,7 @@ TEST(DaemonHtmlModeTest, TheServeSettingsReachTheEngineConfig) {
     FillDaemonHtmlServeSettings(options, &config);
     EXPECT_EQ(kPsHtmlServeScopeAgents, config.serve_scope);
     EXPECT_EQ(3600u, config.max_age_s);
+    EXPECT_EQ(0u, config.agent_default_max_age_s);
     EXPECT_EQ(kPsHtmlCredentialedAnonymousOnly, config.credentialed);
     EXPECT_TRUE(config.ignore_cookies);
     EXPECT_TRUE(config.ignore_cookie.empty());
@@ -1783,6 +2213,7 @@ TEST(DaemonHtmlModeTest, TheServeSettingsReachTheEngineConfig) {
          std::vector<std::pair<const char*, const char*>>{
              {"DaemonHtmlCacheServeScope", "all"},
              {"DaemonHtmlCacheMaxAge", "0"},
+             {"DaemonHtmlCacheAgentDefaultMaxAge", "300"},
              {"DaemonHtmlCacheCredentialed", "explicit-public"},
              {"DaemonHtmlCacheIgnoreCookies", "off"},
              {"DaemonHtmlCacheIgnoreCookie", "_my_ab"},
@@ -1794,6 +2225,7 @@ TEST(DaemonHtmlModeTest, TheServeSettingsReachTheEngineConfig) {
     FillDaemonHtmlServeSettings(options, &config);
     EXPECT_EQ(kPsHtmlServeScopeAll, config.serve_scope);
     EXPECT_EQ(0u, config.max_age_s);
+    EXPECT_EQ(300u, config.agent_default_max_age_s);
     EXPECT_EQ(kPsHtmlCredentialedExplicitPublic, config.credentialed);
     EXPECT_FALSE(config.ignore_cookies);
     EXPECT_EQ(std::vector<GoogleString>({"_my_ab", "_my_pref*"}),

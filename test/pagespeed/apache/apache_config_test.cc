@@ -179,6 +179,9 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
       {"DaemonHtmlCacheMaxAge", "86400", true},
       {"DaemonHtmlCacheMaxAge", "60", true},
       {"DaemonHtmlCacheMaxAge", "86401", false},
+      {"DaemonHtmlCacheAgentDefaultMaxAge", "0", true},
+      {"DaemonHtmlCacheAgentDefaultMaxAge", "300", true},
+      {"DaemonHtmlCacheAgentDefaultMaxAge", "86401", false},
       {"DaemonHtmlCacheCredentialed", "explicit-public", true},
       {"DaemonHtmlCacheCredentialed", "anonymous-only", true},
       {"DaemonHtmlCacheCredentialed", "anyone", false},
@@ -189,8 +192,9 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
       {"DaemonHtmlCacheIgnoreCookie", "_my_pref*", true},
       {"DaemonHtmlCacheIgnoreCookie", "a=b", false},
   };
-  // The default cap is an hour.
+  // The default cap is an hour; the agents-only default lifetime is off.
   EXPECT_EQ(3600, config_.daemon_html_cache_max_age_s());
+  EXPECT_EQ(0, config_.daemon_html_cache_agent_default_max_age_s());
   MockMessageHandler handler(new NullMutex);
   int warnings = 0;
   for (const Line& line : kLines) {
@@ -206,6 +210,7 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeScopeAll,
             config_.daemon_html_cache_serve_scope());
   EXPECT_EQ(60, config_.daemon_html_cache_max_age_s());
+  EXPECT_EQ(300, config_.daemon_html_cache_agent_default_max_age_s());
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheCredentialedAnonymousOnly,
             config_.daemon_html_cache_credentialed());
   EXPECT_TRUE(config_.daemon_html_cache_ignore_cookies());
@@ -301,8 +306,8 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheSessionShapedIgnoreCookieWarns) {
 TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsAreDirectives) {
   for (const char* name :
        {"DaemonHtmlCacheServeScope", "DaemonHtmlCacheMaxAge",
-        "DaemonHtmlCacheCredentialed", "DaemonHtmlCacheIgnoreCookies",
-        "DaemonHtmlCacheIgnoreCookie"}) {
+        "DaemonHtmlCacheAgentDefaultMaxAge", "DaemonHtmlCacheCredentialed",
+        "DaemonHtmlCacheIgnoreCookies", "DaemonHtmlCacheIgnoreCookie"}) {
     const RewriteOptions::PropertyBase* property =
         RewriteOptions::LookupOptionByName(name);
     ASSERT_NE(nullptr, property) << name;

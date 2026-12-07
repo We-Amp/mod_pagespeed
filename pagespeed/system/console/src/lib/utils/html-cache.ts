@@ -351,6 +351,19 @@ function withPrefix(stats: Record<string, unknown>, prefix: string): HtmlCacheRe
   return byCount(rows);
 }
 
+/**
+ * The module's two parts of the no_lifetime refusals (no caching header at
+ * all, or one that gives no usable lifetime). They sum to no_lifetime, so a
+ * module that counts them shows them in its place; an older one shows
+ * no_lifetime alone.
+ */
+const NO_LIFETIME_PARTS: ReadonlyArray<string> = ["no_lifetime_absent", "no_lifetime_no_cache"];
+
+function withNoLifetimeParts(rows: HtmlCacheReason[]): HtmlCacheReason[] {
+  const split = rows.some((r) => NO_LIFETIME_PARTS.includes(r.name));
+  return split ? rows.filter((r) => r.name !== "no_lifetime") : rows;
+}
+
 const ENGINE_REFUSALS: ReadonlyArray<readonly [string, string]> = [
   ["budget", "daemon_html_refused_budget"],
   ["url_disagree", "daemon_html_refused_url_disagree"],
@@ -436,7 +449,7 @@ export function htmlCacheView(
     unavailable,
     wouldStorePercent: evaluated > 0 ? Math.min(100, Math.round((wouldStore / evaluated) * 100)) : null,
     // The engine's own refusals are their own counters, not report reasons.
-    reasons: reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name)),
+    reasons: withNoLifetimeParts(reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name))),
     mode: effective,
     stored,
     removed: count(stats, "daemon_html_removed"),

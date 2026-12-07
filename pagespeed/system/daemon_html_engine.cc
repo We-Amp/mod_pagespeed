@@ -88,6 +88,14 @@ constexpr size_t kIgnorableCookieValuesMax = 32;
 constexpr size_t kCookieEchoMinBytes = 8;
 // The engine's refusal of a page that repeats an ignore-listed cookie value.
 constexpr char kCookieEchoReason[] = "cookie_echo";
+// The library's refusal for want of a usable lifetime, and the engine's two
+// parts of it (RewriteStats::kDaemonHtmlRefusedReasons): the origin sent no
+// caching line at all, or it sent one that gives no usable lifetime
+// (no-cache, max-age=0, conflicting directives, an Expires in the past or
+// unparseable, or a Cache-Control without a lifetime).
+constexpr char kNoLifetimeReason[] = "no_lifetime";
+constexpr char kNoLifetimeAbsentReason[] = "no_lifetime_absent";
+constexpr char kNoLifetimeNoCacheReason[] = "no_lifetime_no_cache";
 // The longest name a decision line's detail carries (the library's grammar).
 constexpr size_t kDetailMaxBytes = 128;
 
@@ -362,6 +370,29 @@ DaemonHtmlHeaderLines BuildView(const DaemonHtmlHeaderLines& origin,
     view.emplace_back("Vary", JoinCollection(tokens, ", "));
   }
   return view;
+}
+
+// The lines that state, or deny, a lifetime: Cache-Control and every
+// targeted cache control (a name ending in "Cache-Control", such as
+// CDN-Cache-Control), Expires, Pragma, Surrogate-Control and
+// X-Accel-Expires.  A response with any of them, even an empty or
+// unparseable one, is not a response with no caching headers at all.
+bool IsCachingLine(StringPiece name) {
+  static const char* const kCachingLines[] = {
+      "Expires", "Pragma", "Surrogate-Control", "X-Accel-Expires"};
+  const StringPiece kSuffix("Cache-Control");
+  if (name.size() >= kSuffix.size() &&
+      StringCaseEqual(name.substr(name.size() - kSuffix.size()), kSuffix)) {
+    return true;
+  }
+  return NameIn(name, kCachingLines);
+}
+
+bool HasCachingLine(const DaemonHtmlHeaderLines& lines) {
+  for (const auto& line : lines) {
+    if (IsCachingLine(line.first)) return true;
+  }
+  return false;
 }
 
 // The final view as a store is classified on: without the lines the server
@@ -915,6 +946,24 @@ uint64 DaemonHtmlBoundPolicyStamp(uint64 stamp, StringPiece target) {
   return DaemonHtmlStampFromDigest(digest);
 }
 
+uint64 DaemonHtmlAgentDefaultStamp(uint64 stamp, uint32_t lifetime_s) {
+  // As DaemonHtmlBoundPolicyStamp, under a domain string of its own.
+  static const char kDomain[] = "mod_pagespeed html agent default v1";
+  GoogleString input(kDomain, sizeof(kDomain));  // the NUL included
+  for (int shift = 56; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((stamp >> shift) & 0xff));
+  }
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    input.push_back(static_cast<char>((lifetime_s >> shift) & 0xff));
+  }
+  uint8_t digest[kPsHtmlHashBytes];
+  Sha256(input, digest);
+  const uint64 derived = DaemonHtmlStampFromDigest(digest);
+  // Never the request's own stamp, so an entry recorded under the default
+  // lifetime can never pass as one the origin gave a lifetime.
+  return derived == stamp ? derived ^ 1 : derived;
+}
+
 GoogleString DaemonHtmlRawRequestPath(StringPiece target) {
   if (target.empty()) return "/";
   if (target[0] != '/') {
@@ -1231,6 +1280,8 @@ struct DaemonHtmlEngine::Counters {
         would_store(s->GetVariable("daemon_html_would_store")),
         would_store_no_notify(
             s->GetVariable("daemon_html_would_store_no_notify")),
+        would_store_agent_default(
+            s->GetVariable("daemon_html_would_store_agent_default")),
         would_store_bytes(s->GetVariable("daemon_html_would_store_bytes")),
         refused(s->GetVariable("daemon_html_refused")),
         refused_other(s->GetVariable("daemon_html_refused_other")),
@@ -1337,6 +1388,9 @@ struct DaemonHtmlEngine::Counters {
   Variable* evaluated;
   Variable* would_store;
   Variable* would_store_no_notify;
+  // Inside would_store: stored (or, while serving is unavailable, judged
+  // storable) only through DaemonHtmlCacheAgentDefaultMaxAge.
+  Variable* would_store_agent_default;
   Variable* would_store_bytes;
   Variable* refused;
   Variable* refused_other;
@@ -1441,6 +1495,13 @@ struct DaemonHtmlEngine::StoreVerdict {
   uint16_t cc_flags = 0;
   int sidecar = 0;
   GoogleString content_type;
+  // The classified view, and the origin's lines as the origin sent them,
+  // carry no caching line (HasCachingLine): what tells a no_lifetime
+  // refusal for an absent lifetime from one for a no-cache or unusable one.
+  bool caching_lines_absent = false;
+  // The verdict of the view classified with the agent-default lifetime
+  // stated (ClassifyWithAgentDefault).
+  bool agent_default = false;
 
   bool stores() const {
     return action == kPsHtmlStoreActionStore ||
@@ -1600,6 +1661,32 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
     breaker_tick_ms_.store(deps_.timer->NowMs());
     breaker_fresh_ms_.store(deps_.timer->NowMs());
   }
+  NoteAgentDefaultIgnored();
+}
+
+void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
+  if (config_.agent_default_max_age_s == 0 || AgentDefaultLifetime() != 0 ||
+      deps_.handler == nullptr) {
+    return;
+  }
+  // Once, when the engine is built: the setting is known not to apply for
+  // the whole life of this configuration.
+  const DaemonAbi* abi = deps_.substrate.abi;
+  const char* why =
+      config_.mode < DaemonHtmlMode::kServeVariants || !config_.agent_optimize
+          ? "it applies only when DaemonHtmlCache serves, with AgentOptimize "
+            "on (daemon_html_refused_no_lifetime_absent counts the pages it "
+            "would store)"
+      : config_.serve_scope != kPsHtmlServeScopeAgents
+          ? "it applies only under DaemonHtmlCacheServeScope agents"
+      : abi == nullptr || !abi->HasHtmlServe15Set()
+          ? "the optimizer library is older than C API 1.15"
+          : "the credentialed policy of this configuration has no stamp";
+  deps_.handler->Message(kWarning,
+                         "DaemonHtmlCacheAgentDefaultMaxAge %u has no effect: "
+                         "%s",
+                         static_cast<unsigned>(config_.agent_default_max_age_s),
+                         why);
 }
 
 DaemonHtmlEngine::~DaemonHtmlEngine() = default;
@@ -2646,6 +2733,70 @@ bool DaemonHtmlEngine::Classify(const DaemonHtmlRecording& r,
   out->reason = name == nullptr ? "" : name;
   out->detail.assign(detail, std::min(detail_len, sizeof(detail) - 1));
   out->content_type = FirstValue(view, "Content-Type");
+  // As the origin sent them and as this view reads them (the module's own
+  // lines are in neither): a caching line the server removed still counts,
+  // and so does one the server added.
+  out->caching_lines_absent =
+      !HasCachingLine(view) && !HasCachingLine(r.origin_);
+  return true;
+}
+
+uint32_t DaemonHtmlEngine::AgentDefaultLifetime() const {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  // A configuration that serves: report-only leaves the pages refused, and
+  // daemon_html_refused_no_lifetime_absent counts what it would store.
+  if (config_.agent_default_max_age_s == 0 ||
+      config_.mode < DaemonHtmlMode::kServeVariants ||
+      !config_.agent_optimize ||
+      config_.serve_scope != kPsHtmlServeScopeAgents || abi == nullptr ||
+      !abi->HasHtmlServe15Set() || config_.policy_stamp == 0) {
+    return 0;
+  }
+  return config_.max_age_s == 0
+             ? config_.agent_default_max_age_s
+             : std::min(config_.agent_default_max_age_s, config_.max_age_s);
+}
+
+bool DaemonHtmlEngine::AgentDefaultLifts(const DaemonHtmlRecording& r,
+                                         const StoreVerdict& v) const {
+  if (AgentDefaultLifetime() == 0) return false;
+  // Only a refusal for the lifetime alone: every earlier rule (method,
+  // status, credentials, Set-Cookie, private, no-store, the cookie rule,
+  // Vary, the header set) passed, and nothing in the view or the origin's
+  // lines speaks of caching.
+  if (v.would_store() || v.reason != kNoLifetimeReason ||
+      !v.caching_lines_absent) {
+    return false;
+  }
+  // An anonymous request, by the library's reading and the engine's own:
+  // no credential, no blocking cookie, evaluated under the 1.15 request
+  // policy.
+  const DaemonHtmlRequestFacts& f = r.facts_;
+  return (v.flags & kPsHtmlStoreFlagRequestAnonymous) != 0 &&
+         r.cookie_classified_ && !r.blocking_cookie_ && !f.has_authorization &&
+         !f.authenticated_user &&
+         !(f.has_cache_control && HasDirective(f.cache_control, "no-store"));
+}
+
+bool DaemonHtmlEngine::ClassifyWithAgentDefault(
+    const DaemonHtmlRecording& r, const DaemonHtmlHeaderLines& view, int mode,
+    bool body_complete, const StoreVerdict& plain, StoreVerdict* out) {
+  // The lifetime stated as the one directive the library reads for it; the
+  // rules after the lifetime (the size, the body scan, no-transform) are
+  // judged as for any page.
+  DaemonHtmlHeaderLines stated = view;
+  stated.emplace_back(
+      "Cache-Control",
+      StrCat("max-age=",
+             IntegerToString(static_cast<int>(AgentDefaultLifetime()))));
+  StoreVerdict v;
+  if (!Classify(r, stated, mode, body_complete, &v)) return false;
+  // What the origin sent, not the stated line: no directive bit, and the
+  // view is still one without a caching line.
+  v.cc_flags = plain.cc_flags;
+  v.caching_lines_absent = plain.caching_lines_absent;
+  v.agent_default = true;
+  *out = std::move(v);
   return true;
 }
 
@@ -2683,12 +2834,21 @@ void DaemonHtmlEngine::Report(const DaemonHtmlRecording& r,
     counters_->would_store->Add(1);
     counters_->would_store_bytes->Add(static_cast<int64>(r.body_bytes_));
     if (v.no_notify()) counters_->would_store_no_notify->Add(1);
+    if (v.agent_default) counters_->would_store_agent_default->Add(1);
   } else {
     counters_->refused->Add(1);
     auto found = counters_->refused_by_reason.find(v.reason);
     (found == counters_->refused_by_reason.end() ? counters_->refused_other
                                                  : found->second)
         ->Add(1);
+    if (v.reason == kNoLifetimeReason) {
+      // One of its two parts, which sum to it (a lookup, never an insert:
+      // requests read the map from many threads).
+      auto part = counters_->refused_by_reason.find(
+          v.caching_lines_absent ? kNoLifetimeAbsentReason
+                                 : kNoLifetimeNoCacheReason);
+      if (part != counters_->refused_by_reason.end()) part->second->Add(1);
+    }
   }
   // A store is logged when it is written (Commit).  The engine's echo
   // refusal is logged by the caller with the cookie's name (a serving
@@ -2853,11 +3013,35 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
   const bool body_complete = r->may_store_ || (r->body_ended_ && !aborted);
   StoreVerdict store;
   StoreVerdict fin;
+  const DaemonHtmlHeaderLines classified_final =
+      r->may_store_ ? FinalViewForStore(final_view, store_view) : final_view;
   const bool store_ok = Classify(*r, store_view, mode, body_complete, &store);
-  const bool final_ok = Classify(
-      *r,
-      r->may_store_ ? FinalViewForStore(final_view, store_view) : final_view,
-      mode, body_complete, &fin);
+  const bool final_ok =
+      Classify(*r, classified_final, mode, body_complete, &fin);
+  if (store_ok && final_ok) {
+    // No caching line means none in either view (nor as the origin sent
+    // them): the response, not one view of it, has none.
+    const bool absent = store.caching_lines_absent && fin.caching_lines_absent;
+    store.caching_lines_absent = absent;
+    fin.caching_lines_absent = absent;
+  }
+  // DaemonHtmlCacheAgentDefaultMaxAge: a page both views refuse for an
+  // absent lifetime alone is classified again, in both, with the default
+  // stated.  Also while this configuration's serving is unavailable (a
+  // report), so the report says what a store would do.  Whatever the second
+  // classification refuses for is the reason.
+  if (store_ok && final_ok && AgentDefaultLifts(*r, store) &&
+      AgentDefaultLifts(*r, fin)) {
+    StoreVerdict store_default;
+    StoreVerdict fin_default;
+    if (ClassifyWithAgentDefault(*r, store_view, mode, body_complete, store,
+                                 &store_default) &&
+        ClassifyWithAgentDefault(*r, classified_final, mode, body_complete, fin,
+                                 &fin_default)) {
+      store = std::move(store_default);
+      fin = std::move(fin_default);
+    }
+  }
   if (!r->may_store_) {
     // Report-only: the final view's verdict, the one the report has always
     // read.  A page a store would refuse for an echoed ignore-listed cookie
@@ -2944,6 +3128,8 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
       verdict.action = kPsHtmlStoreActionStoreNoNotify;
     }
     verdict.lifetime_s = std::min(store.lifetime_s, fin.lifetime_s);
+    // Both views or neither (FinishRecording lifts them together).
+    verdict.agent_default = store.agent_default && fin.agent_default;
     // The stored entry takes the more restrictive reading of the two
     // views' cache directives.
     verdict.flags = MergeStoreFlags(store.flags, fin.flags);
@@ -2965,11 +3151,17 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     DaemonHtmlRequestFacts facts = r->facts_;
     GoogleString body;
     body.swap(r->body_);
-    r->port_->RunBlocking(
-        DaemonHtmlCommit([this, facts = std::move(facts), url, hostname,
-                          verdict, store_view = std::move(store_view),
-                          ages = std::move(ages), body = std::move(body), hold,
-                          agent_request, stamp = r->request_stamp_] {
+    // A page stored only through the agent-default lifetime records its own
+    // stamp: no lookup but one under the agents scope with the same default
+    // ever matches it (ServeStamp).
+    const uint64 stamp = verdict.agent_default
+                             ? DaemonHtmlAgentDefaultStamp(
+                                   r->request_stamp_, AgentDefaultLifetime())
+                             : r->request_stamp_;
+    r->port_->RunBlocking(DaemonHtmlCommit(
+        [this, facts = std::move(facts), url, hostname, verdict,
+         store_view = std::move(store_view), ages = std::move(ages),
+         body = std::move(body), hold, agent_request, stamp] {
           Commit(facts, url, hostname, verdict, store_view, ages, body,
                  agent_request, stamp);
         }));
@@ -3620,6 +3812,20 @@ void DaemonHtmlEngine::FillServeRequest(const DaemonHtmlRequestFacts& facts,
   request->policy_stamp = policy.applies ? policy.stamp : config_.policy_stamp;
 }
 
+uint64 DaemonHtmlEngine::ServeStamp(const RequestPolicy& policy,
+                                    const PsHtmlStoredFacts& stored,
+                                    bool shadow) const {
+  const uint64 own = policy.applies ? policy.stamp : config_.policy_stamp;
+  if (shadow || !policy.applies || own == 0) return own;
+  const uint32_t lifetime = AgentDefaultLifetime();
+  if (lifetime == 0) return own;
+  const uint64 agent_default = DaemonHtmlAgentDefaultStamp(own, lifetime);
+  // The agent-default stamp only for the entry that records it: any other
+  // entry is judged under the request's own stamp, as without the option.
+  // The library still applies the agents scope to the HTML answer.
+  return stored.entry_policy_stamp == agent_default ? agent_default : own;
+}
+
 bool DaemonHtmlEngine::CredentialedForbids(
     const RequestPolicy& policy, const PsHtmlStoredFacts& stored) const {
   if (!policy.applies) return false;
@@ -3631,7 +3837,7 @@ bool DaemonHtmlEngine::CredentialedForbids(
       (stored.flags & kPsHtmlFactsStoreV2) == 0 ||
       (!explicit_public &&
        (stored.flags & kPsHtmlFactsAnonymousRecorded) == 0) ||
-      stored.entry_policy_stamp != policy.stamp;
+      stored.entry_policy_stamp != ServeStamp(policy, stored, false);
   return request_credentialed || entry_forbidden;
 }
 
@@ -3776,6 +3982,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       }
     }
     request.markdown_encoding = static_cast<uint32_t>(requested);
+    // The stamp for this entry: an agent-default entry is answered only
+    // under the agents scope (ServeStamp).
+    request.policy_stamp = ServeStamp(policy, stored, /*shadow=*/false);
     // Zeroed before each call: nothing of an earlier verdict is read as
     // this one's.
     memset(&verdict, 0, sizeof(verdict));
@@ -4125,8 +4334,11 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
   if (abi->HasHtmlServe16Set()) {
     request.request_flags |= kPsHtmlServeRequestIdentityOk;
   }
-  // The shadow sample asks what scope `all` would answer.
+  // The shadow sample asks what scope `all` would answer, so it sends the
+  // request's own stamp: an agent-default entry is a policy_mismatch there,
+  // as it is for every lookup under the scope all.
   if (shadow) request.serve_scope = kPsHtmlServeScopeAll;
+  request.policy_stamp = ServeStamp(s->policy, stored, shadow);
   PsHtmlServeVerdict verdict = {};
   verdict.struct_size = HtmlServeVerdictSize(*abi);
   if (abi->HtmlServeClassify(&request, &stored, &verdict) != 0) {
@@ -4627,6 +4839,8 @@ void FillDaemonHtmlServeSettings(const RewriteOptions& options,
                             : kPsHtmlServeScopeAgents;
   config->max_age_s =
       static_cast<uint32_t>(options.daemon_html_cache_max_age_s());
+  config->agent_default_max_age_s = static_cast<uint32_t>(
+      options.daemon_html_cache_agent_default_max_age_s());
   config->credentialed =
       options.daemon_html_cache_credentialed() ==
               RewriteOptions::kDaemonHtmlCacheCredentialedExplicitPublic

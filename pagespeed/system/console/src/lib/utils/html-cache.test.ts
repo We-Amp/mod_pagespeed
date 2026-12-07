@@ -61,6 +61,24 @@ describe("htmlCacheView", () => {
     ]);
   });
 
+  it("shows the two parts of the no-lifetime refusals in its place", () => {
+    const view = htmlCacheView({
+      daemon_html_evaluated: 8,
+      daemon_html_refused: 8,
+      daemon_html_refused_no_lifetime: 6,
+      daemon_html_refused_no_lifetime_absent: 5,
+      daemon_html_refused_no_lifetime_no_cache: 1,
+      daemon_html_refused_vary: 2,
+    });
+    expect(view.reasons).toEqual([
+      { name: "no_lifetime_absent", count: 5 },
+      { name: "vary", count: 2 },
+      { name: "no_lifetime_no_cache", count: 1 },
+    ]);
+    // The rows still add up to the refusals.
+    expect(view.reasons.reduce((sum, r) => sum + r.count, 0)).toBe(8);
+  });
+
   it("takes the state from the configured mode when it is known", () => {
     expect(htmlCacheView({}, "report-only").state).toBe("waiting");
     expect(htmlCacheView({ daemon_html_evaluated: 4 }, "off").state).toBe("off");

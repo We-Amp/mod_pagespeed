@@ -53,6 +53,7 @@ export const SAFE_OPTION_NAMES: ReadonlySet<string> = new Set([
   "CycloneZeroCopyServe",
   "DaemonApiSocketPath",
   "DaemonHtmlCache",
+  "DaemonHtmlCacheAgentDefaultMaxAge",
   "DaemonHtmlCacheCredentialed",
   "DaemonHtmlCacheIgnoreCookie",
   "DaemonHtmlCacheIgnoreCookies",

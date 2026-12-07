@@ -137,7 +137,9 @@ class RewriteStats {
   // their names in rewrite_stats.cc for why they are not the three above.
   // The refusal reasons DaemonHtmlCache counts one by one, each as
   // daemon_html_refused_<reason>, ending in nullptr.  These are the library's
-  // closed set of reason names; a name outside it goes to
+  // closed set of reason names, plus no_lifetime_absent and
+  // no_lifetime_no_cache, the engine's two parts of no_lifetime (counted
+  // beside it, never instead of it); a name outside it goes to
   // daemon_html_refused_other.  The HTML cache engine reads the counters by
   // name (pagespeed/system/daemon_html_engine.h).
   static const char* const kDaemonHtmlRefusedReasons[];

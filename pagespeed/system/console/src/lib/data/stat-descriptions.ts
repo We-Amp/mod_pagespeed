@@ -58,6 +58,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "HTML responses the policy would store if storing were on. Inside the evaluated count.",
   daemon_html_would_store_no_notify:
     "Would-store responses that forbid transformation, so the optimizer would not be told about them. Inside the would-store count.",
+  daemon_html_would_store_agent_default:
+    "Would-store responses storable only through the agents-only default lifetime (DaemonHtmlCacheAgentDefaultMaxAge): the origin sent no caching header. Inside the would-store count.",
   daemon_html_would_store_bytes:
     "Total body bytes of the responses the policy would store.",
   daemon_html_refused:
@@ -88,6 +90,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Refusals: Cache-Control no-store, on the response or the request.",
   daemon_html_refused_no_lifetime:
     "Refusals: no freshness lifetime (or always revalidate) and no ETag or Last-Modified to revalidate with.",
+  daemon_html_refused_no_lifetime_absent:
+    "Part of the no-lifetime refusals: the origin sent no caching header at all (no Cache-Control, Expires or Pragma). These are the pages the agents-only default lifetime would store.",
+  daemon_html_refused_no_lifetime_no_cache:
+    "Part of the no-lifetime refusals: the origin sent caching headers that give no usable lifetime, such as no-cache, max-age=0 or an Expires in the past.",
   daemon_html_refused_vary:
     "Refusals: Vary names more than Accept-Encoding. The decision log names the token.",
   daemon_html_refused_headers:
