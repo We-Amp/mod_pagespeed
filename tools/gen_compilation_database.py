@@ -30,14 +30,18 @@ def manualTargets(bazel_options, patterns):
   negated = [p[1:] for p in patterns if p.startswith("-")]
   if negated:
     expr = "(%s) - (%s)" % (expr, " + ".join(negated))
-  # cquery, not query: it takes the same build options as the build below.
-  result = subprocess.run(["bazel", "cquery"] + bazel_options + ["--output=label", expr],
+  # query, not cquery: it only loads the packages, so an analysis error in an
+  # unrelated target (a test that depends on a deleted package) cannot fail
+  # the listing. Of the build options it takes only --deleted_packages; the
+  # others (--config=vendored among them) are build options, and the build
+  # below applies them.
+  query_options = [o for o in bazel_options if o.startswith("--deleted_packages=")]
+  result = subprocess.run(["bazel", "query"] + query_options + ["--output=label", expr],
                           stdout=subprocess.PIPE,
                           universal_newlines=True)
   if result.returncode != 0:
     raise SystemExit("listing the manual targets failed (bazel exited %d)" % result.returncode)
-  # Each line is "<label> (<configuration>)".
-  labels = sorted({line.split()[0] for line in result.stdout.splitlines() if line.strip()})
+  labels = sorted({line.strip() for line in result.stdout.splitlines() if line.strip()})
   logging.warning("adding %d manual target(s) to the compilation database: %s", len(labels),
                   " ".join(labels))
   return labels

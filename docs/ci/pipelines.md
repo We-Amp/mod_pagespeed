@@ -928,8 +928,9 @@ backstop for image changes.
 A recursive target pattern such as `//pagespeed/...` leaves out targets
 tagged `manual`, such as the fuzz harnesses. `tools/gen_compilation_database.py`
 therefore lists the `manual` C++ targets under each recursive pattern it is
-given (with `bazel cquery` and the same build options) and adds them to the
-build, so every caller's compilation database includes their sources. A
+given (with `bazel query`, which only loads packages, so an analysis error in
+an unrelated target cannot stop it) and adds them to the build, so every
+caller's compilation database includes their sources. A
 package in `--deleted_packages` contributes nothing, and a target that is
 incompatible with the build platform (a Windows-only test on Linux) is
 skipped. If that
