@@ -33,9 +33,17 @@ once, to the rule of @bazel_tools//tools/build_defs/repo:http.bzl. The build fil
 sha256 and one URL (the ada-url/ada release archive; `urls`, when used, is a
 list of exactly that one literal), no inline BUILD file, second integrity value
 or patch other than `patches` + `patch_args = ["-p1"]`; any other rule named
-"ada" fails the check. The corpus generator's `ADA = {...}` archive is bound
-once and never changed afterwards (reassigned, item-assigned, updated or
-deleted), so the archive the check reads is the one the generator downloads.
+"ada" fails the check. The corpus generator is parsed with Python's ast
+module (a syntax error fails the check): it must bind ADA once, by one
+module-level `ADA = {...}` of a dict literal, use the name only as a
+direct argument of its fetch() calls, and download the ada archive in
+build_ada() with fetch(ADA, ...) itself (not a copy or another dict). Any
+other binding of the name (a def, class, import, global, nonlocal, match
+capture, for, with, walrus, except, comprehension or function argument named
+ADA, an assignment to or del of it), any attribute or subscript on it or
+other use of it, and any use of globals, locals, vars, setattr, delattr,
+exec, eval, compile, __import__, __dict__ or __builtins__ anywhere in the
+file fails the check.
 
 The same file is carried, byte for byte, by both repositories.
 
@@ -56,6 +64,7 @@ Python standard library only.
 """
 
 import argparse
+import ast
 import glob
 import hashlib
 import json
@@ -447,46 +456,120 @@ def pin_from_repositories_bzl(text):
     }
 
 
-# Every way Python code can bind, change or delete the name ADA (or an item
-# of the dict it names) after the one `ADA = {...}` the check reads: a second
-# assignment (plain, annotated, augmented, walrus, chained or in a tuple), an
-# item assignment or deletion, a mutating dict method, `global`, `del`, a
-# `for`/`with`/`import`/`except` target.
-ADA_REBINDINGS = (
-    r"(?m)^[ \t]*ADA\s*(?::[^=\n]*)?=(?!=)",
-    r"\bADA\s*(?:\+|-|\||&|\^|\*|/|%|<<|>>|//|\*\*|@)=",
-    r"\bADA\s*:=",
-    r"=\s*ADA\s*=(?!=)",
-    r"(?m)^[ \t]*\(?[ \t]*(?:[A-Za-z_*][A-Za-z0-9_]*[ \t]*,[ \t]*)+\(?ADA\b[^=\n]*=(?!=)",
-    r"(?m)^[ \t]*\(?[ \t]*\(?ADA[ \t]*,[^=\n]*=(?!=)",
-    r"\bADA\s*\[[^\]]*\]\s*(?:[-+|&^*/%@]|<<|>>|//|\*\*)?=(?!=)",
-    r"\bADA\s*\.\s*(?:update|setdefault|pop|popitem|clear|__setitem__|"
-    r"__delitem__|__ior__)\b",
-    r"\bglobal\b[^\n]*\bADA\b",
-    r"\bdel\b[^\n]*\bADA\b",
-    r"\bfor\b[^\n]*\bADA\b[^\n]*\bin\b",
-    r"\bas\s+ADA\b",
-    r"\bimport\s+ADA\b",
-    r"\bimport\b[^\n]*,\s*ADA\b",
-)
+# Names whose use in the corpus generator would let code reach or replace
+# ADA without naming it (the builtins, by their plain names).
+GENERATOR_FORBIDDEN_NAMES = frozenset((
+    "globals", "locals", "vars", "setattr", "delattr", "exec", "eval",
+    "compile", "__import__", "__dict__", "__builtins__",
+))
+# Attributes that reach a namespace by name (re.compile and the like are
+# other functions and stay allowed).
+GENERATOR_FORBIDDEN_ATTRS = frozenset(("__dict__", "__builtins__"))
+# Match pattern nodes (Python 3.10 and later; an older Python cannot parse a
+# match statement at all, which fails the check as a syntax error).
+MATCH_CAPTURES = tuple(getattr(ast, n) for n in ("MatchAs", "MatchStar") if hasattr(ast, n))
+MATCH_MAPPINGS = tuple(getattr(ast, n) for n in ("MatchMapping",) if hasattr(ast, n))
+# The calls of the corpus generator that may take ADA, as a direct argument.
+GENERATOR_ADA_CALLS = frozenset(("fetch",))
+# The function of the corpus generator that downloads the ada archive: every
+# fetch() call in it must take ADA itself as its first argument (not a copy
+# or another dict), and it must make at least one.
+GENERATOR_ADA_FETCHER = "build_ada"
+
+
+def corpus_generator_ada_errors(tree, pin_node):
+    """Errors for every use of the name ADA in the parsed corpus generator
+    other than its one pin assignment `pin_node` and direct arguments of the
+    GENERATOR_ADA_CALLS, and for any use of GENERATOR_FORBIDDEN_NAMES."""
+    src = CORPUS_GENERATOR
+    errors = []
+    allowed = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and \
+                node.func.id in GENERATOR_ADA_CALLS:
+            for arg in list(node.args) + [k.value for k in node.keywords]:
+                if isinstance(arg, ast.Name) and arg.id == "ADA":
+                    allowed.add(id(arg))
+    pin_target = pin_node.targets[0]
+
+    def bad(node, what):
+        errors.append(f"{src}:{getattr(node, 'lineno', '?')}: {what}")
+
+    fetchers = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+                and n.name == GENERATOR_ADA_FETCHER]
+    fetches = [n for f in fetchers for n in ast.walk(f)
+               if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+               and n.func.id in GENERATOR_ADA_CALLS]
+    if len(fetchers) != 1 or not fetches:
+        errors.append(f"{src}: no single {GENERATOR_ADA_FETCHER}() that downloads "
+                      "the ada archive with fetch(ADA, ...)")
+    for call in fetches:
+        if not (call.args and isinstance(call.args[0], ast.Name)
+                and call.args[0].id == "ADA"):
+            bad(call, f"{GENERATOR_ADA_FETCHER}() fetches something other than ADA "
+                "itself")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if node.id in GENERATOR_FORBIDDEN_NAMES:
+                bad(node, f"uses {node.id}")
+            if node.id == "ADA" and node is not pin_target and id(node) not in allowed:
+                bad(node, "binds or uses ADA other than as an argument of "
+                    + "/".join(sorted(GENERATOR_ADA_CALLS)) + "()")
+        elif isinstance(node, ast.Attribute) and node.attr in GENERATOR_FORBIDDEN_ATTRS:
+            bad(node, f"uses .{node.attr}")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) \
+                and node.name == "ADA":
+            bad(node, "defines ADA")
+        elif isinstance(node, ast.arg) and node.arg == "ADA":
+            bad(node, "takes an argument named ADA")
+        elif isinstance(node, ast.alias) and (node.asname or node.name) == "ADA":
+            bad(node, "imports ADA")
+        elif isinstance(node, (ast.Global, ast.Nonlocal)) and "ADA" in node.names:
+            bad(node, "declares ADA global or nonlocal")
+        elif isinstance(node, ast.ExceptHandler) and node.name == "ADA":
+            bad(node, "binds ADA in an except clause")
+        elif isinstance(node, MATCH_CAPTURES) and node.name == "ADA":
+            bad(node, "binds ADA in a match pattern")
+        elif isinstance(node, MATCH_MAPPINGS) and node.rest == "ADA":
+            bad(node, "binds ADA in a match pattern")
+    return errors
 
 
 def pin_from_corpus_generator(text):
-    """The ADA = {...} archive the URL corpus generator downloads, or None.
-    "errors" lists any other binding or change of the name ADA."""
-    text = strip_comments(text)
-    m = re.search(r'^ADA\s*=\s*\{(.*?)^\}', text, re.S | re.M)
-    if not m:
+    """The ADA = {...} archive the URL corpus generator downloads, or None
+    when it has none. "errors" lists a syntax error, a second module-level
+    assignment or a non-literal ADA, and what corpus_generator_ada_errors()
+    reports."""
+    try:
+        tree = ast.parse(text, filename=CORPUS_GENERATOR)
+    except SyntaxError as e:
+        return {"url": None, "sha256": None,
+                "errors": [f"{CORPUS_GENERATOR}: does not parse ({e.msg}, line "
+                           f"{e.lineno}); the check cannot read its ADA pin"]}
+    pins = [n for n in tree.body
+            if isinstance(n, ast.Assign) and len(n.targets) == 1
+            and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "ADA"]
+    if not pins:
         return None
-    rest = text[:m.start()] + text[m.end():]
     errors = []
-    if any(re.search(p, rest) for p in ADA_REBINDINGS):
-        errors.append(f"{CORPUS_GENERATOR}: ADA is bound or changed again after "
-                      "its ADA = {...}; keep one literal archive pin")
-    urls = re.findall(r'"url":\s*"([^"]+)"', m.group(1))
-    shas = re.findall(rf'"sha256":\s*"({HEX64})"', m.group(1))
+    if len(pins) > 1:
+        errors.append(f"{CORPUS_GENERATOR}: ADA is assigned {len(pins)} times at "
+                      "module level; keep one literal archive pin")
+    pin = pins[0]
+    if not isinstance(pin.value, ast.Dict):
+        errors.append(f"{CORPUS_GENERATOR}: ADA is not a dict literal")
+    errors.extend(corpus_generator_ada_errors(tree, pin))
+    fields = {}
+    if isinstance(pin.value, ast.Dict):
+        for key, value in zip(pin.value.keys, pin.value.values):
+            if isinstance(key, ast.Constant) and isinstance(value, ast.Constant) \
+                    and isinstance(value.value, str):
+                fields.setdefault(key.value, []).append(value.value)
+    urls, shas = fields.get("url", []), fields.get("sha256", [])
     return {"url": urls[0] if len(urls) == 1 else None,
-            "sha256": shas[0] if len(shas) == 1 else None,
+            "sha256": shas[0] if len(shas) == 1 and re.fullmatch(HEX64, shas[0])
+            else None,
             "errors": errors}
 
 
@@ -941,6 +1024,7 @@ def self_test(root):
                                            "//bazel:" + first[len("third_party/"):])), False),
         ]
     if read(root, CORPUS_GENERATOR) is not None:
+        cases.append(("corpus generator as committed", None, True))
         cases.append(("corpus generator downloads another archive",
                       edit(CORPUS_GENERATOR,
                            lambda d: d.replace(json.loads(read(root, PIN_JSON))["sha256"].encode(),
@@ -966,8 +1050,38 @@ def self_test(root):
                 ("ADA rebound in a function", "def _f():\n    global ADA\n    ADA = {}"),
                 ("ADA deleted", "del ADA"),
                 ("ADA imported under its name", "from os import path as ADA"),
+                ("ADA aliased, then item-assigned",
+                 'pin = ADA\npin["sha256"] = "%s"' % ("4" * 64)),
+                ("ADA rebound by a list target", "[ADA] = [{}]"),
+                ("ADA redefined by def", "def ADA():\n    pass"),
+                ("ADA redefined by class", "class ADA(dict):\n    pass"),
+                ("ADA rebound through globals()", 'globals()["ADA"] = {}'),
+                ("ADA rebound through setattr",
+                 'setattr(sys.modules[__name__], "ADA", {})'),
+                ("ADA changed through dict.update",
+                 'dict.update(ADA, url="https://mirror.example/ada.tar.gz")'),
+                ("ADA bound by a match capture", "match 1:\n    case ADA:\n        pass"),
+                ("ADA rebound through exec", 'exec("ADA = {}")'),
+                ("generator that does not parse", "ADA = = {}"),
         ]:
             cases.append((name, edit(CORPUS_GENERATOR, after_ada(line)), False))
+
+        def ada_fetch_arg(replacement):
+            def fn(data):
+                old = b'fetch(ADA, work / "dl/ada.tar.gz")'
+                assert data.count(old) == 1
+                return data.replace(old, b"fetch(" + replacement + b', work / "dl/ada.tar.gz")')
+            return fn
+
+        rec_url = json.loads(read(root, PIN_JSON))["url"]
+        for name, replacement in [
+                ("ada fetched from a copy of ADA", b"dict(ADA)"),
+                ("ada fetched from an unpacked copy of ADA", b"{**ADA}"),
+                ("ada fetched from a dict literal",
+                 b'{"url": "%s", "sha256": "%s"}' % (rec_url.encode(), b"4" * 64)),
+                ("ada fetched from another pin", b"GURL"),
+        ]:
+            cases.append((name, edit(CORPUS_GENERATOR, ada_fetch_arg(replacement)), False))
 
     failures = 0
     for name, mutate, want_pass in cases:

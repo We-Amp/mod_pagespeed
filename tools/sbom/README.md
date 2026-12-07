@@ -217,9 +217,16 @@ of them fails, and so does one that keeps `third_party/ada.BUILD` or a
 `strip_prefix`, `build_file`, `patches` and `patch_args` (an allowlist: any
 other attribute, such as `files` or `strip_components`, fails); `urls`, when
 used, is a list of exactly one literal URL. Whenever `third_party/ada.BUILD`
-exists, `ada-pin.json` must exist too. The corpus generator's `ADA = {...}` is
-bound once and never reassigned or changed afterwards, so the archive the
-check reads is the one the generator downloads. `--self-test` runs the check
+exists, `ada-pin.json` must exist too. The corpus generator is parsed with
+Python's `ast` module (a syntax error fails): it must bind `ADA` by exactly
+one module-level `ADA = {...}` of a dict literal, use the name only as a
+direct argument of its `fetch()` calls, and download the ada archive in
+`build_ada()` with `fetch(ADA, ...)` itself, not a copy or another dict. Any other binding of the name (def,
+class, import, global, nonlocal, match capture, for, with, walrus, except,
+comprehension or argument named `ADA`, assignment, `del`), any attribute,
+subscript or other use of it, and any use of `globals`, `locals`, `vars`,
+`setattr`, `delattr`, `exec`, `eval`, `compile`, `__import__`, `__dict__` or
+`__builtins__` anywhere in the file fails. `--self-test` runs the check
 against broken copies of the tree and fails unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
