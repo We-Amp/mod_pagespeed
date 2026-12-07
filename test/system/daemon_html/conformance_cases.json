@@ -15259,6 +15259,64 @@
           {
             "request": {"method": "GET", "path": "/page", "headers": []},
             "expect": {"status": 200, "content_type": "text/html", "stored": true, "stored_lifetime_s": 300, "counter_delta": {"daemon_html_stored": 1, "daemon_html_would_store_agent_default": 1, "daemon_html_refused_no_lifetime": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "headers_exact": {"Cache-Control": {"count": 1, "value": "private"}, "Vary": {"count": 1, "tokens": ["Accept", "Accept-Encoding"]}, "Age": {"count": 1}, "ETag": {"count": 1}}}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-scope-all-never-stores",
+      "runners": ["live"],
+      "why": "store: agent default has no effect under serve scope all; an agent's Markdown request falls through",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300, "serve_scope": "all"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime_absent": 1}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-nginx-hidden-x-accel-expires",
+      "runners": ["live"],
+      "why": "store: nginx hides the upstream's X-Accel-Expires: 0, which still refuses for no_cache and is never lifted",
+      "ports": ["nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_default_max_age_s": 300},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["X-Accel-Expires", "0"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "counter_delta": {"daemon_html_stored": 0, "daemon_html_would_store_agent_default": 0, "daemon_html_refused_no_lifetime_no_cache": 1, "daemon_html_refused_no_lifetime_absent": 0}}
           }
         ]
       }

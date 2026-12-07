@@ -16,7 +16,8 @@
   server-side test without a `Vary` or a cookie). It never applies to a page
   with `no-cache`, `private`, `no-store` or `Set-Cookie`, adds no header to any
   response, and has no effect in `report-only`, under scope `all` or with an
-  optimizer library older than C API 1.15 (the module logs once why). Changing
+  optimizer library older than C API 1.15 (the module logs why, once per
+  server or virtual host and worker process). Changing
   it, or a `DaemonHtmlCacheMaxAge` that caps it, leaves the entries it stored
   unserved until the pages are stored again.
   `daemon_html_would_store_agent_default` counts the pages judged storable only

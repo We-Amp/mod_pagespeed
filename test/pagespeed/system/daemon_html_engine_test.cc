@@ -1983,7 +1983,10 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultStoresAnAbsentPageForAgents) {
   const std::vector<GoogleString> args = WriteParamsArgs();
   ASSERT_GE(args.size(), 4u);
   EXPECT_EQ("300", args[1]);  // lifetime_s
-  EXPECT_EQ("0", args[3]);    // cc_flags: the origin sent no Cache-Control
+  // store_flags: anonymous, without the explicit-lifetime bit (1) the
+  // stated line set.
+  EXPECT_EQ(IntegerToString(kPsHtmlStoreFlagRequestAnonymous), args[2]);
+  EXPECT_EQ("0", args[3]);  // cc_flags: the origin sent no Cache-Control
   ASSERT_EQ(1u, abi_.sidecar_writes().size());
   for (const auto& line : abi_.sidecar_writes()[0]) {
     EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
@@ -2106,6 +2109,29 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsAHiddenCachingLine) {
   // Without the port's word the same views are a page without one.
   Record(engine.get(), &port, kHtmlOnly);
   EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+}
+
+// A caching line the server's configuration adds after the store snapshot
+// (an Edge-Control in the final lines only; the store lines unchanged) makes
+// the response one with a caching header: the default never lifts it, and
+// nothing is stored.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultNeverLiftsALineAddedAfterStore) {
+  ConfigureAgentDefault(300);
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  const DaemonHtmlHeaderLines kStoreLines = kHtmlOnly;
+  const DaemonHtmlHeaderLines kFinalLines = {
+      {"Content-Type", "text/html"}, {"Edge-Control", "cache-maxage=60"}};
+  Record(engine.get(), &port, kHtmlOnly, nullptr, &kFinalLines, nullptr,
+         &kStoreLines);
+  // Both views plain; never classified again with the default stated.
+  EXPECT_EQ(2u, abi_.store_views.size());
+  EXPECT_EQ(1, Count("daemon_html_refused_no_lifetime_no_cache"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_stored"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
 }
 
 // Every name that states or denies a lifetime, in any case; nothing else.

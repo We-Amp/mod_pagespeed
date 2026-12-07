@@ -40,6 +40,8 @@ constexpr uint32_t kStoreFlagExplicitShared = 8u;
 // ps_html_store_classify's sidecar-evaluated out flag, and its sidecar
 // verdicts, for the decision line.
 constexpr uint32_t kStoreFlagSidecarEvaluated = 16u;
+// ps_html_store_classify's out flag saying the origin stated the lifetime.
+constexpr uint32_t kStoreFlagLifetimeExplicit = 1u;
 constexpr int kSidecarEligible = 0;
 constexpr int kSidecarFallThrough = 1;
 constexpr int kSidecarNever = 2;
@@ -177,6 +179,7 @@ const char* const kFinalViewPolicyLines[] = {"Cache-Control",
                                              "Clear-Site-Data",
                                              "Surrogate-Control",
                                              "CDN-Cache-Control",
+                                             "Edge-Control",
                                              "X-Accel-Expires"};
 
 // A policy line by name: one of the above, or any name ending in
@@ -2795,7 +2798,14 @@ bool DaemonHtmlEngine::ClassifyWithAgentDefault(
   StoreVerdict v;
   if (!Classify(r, stated, mode, body_complete, &v)) return false;
   // What the origin sent, not the stated line: no directive bit, and the
-  // view is still one without a caching line.
+  // view is still one without a caching line.  The store flags are the
+  // second classification's, but without its explicit-lifetime bit, which
+  // only the stated line set: nothing reads it today (the write parameters
+  // and the decision line do not), and cleared it can never present the
+  // default as a lifetime the origin chose.  The other bits (validators,
+  // needs-validation, the request's anonymity) do not depend on the stated
+  // line and are kept.
+  v.flags &= ~kStoreFlagLifetimeExplicit;
   v.cc_flags = plain.cc_flags;
   v.caching_lines_absent = plain.caching_lines_absent;
   v.agent_default = true;
@@ -3023,8 +3033,12 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
       Classify(*r, classified_final, mode, body_complete, &fin);
   if (store_ok && final_ok) {
     // No caching line means none in either view (nor as the origin sent
-    // them): the response, not one view of it, has none.
-    const bool absent = store.caching_lines_absent && fin.caching_lines_absent;
+    // them): the response, not one view of it, has none.  The final view is
+    // read unfiltered too: a caching line the server adds after the store
+    // view is not left out of it because FinalViewForStore drops the line.
+    const bool absent = store.caching_lines_absent &&
+                        fin.caching_lines_absent &&
+                        !DaemonHtmlHasCachingLine(final_view);
     store.caching_lines_absent = absent;
     fin.caching_lines_absent = absent;
   }

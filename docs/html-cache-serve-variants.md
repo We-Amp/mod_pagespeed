@@ -206,7 +206,10 @@ lifetime for pages whose origin sent no caching header at all, used only to
 answer AI agents. Set it at server or virtual host level (Apache), or in the
 `http` or `server` block (nginx); it is not accepted per directory or
 location. On IIS, in the configuration file:
-`pagespeed DaemonHtmlCacheAgentDefaultMaxAge 300`.
+`pagespeed DaemonHtmlCacheAgentDefaultMaxAge 300`. IIS sends no
+`Cache-Control` for static `.html` files by default, so there the setting
+lifts every such page that nothing else in the IIS configuration gives a
+caching header.
 
 > **Only safe when every page without caching headers is the same for every
 > anonymous visitor.** Without this setting, the origin's own explicit
@@ -214,16 +217,17 @@ location. On IIS, in the configuration file:
 > that for every page that says nothing. A page that differs by client IP
 > address, country or region, `Accept-Language`, or a server-side A/B test,
 > without a `Vary` naming it or a cookie that sets it apart, is stored for
-> the first anonymous agent that requests it and answered to every other
-> agent for the whole lifetime. Turn it on only for a site where that cannot
+> the first anonymous request for it (from an agent or a browser) and
+> answered to every agent for the whole lifetime. Turn it on only for a site where that cannot
 > happen, or give those pages `Cache-Control: private` or `no-store`.
 
 It applies only when all of these hold:
 
 - `DaemonHtmlCache` serves (not `report-only`), with `AgentOptimize on`,
   `DaemonHtmlCacheServeScope agents` (the default) and an optimizer library
-  that publishes C API 1.15 or later. Otherwise the module logs once, when the
-  configuration is loaded, that the setting has no effect, and why.
+  that publishes C API 1.15 or later. Otherwise the module logs, when the
+  configuration is loaded, once per server or virtual host and worker
+  process, that the setting has no effect, and why.
 - The page would be refused for `no_lifetime_absent` and for nothing else:
   every other condition above holds. A page with `no-cache`, `private`,
   `no-store`, `Set-Cookie`, or any other caching header, is never stored
