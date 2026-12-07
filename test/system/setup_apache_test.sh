@@ -2576,7 +2576,10 @@ EOF
 }
 
 # The conformance fixture's worker: the lane's own worker binary and library,
-# a volume and socket of its own, HTML in markdown-static with agent-optimize.
+# a volume and socket of its own, HTML in full (the worker's default, named
+# so the lane says what it runs) with agent-optimize. A worker in full derives
+# the Markdown copy of the pages this module stores and says so in its shared
+# config (derives_module_markdown), which is what the module serves it on.
 start_dhc_worker() {
     [ -n "$DAEMON_READY" ] || return 0
     stop_dhc_worker
@@ -2587,7 +2590,7 @@ start_dhc_worker() {
     nohup sudo -u www-data "$DAEMON_ARTIFACT_DIR/factory_worker" \
         --cache-dir "$DHC_WORKER_DIR/cache" --socket "$DHC_SOCKET" \
         --cache-size 268435456 --log-level info \
-        --html-mode markdown-static --agent-optimize \
+        --html-mode full --agent-optimize \
         --api-port "$DHC_API_PORT" --api-no-auth \
         > "$DHC_LOG" 2>&1 < /dev/null &
     echo $! > "$DHC_PID"
@@ -2607,7 +2610,7 @@ sudo rm -f "$DHC_SOCKET"
 nohup sudo -u www-data "$DAEMON_ARTIFACT_DIR/factory_worker" \\
     --cache-dir "$DHC_WORKER_DIR/cache" --socket "$DHC_SOCKET" \\
     --cache-size 268435456 --log-level info \\
-    --html-mode markdown-static --agent-optimize \\
+    --html-mode full --agent-optimize \\
     --api-port "$DHC_API_PORT" --api-no-auth "\$@" \\
     >> "$DHC_LOG" 2>&1 < /dev/null &
 echo \$! > "$DHC_PID"

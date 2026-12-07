@@ -26,8 +26,12 @@ the module asks when a request for the copy finds none (an agent request for
 a page this module stored for a host it vouched for). The module's counters
 and the stored page are untouched by that.
 
+With --worker-state, it reads no entry: it prints the state the worker
+publishes beside the volume, read as the module reads it (see worker_state).
+
 Usage: daemon_html_volume_probe.py --library PATH --volume PATH --url PATH
        --hostname HOST --scheme SCHEME --site SITE [--ask-socket SOCKET]
+       daemon_html_volume_probe.py --library PATH --volume PATH --worker-state
 """
 
 import argparse
@@ -144,6 +148,34 @@ def _bind(lib):
         fn.argtypes = args
 
 
+# ps_read_shared_config_html_mode's values (kPsHtmlMode*), by name.
+HTML_MODE_NAMES = {0: "off", 1: "markdown-static", 2: "markdown-rendered", 3: "full"}
+
+
+def worker_state(lib, volume_path: str) -> dict:
+    """The worker's published state, through the client library calls the
+    module makes: {"html_mode": name or None, "agent_optimize": bool or None,
+    "module_markdown": 1, 0 or -1}. module_markdown is -1 when the library
+    predates C API 1.17 (no ps_read_shared_config_module_markdown) or the
+    worker does not publish the statement."""
+    cp = ctypes.c_char_p
+    volume = volume_path.encode()
+    lib.ps_read_shared_config_html_mode.restype = ctypes.c_int
+    lib.ps_read_shared_config_html_mode.argtypes = [cp]
+    lib.ps_read_shared_config_agent_entitled.restype = ctypes.c_int
+    lib.ps_read_shared_config_agent_entitled.argtypes = [cp]
+    entitled = lib.ps_read_shared_config_agent_entitled(volume)
+    out = {"html_mode": HTML_MODE_NAMES.get(lib.ps_read_shared_config_html_mode(volume)),
+           "agent_optimize": None if entitled < 0 else entitled == 1,
+           "module_markdown": -1}
+    read = getattr(lib, "ps_read_shared_config_module_markdown", None)
+    if read is not None:
+        read.restype = ctypes.c_int
+        read.argtypes = [cp]
+        out["module_markdown"] = read(volume)
+    return out
+
+
 def probe(args) -> dict:
     lib = ctypes.CDLL(args.library)
     _bind(lib)
@@ -236,10 +268,20 @@ def probe(args) -> dict:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    for name in ("library", "volume", "url", "hostname", "scheme", "site"):
+    for name in ("library", "volume"):
         p.add_argument(f"--{name}", required=True)
+    for name in ("url", "hostname", "scheme", "site"):
+        p.add_argument(f"--{name}", default=None)
     p.add_argument("--ask-socket", default="")
-    json.dump(probe(p.parse_args()), sys.stdout)
+    p.add_argument("--worker-state", action="store_true")
+    args = p.parse_args()
+    if args.worker_state:
+        json.dump(worker_state(ctypes.CDLL(args.library), args.volume), sys.stdout)
+        return 0
+    for name in ("url", "hostname", "scheme", "site"):
+        if getattr(args, name) is None:
+            p.error(f"--{name} is required without --worker-state")
+    json.dump(probe(args), sys.stdout)
     return 0
 
 

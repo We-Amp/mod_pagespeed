@@ -4,9 +4,10 @@
 """The Apache lane's provider for the HTML cache live conformance rows.
 
 Lane fixture "daemon_html_conformance" (setup_apache_test.sh): an optimizer
-worker of its own (HTML in markdown-static, agent-optimize on) and one site
-file this provider rewrites for every row, then reloads the server with a
-graceful restart. Each row gets:
+worker of its own (html_mode full, the worker's default, agent-optimize on)
+and one site file this provider rewrites for every row, then reloads the
+server with a graceful restart. A row's "worker" is checked against the
+state that worker publishes, never applied. Each row gets:
 
   * www.example.test on port 443 over TLS (the host and scheme the rows'
     URLs name), with a CacheFragment of its own, so its entries are in a
@@ -838,6 +839,12 @@ class ApacheProvider(conf.Provider):
         out = subprocess.run(["sudo", "stat", "-c", "%s", self.error_log],
                              capture_output=True, text=True)
         self.error_log_offset = int(out.stdout.strip()) if out.returncode == 0 else 0
+        if "worker" in live:
+            # The lane's conformance worker runs in one state for every row:
+            # a row that names one is checked against what the worker states.
+            wrong = conf.worker_state_mismatches(live["worker"], self.worker_state())
+            if wrong:
+                raise ProviderUnsupported("; ".join(wrong))
         origin = live["origin"]
         self.kind = None
         self.kind_origin = None
@@ -1092,6 +1099,17 @@ class ApacheProvider(conf.Provider):
             capture_output=True, text=True, timeout=60)
         if out.returncode != 0:
             raise AssertionError(f"volume probe failed: {out.stderr.strip()}")
+        return json.loads(out.stdout)
+
+    def worker_state(self) -> dict:
+        """The conformance worker's published state (volume probe
+        --worker-state), read as the web server's user reads it."""
+        out = subprocess.run(
+            ["sudo", "-u", self.worker_user, "python3", "-I", PROBE_SCRIPT,
+             "--library", self.library, "--volume", self.volume, "--worker-state"],
+            capture_output=True, text=True, timeout=60)
+        if out.returncode != 0:
+            raise AssertionError(f"worker state probe failed: {out.stderr.strip()}")
         return json.loads(out.stdout)
 
     def stored_entry(self, path, host) -> Optional[StoredEntry]:
