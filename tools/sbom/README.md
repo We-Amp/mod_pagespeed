@@ -218,16 +218,20 @@ of them fails, and so does one that keeps `third_party/ada.BUILD` or a
 other attribute, such as `files` or `strip_components`, fails); `urls`, when
 used, is a list of exactly one literal URL. Whenever `third_party/ada.BUILD`
 exists, `ada-pin.json` must exist too. The corpus generator is parsed with
-Python's `ast` module (a syntax error fails): it must bind `ADA` by exactly
-one module-level `ADA = {...}` of a dict literal, use the name only as a
-direct argument of its `fetch()` calls, and download the ada archive in
-`build_ada()` with `fetch(ADA, ...)` itself, not a copy or another dict. Any other binding of the name (def,
-class, import, global, nonlocal, match capture, for, with, walrus, except,
-comprehension or argument named `ADA`, assignment, `del`), any attribute,
-subscript or other use of it, and any use of `globals`, `locals`, `vars`,
-`setattr`, `delattr`, `exec`, `eval`, `compile`, `__import__`, `__dict__` or
-`__builtins__` anywhere in the file fails. `--self-test` runs the check
-against broken copies of the tree and fails unless each one is caught.
+Python's `ast` module (a syntax error fails), and the check requires exactly
+this of it: the name `ADA` is bound once, by one module-level `ADA = {...}`
+dict literal whose keys are all string constants (no `**` unpack), and is
+only ever read as the first positional argument of `fetch()`; `build_ada()`
+calls `fetch()` at least once and always with `ADA` itself as that argument;
+`fetch` is defined once, at module level, never rebound and only ever
+called; no attribute is named `ADA`; and the file uses none of `globals`,
+`locals`, `vars`, `getattr`, `setattr`, `delattr`, `exec`, `eval`, `compile`
+(`re.compile` apart), `__import__`, `__dict__`, `__builtins__`,
+`__setattr__`, `__delattr__` or `__globals__` (as a name or an attribute),
+nor `sys.modules`, nor an import of `builtins` or `importlib`. What
+`fetch()`'s own body does with its argument is left to review.
+`--self-test` runs the check against broken copies of the tree and fails
+unless each one is caught.
 
 To bump ada: change the pin (and `third_party/ada.BUILD` if needed) and the
 corpus generator, regenerate the record with
