@@ -802,6 +802,7 @@ pagespeed_cc_test(
     data = [
         ":libdaemon_stub_html_serve.so",
         ":libdaemon_stub_html_serve_15.so",
+        ":libdaemon_stub_html_serve_17.so",
         ":libdaemon_stub_html_serve_partial.so",
         "//test/system/daemon_html:conformance_cases.json",
     ],

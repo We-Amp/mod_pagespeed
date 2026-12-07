@@ -272,7 +272,8 @@ const char* const kRecordedFns[] = {
     "ps_html_stored_facts_from_reads", "ps_html_unsafe_method_invalidates",
     "ps_if_none_match_matches_weak", "ps_notify_worker_ex",
     "ps_read_shared_config_agent_entitled", "ps_read_shared_config_html_mode",
-    "ps_wants_agent_markdown", "ps_write_close"};
+    "ps_read_shared_config_module_markdown", "ps_wants_agent_markdown",
+    "ps_write_close"};
 
 // The argument names each recorded call carries, so a row can name only
 // what the recorder writes (RunnerShape), and the recorder writes only these
@@ -368,6 +369,7 @@ const std::map<GoogleString, std::set<GoogleString>>& RecordedArgs() {
        {"url", "agent_request", "content_type", "notify_flags"}},
       {"ps_read_shared_config_agent_entitled", {}},
       {"ps_read_shared_config_html_mode", {}},
+      {"ps_read_shared_config_module_markdown", {}},
       {"ps_wants_agent_markdown", {"accept"}},
       {"ps_write_close", {}}};
   return *args;
@@ -766,6 +768,9 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     }
     if (library.isMember("agent_entitled")) {
       agent_entitled_ = library["agent_entitled"].asBool() ? 1 : 0;
+    }
+    if (library.isMember("module_markdown")) {
+      module_markdown_ = library["module_markdown"].asBool() ? 1 : 0;
     }
   }
 
@@ -1309,6 +1314,15 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     return v.isNull() ? agent_entitled_ : (v["value"].asBool() ? 1 : 0);
   }
 
+  // The 1.17 statement: the row's module_markdown from minor 17 on; -1 (the
+  // worker states nothing) for an earlier library or a row that sets none, so
+  // the engine falls back to the html_mode rule.
+  int ReadSharedConfigModuleMarkdown(const char* path) const override {
+    calls_.push_back(Rec("ps_read_shared_config_module_markdown"));
+    if (stub_ != nullptr) return stub_->ReadSharedConfigModuleMarkdown(path);
+    return minor_ >= kHtmlServe17SetMinor ? module_markdown_ : -1;
+  }
+
   int WantsAgentMarkdown(const char* accept) const override {
     Call c = Rec("ps_wants_agent_markdown");
     c.args["accept"] = Str(accept);
@@ -1645,6 +1659,7 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
   bool set_bound_ = true;
   int html_mode_ = kPsHtmlModeMarkdownStatic;
   int agent_entitled_ = 1;
+  int module_markdown_ = -1;
 };
 
 struct Row {
@@ -1693,6 +1708,7 @@ struct StubSetup {
 const char* const kStubEnv[] = {"PS_STUB_MINOR",
                                 "PS_STUB_HTML_MODE",
                                 "PS_STUB_AGENT_ENTITLED",
+                                "PS_STUB_MODULE_MARKDOWN",
                                 "PS_STUB_HTML_ACTION",
                                 "PS_STUB_HTML_REASON",
                                 "PS_STUB_SIDECAR_WRITE_STATUS",
@@ -1893,6 +1909,13 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     EXPECT_EQ(library.get("agent_entitled", true).asBool() ? 1 : 0,
               abi.ReadSharedConfigAgentEntitled("/unused"))
         << "stub agent-optimize";
+    if (library.isMember("module_markdown")) {
+      EXPECT_EQ(minor >= kHtmlServe17SetMinor
+                    ? (library["module_markdown"].asBool() ? 1 : 0)
+                    : -1,
+                abi.ReadSharedConfigModuleMarkdown("/unused"))
+          << "stub module markdown";
+    }
   }
 
   // ---- setup
@@ -3179,7 +3202,8 @@ class RunnerShape {
     Value("config credentialed", e["config"]["credentialed"],
           {"anonymous-only", "explicit-public"});
     Keys("library", e["library"],
-         {"minor", "set_bound", "html_mode", "agent_entitled", "missing"});
+         {"minor", "set_bound", "html_mode", "agent_entitled", "missing",
+          "module_markdown"});
     // A row of the cached-HTML settings states its library: the 1.15 rules
     // and the earlier ones differ, so the minor is never implied.
     if (NamesServeCachedHtmlSettings(e["config"]) &&
@@ -3723,6 +3747,13 @@ const std::map<GoogleString, StubSetup>& StubRows() {
       {"degrade-worker-agent-optimize-off",
        {"libdaemon_stub_html_serve_15.so",
         {{"PS_STUB_MINOR", "15"}, {"PS_STUB_AGENT_ENTITLED", "0"}}}},
+      // C API 1.17: the worker runs in full and states it derives no
+      // Markdown copies of module-stored pages.
+      {"degrade-worker-states-no-module-markdown",
+       {"libdaemon_stub_html_serve_17.so",
+        {{"PS_STUB_MINOR", "17"},
+         {"PS_STUB_HTML_MODE", "3"},
+         {"PS_STUB_MODULE_MARKDOWN", "0"}}}},
       // Both views store (action 1); the header block write fails (PS_ERR_IO).
       {"store-sidecar-write-failure-stores-nothing",
        {"libdaemon_stub_html_serve_15.so",

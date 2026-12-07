@@ -42,7 +42,7 @@ const StringSet kEngineKeys = {"config", "library", "volume", "verdicts",
 const StringSet kConfigKeys = {"mode",       "agent_optimize", "max_bytes",
                                "host_names", "budget_bytes",   "sites"};
 const StringSet kLibraryKeys = {"minor", "set_bound", "html_mode",
-                                "agent_entitled"};
+                                "agent_entitled", "module_markdown"};
 const StringSet kVolumeKinds = {"original", "sidecar", "markdown", "withheld",
                                 "epoch"};
 const StringSet kStepKinds = {"capture", "serve", "poll_tick", "stats_tick",
