@@ -89,6 +89,9 @@ case_repo add:tools/ci/docs_only.sh;            expect classifier-itself false
 case_repo add:.github/workflows/ci.yml;         expect workflow false
 case_repo add:.github/pull_request_template.md.bak; expect template-lookalike false
 case_repo add:MODULE.bazel;                     expect build-file false
+case_repo add:CLAUDE.md;                        expect claude-md-read-by-lint false
+case_repo add:AGENTS.md add:docs/b.md;          expect agents-md-read-by-lint false
+case_repo add:docs/CLAUDE.md;                   expect nested-claude-md-is-docs true
 case_repo;                                      expect empty-diff false
 case_repo add:docs/b.md;                        expect no-base false ""
 case_repo add:docs/b.md;                        expect unknown-base false 1234567890123456789012345678901234567890

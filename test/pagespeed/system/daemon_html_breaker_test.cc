@@ -1641,6 +1641,54 @@ TEST_F(DaemonHtmlBreakerEngineTest, AContentReArmWithoutAPurgeKeepsTheTrip) {
   EXPECT_EQ(DaemonHtmlMode::kReportOnly, a->effective_mode());
 }
 
+// A re-arm whose epoch write fails logs one warning naming the site and the
+// volume; a later failing write logs again only after a write succeeded.
+TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
+  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+  MoveInvariant(a.get(), Inv::kServedCredentialedRefused);
+  Variable* failed = stats_.GetVariable("daemon_html_epoch_write_failed");
+  const int64 failed_before = failed->Get();
+  auto write_lines = [this] {
+    GoogleString out;
+    StringWriter writer(&out);
+    handler_.Dump(&writer);
+    const GoogleString line =
+        StrCat("DaemonHtmlCache: purge epoch write failed for site ", kSite,
+               " beside ", volume_path_,
+               " (fake error); further write failures are "
+               "not logged until a write succeeds");
+    int n = 0;
+    for (size_t at = out.find(line); at != GoogleString::npos;
+         at = out.find(line, at + 1)) {
+      ++n;
+    }
+    return n;
+  };
+  abi_.mutable_injection()->epoch_write_rc = 2;  // PS_ERR_IO
+  DaemonHtmlBreakerStatus shown = a->BreakerStatus();
+  DaemonHtmlRearmResult result;
+  a->RearmBreaker(shown.record.generation, shown.record.trip_time_s,
+                  [&](const DaemonHtmlRearmResult& r) { result = r; });
+  ASSERT_EQ(DaemonHtmlRearmOutcome::kFailed, result.outcome);
+  EXPECT_EQ(1, failed->Get() - failed_before);
+  EXPECT_EQ(1, write_lines());
+
+  // A re-arm that writes the epoch clears the line; the next failing write,
+  // a global purge's on the poll tick, is logged again.
+  abi_.mutable_injection()->epoch_write_rc = kPsOk;
+  shown = a->BreakerStatus();
+  a->RearmBreaker(shown.record.generation, shown.record.trip_time_s,
+                  [&](const DaemonHtmlRearmResult& r) { result = r; });
+  ASSERT_EQ(DaemonHtmlRearmOutcome::kRearmed, result.outcome);
+  EXPECT_EQ(1, write_lines());
+  abi_.mutable_injection()->epoch_write_rc = 2;
+  timer_.AdvanceMs(2000);
+  source_.purge_set.UpdateGlobalInvalidationTimestampMs(timer_.NowMs() - 1000);
+  a->OnPurgePollTick();
+  EXPECT_EQ(2, failed->Get() - failed_before);
+  EXPECT_EQ(2, write_lines());
+}
+
 // With no volume path the breaker still trips and re-arms, in memory.
 TEST_F(DaemonHtmlBreakerEngineTest, WithoutAVolumePathTheRecordIsInMemory) {
   volume_path_.clear();

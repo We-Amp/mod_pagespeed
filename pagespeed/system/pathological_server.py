@@ -160,9 +160,11 @@ _responses = {
         "\r\n"
         "EnableFilters remove_comments,collapse_whitespace\n"
         "EndRemoteConfig\n",
-        # Wait impossibly long to reply.  Any config depending on this url won't
+        # Wait 10s to reply: longer than the lane's RemoteConfigurationTimeoutMs
+        # and the fetcher's own timeout (FetcherTimeOutMs, 5s by default), so
+        # the fetch is abandoned and any config depending on this url won't
         # load.
-        _wait_before_serving(10000)),
+        _wait_before_serving(10)),
 
     "/experiment": (
         "HTTP/1.1 200 OK\r\n"
@@ -276,7 +278,11 @@ class PathologicalServer(object):
     """Delay any response on this socket for the specified time.
 
     This is handled by moving the socket temporarily from the list of sockets
-    that need writing to the list of ones that need waiting.
+    that need writing to the list of ones that need waiting.  It stays on the
+    read list meanwhile, so a client that gives up and hangs up is noticed
+    (EOF) and its socket closed then rather than held until the wait ends.
+    A client that half-closes its side after the request therefore gets no
+    delayed answer.
 
     Args:
       ms: duration in milliseconds
@@ -285,9 +291,14 @@ class PathologicalServer(object):
     self._log("waiting %sms before responding..." % ms)
 
     def resume_writing():
+      if soc.fileno() == -1:
+        return  # The client hung up while we waited; already cleaned up.
+      if soc in self._read_list:
+        self._read_list.remove(soc)
       self._write_list.append(soc)
 
     self._write_list.remove(soc)
+    self._read_list.append(soc)
     self._timer_list.append((_nowms() + ms, resume_writing))
 
   def set_response(self, filename, response_text, response_hook):
@@ -327,8 +338,13 @@ class PathologicalServer(object):
       self._cleanup(soc)
       return
     if not chunk:
-      self._handle_error(soc)  # unexpected EOF
+      if soc in self._writing:
+        self._cleanup(soc)  # Hung up while its answer waited; expected.
+      else:
+        self._handle_error(soc)  # unexpected EOF
       return
+    if soc in self._writing:
+      return  # More from a client whose answer waits; ignore it.
     if soc not in self._reading:
       self._reading[soc] = ""
     self._reading[soc] += chunk.decode("utf-8")
@@ -380,8 +396,24 @@ class PathologicalServer(object):
     sys.stderr.write("[server error %s] %s" % (_nowms(), s))
 
 
+def _raise_open_files_limit():
+  """Lift the soft open-files limit to the hard one, where that is possible.
+
+  A container can start this server with a soft limit of 1024, which a burst
+  of slow, abandoned fetches gets close to.  Never fatal.
+  """
+  try:
+    import resource  # pylint: disable=g-import-not-at-top
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != hard:
+      resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+  except (ImportError, ValueError, OSError):
+    pass
+
+
 def main(port):
   """Start a PathologicalServer on the specified port, bound to localhost."""
+  _raise_open_files_limit()
   ps = PathologicalServer("localhost", port, _responses)
   ps.start()
 

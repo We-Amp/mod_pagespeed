@@ -108,7 +108,12 @@ class FakeDaemonVolume : public DaemonAbi {
   }
   void CacheClose(void*) const override {}
   const char* StrError(int) const override { return "fake error"; }
-  const char* LastErrorMessage() const override { return ""; }
+  // The library's reason for the last failure: "" (none) unless a test
+  // sets one.
+  const char* LastErrorMessage() const override {
+    return last_error_message.c_str();
+  }
+  GoogleString last_error_message;
   void WriteParamsInit(PsWriteParams* p) const override {
     *p = PsWriteParams();
     p->struct_size = sizeof(*p);
