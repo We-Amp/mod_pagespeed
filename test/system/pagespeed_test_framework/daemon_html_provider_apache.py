@@ -107,7 +107,7 @@ KNOBS = frozenset([
 # redirect:
 #   htaccess-wordpress  the stock WordPress .htaccess (RewriteBase /fc/),
 #                       with its Authorization line
-#   htaccess-short      /fc/short/ rewritten to /fc/short.php (fresh 8 s)
+#   htaccess-short      /fc/short/ rewritten to /fc/short.php (fresh 9 s)
 #   directory-rewrite   the same rules in <Directory> (no .htaccess)
 #   htaccess-keyed-cookie, htaccess-keyed-ua, htaccess-keyed-header
 #                       requests with a _ga cookie, a GPTBot User-Agent or

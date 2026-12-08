@@ -166,7 +166,7 @@ class AdversarialOriginTest(unittest.TestCase):
 
     def test_cache_control_rows(self):
         rows = {
-            "/short": "max-age=8",
+            "/short": "max-age=9",
             "/cap": "max-age=3600",
             "/smax": "max-age=5, s-maxage=60",
             "/ext": "max-age=30, stale-while-revalidate=600, immutable",
