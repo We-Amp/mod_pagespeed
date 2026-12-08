@@ -714,18 +714,16 @@ int LinesLogged(const GoogleString& logged, const GoogleString& line) {
 // How many warnings name a failed purge-epoch `operation` ("read" or
 // "write").
 int EpochFailureLines(const GoogleString& logged, const char* operation) {
-  return LinesLogged(logged,
-                     StrCat("DaemonHtmlCache: purge epoch ", operation,
-                            " failed for site "));
+  return LinesLogged(logged, StrCat("DaemonHtmlCache: purge epoch ", operation,
+                                    " failed for site "));
 }
 
 // The whole warning for a failed purge-epoch `operation` of kSite, with the
 // library's `error`, as an engine without a volume path logs it.
 GoogleString EpochFailureLine(const char* operation, const char* error) {
-  return StrCat("DaemonHtmlCache: purge epoch ", operation,
-                " failed for site ", kSite, " (", error, "); further ",
-                operation, " failures are not logged until a ", operation,
-                " succeeds");
+  return StrCat("DaemonHtmlCache: purge epoch ", operation, " failed for site ",
+                kSite, " (", error, "); further ", operation,
+                " failures are not logged until a ", operation, " succeeds");
 }
 
 TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
@@ -749,10 +747,10 @@ TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
   volume_.last_error_message = "the purge epoch file is unreadable";
   engine->OnStatisticsTick();
   EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
-  EXPECT_EQ(1, LinesLogged(Logged(),
-                           EpochFailureLine("read",
-                                            "fake error: the purge epoch "
-                                            "file is unreadable")))
+  EXPECT_EQ(
+      1, LinesLogged(Logged(), EpochFailureLine("read",
+                                                "fake error: the purge epoch "
+                                                "file is unreadable")))
       << Logged();
 }
 

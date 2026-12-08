@@ -1652,10 +1652,11 @@ TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
     GoogleString out;
     StringWriter writer(&out);
     handler_.Dump(&writer);
-    const GoogleString line = StrCat(
-        "DaemonHtmlCache: purge epoch write failed for site ", kSite,
-        " beside ", volume_path_, " (fake error); further write failures are "
-        "not logged until a write succeeds");
+    const GoogleString line =
+        StrCat("DaemonHtmlCache: purge epoch write failed for site ", kSite,
+               " beside ", volume_path_,
+               " (fake error); further write failures are "
+               "not logged until a write succeeds");
     int n = 0;
     for (size_t at = out.find(line); at != GoogleString::npos;
          at = out.find(line, at + 1)) {
