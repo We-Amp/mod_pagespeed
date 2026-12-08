@@ -24,7 +24,8 @@ cd "$REPO_ROOT"
 
 PRECOMMIT=".pre-commit-config.yaml"
 # Every agent-facing doc that may embed a clang-format/clang-tidy major. Keep the
-# pre-commit `files:` regex (id: doc-version-literals) in sync with this list.
+# pre-commit `files:` regex (id: doc-version-literals) and DOCS_DENY in
+# tools/ci/docs_only.sh in sync with this list.
 DOCS=(CLAUDE.md AGENTS.md)
 FATAL=0
 
