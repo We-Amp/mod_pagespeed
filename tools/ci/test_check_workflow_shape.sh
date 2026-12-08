@@ -298,6 +298,10 @@ expect_bad bad-ip 'rule e'
 expect_bad bad-home 'rule e'
 expect_bad bad-port 'rule e'
 expect_bad bad-cache-host-bare 'cache-auth'
+# container-name: within a workflow, a container name prefix belongs to one job.
+expect_good good-container-name
+expect_bad bad-container-name-dup '(container-name)'
+expect_bad bad-container-name-flag '(container-name)'
 
 # ci-dev-full-input: the good tree's ci-dev caller has a full job that uses
 # pipeline-full.yml@ci-dev (accepted by the good-tree case above); the same

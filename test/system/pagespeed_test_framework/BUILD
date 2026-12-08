@@ -25,6 +25,7 @@ py_library(
         "__init__.py",
         "assertions.py",
         "client.py",
+        "conformance_shard_merge.py",
         "daemon_html_adversarial.py",
         "daemon_html_conformance.py",
         "daemon_html_m2_ops.py",
@@ -60,6 +61,15 @@ py_library(
 py_test(
     name = "test_daemon_html_conformance_core",
     srcs = ["test_daemon_html_conformance_core.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
+# The merge of a sharded conformance run (PAGESPEED_DHC_SHARD), on synthetic
+# JUnit files.
+py_test(
+    name = "test_conformance_shard_merge",
+    srcs = ["test_conformance_shard_merge.py"],
     deps = [":pagespeed_test_framework"],
     python_version = "PY3",
 )

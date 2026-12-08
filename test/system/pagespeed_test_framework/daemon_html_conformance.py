@@ -36,10 +36,12 @@ import copy
 import ctypes
 import ctypes.util
 import gzip
+import hashlib
 import http.client
 import importlib
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -881,6 +883,103 @@ def skip_violations(port: str, skipped: Dict[str, str], rows_by_id: Dict[str, di
         elif row is None or skip_reason(row, port) is None:
             out.append(f"{rid}: skipped on the {port} lane, but its ports include {port} ({reason})")
     return out
+
+
+# Shards: PAGESPEED_DHC_SHARD=k/N runs the k-th of N disjoint parts of the
+# table's items (the live rows the lane keeps and the mode audit), so N
+# servers, each in its own container, can run the table at once. Every
+# shard computes the same assignment from the same file; the merge
+# (conformance_shard_merge) proves that the shards together ran each item
+# exactly once. Unset, the table runs whole, as before.
+SHARD_ENV = "PAGESPEED_DHC_SHARD"
+SHARD_MAX = 16
+SHARD_KINDS = ("live", "audit")
+# The test functions of the two kinds (system/test_daemon_html_conformance.py).
+CONFORMANCE_MODULE = "test_daemon_html_conformance.py::"
+ITEM_NODES = (("audit", CONFORMANCE_MODULE + "test_live_row_mode_audit["),
+              ("live", CONFORMANCE_MODULE + "test_live_row["))
+# The measured cost of a row beyond its own sleeps, in seconds (a reload of
+# the server and the requests), per port; it only weighs the assignment.
+ROW_OVERHEAD_S = {"apache": 2.85, "nginx": 1.2}
+ROW_OVERHEAD_DEFAULT_S = 1.0
+
+
+def item_key(nodeid: str) -> Optional[Tuple[str, str]]:
+    """(kind, row id) of a conformance table item, kind "live" or "audit",
+    or None for any other node id."""
+    for kind, node in ITEM_NODES:
+        if node in nodeid and nodeid.endswith("]"):
+            return kind, nodeid.split(node, 1)[1][:-1]
+    return None
+
+
+def row_weight(row: dict, port: str) -> float:
+    """What a row costs on the lane of `port`, for the assignment only: its
+    sleeps plus a fixed overhead. A row the lane skips costs nothing."""
+    if skip_reason(row, port) is not None:
+        return 0.0
+    slept = sum(float(op["sleep_s"]["s"])
+                for step in row.get("live", {}).get("steps", [])
+                for op in step.get("pre", []) if "sleep_s" in op)
+    return slept + ROW_OVERHEAD_S.get(port, ROW_OVERHEAD_DEFAULT_S)
+
+
+def shard_rows(live: List[dict], audit: List[dict], n: int,
+               port: str) -> Dict[Tuple[str, str], int]:
+    """{(kind, row id): shard 1..n} for the live rows and the audit copies.
+    Longest first onto the least loaded shard (the lowest number on a tie),
+    ties between rows broken by (kind, id): the same input gives the same
+    map on every shard. Each shard runs its items in table order."""
+    if not 1 <= n <= SHARD_MAX:
+        raise ValueError(f"{n} shards: the table runs in 1 to {SHARD_MAX}")
+    items = [(row_weight(r, port), "live", r["id"]) for r in live]
+    items += [(row_weight(r, port), "audit", r["id"]) for r in audit]
+    keys = [(kind, rid) for _, kind, rid in items]
+    if len(set(keys)) != len(keys):
+        raise ValueError("a row id appears twice within its kind")
+    loads = [0.0] * n
+    out: Dict[Tuple[str, str], int] = {}
+    for weight, kind, rid in sorted(items, key=lambda t: (-t[0], t[1], t[2])):
+        k = min(range(n), key=lambda i: (loads[i], i))
+        loads[k] += weight
+        out[(kind, rid)] = k + 1
+    return out
+
+
+def assignment_digest(assignment: Dict[Tuple[str, str], int]) -> str:
+    """SHA-256 of the sorted "kind<TAB>id<TAB>shard" lines: equal on two
+    shards exactly when they computed the same assignment."""
+    lines = sorted(f"{kind}\t{rid}\t{k}\n" for (kind, rid), k in assignment.items())
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def parse_shard(env) -> Optional[Tuple[int, int]]:
+    """(k, n) from PAGESPEED_DHC_SHARD=k/n in the mapping `env`, or None
+    when it is not set. A value that is not k/n with 1 <= k <= n <= 16, or a
+    shard together with PAGESPEED_DHC_PARTIAL=1 (a shard is a part of the
+    whole table, never a local subset), raises ValueError."""
+    raw = env.get(SHARD_ENV)
+    if raw is None:
+        return None
+    m = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", raw)
+    if m is None:
+        raise ValueError(f"{SHARD_ENV}={raw!r} is not k/N")
+    k, n = int(m.group(1)), int(m.group(2))
+    if not 1 <= k <= n <= SHARD_MAX:
+        raise ValueError(f"{SHARD_ENV}={raw!r}: need 1 <= k <= N <= {SHARD_MAX}")
+    if env.get("PAGESPEED_DHC_PARTIAL") == "1":
+        raise ValueError(f"{SHARD_ENV}={raw!r} with PAGESPEED_DHC_PARTIAL=1: a shard runs "
+                         "its whole part of the table, never a local subset")
+    return k, n
+
+
+def table_items(cases: dict, port: str) -> Tuple[List[dict], List[dict], List[dict]]:
+    """(live rows the lane keeps, live rows it leaves out, audit copies) of
+    the lane of `port`: what the shards split between them. The audit is
+    built from every live row, as the test module builds it."""
+    rows = live_rows(cases, port)
+    kept, left = lane_rows(rows, port)
+    return kept, left, mode_audit_rows(rows, port)
 
 
 def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:

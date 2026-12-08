@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+# Fixture: each job's container names carry their own prefix. One job uses
+# its name in two steps; names that start with a variable, and environment
+# keys that end in NAME, are not container names.
+name: pipeline
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  apache-sys-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          NAME="ci-systest-pr-apache-sys-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker run --rm --name "${NAME}" -e REDIS_HOST_NAME="redis-x" image true
+      - if: always()
+        run: |
+          NAME="ci-systest-pr-apache-sys-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "${NAME}" 2>/dev/null || true
+  apache-conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker run --rm --name "${NAME}-s1" -e REDIS_HOST_NAME="redis-x" image true
+          docker run --rm --name "$name" image true

@@ -137,6 +137,10 @@
 #       `--add-host=bazel-remote-cache` elsewhere fails, except on a line
 #       marked `# predates remote-cache-docker-args.sh` (the fallback for a
 #       release tag cut before the helper existed).
+#   (container-name) in every workflow: the literal prefix of a container
+#       name (a `NAME=` value or a `--name` value, up to the first `$`, quote
+#       or space) is used by one job only, so no job's `docker rm -f` of its
+#       own name can remove another job's container on a shared daemon.
 #   (slsa) the one reusable workflow from outside this repository: a job
 #       whose uses: names slsa-framework/slsa-github-generator must name
 #       exactly .github/workflows/generator_generic_slsa3.yml@v<X.Y.Z> (a
@@ -2156,6 +2160,45 @@ if [ ${#CA_DIRS[@]} -gt 0 ]; then
 ${ca_hits}"
   fi
 fi
+
+# --- (container-name) each job names its own containers ---------------------
+# Jobs of one workflow can land on runners that share one Docker daemon, and
+# each job runs `docker rm -f <name>` before it starts a container. So within
+# a workflow file, the literal prefix of a container name (the text of a
+# `NAME=` assignment or a `--name` value up to the first `$`, a quote or a
+# space) belongs to one job: two jobs with one prefix would remove each
+# other's containers. A name that starts with a variable has no literal
+# prefix and is not checked.
+container_name_records() { # file -> prefix <tab> job
+  awk -v tab="${TAB}" '
+    /^[[:space:]]*#/ { next }
+    /^jobs:[[:space:]]*$/ { injobs=1; next }
+    injobs && /^[^[:space:]#]/ { injobs=0 }
+    injobs && /^  [^[:space:]#]/ {
+      job=$0; sub(/^  /, "", job); sub(/[ \t]*:.*$/, "", job); gsub(/["\047]/, "", job); next
+    }
+    !injobs || job == "" { next }
+    {
+      line=$0
+      while (match(line, /(^|[^A-Za-z0-9_])NAME=|--name[ =]+/)) {
+        line=substr(line, RSTART + RLENGTH)
+        p=line; sub(/^["\047]/, "", p); sub(/[$"\047[:space:]\\].*$/, "", p)
+        if (p != "") printf "%s%s%s\n", p, tab, job
+      }
+    }
+  ' "$1"
+}
+for wf in ${WORKFLOWS[@]+"${WORKFLOWS[@]}"}; do
+  [ -n "${wf}" ] || continue
+  while IFS="${TAB}" read -r cn_prefix cn_jobs; do
+    [ -n "${cn_prefix}" ] || continue
+    err "${wf}: container name prefix '${cn_prefix}' is used by more than one job (${cn_jobs}); one job's docker rm -f would remove the other's container on a shared daemon (container-name)"
+  done <<EOT
+$(container_name_records "${wf}" | sort -u | awk -F "${TAB}" -v tab="${TAB}" '
+    { n[$1]++; jobs[$1] = (jobs[$1] == "" ? $2 : jobs[$1] ", " $2) }
+    END { for (p in n) if (n[p] > 1) printf "%s%s%s\n", p, tab, jobs[p] }')
+EOT
+done
 
 # --- (step-vars) the fuzz lanes' shell parses and reads only defined variables
 # A misspelled or never-defined variable fails a step under `set -u` every

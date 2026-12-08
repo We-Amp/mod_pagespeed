@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+# Fixture: two jobs pass one literal --name prefix on purpose (one in the
+# --name=value form).
+name: pipeline
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  first:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: docker run --rm --name "ci-lane-${GITHUB_RUN_ID}" image true
+  second:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: docker run --rm --name=ci-lane-${GITHUB_RUN_ID} image true

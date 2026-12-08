@@ -1279,7 +1279,7 @@ class TestConformanceSkipGate:
         return conf.live_rows(conf.load_cases(), port)
 
     def _run(self, tmp_path, server_type, skip=(), fixtures="daemon_html_conformance",
-             args=(), mode="0", partial=False, table=None, nodes=None):
+             args=(), mode="0", partial=False, table=None, nodes=None, shard=None):
         import os
         import subprocess
         import conftest
@@ -1292,10 +1292,15 @@ class TestConformanceSkipGate:
             "PAGESPEED_LANE_FIXTURES": fixtures,
             "PAGESPEED_DAEMON_LANE": mode,
             "DHC_TEST_SKIP": ",".join(skip),
+            "GITHUB_RUN_ID": "2810",
+            "GITHUB_RUN_ATTEMPT": "1",
         })
         env.pop("PAGESPEED_DHC_PARTIAL", None)
+        env.pop("PAGESPEED_DHC_SHARD", None)
         if partial:
             env["PAGESPEED_DHC_PARTIAL"] = "1"
+        if shard is not None:
+            env["PAGESPEED_DHC_SHARD"] = shard
         r = subprocess.run(
             [sys.executable, "-m", "pytest", "-p", "conftest", "-q", "-p", "no:cacheprovider",
              *(nodes or [str(tmp_path / "test_daemon_html_conformance.py")]), *args],
@@ -1417,6 +1422,205 @@ class TestConformanceSkipGate:
         assert code == 1, out
         assert f"{ours}: skipped on the nginx lane, but its ports include nginx" in out, out
         assert theirs + ":" not in out, out
+
+    # Shard mode (PAGESPEED_DHC_SHARD=k/N): the table with its mode audit,
+    # and a skip at the provider fixture where the lane has no fixture.
+    SHARD_TABLE = (
+        "import os\n"
+        "import pytest\n"
+        "from pagespeed_test_framework import daemon_html_conformance as conf\n"
+        "PORT = conf.lane_port(os.environ['PAGESPEED_SERVER_TYPE'])\n"
+        "ROWS = conf.live_rows(conf.load_cases(), PORT)\n"
+        "AUDIT = conf.mode_audit_rows(ROWS, PORT)\n"
+        "SKIP = set(os.environ.get('DHC_TEST_SKIP', '').split(','))\n"
+        "@pytest.fixture(scope='module')\n"
+        "def provider():\n"
+        "    if 'daemon_html_conformance' not in os.environ['PAGESPEED_LANE_FIXTURES']:\n"
+        "        pytest.skip('lane fixture daemon_html_conformance not provided')\n"
+        "@pytest.mark.parametrize('row', ROWS, ids=[r['id'] for r in ROWS])\n"
+        "def test_live_row(provider, row):\n"
+        "    reason = conf.skip_reason(row, PORT)\n"
+        "    if reason is not None or row['id'] in SKIP:\n"
+        "        pytest.skip(reason or 'skipped by the test')\n"
+        "@pytest.mark.parametrize('row', AUDIT, ids=[r['id'] for r in AUDIT])\n"
+        "def test_live_row_mode_audit(provider, row):\n"
+        "    reason = conf.skip_reason(row, PORT)\n"
+        "    if reason is not None:\n"
+        "        pytest.skip(reason)\n"
+    )
+
+    @staticmethod
+    def _assignment(port, n):
+        from pagespeed_test_framework import daemon_html_conformance as conf
+        kept, _, audit = conf.table_items(conf.load_cases(), port)
+        return conf.shard_rows(kept, audit, n, port)
+
+    def _shard_run(self, tmp_path, port, shard, junit, fixtures="daemon_html_conformance",
+                   table=None, args=()):
+        return self._run(tmp_path, port, fixtures=fixtures, shard=shard,
+                         table=table or self.SHARD_TABLE,
+                         args=["--junitxml", str(junit), "-o", "junit_family=xunit2", *args])
+
+    @staticmethod
+    def _junit(path):
+        from pagespeed_test_framework import conformance_shard_merge as merge
+        return merge.read_junit(str(path))
+
+    @pytest.mark.parametrize("port", ["apache", "nginx"])
+    def test_a_shard_collects_exactly_its_part(self, tmp_path, port):
+        assignment = self._assignment(port, 3)
+        junit = tmp_path / "shard-2-of-3.xml"
+        code, out = self._shard_run(tmp_path, port, "2/3", junit)
+        assert code == 0, out
+        props, items = self._junit(junit)
+        assert {key for key, _, _, _ in items} == {key for key, k in assignment.items() if k == 2}
+        assert len(items) == sum(1 for k in assignment.values() if k == 2)
+        assert props["shard"] == "2" and props["shards"] == "3", props
+        assert props["port"] == port, props
+        assert props["run_id"] == "2810" and props["run_attempt"] == "1", props
+        from pagespeed_test_framework import daemon_html_conformance as conf
+        assert props["assignment_sha256"] == conf.assignment_digest(assignment)
+        assert f"HTML cache conformance shard 2/3 on the {port} lane: assignment sha256 " in out, out
+        assert f"HTML cache conformance on the {port} lane, shard 2/3: " in out, out
+
+    def test_one_shard_is_the_unsharded_run(self, tmp_path):
+        whole, part = tmp_path / "whole", tmp_path / "part"
+        whole.mkdir()
+        part.mkdir()
+        code, out_whole = self._shard_run(whole, "apache", None, whole / "w.xml")
+        assert code == 0, out_whole
+        code, out_part = self._shard_run(part, "apache", "1/1", part / "p.xml")
+        assert code == 0, out_part
+        _, a = self._junit(whole / "w.xml")
+        _, b = self._junit(part / "p.xml")
+        assert sorted((key, outcome) for key, _, outcome, _ in a) == \
+            sorted((key, outcome) for key, _, outcome, _ in b)
+        rows = self._rows()
+        other = [r for r in rows if "apache" not in r.get("ports", ["apache"])]
+        line = (f"{len(rows) - len(other)} rows, {len(rows) - len(other)} passed, 0 failed, "
+                f"0 skipped, {len(other)} for other ports deselected")
+        assert f"HTML cache conformance on the apache lane: {line}\n" in out_whole, out_whole
+        assert f"HTML cache conformance on the apache lane, shard 1/1: {line}, 0 items" in out_part
+
+    def test_unset_writes_no_stamp_and_no_shard_lines(self, tmp_path):
+        code, out = self._shard_run(tmp_path, "nginx", None, tmp_path / "w.xml")
+        assert code == 0, out
+        props, _ = self._junit(tmp_path / "w.xml")
+        assert props == {}, props
+        assert "shard" not in out, out
+
+    def test_a_shard_whose_rows_do_not_collect_fails(self, tmp_path):
+        mine = sorted(rid for (kind, rid), k in self._assignment("nginx", 2).items()
+                      if k == 1 and kind == "live")
+        table = self.SHARD_TABLE + (
+            f"MINE = set({mine!r})\n"
+            "ROWS = [r for r in ROWS if r['id'] not in MINE]\n"
+            "@pytest.mark.parametrize('row', ROWS, ids=[r['id'] for r in ROWS])\n"
+            "def test_live_row(provider, row):\n"
+            "    pass\n")
+        code, out = self._shard_run(tmp_path, "nginx", "1/2", tmp_path / "s.xml", table=table)
+        assert code == 4, out
+        assert f"{mine[0]}: a live row of this port, not collected" in out, out
+        assert "shard 1/2" in out, out
+
+    def test_a_shard_that_runs_nothing_fails_even_without_the_fixture(self, tmp_path):
+        # Unsharded, a lane without the fixture is not checked at all.
+        code, out = self._run(tmp_path, "nginx", fixtures="stats_log", args=["-k", "window"])
+        assert code == 0, out
+        code, out = self._shard_run(tmp_path, "nginx", "1/2", tmp_path / "s.xml",
+                                    fixtures="stats_log", args=["-k", "window"])
+        assert code == 1, out
+        assert "rows of shard 1/2 on the nginx lane ran" in out, out
+
+    def test_a_shard_that_collects_its_rows_but_runs_none_fails(self, tmp_path):
+        # A test ahead of the table ends the session with status 0, so the
+        # shard's rows are collected and none runs, and none is deselected.
+        (tmp_path / "test_aaa_stop.py").write_text(
+            "import pytest\n"
+            "def test_stop():\n"
+            "    pytest.exit('stop before the table', returncode=0)\n")
+        nodes = [str(tmp_path / "test_aaa_stop.py"),
+                 str(tmp_path / "test_daemon_html_conformance.py")]
+        code, out = self._run(tmp_path, "nginx", table=self.SHARD_TABLE, nodes=nodes)
+        assert code == 0, out  # unsharded, as before
+        code, out = self._run(tmp_path, "nginx", table=self.SHARD_TABLE, nodes=nodes, shard="1/2")
+        assert code == 1, out
+        assert "0 of the" in out and "rows of shard 1/2 on the nginx lane ran" in out, out
+
+    def test_collect_only_passes_in_shard_mode(self, tmp_path):
+        code, out = self._shard_run(tmp_path, "nginx", "2/3", tmp_path / "s.xml",
+                                    args=["--collect-only", "-q"])
+        assert code == 0, out
+        assert "skip not allowed" not in out, out
+
+    @pytest.mark.parametrize("kind", ["live", "audit"])
+    def test_an_unknown_row_id_in_shard_mode_is_an_error(self, tmp_path, kind):
+        node = "test_live_row" if kind == "live" else "test_live_row_mode_audit"
+        code, out = self._shard_run(tmp_path, "nginx", "1/2", tmp_path / "s.xml",
+                                    table=self._table_with_unknown(node))
+        assert code == 4, out
+        assert f"{node}[live-no-such-row]" in out, out
+        assert "no shard owns them" in out, out
+
+    def _table_with_unknown(self, node):
+        """SHARD_TABLE with one more parameter of `node` whose id is no row."""
+        rows = "ROWS" if node == "test_live_row" else "AUDIT"
+        return self.SHARD_TABLE.replace(
+            f"@pytest.mark.parametrize('row', {rows}, ids=[r['id'] for r in {rows}])",
+            f"{rows}_X = {rows} + [{{'id': 'live-no-such-row', 'ports': ['nginx']}}]\n"
+            f"@pytest.mark.parametrize('row', {rows}_X, ids=[r['id'] for r in {rows}_X])", 1)
+
+    @pytest.mark.parametrize("value", ["", "2", "0/2", "3/2", "1/17", "a/b", "1/2/3", " 1/2", "01/2"])
+    def test_a_malformed_shard_is_a_usage_error(self, tmp_path, value):
+        code, out = self._run(tmp_path, "nginx", shard=value)
+        assert code == 4, out
+        assert "PAGESPEED_DHC_SHARD=" in out, out
+
+    def test_a_shard_with_partial_is_a_usage_error(self, tmp_path):
+        code, out = self._run(tmp_path, "nginx", shard="1/2", partial=True)
+        assert code == 4, out
+        assert "with PAGESPEED_DHC_PARTIAL=1" in out, out
+
+    def test_lane_off_skips_every_item_of_the_shard(self, tmp_path):
+        assignment = self._assignment("apache", 2)
+        junit = tmp_path / "s.xml"
+        code, out = self._shard_run(tmp_path, "apache", "2/2", junit, fixtures="stats_log")
+        assert code == 0, out
+        _, items = self._junit(junit)
+        assert {key for key, _, _, _ in items} == {key for key, k in assignment.items() if k == 2}
+        assert {(outcome, message) for _, _, outcome, message in items} == {
+            ("skipped", "lane fixture daemon_html_conformance not provided")}
+
+    def test_a_stray_item_in_the_module_is_an_error(self, tmp_path):
+        table = self.SHARD_TABLE + "def test_something_else():\n    pass\n"
+        code, out = self._run(tmp_path, "nginx", table=table)
+        assert code == 0, out  # unsharded, as before
+        code, out = self._shard_run(tmp_path, "nginx", "1/2", tmp_path / "s.xml", table=table)
+        assert code == 4, out
+        assert "test_daemon_html_conformance.py::test_something_else" in out, out
+
+    @pytest.mark.parametrize("port,n,fixtures,lane_off", [
+        ("apache", 3, "daemon_html_conformance", False),
+        ("nginx", 2, "daemon_html_conformance", False),
+        ("nginx", 1, "stats_log", True),
+    ])
+    def test_the_shards_merge(self, tmp_path, port, n, fixtures, lane_off):
+        from pagespeed_test_framework import conformance_shard_merge as merge
+        out_dir = tmp_path / "out"
+        out_dir.mkdir()
+        for k in range(1, n + 1):
+            work = tmp_path / f"w{k}"
+            work.mkdir()
+            code, out = self._shard_run(work, port, f"{k}/{n}", out_dir / f"shard-{k}-of-{n}.xml",
+                                        fixtures=fixtures)
+            (out_dir / f"shard-{k}.rc").write_text(f"{code}\n")
+            (out_dir / f"shard-{k}.log").write_text(out)
+        problems, summary = merge.merge(port, n, str(out_dir), "2810", "1", lane_off=lane_off, env={})
+        assert problems == [], "\n".join(problems + summary)
+        # A run without --lane-off is not satisfied by the lane-off skips.
+        if lane_off:
+            problems, _ = merge.merge(port, n, str(out_dir), "2810", "1", env={})
+            assert any("must pass" in p for p in problems), problems
 
 
 class TestLaneFixtureGate:

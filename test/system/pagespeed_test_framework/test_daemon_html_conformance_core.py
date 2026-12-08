@@ -1386,5 +1386,90 @@ class TestHeaderHelpers:
         assert conf._vary_without_accept([("Vary", "Cookie")]) == ([("Vary", "Cookie")], False)
 
 
+
+class TestShards:
+    """PAGESPEED_DHC_SHARD: the assignment every shard computes alike."""
+
+    @staticmethod
+    def _items(port):
+        kept, _, audit = conf.table_items(CASES, port)
+        return kept, audit
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_ids_are_unique_within_each_kind(self, port):
+        kept, audit = self._items(port)
+        assert len({r["id"] for r in kept}) == len(kept)
+        assert len({r["id"] for r in audit}) == len(audit)
+
+    def test_item_keys(self):
+        assert conf.item_key("system/test_daemon_html_conformance.py::test_live_row[live-x-1]") == \
+            ("live", "live-x-1")
+        assert conf.item_key(
+            "system/test_daemon_html_conformance.py::test_live_row_mode_audit[live-x-in-m]") == \
+            ("audit", "live-x-in-m")
+        assert conf.item_key("system/test_daemon_html_conformance.py::test_other") is None
+        assert conf.item_key("system/test_other.py::test_live_row[a]") is None
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    @pytest.mark.parametrize("n", [1, 2, 3, 4, 7, conf.SHARD_MAX])
+    def test_the_assignment_is_total_disjoint_and_deterministic(self, port, n):
+        kept, audit = self._items(port)
+        a = conf.shard_rows(kept, audit, n, port)
+        want = {("live", r["id"]) for r in kept} | {("audit", r["id"]) for r in audit}
+        assert set(a) == want  # every item, each in exactly one shard (a dict)
+        assert set(a.values()) == set(range(1, n + 1))  # no shard is empty
+        assert conf.shard_rows(list(reversed(kept)), list(reversed(audit)), n, port) == a
+        assert conf.assignment_digest(conf.shard_rows(kept, audit, n, port)) == \
+            conf.assignment_digest(a)
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    def test_one_shard_holds_everything(self, port):
+        kept, audit = self._items(port)
+        assert set(conf.shard_rows(kept, audit, 1, port).values()) == {1}
+
+    @pytest.mark.parametrize("port", sorted(conf.CACHED_HTML_PORTS))
+    @pytest.mark.parametrize("n", [2, 3, 4, 8])
+    def test_the_heaviest_shard_is_at_most_one_row_above_the_ideal(self, port, n):
+        kept, audit = self._items(port)
+        weights = {("live", r["id"]): conf.row_weight(r, port) for r in kept}
+        weights.update({("audit", r["id"]): conf.row_weight(r, port) for r in audit})
+        loads = [0.0] * n
+        for key, k in conf.shard_rows(kept, audit, n, port).items():
+            loads[k - 1] += weights[key]
+        assert max(loads) <= sum(loads) / n + max(weights.values()) + 1e-9
+
+    def test_a_skipped_row_weighs_nothing_and_sleeps_count(self):
+        row = {"id": "r", "ports": ["apache"],
+               "live": {"steps": [{"pre": [{"sleep_s": {"s": 2.5}}, {"purge_global": {}}]},
+                                  {"pre": [{"sleep_s": {"s": 1}}]}]}}
+        assert conf.row_weight(row, "nginx") == 0.0
+        assert conf.row_weight(row, "apache") == pytest.approx(3.5 + conf.ROW_OVERHEAD_S["apache"])
+
+    def test_the_digest_names_the_assignment(self):
+        a = {("live", "a"): 1, ("audit", "a"): 2}
+        assert conf.assignment_digest(a) == hashlib.sha256(
+            b"audit\ta\t2\nlive\ta\t1\n").hexdigest()
+        assert conf.assignment_digest({("live", "a"): 2, ("audit", "a"): 1}) != conf.assignment_digest(a)
+
+    def test_a_duplicate_id_or_a_shard_count_out_of_range_is_refused(self):
+        kept, audit = self._items("nginx")
+        with pytest.raises(ValueError):
+            conf.shard_rows(kept + kept[:1], audit, 2, "nginx")
+        for n in (0, conf.SHARD_MAX + 1):
+            with pytest.raises(ValueError):
+                conf.shard_rows(kept, audit, n, "nginx")
+
+    def test_parse_shard(self):
+        assert conf.parse_shard({}) is None
+        assert conf.parse_shard({"PAGESPEED_DHC_PARTIAL": "1"}) is None
+        assert conf.parse_shard({"PAGESPEED_DHC_SHARD": "2/3"}) == (2, 3)
+        assert conf.parse_shard({"PAGESPEED_DHC_SHARD": "16/16"}) == (16, 16)
+        for bad in ("", "3", "0/3", "4/3", "1/17", "1/0", "-1/3", "1/3 ", "x/3", "02/3"):
+            with pytest.raises(ValueError):
+                conf.parse_shard({"PAGESPEED_DHC_SHARD": bad})
+        with pytest.raises(ValueError, match="PAGESPEED_DHC_PARTIAL"):
+            conf.parse_shard({"PAGESPEED_DHC_SHARD": "1/2", "PAGESPEED_DHC_PARTIAL": "1"})
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
