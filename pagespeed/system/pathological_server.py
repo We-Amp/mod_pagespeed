@@ -281,6 +281,8 @@ class PathologicalServer(object):
     that need writing to the list of ones that need waiting.  It stays on the
     read list meanwhile, so a client that gives up and hangs up is noticed
     (EOF) and its socket closed then rather than held until the wait ends.
+    A client that half-closes its side after the request therefore gets no
+    delayed answer.
 
     Args:
       ms: duration in milliseconds
@@ -291,7 +293,8 @@ class PathologicalServer(object):
     def resume_writing():
       if soc.fileno() == -1:
         return  # The client hung up while we waited; already cleaned up.
-      self._read_list.remove(soc)
+      if soc in self._read_list:
+        self._read_list.remove(soc)
       self._write_list.append(soc)
 
     self._write_list.remove(soc)
@@ -335,8 +338,13 @@ class PathologicalServer(object):
       self._cleanup(soc)
       return
     if not chunk:
-      self._handle_error(soc)  # unexpected EOF
+      if soc in self._writing:
+        self._cleanup(soc)  # Hung up while its answer waited; expected.
+      else:
+        self._handle_error(soc)  # unexpected EOF
       return
+    if soc in self._writing:
+      return  # More from a client whose answer waits; ignore it.
     if soc not in self._reading:
       self._reading[soc] = ""
     self._reading[soc] += chunk.decode("utf-8")

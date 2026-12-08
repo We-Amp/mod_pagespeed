@@ -13,6 +13,7 @@ keeps those sockets runs out of descriptors and stops answering.
 Run with: python -m pytest -v test_pathological_server.py
 """
 
+import importlib.util
 import os
 import socket
 import subprocess
@@ -86,14 +87,62 @@ def test_abandoned_slow_requests_do_not_leak_sockets(server):
             with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
                 s.sendall(b"GET /timeout HTTP/1.1\r\nHost: x\r\n\r\n")
         except OSError:
-            break  # The helper stopped accepting; the checks below fail.
+            # Most likely the helper exited; the checks below tell.
+            break
         time.sleep(0.01)
-    time.sleep(0.5)  # Let the helper see the last hang-ups.
+    # Give the helper up to 10s to see the last hang-ups (needs /proc).
+    fd_dir = "/proc/%d/fd" % proc.pid
+    deadline = time.time() + 10
+    while (proc.poll() is None and os.path.isdir(fd_dir)
+           and time.time() < deadline
+           and len(os.listdir(fd_dir)) >= _FD_LIMIT // 2):
+        time.sleep(0.1)
     assert proc.poll() is None, "the helper exited"
     assert b"EnableFilters" in _get(port, "/standard")
-    fd_dir = "/proc/%d/fd" % proc.pid
     if os.path.isdir(fd_dir):
         assert len(os.listdir(fd_dir)) < _FD_LIMIT // 2
+
+
+def _load_helper():
+    spec = importlib.util.spec_from_file_location("pathological_server", _SERVER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_second_request_at_the_end_of_a_wait():
+    """A second request that arrives as a delayed answer is due is ignored.
+
+    Driven step by step, without the event loop, to hit the one ordering
+    that matters: the wait's timer has run, and the socket was already
+    reported readable in the same pass.
+    """
+    helper = _load_helper()
+    ps = helper.PathologicalServer("127.0.0.1", 0, dict(helper._responses))
+    ps._log = lambda _: None
+    server_side, client = socket.socketpair()
+    try:
+        ps._read_list.append(server_side)
+        client.sendall(b"GET /slightly-slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        ps._handle_reading(server_side)
+        assert len(ps._timer_list) == 1  # The answer waits.
+        _, resume_writing = ps._timer_list.pop()
+        resume_writing()  # The wait is over.
+        client.sendall(b"GET /standard HTTP/1.1\r\nHost: x\r\n\r\n")
+        ps._handle_reading(server_side)  # Readable in the same pass.
+        ps._handle_writing(server_side)
+        client.settimeout(5)
+        data = b""
+        while True:
+            chunk = client.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        client.close()
+        server_side.close()
+    assert data.startswith(b"HTTP/1.1 200 OK"), data[:200]
+    assert data.count(b"HTTP/1.1") == 1, data[:400]
 
 
 if __name__ == "__main__":
