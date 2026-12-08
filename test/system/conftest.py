@@ -950,11 +950,13 @@ def pytest_deselected(items):
 
 
 def conformance_collection_errors(collected: List[str], expected: List[str],
-                                  others: Iterable[str]) -> List[str]:
+                                  others: Iterable[str], partial: bool = False) -> List[str]:
     """What is wrong with the collected test_live_row ids, against the live
     rows of the lane's port in conformance_cases.json: a row collected twice,
-    one that is not a live row of the port, or a live row of the port that
-    is neither collected nor left out by the run's own selection."""
+    one that is not a live row of the port, or (unless the run is a
+    deliberate subset, `partial`) a live row of the port that is neither
+    collected nor left out by the run's own selection. A node id on the
+    command line or --lf collects a subset without deselecting the rest."""
     errors = []
     seen = set()
     for rid in collected:
@@ -963,8 +965,9 @@ def conformance_collection_errors(collected: List[str], expected: List[str],
         seen.add(rid)
     want = set(expected)
     errors += [f"{rid}: collected, but not a live row of this port" for rid in sorted(seen - want)]
-    errors += [f"{rid}: a live row of this port, not collected"
-               for rid in sorted(want - seen - set(others))]
+    if not partial:
+        errors += [f"{rid}: a live row of this port, not collected"
+                   for rid in sorted(want - seen - set(others))]
     return errors
 
 
@@ -981,7 +984,8 @@ def pytest_collection_finish(session):
 
     expected, _ = conf.lane_rows(conf.live_rows(conf.load_cases(), port), port)
     errors = conformance_collection_errors(
-        collected, [r["id"] for r in expected], _CONFORMANCE["others"] - _CONFORMANCE["ours"])
+        collected, [r["id"] for r in expected], _CONFORMANCE["others"] - _CONFORMANCE["ours"],
+        partial=os.environ.get("PAGESPEED_DHC_PARTIAL") == "1")
     if errors:
         raise pytest.UsageError(
             f"HTML cache conformance on the {port} lane: {len(collected)} test_live_row items "
