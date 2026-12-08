@@ -1279,11 +1279,11 @@ class TestConformanceSkipGate:
         return conf.live_rows(conf.load_cases(), port)
 
     def _run(self, tmp_path, server_type, skip=(), fixtures="daemon_html_conformance",
-             args=(), mode="0", partial=False):
+             args=(), mode="0", partial=False, table=None):
         import os
         import subprocess
         import conftest
-        (tmp_path / "test_daemon_html_conformance.py").write_text(self.TABLE)
+        (tmp_path / "test_daemon_html_conformance.py").write_text(table or self.TABLE)
         here = os.path.dirname(os.path.abspath(conftest.__file__))
         env = dict(os.environ)
         env.update({
@@ -1341,6 +1341,30 @@ class TestConformanceSkipGate:
         code, out = self._run(tmp_path, "apache", args=["-k", "window"])
         assert code == 1, out
         assert f"of the {len(kept)} rows the apache lane keeps ran" in out, out
+
+    def test_collection_errors(self):
+        import conftest
+        assert conftest.conformance_collection_errors(["a", "b"], ["a", "b"], []) == []
+        assert conftest.conformance_collection_errors(["a"], ["a", "b"], ["b"]) == []
+        assert conftest.conformance_collection_errors(["a", "a", "c"], ["a", "b"], []) == [
+            "a: collected twice",
+            "c: collected, but not a live row of this port",
+            "b: a live row of this port, not collected",
+        ]
+
+    def test_a_table_that_drops_a_row_fails_collection(self, tmp_path):
+        rows = self._rows("nginx")
+        # The first row left out, the second collected twice (pytest numbers
+        # the repeated ids, so the copies are not rows of the table).
+        table = self.TABLE + (
+            "ROWS = ROWS[1:] + ROWS[1:2]\n"
+            "@pytest.mark.parametrize('row', ROWS, ids=[r['id'] for r in ROWS])\n"
+            "def test_live_row(row):\n"
+            "    pass\n")
+        code, out = self._run(tmp_path, "nginx", table=table)
+        assert code == 4, out
+        assert f"{rows[0]['id']}: a live row of this port, not collected" in out, out
+        assert "collected, but not a live row of this port" in out, out
 
     def test_a_deliberate_partial_run_is_allowed(self, tmp_path):
         code, out = self._run(tmp_path, "nginx", args=["-k", "window"], partial=True)
