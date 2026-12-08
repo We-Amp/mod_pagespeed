@@ -316,6 +316,10 @@ class ApacheProvider(conf.Provider):
         self.log_offset = 0
         self.connections: Dict[str, http.client.HTTPSConnection] = {}
         self.settle_timeout_s = 30.0
+        # The server's PidFile (read once), and the site file shapes whose
+        # configuration test passed (_graceful).
+        self.pid_file: Optional[str] = None
+        self.tested_shapes: set = set()
         # Per path: whether the row's last request for it asked for Markdown.
         self.last_accept: Dict[str, bool] = {}
         # The worker's compression levels when a row changed them
@@ -801,19 +805,58 @@ class ApacheProvider(conf.Provider):
             path, other = self.site_conf, first
         self._sudo_write(path, text)
         self._sudo_write(other, "# not used by this row\n")
-        self._graceful()
+        # What the configuration test decides on: the site file and where it
+        # goes. The row's CacheFragment and generation probe path are names
+        # only, so a site file that differs from a tested one in nothing else
+        # loads the same way.
+        shape = (path, (text.replace(self.fragment, "\0fragment\0") if self.fragment else text)
+                 .replace(f"__dhc_generation_{self.generation}", "__dhc_generation_\0"))
+        self._graceful(shape)
         self.mode = mode
 
     def _sudo_write(self, path: str, text: str) -> None:
         subprocess.run(["sudo", "tee", path], input=text.encode(), check=True,
                        stdout=subprocess.DEVNULL)
 
-    def _graceful(self) -> None:
-        test = subprocess.run(["sudo", self.ctl, "-t"], capture_output=True, text=True)
-        if test.returncode != 0:
-            raise AssertionError(
-                f"the row's configuration does not load: {test.stderr[-1500:]}")
-        subprocess.run(["sudo", self.ctl, "graceful"], check=True, capture_output=True)
+    def _parent_pid(self) -> int:
+        """The server's parent process, from its PidFile, checked to be an
+        httpd process before anything signals it."""
+        if self.pid_file is None:
+            out = subprocess.run(["sudo", self.ctl, "-t", "-D", "DUMP_RUN_CFG"],
+                                 capture_output=True, text=True)
+            m = re.search(r'^PidFile: "?([^"\n]+?)"?$', out.stdout, re.M)
+            if m is None:
+                raise AssertionError(f"no PidFile in the server's run configuration: "
+                                     f"{(out.stdout + out.stderr)[-500:]}")
+            self.pid_file = m.group(1)
+        out = subprocess.run(["sudo", "cat", self.pid_file], capture_output=True, text=True)
+        pid = out.stdout.strip()
+        if out.returncode != 0 or not pid.isdigit() or int(pid) <= 1:
+            raise AssertionError(f"{self.pid_file}: no server pid ({out.stderr.strip()[-200:]})")
+        try:
+            with open(f"/proc/{pid}/comm") as f:
+                comm = f.read().strip()
+        except OSError:
+            comm = ""
+        if comm not in ("apache2", "httpd"):
+            raise AssertionError(f"{self.pid_file} names pid {pid} ({comm or 'gone'}), "
+                                 "not the server's parent")
+        return int(pid)
+
+    def _graceful(self, shape: Optional[tuple] = None) -> None:
+        # What `apachectl graceful` does: test the configuration (a parent
+        # that rereads a configuration that does not load exits), then
+        # SIGUSR1 to the parent. The test reads the whole server
+        # configuration, so it runs once per site file shape, not per row.
+        if shape is None or shape not in self.tested_shapes:
+            test = subprocess.run(["sudo", self.ctl, "-t"], capture_output=True, text=True)
+            if test.returncode != 0:
+                raise AssertionError(
+                    f"the row's configuration does not load: {test.stderr[-1500:]}")
+            if shape is not None:
+                self.tested_shapes.add(shape)
+        subprocess.run(["sudo", "kill", "-USR1", str(self._parent_pid())], check=True,
+                       capture_output=True)
         # Live once the probe of this generation is answered by mod_alias,
         # several times in a row (old children may still take a connection).
         deadline = time.monotonic() + 30

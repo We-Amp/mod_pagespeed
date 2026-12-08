@@ -990,12 +990,29 @@ class NginxProvider(conf.Provider):
 
     def _reload(self) -> None:
         self._write_configs(self.row)
+        self._reload_instances()
+
+    def _reload_instances(self) -> None:
+        """Both instances on the configuration just written. What
+        `nginx -s reload` does, without loading the whole configuration in a
+        process of its own first: SIGHUP to each instance's master (the pid
+        its pid file names, checked to be that instance's master). A master
+        whose new configuration does not load keeps the old one, so the
+        generation probe then never answers; `nginx -t` names the error."""
         for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
+            pid = inst.master_pid()
+            if pid is None:
+                raise conf.ProviderUnsupported(f"nginx {inst.name}: no master to reload")
+            os.kill(pid, signal.SIGHUP)
         for inst in self.instances.values():
-            self._wait_generation(inst)
+            try:
+                self._wait_generation(inst)
+            except conf.ProviderUnsupported as e:
+                r = self._nginx(inst, "-t")
+                if r.returncode != 0:
+                    raise conf.ProviderUnsupported(
+                        f"nginx {inst.name} reload: {r.stderr.strip()}") from e
+                raise
 
     def shutdown(self) -> None:
         for server in getattr(self, "_fcgi_servers", []):
@@ -1788,12 +1805,7 @@ http {{
                               [tuple(h) for h in origin.get("headers", [])],
                               bodies[origin["body_ref"]].encode("utf-8"))
         applied = self._write_configs(live)
-        for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
-        for inst in self.instances.values():
-            self._wait_generation(inst)
+        self._reload_instances()
         for inst in self.instances.values():
             inst.sent = 0
             inst.purges = 0
@@ -2068,12 +2080,7 @@ http {{
         missing = set(knobs) - applied
         if missing:
             raise conf.ProviderUnsupported(f"vhost knobs not applied: {sorted(missing)}")
-        for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
-        for inst in self.instances.values():
-            self._wait_generation(inst)
+        self._reload_instances()
 
     def origin_fail(self, path: str, status: int) -> None:
         if not self.uses_adversarial:
