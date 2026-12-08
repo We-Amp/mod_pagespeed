@@ -554,7 +554,8 @@ const char* CStrOrNull(bool present, const GoogleString& value) {
 // A failed purge-epoch call, as a log line names it: the error class, and
 // the library's reason when it gives one.  Call it straight after the
 // failing call: the reason lives only until the next call into the library,
-// so it is read and copied first.
+// so it is read and copied first.  As DescribeDaemonError (daemon_adapter.cc)
+// but joined with ": ", because the log line already puts it in parentheses.
 GoogleString DescribeEpochError(const DaemonAbi* abi, int rc) {
   const char* peer_reason = abi->LastErrorMessage();
   const GoogleString reason(peer_reason == nullptr ? "" : peer_reason);
@@ -2348,15 +2349,22 @@ void DaemonHtmlEngine::NoteEpochFailure(std::atomic<bool>* logged,
                                         const GoogleString& error) {
   if (logged->exchange(true, std::memory_order_relaxed)) return;
   if (deps_.handler == nullptr) return;
+  // The file is beside the volume: <volume path>.purge-epoch.<site>.
+  const GoogleString& volume = deps_.substrate.cache_path;
+  const GoogleString beside =
+      volume.empty() ? GoogleString() : StrCat(" beside ", volume);
   deps_.handler->Message(
       kWarning,
-      "DaemonHtmlCache: purge epoch %s failed for site %s (%s); further %s "
+      "DaemonHtmlCache: purge epoch %s failed for site %s%s (%s); further %s "
       "failures are not logged until a %s succeeds",
-      operation, site.c_str(), error.c_str(), operation, operation);
+      operation, site.c_str(), beside.c_str(), error.c_str(), operation,
+      operation);
 }
 
 void DaemonHtmlEngine::WriteEpoch(void* cache, uint64 epoch_s, bool* all_ok) {
   const DaemonAbi* abi = deps_.substrate.abi;
+  // One write flag covers every site on the cache path: the line names the
+  // first site that failed, and the flag clears only when all succeed.
   bool ok = true;
   for (const GoogleString& site : config_.epoch_sites) {
     const int rc = abi->CacheWriteSitePurgeEpoch(cache, site.c_str(), epoch_s);

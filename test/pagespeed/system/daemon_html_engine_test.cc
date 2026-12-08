@@ -701,11 +701,8 @@ TEST_F(DaemonHtmlEngineTest, AnEpochReadFailureFencesEveryServe) {
   EXPECT_NE(0u, abi_.serve_facts()[2].flags & kPsHtmlFactsPurged);
 }
 
-// How many warnings name a failed purge-epoch `operation` ("read" or
-// "write").
-int EpochFailureLines(const GoogleString& logged, const char* operation) {
-  const GoogleString line =
-      StrCat("purge epoch ", operation, " failed for site ");
+// How many times `line` (a whole message) was logged.
+int LinesLogged(const GoogleString& logged, const GoogleString& line) {
   int n = 0;
   for (size_t at = logged.find(line); at != GoogleString::npos;
        at = logged.find(line, at + 1)) {
@@ -714,25 +711,49 @@ int EpochFailureLines(const GoogleString& logged, const char* operation) {
   return n;
 }
 
+// How many warnings name a failed purge-epoch `operation` ("read" or
+// "write").
+int EpochFailureLines(const GoogleString& logged, const char* operation) {
+  return LinesLogged(logged,
+                     StrCat("DaemonHtmlCache: purge epoch ", operation,
+                            " failed for site "));
+}
+
+// The whole warning for a failed purge-epoch `operation` of kSite, with the
+// library's `error`, as an engine without a volume path logs it.
+GoogleString EpochFailureLine(const char* operation, const char* error) {
+  return StrCat("DaemonHtmlCache: purge epoch ", operation,
+                " failed for site ", kSite, " (", error, "); further ",
+                operation, " failures are not logged until a ", operation,
+                " succeeds");
+}
+
 TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
   abi_.mutable_injection()->epoch_read_rc = 2;  // PS_ERR_IO
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   // The constructor reads twice (its own read and the breaker's): one line,
-  // naming the site and the error.
+  // naming the site and the error class (the library gave no reason).
+  const GoogleString io_line = EpochFailureLine("read", "fake error");
+  EXPECT_EQ(1, LinesLogged(Logged(), io_line)) << Logged();
   EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
-  EXPECT_NE(GoogleString::npos, Logged().find(kSite)) << Logged();
-  EXPECT_NE(GoogleString::npos, Logged().find("fake error")) << Logged();
   engine->OnStatisticsTick();
   engine->OnStatisticsTick();
   EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
 
-  // A good read re-arms the line; the next failure is logged again.
+  // A good read re-arms the line; the next failure is logged again, with
+  // the library's reason after the class.
   abi_.mutable_injection()->epoch_read_rc = kPsOk;
   engine->OnStatisticsTick();
   EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
   abi_.mutable_injection()->epoch_read_rc = 3;  // PS_ERR_CORRUPTED
+  volume_.last_error_message = "the purge epoch file is unreadable";
   engine->OnStatisticsTick();
   EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
+  EXPECT_EQ(1, LinesLogged(Logged(),
+                           EpochFailureLine("read",
+                                            "fake error: the purge epoch "
+                                            "file is unreadable")))
+      << Logged();
 }
 
 TEST_F(DaemonHtmlEngineTest, AFailedEpochWriteIsLoggedAndHidesNoFailedRead) {
