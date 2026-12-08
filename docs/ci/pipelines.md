@@ -1136,7 +1136,7 @@ base commit) and the repository variable `DOCS_LANE`.
 - **The classifier.** `tools/ci/docs_only.sh BASE HEAD` prints exactly
   `docs_only=true` or `docs_only=false`. A change is docs-only when every path
   of `git diff --no-renames --name-only BASE...HEAD` matches its allowlist:
-  `docs/`, `changelog.d/`, a Markdown file at the top level, a Markdown file directly under `.oss-scanner/`, `.github/ISSUE_TEMPLATE/` and `.github/pull_request_template.md`. Anything else is false: a path off the list (`tools/ci/` and
+  `docs/`, `changelog.d/`, a Markdown file at the top level except `CLAUDE.md` and `AGENTS.md` (the Lint job's doc version-literal check reads those two), a Markdown file directly under `.oss-scanner/`, `.github/ISSUE_TEMPLATE/` and `.github/pull_request_template.md`. Anything else is false: a path off the list (`tools/ci/` and
   every workflow included), a rename out of a code path (renames are not
   detected, so the old path is listed), a missing or unknown base, a failed
   or empty diff. `pr_tier_scope.sh` reads the classifier from
