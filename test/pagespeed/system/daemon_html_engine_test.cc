@@ -701,6 +701,68 @@ TEST_F(DaemonHtmlEngineTest, AnEpochReadFailureFencesEveryServe) {
   EXPECT_NE(0u, abi_.serve_facts()[2].flags & kPsHtmlFactsPurged);
 }
 
+// How many warnings name a failed purge-epoch `operation` ("read" or
+// "write").
+int EpochFailureLines(const GoogleString& logged, const char* operation) {
+  const GoogleString line =
+      StrCat("purge epoch ", operation, " failed for site ");
+  int n = 0;
+  for (size_t at = logged.find(line); at != GoogleString::npos;
+       at = logged.find(line, at + 1)) {
+    ++n;
+  }
+  return n;
+}
+
+TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
+  abi_.mutable_injection()->epoch_read_rc = 2;  // PS_ERR_IO
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  // The constructor reads twice (its own read and the breaker's): one line,
+  // naming the site and the error.
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+  EXPECT_NE(GoogleString::npos, Logged().find(kSite)) << Logged();
+  EXPECT_NE(GoogleString::npos, Logged().find("fake error")) << Logged();
+  engine->OnStatisticsTick();
+  engine->OnStatisticsTick();
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+
+  // A good read re-arms the line; the next failure is logged again.
+  abi_.mutable_injection()->epoch_read_rc = kPsOk;
+  engine->OnStatisticsTick();
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+  abi_.mutable_injection()->epoch_read_rc = 3;  // PS_ERR_CORRUPTED
+  engine->OnStatisticsTick();
+  EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
+}
+
+TEST_F(DaemonHtmlEngineTest, AFailedEpochWriteIsLoggedAndHidesNoFailedRead) {
+  source_.purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 5000);
+  abi_.mutable_injection()->epoch_write_rc = 2;  // PS_ERR_IO
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "write"));
+  EXPECT_EQ(0, EpochFailureLines(Logged(), "read"));
+  // Retried on each tick, and counted each time, but logged once.
+  engine->OnPurgePollTick();
+  engine->OnPurgePollTick();
+  EXPECT_EQ(3, CallsOf("ps_cache_write_site_purge_epoch"));
+  EXPECT_EQ(3, stats_.GetVariable("daemon_html_epoch_write_failed")->Get());
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "write"));
+
+  // A failing read still gets its own line while writes keep failing.
+  abi_.mutable_injection()->epoch_read_rc = 2;
+  engine->OnStatisticsTick();
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "write"));
+
+  // A good write re-arms the write line.
+  abi_.mutable_injection()->epoch_write_rc = kPsOk;
+  engine->OnPurgePollTick();
+  source_.purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 1000);
+  abi_.mutable_injection()->epoch_write_rc = 2;
+  engine->OnPurgePollTick();
+  EXPECT_EQ(2, EpochFailureLines(Logged(), "write"));
+}
+
 TEST_F(DaemonHtmlEngineTest, AnOlderLibraryMakesNoVolumeCallAtAll) {
   abi_.mutable_injection()->has_set = false;
   abi_.mutable_injection()->unavailable_reason = "C API 1.12";

@@ -432,6 +432,11 @@ before it.
   (`CacheFlushPollIntervalSec`, default 5 seconds).
 - A global purge is kept in a per-site file beside the cache volume. If that
   file cannot be read, the whole site is fenced until it can.
+- A failed read or write of that file logs a warning,
+  `DaemonHtmlCache: purge epoch read failed for site <site> (<error>)` or
+  `... write failed ...`, once until that operation succeeds again. Failed
+  writes are also counted in `daemon_html_epoch_write_failed`; a failed write
+  is retried on the next poll.
 - After touching `cache.flush`, wait one poll interval
   (`CacheFlushPollIntervalSec`) before wiping the file cache. A wipe before any
   server process has seen the touch loses that purge.

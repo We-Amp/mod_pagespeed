@@ -551,6 +551,20 @@ const char* CStrOrNull(bool present, const GoogleString& value) {
   return present ? value.c_str() : nullptr;
 }
 
+// A failed purge-epoch call, as a log line names it: the error class, and
+// the library's reason when it gives one.  Call it straight after the
+// failing call: the reason lives only until the next call into the library,
+// so it is read and copied first.
+GoogleString DescribeEpochError(const DaemonAbi* abi, int rc) {
+  const char* peer_reason = abi->LastErrorMessage();
+  const GoogleString reason(peer_reason == nullptr ? "" : peer_reason);
+  GoogleString described(abi->StrError(rc));
+  if (!reason.empty() && described != reason) {
+    StrAppend(&described, ": ", reason);
+  }
+  return described;
+}
+
 void RunOn(DaemonHtmlBlockingRunner* runner, std::function<void()> work) {
   if (runner == nullptr) {
     work();
@@ -2318,18 +2332,45 @@ bool DaemonHtmlEngine::ReadSiteEpoch() {
   uint64_t epoch_s = 0;
   const int rc =
       abi->CacheReadSitePurgeEpoch(cache, config_.site.c_str(), &epoch_s);
+  if (rc != kPsOk) {
+    NoteEpochFailure(&epoch_read_failure_logged_, "read", config_.site,
+                     DescribeEpochError(abi, rc));
+  } else {
+    epoch_read_failure_logged_.store(false, std::memory_order_relaxed);
+  }
   oracle_.SetSiteEpoch(rc == kPsOk, rc == kPsOk ? epoch_s : 0);
   return rc == kPsOk;
 }
 
+void DaemonHtmlEngine::NoteEpochFailure(std::atomic<bool>* logged,
+                                        const char* operation,
+                                        const GoogleString& site,
+                                        const GoogleString& error) {
+  if (logged->exchange(true, std::memory_order_relaxed)) return;
+  if (deps_.handler == nullptr) return;
+  deps_.handler->Message(
+      kWarning,
+      "DaemonHtmlCache: purge epoch %s failed for site %s (%s); further %s "
+      "failures are not logged until a %s succeeds",
+      operation, site.c_str(), error.c_str(), operation, operation);
+}
+
 void DaemonHtmlEngine::WriteEpoch(void* cache, uint64 epoch_s, bool* all_ok) {
   const DaemonAbi* abi = deps_.substrate.abi;
+  bool ok = true;
   for (const GoogleString& site : config_.epoch_sites) {
     const int rc = abi->CacheWriteSitePurgeEpoch(cache, site.c_str(), epoch_s);
     if (rc != kPsOk) {
-      *all_ok = false;
+      ok = false;
       counters_->epoch_write_failed->Add(1);
+      NoteEpochFailure(&epoch_write_failure_logged_, "write", site,
+                       DescribeEpochError(abi, rc));
     }
+  }
+  if (ok) {
+    epoch_write_failure_logged_.store(false, std::memory_order_relaxed);
+  } else {
+    *all_ok = false;
   }
 }
 
@@ -2562,11 +2603,15 @@ bool DaemonHtmlEngine::PurgeSiteForRearm() {
   if (cache == nullptr) return false;
   const uint64 now_s =
       static_cast<uint64>(deps_.timer->NowMs() / Timer::kSecondMs);
-  if (abi->CacheWriteSitePurgeEpoch(cache, config_.site.c_str(), now_s) !=
-      kPsOk) {
+  const int rc =
+      abi->CacheWriteSitePurgeEpoch(cache, config_.site.c_str(), now_s);
+  if (rc != kPsOk) {
     counters_->epoch_write_failed->Add(1);
+    NoteEpochFailure(&epoch_write_failure_logged_, "write", config_.site,
+                     DescribeEpochError(abi, rc));
     return false;
   }
+  epoch_write_failure_logged_.store(false, std::memory_order_relaxed);
   // Fenced here at once; every other process re-reads the epoch before it
   // leaves report-only (OnBreakerTick).
   oracle_.RaiseSiteEpoch(now_s);
