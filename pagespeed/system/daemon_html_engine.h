@@ -1143,6 +1143,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Whether the read succeeded (false too with no volume or set to read it
   // with; then the fence is unchanged).
   bool ReadSiteEpoch();
+  // Logs a failed purge-epoch read or write as a warning, once per run of
+  // failures of that operation (`logged` is the operation's flag; a success
+  // clears it).
+  void NoteEpochFailure(std::atomic<bool>* logged, const char* operation,
+                        const GoogleString& site, const GoogleString& error);
 
   // The two views and the store path.
   void FinishRecording(DaemonHtmlRecording* recording, bool aborted);
@@ -1295,6 +1300,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool xfp_logged_ = false;
   bool rewritten_url_logged_ = false;
   bool hit_invariant_logged_ = false;
+  // NoteEpochFailure's flags, one per operation so that failing writes do
+  // not hide a failing read.  Set and cleared on whichever thread runs the
+  // epoch call.
+  std::atomic<bool> epoch_read_failure_logged_{false};
+  std::atomic<bool> epoch_write_failure_logged_{false};
   // Pre-gated requests seen, for the shadow sample.
   std::atomic<uint64> pregated_{0};
   // Sampled would-serve pages, by volume identity, with their stored body

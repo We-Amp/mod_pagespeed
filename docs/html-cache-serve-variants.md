@@ -432,6 +432,18 @@ before it.
   (`CacheFlushPollIntervalSec`, default 5 seconds).
 - A global purge is kept in a per-site file beside the cache volume. If that
   file cannot be read, the whole site is fenced until it can.
+- The file is `<volume>.purge-epoch.<site>`, where `<volume>` is the
+  optimizer's cache volume and `<site>` is the site id (64 hex digits) that
+  identifies the server block, virtual host or IIS site.
+- A failed read or write of that file logs a warning,
+  `DaemonHtmlCache: purge epoch read failed for site <site> beside <volume>
+  (<error>)`, or `write failed` for a write, once until that operation
+  succeeds again. Reads and writes are limited separately. A global purge
+  writes the file of every site on the cache path; its warning names the
+  first site that failed, and is logged again only after a write for all of
+  them succeeded. Failed writes are also counted in
+  `daemon_html_epoch_write_failed`; a failed write is retried on the next
+  poll.
 - After touching `cache.flush`, wait one poll interval
   (`CacheFlushPollIntervalSec`) before wiping the file cache. A wipe before any
   server process has seen the touch loses that purge.
