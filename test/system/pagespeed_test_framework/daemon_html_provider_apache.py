@@ -197,6 +197,43 @@ def _env(name: str) -> str:
     return value
 
 
+def _proc_stat(pid: str) -> Optional[List[str]]:
+    """The fields of /proc/<pid>/stat after the command name, so [0] is the
+    state (field 3), [1] the parent pid (field 4), [19] the start time
+    (field 22); None when there is no such process."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+    return fields if len(fields) > 19 else None
+
+
+def _proc_comm(pid: str) -> str:
+    try:
+        with open(f"/proc/{pid}/comm") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+SERVER_COMMS = ("apache2", "httpd")
+
+
+def _server_parent(pid: str):
+    """(pid, start time) when `pid` is a live httpd parent: an httpd process
+    whose own parent is not httpd. Otherwise why not, as a string."""
+    comm = _proc_comm(pid)
+    st = _proc_stat(pid)
+    if st is None or comm not in SERVER_COMMS:
+        return f"{comm or 'no such process'}, not an httpd process"
+    if st[0] == "Z":
+        return "an exited process"
+    if _proc_comm(st[1]) in SERVER_COMMS:
+        return f"a child of httpd process {st[1]}, not the parent"
+    return (pid, st[19])
+
+
 class _Origin:
     """The row's origin: one status, header set and body for every path.
     Records the header lines of every request it receives."""
@@ -316,6 +353,12 @@ class ApacheProvider(conf.Provider):
         self.log_offset = 0
         self.connections: Dict[str, http.client.HTTPSConnection] = {}
         self.settle_timeout_s = 30.0
+        # The server's PidFile (read once), and the site file shapes whose
+        # configuration test passed (_graceful).
+        self.pid_file: Optional[str] = None
+        # (pid, start time) of the server parent the first reload signalled.
+        self.parent_identity: Optional[Tuple[str, str]] = None
+        self.tested_shapes: set = set()
         # Per path: whether the row's last request for it asked for Markdown.
         self.last_accept: Dict[str, bool] = {}
         # The worker's compression levels when a row changed them
@@ -801,19 +844,67 @@ class ApacheProvider(conf.Provider):
             path, other = self.site_conf, first
         self._sudo_write(path, text)
         self._sudo_write(other, "# not used by this row\n")
-        self._graceful()
+        # What the configuration test decides on: the site file and where it
+        # goes. The row's CacheFragment and generation probe path are names
+        # only, so a site file that differs from a tested one in nothing else
+        # loads the same way.
+        shape = (path, (text.replace(self.fragment, "\0fragment\0") if self.fragment else text)
+                 .replace(f"__dhc_generation_{self.generation}", "__dhc_generation_\0"))
+        self._graceful(shape)
         self.mode = mode
 
     def _sudo_write(self, path: str, text: str) -> None:
         subprocess.run(["sudo", "tee", path], input=text.encode(), check=True,
                        stdout=subprocess.DEVNULL)
 
-    def _graceful(self) -> None:
-        test = subprocess.run(["sudo", self.ctl, "-t"], capture_output=True, text=True)
-        if test.returncode != 0:
+    def _parent_pid(self) -> int:
+        """The server's parent process, from its PidFile. Before anything
+        signals it, the pid must be an httpd process whose own parent is not
+        one (the parent, not a child), and it must be the same process
+        (pid and start time) the first reload found: a stale or recycled
+        pid is refused, never signalled."""
+        if self.pid_file is None:
+            out = subprocess.run(["sudo", self.ctl, "-t", "-D", "DUMP_RUN_CFG"],
+                                 capture_output=True, text=True)
+            m = re.search(r'^PidFile: "?([^"\n]+?)"?$', out.stdout, re.M)
+            if m is None:
+                raise AssertionError(f"no PidFile in the server's run configuration: "
+                                     f"{(out.stdout + out.stderr)[-500:]}")
+            self.pid_file = m.group(1)
+        out = subprocess.run(["sudo", "cat", self.pid_file], capture_output=True, text=True)
+        pid = out.stdout.strip()
+        if out.returncode != 0 or not re.fullmatch(r"[0-9]+", pid) or int(pid) <= 1:
+            raise AssertionError(f"{self.pid_file}: no server pid {pid[:40]!r} "
+                                 f"({out.stderr.strip()[-200:]})")
+        identity = _server_parent(pid)
+        if isinstance(identity, str):
+            raise AssertionError(f"{self.pid_file} names pid {pid}: {identity}; not signalled")
+        if self.parent_identity is None:
+            self.parent_identity = identity
+        elif identity != self.parent_identity:
             raise AssertionError(
-                f"the row's configuration does not load: {test.stderr[-1500:]}")
-        subprocess.run(["sudo", self.ctl, "graceful"], check=True, capture_output=True)
+                f"{self.pid_file} names pid {identity[0]} started at {identity[1]}, not the "
+                f"server parent this run reloads (pid {self.parent_identity[0]} started at "
+                f"{self.parent_identity[1]}); not signalled")
+        return int(pid)
+
+    def _graceful(self, shape: Optional[tuple] = None) -> None:
+        # What `apachectl graceful` does: test the configuration (a parent
+        # that rereads a configuration that does not load exits), then
+        # SIGUSR1 to the parent. The test reads the whole server
+        # configuration, so it runs once per site file shape, not per row.
+        if shape is None or shape not in self.tested_shapes:
+            test = subprocess.run(["sudo", self.ctl, "-t"], capture_output=True, text=True)
+            if test.returncode != 0:
+                raise AssertionError(
+                    f"the row's configuration does not load: {test.stderr[-1500:]}")
+            if shape is not None:
+                self.tested_shapes.add(shape)
+        pid = self._parent_pid()
+        kill = subprocess.run(["sudo", "kill", "-USR1", str(pid)], capture_output=True, text=True)
+        if kill.returncode != 0:
+            raise AssertionError(f"SIGUSR1 to the server parent {pid} failed: "
+                                 f"{kill.stderr.strip()[-300:]}")
         # Live once the probe of this generation is answered by mod_alias,
         # several times in a row (old children may still take a connection).
         deadline = time.monotonic() + 30

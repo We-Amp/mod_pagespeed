@@ -949,6 +949,50 @@ def pytest_deselected(items):
             _CONFORMANCE["others"].add(rid)
 
 
+def conformance_collection_errors(collected: List[str], expected: List[str],
+                                  others: Iterable[str], partial: bool = False) -> List[str]:
+    """What is wrong with the collected test_live_row ids, against the live
+    rows of the lane's port in conformance_cases.json: a row collected twice,
+    one that is not a live row of the port, or (unless the run is a
+    deliberate subset, `partial`) a live row of the port that is neither
+    collected nor left out by the run's own selection. A node id on the
+    command line or --lf collects a subset without deselecting the rest."""
+    errors = []
+    seen = set()
+    for rid in collected:
+        if rid in seen:
+            errors.append(f"{rid}: collected twice")
+        seen.add(rid)
+    want = set(expected)
+    errors += [f"{rid}: collected, but not a live row of this port" for rid in sorted(seen - want)]
+    if not partial:
+        errors += [f"{rid}: a live row of this port, not collected"
+                   for rid in sorted(want - seen - set(others))]
+    return errors
+
+
+def pytest_collection_finish(session):
+    """The collected test_live_row items are the live rows of the lane's port
+    in conformance_cases.json, each once: how the module collects or orders
+    them cannot drop or repeat a row unnoticed."""
+    port = _CONFORMANCE["port"]
+    collected = [rid for rid in (conformance_row_id(i.nodeid) for i in session.items)
+                 if rid is not None]
+    if port is None or not (collected or _CONFORMANCE["others"]):
+        return
+    from pagespeed_test_framework import daemon_html_conformance as conf
+
+    expected, _ = conf.lane_rows(conf.live_rows(conf.load_cases(), port), port)
+    errors = conformance_collection_errors(
+        collected, [r["id"] for r in expected], _CONFORMANCE["others"] - _CONFORMANCE["ours"],
+        partial=os.environ.get("PAGESPEED_DHC_PARTIAL") == "1")
+    if errors:
+        raise pytest.UsageError(
+            f"HTML cache conformance on the {port} lane: {len(collected)} test_live_row items "
+            f"collected for {len(expected)} live rows:\n" + "\n".join(errors)
+            + "\n(PAGESPEED_DHC_PARTIAL=1 marks a deliberate local subset)")
+
+
 def pytest_runtest_logreport(report):
     rid = conformance_row_id(report.nodeid)
     if rid is None:

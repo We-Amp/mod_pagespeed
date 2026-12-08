@@ -762,6 +762,8 @@ class _Instance:
         self.conf_path = os.path.join(root, "nginx.conf")
         self.pid_path = os.path.join(root, "nginx.pid")
         self.generation = 0
+        # The configuration just written, less its per-row names.
+        self.shape: Optional[str] = None
         # Requests this provider sent the instance since the row's setup,
         # and where the row's part of its access log starts.
         self.sent = 0
@@ -777,6 +779,8 @@ class _Instance:
                 pid = int(f.read().strip())
         except (OSError, ValueError):
             return None
+        if pid <= 1:
+            return None
         return pid if _pid_is(pid, self.conf_path) else None
 
 
@@ -786,6 +790,8 @@ class NginxProvider(conf.Provider):
 
     def __init__(self) -> None:
         self.nginx_bin = _env("PAGESPEED_DHC_NGINX_BINARY")
+        # The configuration shapes `nginx -t` passed (_reload_instances).
+        self.tested_shapes: Set[str] = set()
         self.module = _env("PAGESPEED_DHC_MODULE")
         self.daemon_dir = _env("PAGESPEED_DHC_DAEMON_DIR")
         self.dir = _env("PAGESPEED_DHC_DIR")
@@ -990,12 +996,40 @@ class NginxProvider(conf.Provider):
 
     def _reload(self) -> None:
         self._write_configs(self.row)
+        self._reload_instances()
+
+    def _reload_instances(self) -> None:
+        """Both instances on the configuration just written. What
+        `nginx -s reload` does, without loading the whole configuration in a
+        process of its own first: SIGHUP to each instance's master (the pid
+        its pid file names, checked to be that instance's master). A master
+        whose new configuration does not load keeps the old one, so a
+        configuration shape not tested yet is tested first (`nginx -t`), and
+        a reload that still never serves the new generation is named by
+        `nginx -t` too."""
         for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
+            shape = inst.shape
+            if shape is None or shape not in self.tested_shapes:
+                r = self._nginx(inst, "-t")
+                if r.returncode != 0:
+                    raise conf.ProviderUnsupported(
+                        f"nginx {inst.name} reload: {r.stderr.strip()[-1500:]}")
+                if shape is not None:
+                    self.tested_shapes.add(shape)
         for inst in self.instances.values():
-            self._wait_generation(inst)
+            pid = inst.master_pid()
+            if pid is None:
+                raise conf.ProviderUnsupported(f"nginx {inst.name}: no master to reload")
+            os.kill(pid, signal.SIGHUP)
+        for inst in self.instances.values():
+            try:
+                self._wait_generation(inst)
+            except conf.ProviderUnsupported as e:
+                r = self._nginx(inst, "-t")
+                if r.returncode != 0:
+                    raise conf.ProviderUnsupported(
+                        f"nginx {inst.name} reload: {r.stderr.strip()}") from e
+                raise
 
     def shutdown(self) -> None:
         for server in getattr(self, "_fcgi_servers", []):
@@ -1753,6 +1787,12 @@ http {{
 """
             with open(inst.conf_path, "w") as f:
                 f.write(text)
+            # What `nginx -t` decides on: the configuration less the row's
+            # CacheFragment and the generation probe's answer, which are
+            # names only.
+            fragment = getattr(self, "fragment", "")
+            inst.shape = (text.replace(fragment, "\0fragment\0") if fragment else text).replace(
+                f"X-Dhc-Gen {inst.generation} always", "X-Dhc-Gen \0 always")
         return applied
 
     # ---- Provider
@@ -1788,12 +1828,7 @@ http {{
                               [tuple(h) for h in origin.get("headers", [])],
                               bodies[origin["body_ref"]].encode("utf-8"))
         applied = self._write_configs(live)
-        for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
-        for inst in self.instances.values():
-            self._wait_generation(inst)
+        self._reload_instances()
         for inst in self.instances.values():
             inst.sent = 0
             inst.purges = 0
@@ -2068,12 +2103,7 @@ http {{
         missing = set(knobs) - applied
         if missing:
             raise conf.ProviderUnsupported(f"vhost knobs not applied: {sorted(missing)}")
-        for inst in self.instances.values():
-            r = self._nginx(inst, "-s", "reload")
-            if r.returncode != 0:
-                raise conf.ProviderUnsupported(f"nginx {inst.name} reload: {r.stderr.strip()}")
-        for inst in self.instances.values():
-            self._wait_generation(inst)
+        self._reload_instances()
 
     def origin_fail(self, path: str, status: int) -> None:
         if not self.uses_adversarial:
