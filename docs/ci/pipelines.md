@@ -1332,6 +1332,14 @@ and fails the build when the shape breaks:
   `ALLOWED_REFS` lists (for `pipeline-full.yml`: `push workflow_dispatch
   pull_request schedule`, and no other event), and every fleet job reaches it
   (see "Merge-queue runs");
+- **(container-name)** within each workflow file, the literal prefix of a
+  container name (the text of a `NAME=` assignment or a `--name` value up to
+  the first `$`, quote or space) belongs to one job: two jobs with one prefix
+  could remove each other's containers when they run on the same Docker
+  daemon. The rule sees
+  only names written as `NAME="<literal>…"` or `--name <literal>…`, so a
+  workflow job names its containers in one of those two forms (a name held in
+  another variable, or starting with a variable, is not checked);
 - **(e)** `.github/` and `tools/ci/` carry no LAN address literals, no
   `.home` names, no `:9090`, no `self-hosted` and none of the retired runner
   label words (the bare word `pool` is only checked under `.github/`, because

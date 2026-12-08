@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+# Fixture: two jobs name their test containers with one prefix on purpose.
+name: pipeline
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  apache-sys-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          NAME="ci-systest-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "${NAME}" 2>/dev/null || true
+          docker run --rm --name "${NAME}" image true
+  apache-conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          NAME="ci-systest-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "${NAME}" 2>/dev/null || true
+          docker run --rm --name "${NAME}" image true

@@ -900,9 +900,18 @@ def pytest_collection_modifyitems(config, items):
 # lane keeps must run once the table's module is collected: a -k or
 # --deselect that leaves rows out fails the run too, unless
 # PAGESPEED_DHC_PARTIAL=1 says the run is a deliberate local subset.
+#
+# PAGESPEED_DHC_SHARD=k/N (daemon_html_conformance.parse_shard) runs only the
+# k-th of N parts of the table: the live rows and audit copies assigned to
+# other shards are dropped from the collection (not reported deselected), and
+# the checks above apply to this shard's part. In shard mode the checks run
+# even when nothing was collected or ran, so an empty shard fails, and each
+# JUnit file is stamped with the run, the shard and the assignment's digest
+# for the merge (pagespeed_test_framework.conformance_shard_merge).
 CONFORMANCE_NODE = "test_daemon_html_conformance.py::test_live_row["
 _CONFORMANCE = {"port": None, "deselected": 0, "ours": set(), "others": set(), "kept": 0,
-                "skipped": {}, "outcomes": {}, "violations": []}
+                "skipped": {}, "outcomes": {}, "violations": [],
+                "shard": None, "digest": "", "mine": [], "shard_out": set()}
 
 
 def conformance_row_id(nodeid: str) -> Optional[str]:
@@ -922,22 +931,70 @@ def conformance_skips_enforced(raw_fixtures: str, lane_mode: str) -> bool:
 def deselect_conformance_rows(config, items) -> None:
     from pagespeed_test_framework import daemon_html_conformance as conf
 
+    try:
+        shard = conf.parse_shard(os.environ)
+    except ValueError as e:
+        raise pytest.UsageError(f"HTML cache conformance: {e}")
     port = conf.lane_port(os.environ.get("PAGESPEED_SERVER_TYPE", "auto"))
     _CONFORMANCE["port"] = port
     rows = {r["id"]: r for r in conf.live_rows(conf.load_cases(), port)}
     lane_kept, left = conf.lane_rows(list(rows.values()), port)
     _CONFORMANCE["kept"] = len(lane_kept)
     left_ids = {r["id"] for r in left}
-    if not left_ids:
-        return
-    kept, dropped = [], []
+    if left_ids:
+        kept, dropped = [], []
+        for item in items:
+            (dropped if conformance_row_id(item.nodeid) in left_ids else kept).append(item)
+        if dropped:
+            _CONFORMANCE["ours"] = {conformance_row_id(i.nodeid) for i in dropped}
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = kept
+            _CONFORMANCE["deselected"] = len(dropped)
+    if shard is not None:
+        select_conformance_shard(items, conf, port, lane_kept, list(rows.values()), shard)
+
+
+def select_conformance_shard(items, conf, port, lane_kept, rows, shard) -> None:
+    """Shard mode: drop the items assigned to other shards from `items`
+    (never through pytest_deselected, so they do not count as left out by
+    the run's own selection) and keep this shard's part for the checks."""
+    k, n = shard
+    if port is None:
+        raise pytest.UsageError(
+            f"HTML cache conformance: {conf.SHARD_ENV} is set, but the "
+            f"{os.environ.get('PAGESPEED_SERVER_TYPE')} lane has no HTML cache port")
+    assignment = conf.shard_rows(lane_kept, conf.mode_audit_rows(rows, port), n, port)
+    _CONFORMANCE["shard"] = (k, n)
+    _CONFORMANCE["digest"] = conf.assignment_digest(assignment)
+    _CONFORMANCE["mine"] = sorted(key for key, s in assignment.items() if s == k)
+    _CONFORMANCE["kept"] = sum(1 for kind, _ in _CONFORMANCE["mine"] if kind == "live")
+    kept, stray = [], []
     for item in items:
-        (dropped if conformance_row_id(item.nodeid) in left_ids else kept).append(item)
-    if dropped:
-        _CONFORMANCE["ours"] = {conformance_row_id(i.nodeid) for i in dropped}
-        config.hook.pytest_deselected(items=dropped)
-        items[:] = kept
-        _CONFORMANCE["deselected"] = len(dropped)
+        key = conf.item_key(item.nodeid)
+        if key is None:
+            if conf.CONFORMANCE_MODULE in item.nodeid:
+                stray.append(item.nodeid)
+            kept.append(item)
+            continue
+        if key not in assignment:
+            # Not a live row the lane keeps nor an audit copy: no shard owns it.
+            stray.append(item.nodeid)
+            continue
+        if assignment[key] == k:
+            kept.append(item)
+            continue
+        _CONFORMANCE["shard_out"].add(key)
+        if key[0] == "live":
+            _CONFORMANCE["ours"].add(key[1])
+    # Filtered before raising (an unowned row id left out, so the row check
+    # does not trip on it): pytest runs pytest_collection_finish even when
+    # this hook raises, and an error there would replace this one.
+    items[:] = kept
+    if stray:
+        raise pytest.UsageError(
+            f"HTML cache conformance shard {k}/{n}: the table's module holds items that are "
+            "neither a live row the lane keeps nor an audit copy, so no shard owns them:\n"
+            + "\n".join(stray))
 
 
 def pytest_deselected(items):
@@ -976,21 +1033,59 @@ def pytest_collection_finish(session):
     in conformance_cases.json, each once: how the module collects or orders
     them cannot drop or repeat a row unnoticed."""
     port = _CONFORMANCE["port"]
+    shard = _CONFORMANCE["shard"]
     collected = [rid for rid in (conformance_row_id(i.nodeid) for i in session.items)
                  if rid is not None]
-    if port is None or not (collected or _CONFORMANCE["others"]):
+    if port is None or (shard is None and not (collected or _CONFORMANCE["others"])):
         return
     from pagespeed_test_framework import daemon_html_conformance as conf
 
-    expected, _ = conf.lane_rows(conf.live_rows(conf.load_cases(), port), port)
+    if shard is None:
+        expected, _ = conf.lane_rows(conf.live_rows(conf.load_cases(), port), port)
+        expected_ids = [r["id"] for r in expected]
+        where = f"on the {port} lane"
+    else:
+        expected_ids = [rid for kind, rid in _CONFORMANCE["mine"] if kind == "live"]
+        where = f"on the {port} lane, shard {shard[0]}/{shard[1]}"
     errors = conformance_collection_errors(
-        collected, [r["id"] for r in expected], _CONFORMANCE["others"] - _CONFORMANCE["ours"],
+        collected, expected_ids, _CONFORMANCE["others"] - _CONFORMANCE["ours"],
         partial=os.environ.get("PAGESPEED_DHC_PARTIAL") == "1")
     if errors:
         raise pytest.UsageError(
-            f"HTML cache conformance on the {port} lane: {len(collected)} test_live_row items "
-            f"collected for {len(expected)} live rows:\n" + "\n".join(errors)
+            f"HTML cache conformance {where}: {len(collected)} test_live_row items "
+            f"collected for {len(expected_ids)} live rows:\n" + "\n".join(errors)
             + "\n(PAGESPEED_DHC_PARTIAL=1 marks a deliberate local subset)")
+
+
+def pytest_report_collectionfinish(config, start_path, items):
+    """Shard mode: the shard, the assignment's digest and this shard's own
+    (kind, id) list, in the shard's log right after pytest's collection line."""
+    shard = _CONFORMANCE["shard"]
+    if shard is None:
+        return []
+    mine = _CONFORMANCE["mine"]
+    lines = [f"HTML cache conformance shard {shard[0]}/{shard[1]} on the {_CONFORMANCE['port']} "
+             f"lane: assignment sha256 {_CONFORMANCE['digest']}, "
+             f"{sum(1 for kind, _ in mine if kind == 'live')} live and "
+             f"{sum(1 for kind, _ in mine if kind == 'audit')} audit items"]
+    lines += [f"  {kind}\t{rid}" for kind, rid in mine]
+    return lines
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _conformance_shard_stamp(request):
+    """Shard mode: stamp the JUnit file (with --junitxml) with the run, the
+    shard and the assignment's digest, which the merge checks."""
+    shard = _CONFORMANCE["shard"]
+    if shard is None:
+        return
+    record = request.getfixturevalue("record_testsuite_property")
+    record("run_id", os.environ.get("GITHUB_RUN_ID", ""))
+    record("run_attempt", os.environ.get("GITHUB_RUN_ATTEMPT", ""))
+    record("port", _CONFORMANCE["port"])
+    record("shard", str(shard[0]))
+    record("shards", str(shard[1]))
+    record("assignment_sha256", _CONFORMANCE["digest"])
 
 
 def pytest_runtest_logreport(report):
@@ -1013,19 +1108,28 @@ def pytest_sessionfinish(session, exitstatus):
     from pagespeed_test_framework import daemon_html_conformance as conf
 
     port = _CONFORMANCE["port"]
+    shard = _CONFORMANCE["shard"]
     others = _CONFORMANCE["others"] - _CONFORMANCE["ours"]
     ran = _CONFORMANCE["outcomes"]
-    if port is None or not (ran or others):
+    if port is None or (shard is None and not (ran or others)):
         return  # The table's module was not part of this run.
-    if not conformance_skips_enforced(
-        os.environ.get("PAGESPEED_LANE_FIXTURES", ""), os.environ.get("PAGESPEED_DAEMON_LANE", "")
-    ):
+    enforced = conformance_skips_enforced(
+        os.environ.get("PAGESPEED_LANE_FIXTURES", ""), os.environ.get("PAGESPEED_DAEMON_LANE", ""))
+    if not enforced and shard is None:
         return
-    rows = {r["id"]: r for r in conf.live_rows(conf.load_cases(), port)}
-    violations = conf.skip_violations(port, _CONFORMANCE["skipped"], rows)
+    if shard is not None and session.config.getoption("collectonly"):
+        return  # A shard's --collect-only runs nothing by design.
+    violations = []
+    if enforced:
+        rows = {r["id"]: r for r in conf.live_rows(conf.load_cases(), port)}
+        violations = conf.skip_violations(port, _CONFORMANCE["skipped"], rows)
     if os.environ.get("PAGESPEED_DHC_PARTIAL") != "1" and (others or len(ran) != _CONFORMANCE["kept"]):
+        if shard is None:
+            what = f"the {_CONFORMANCE['kept']} rows the {port} lane keeps"
+        else:
+            what = f"the {_CONFORMANCE['kept']} rows of shard {shard[0]}/{shard[1]} on the {port} lane"
         violations.append(
-            f"{len(ran)} of the {_CONFORMANCE['kept']} rows the {port} lane keeps ran "
+            f"{len(ran)} of {what} ran "
             f"({len(others)} deselected by the run's own selection); the lane runs the "
             "whole table (PAGESPEED_DHC_PARTIAL=1 marks a deliberate local subset)")
     _CONFORMANCE["violations"] = violations
@@ -1035,13 +1139,20 @@ def pytest_sessionfinish(session, exitstatus):
 
 def pytest_terminal_summary(terminalreporter):
     outcomes = _CONFORMANCE["outcomes"]
-    if not outcomes:
+    shard = _CONFORMANCE["shard"]
+    if not outcomes and shard is None:
         return
     counts = {k: sum(1 for v in outcomes.values() if v == k) for k in ("passed", "failed", "skipped")}
+    where = f"the {_CONFORMANCE['port']} lane"
+    tail = ""
+    if shard is not None:
+        where += f", shard {shard[0]}/{shard[1]}"
+        tail = (f", {len(_CONFORMANCE['shard_out'])} items of other shards dropped"
+                f" (assignment sha256 {_CONFORMANCE['digest']})")
     terminalreporter.write_line(
-        f"HTML cache conformance on the {_CONFORMANCE['port']} lane: {len(outcomes)} rows, "
+        f"HTML cache conformance on {where}: {len(outcomes)} rows, "
         f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} skipped, "
-        f"{_CONFORMANCE['deselected']} for other ports deselected"
+        f"{_CONFORMANCE['deselected']} for other ports deselected{tail}"
     )
     from pagespeed_test_framework import daemon_html_conformance as conf
 
