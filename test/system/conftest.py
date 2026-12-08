@@ -989,7 +989,8 @@ def pytest_collection_finish(session):
     if errors:
         raise pytest.UsageError(
             f"HTML cache conformance on the {port} lane: {len(collected)} test_live_row items "
-            f"collected for {len(expected)} live rows:\n" + "\n".join(errors))
+            f"collected for {len(expected)} live rows:\n" + "\n".join(errors)
+            + "\n(PAGESPEED_DHC_PARTIAL=1 marks a deliberate local subset)")
 
 
 def pytest_runtest_logreport(report):
