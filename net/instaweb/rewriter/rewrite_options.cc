@@ -1382,7 +1382,8 @@ void RewriteOptions::AddProperties() {
   // AddBaseProperty call -- alongside the other non-table registrations below --
   // because the generated properties table (.inc) is owned by another track;
   // this keeps the AVIF option self-contained to rewrite_options.{h,cc}. Gates
-  // the canonical-AvifLevel assumption in ImageUrlEncoder::SetAvifCapability.
+  // the client-independent ".avif" levels in
+  // ImageUrlEncoder::SetAvifCapability.
   AddBaseProperty(true,
                   &RewriteOptions::serve_rewritten_avif_urls_to_any_agent_,
                   "saaa", kServeAvifToAnyAgent, kDirectoryScope,

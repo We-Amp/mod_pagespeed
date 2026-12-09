@@ -3848,11 +3848,12 @@ TEST_F(ImageRewriteTest, LowResPreviewHonorsAvifTimeout) {
 // The AVIF sibling of ServeWebpFromColdCache. Mint a committed
 // ".avif" URL with a both-capable client, then prove: cache-served fetches do
 // not re-rewrite; cold-cache reconstruction (including by a NON-capable
-// client, via the committed-URL reconcile + serve-to-any-agent) reproduces the
-// IDENTICAL AVIF bytes; and with serve-to-any-agent off a non-capable client
-// gets the original JPEG, privately cached -- from a WARM cache as well as a
-// cold one, which is the case CacheCallback::IsCacheValid guards and the case
-// the WebP twin has always covered at "Don't clear the cache here".
+// client, via serve-to-any-agent, whose ".avif" levels do not depend on the
+// client) reproduces the IDENTICAL AVIF bytes; and with serve-to-any-agent off
+// a non-capable client gets the original JPEG, privately cached -- from a
+// WARM cache as well as a cold one, which is the case
+// CacheCallback::IsCacheValid guards and the case the WebP twin has always
+// covered at "Don't clear the cache here".
 TEST_F(ImageRewriteTest, ServeAvifFromColdCache) {
   const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
   const StringPiece kAvifMimeType = kContentTypeAvif.mime_type();
@@ -3907,8 +3908,8 @@ TEST_F(ImageRewriteTest, ServeAvifFromColdCache) {
 
   // Now set the user-agent to something that supports NEITHER format, and we
   // must still reconstruct the identical AVIF when asked for it, because
-  // serve_rewritten_avif_urls_to_any_agent(true) is set and the committed-URL
-  // reconcile forces the canonical capability context.
+  // serve_rewritten_avif_urls_to_any_agent(true) is set, so a committed ".avif"
+  // URL is fetched with the same AVIF-only levels for every client.
   lru_cache()->Clear();
   EXPECT_TRUE(FetchAvif(avif_gurl.Spec(), "null", &content, &response));
   EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
@@ -3956,17 +3957,161 @@ TEST_F(ImageRewriteTest, ServeAvifFromColdCache) {
   EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
 }
 
+// A ".webp" resource URL rebuilt on a cold cache is always WebP.
+TEST_F(ImageRewriteTest, WebpUrlIsRebuiltAsWebpOnColdCache) {
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kConvertJpegToAvif);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+
+  // A WebP-only client gets a ".webp" URL in the page.
+  GoogleString img_src;
+  ResetForWebp();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg, 100);
+  RewriteImageFromHtml("img", kContentTypeWebp, &img_src);
+  GoogleUrl webp_gurl(html_gurl(), img_src);
+
+  GoogleString golden_content, content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchWebp(webp_gurl.Spec(), "webp", &golden_content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+
+  // Cold cache, fetched by a different client.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchAvif(webp_gurl.Spec(), "avif", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(response.IsProxyCacheable());
+  EXPECT_TRUE(content == golden_content);
+
+  // A WebP-only client gets the same WebP.
+  EXPECT_TRUE(FetchWebp(webp_gurl.Spec(), "webp", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(content == golden_content);
+
+  // The same on a cold cache fetched by a WebP-only client.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(webp_gurl.Spec(), "webp", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(content == golden_content);
+  EXPECT_TRUE(FetchAvif(webp_gurl.Spec(), "avif", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(content == golden_content);
+}
+
+// The same when only the stored ".webp" response is gone: the page's result
+// for a client that accepts both formats (an ".avif" URL) is still cached, and
+// the ".webp" URL must not be answered from it.
+TEST_F(ImageRewriteTest, WebpUrlIsNotAnsweredFromTheAvifResult) {
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kConvertJpegToAvif);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+
+  // A WebP-only client gets a ".webp" URL in the page...
+  GoogleString webp_src;
+  ResetForWebp();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg, 100);
+  RewriteImageFromHtml("img", kContentTypeWebp, &webp_src);
+  GoogleUrl webp_gurl(html_gurl(), webp_src);
+
+  // ...and a client that accepts both gets an ".avif" URL for the same image.
+  ResetForAvif();
+  ParseUrl("http://rewrite_image.test/RewriteImage.html",
+           "<head/><body><img src=\"Puzzle.jpg\"/></body>");
+  StringVector img_srcs;
+  CollectImgSrcs("WebpUrlIsNotAnsweredFromTheAvifResult", output_buffer_,
+                 &img_srcs);
+  ASSERT_EQ(1UL, img_srcs.size());
+  EXPECT_TRUE(StringPiece(img_srcs[0]).ends_with(".avif")) << img_srcs[0];
+
+  GoogleString golden_content, content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchWebp(webp_gurl.Spec(), "webp", &golden_content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+
+  // Drop only the stored ".webp" response.
+  lru_cache()->Delete(HttpCacheKey(webp_gurl.Spec()));
+  EXPECT_TRUE(FetchAvif(webp_gurl.Spec(), "avif", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(content == golden_content);
+  EXPECT_TRUE(FetchWebp(webp_gurl.Spec(), "webp", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(content == golden_content);
+}
+
+// An ".avif" resource URL rebuilt on a cold cache is always AVIF, even where
+// WebP would have been the smaller result.
+TEST_F(ImageRewriteTest, AvifUrlIsRebuiltAsAvifOnColdCache) {
+  const StringPiece kAvifMimeType = kContentTypeAvif.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kConvertJpegToAvif);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+  // Make WebP the smaller of the two whenever both are tried.
+  options()->set_image_webp_recompress_quality(5);
+  options()->set_image_avif_recompress_quality(85);
+
+  // A client that accepts AVIF but not WebP gets an ".avif" URL in the page.
+  GoogleString img_src;
+  ClearRewriteDriver();
+  SetCurrentUserAgent("null");
+  AddRequestAttribute(HttpAttributes::kAccept, "image/avif");
+  SetDriverRequestHeaders();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg, 100);
+  RewriteImageFromHtml("img", kContentTypeAvif, &img_src);
+  GoogleUrl avif_gurl(html_gurl(), img_src);
+
+  // The premise: at these qualities a client that accepts both formats gets
+  // WebP for this image, so a rebuild offered both would choose WebP.
+  ResetForAvif();
+  ParseUrl("http://rewrite_image.test/RewriteImage.html",
+           "<head/><body><img src=\"Puzzle.jpg\"/></body>");
+  StringVector both_srcs;
+  CollectImgSrcs("AvifUrlIsRebuiltAsAvifOnColdCache", output_buffer_,
+                 &both_srcs);
+  ASSERT_EQ(1UL, both_srcs.size());
+  ASSERT_TRUE(StringPiece(both_srcs[0]).ends_with(".webp")) << both_srcs[0];
+
+  GoogleString content;
+  ResponseHeaders response;
+
+  // Cold cache, fetched by a client that accepts both formats.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchAvif(avif_gurl.Spec(), "avif", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+
+  // A WebP-only client gets AVIF as well.
+  EXPECT_TRUE(FetchWebp(avif_gurl.Spec(), "webp", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+
+  // The same on a cold cache fetched by a WebP-only client.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(avif_gurl.Spec(), "webp", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_TRUE(FetchAvif(avif_gurl.Spec(), "avif", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+}
+
 // ---- Committed-URL cache-key reconcile ----
 //
 // The metadata cache key folds BOTH capability dimensions (libwebp_level and
-// avif_level). When a committed rewritten URL (".avif"/".webp") is re-fetched
-// by a differently-capable client, SetWebpAndMobileUserAgent +
-// SetAvifCapability must recompute EXACTLY the key the URL's minting
-// population stored -- forcing only one dimension (or forcing the other to
-// NONE) computes a key no minter ever wrote and self-MISSes (the SEV-3 class
-// of bug these tests pin down). The minting key is derived from a real
-// both-capable request via the production SetLibWebpLevel/SetAvifLevel, never
-// hand-assembled.
+// avif_level). When a committed rewritten URL (".avif"/".webp") is fetched
+// under the matching serve-to-any-agent option, SetWebpAndMobileUserAgent +
+// SetAvifCapability set the same format levels for every client, carrying the
+// capability for the named format only.
+// The minting keys are derived from real requests via the production
+// SetLibWebpLevel/SetAvifLevel, never hand-assembled.
 
 TEST_F(ImageRewriteTest, AvifRecompressAloneDoesNotSelectAnimatedKey) {
   // Recompression without animated conversion must key at the lossless+alpha
@@ -3990,7 +4135,7 @@ TEST_F(ImageRewriteTest, AvifAnimatedConversionSelectsAnimatedKey) {
             MintingResourceContext().avif_level());
 }
 
-TEST_F(ImageRewriteTest, AvifCommittedUrlReconcileReproducesMintingKey) {
+TEST_F(ImageRewriteTest, AvifCommittedUrlKeyCarriesOnlyAvif) {
   // Canonical config: lossless-tier conversion filters for both formats.
   options()->EnableFilter(RewriteOptions::kRecompressJpeg);
   options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
@@ -4000,46 +4145,38 @@ TEST_F(ImageRewriteTest, AvifCommittedUrlReconcileReproducesMintingKey) {
   options()->set_serve_rewritten_webp_urls_to_any_agent(true);
   options()->set_serve_rewritten_avif_urls_to_any_agent(true);
 
-  // The key the ".avif"-minting population stores: a both-capable client
-  // derives BOTH canonical levels from its own request.
+  // A both-capable client minting a page carries both capabilities, and the
+  // per-image choice between them is made while rewriting.
   ResetForAvif();
-  const ResourceContext minter = MintingResourceContext();
-  EXPECT_EQ(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA,
-            minter.libwebp_level());
-  EXPECT_EQ(ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA, minter.avif_level());
-  const GoogleString minting_key =
-      ImageUrlEncoder::CacheKeyFromResourceContext(minter);
-  EXPECT_EQ("vAg", minting_key);
+  EXPECT_EQ("vAg", ImageUrlEncoder::CacheKeyFromResourceContext(
+                       MintingResourceContext()));
 
-  // A client with NO image-format capabilities re-fetches the committed
-  // ".avif" URL: the reconcile must force BOTH canonical levels, and the
-  // recomputed key must equal the minting key (the invariant).
+  // A client with NO image-format capabilities fetches the committed ".avif"
+  // URL: AVIF at the canonical level and no WebP, so rebuilding it cannot
+  // choose WebP.
   ResetUserAgent("null");
   SetDriverFetchUrlForTesting(
       "http://test.com/xPuzzle.jpg.pagespeed.ic.0.avif");
   const ResourceContext reconciled = ReconciledResourceContext();
   EXPECT_EQ(ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA,
             reconciled.avif_level());
-  EXPECT_EQ(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA,
-            reconciled.libwebp_level());
-  EXPECT_EQ(minting_key,
-            ImageUrlEncoder::CacheKeyFromResourceContext(reconciled));
+  EXPECT_EQ(ResourceContext::LIBWEBP_NONE, reconciled.libwebp_level());
+  const GoogleString committed_key =
+      ImageUrlEncoder::CacheKeyFromResourceContext(reconciled);
+  EXPECT_EQ(".Ag", committed_key);
 
-  // The both-capable client itself re-fetching the committed URL also
-  // recomputes the same key (agent-independence in both dimensions).
+  // The both-capable client fetching the same URL computes the same key.
   ResetForAvif();
   SetDriverFetchUrlForTesting(
       "http://test.com/xPuzzle.jpg.pagespeed.ic.0.avif");
-  EXPECT_EQ(minting_key, ImageUrlEncoder::CacheKeyFromResourceContext(
-                             ReconciledResourceContext()));
+  EXPECT_EQ(committed_key, ImageUrlEncoder::CacheKeyFromResourceContext(
+                               ReconciledResourceContext()));
 }
 
-TEST_F(ImageRewriteTest, WebpCommittedUrlWithAvifEnabledReconcile) {
-  // With any AVIF conversion filter enabled, a committed ".webp" URL was
-  // minted by both-capable clients whose stored key carried the canonical
-  // AVIF token as well (losing the per-image format choice does not remove
-  // the capability token from the key). The reconcile must force BOTH
-  // dimensions to canonical.
+TEST_F(ImageRewriteTest, WebpCommittedUrlWithAvifEnabledKeyCarriesOnlyWebp) {
+  // With AVIF conversion enabled, a committed ".webp" URL is still fetched
+  // with no AVIF capability, for any client: the key is the one a WebP-only
+  // client mints under, and the rebuild is offered WebP only.
   options()->EnableFilter(RewriteOptions::kRecompressJpeg);
   options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
   options()->EnableFilter(RewriteOptions::kConvertToWebpLossless);
@@ -4048,21 +4185,30 @@ TEST_F(ImageRewriteTest, WebpCommittedUrlWithAvifEnabledReconcile) {
   options()->set_serve_rewritten_webp_urls_to_any_agent(true);
   options()->set_serve_rewritten_avif_urls_to_any_agent(true);
 
-  ResetForAvif();
-  const GoogleString minting_key =
+  ClearRewriteDriver();
+  SetupForWebpLossless();
+  SetDriverRequestHeaders();
+  const GoogleString webp_minting_key =
       ImageUrlEncoder::CacheKeyFromResourceContext(MintingResourceContext());
-  EXPECT_EQ("vAg", minting_key);
+  EXPECT_EQ("v", webp_minting_key);
 
-  ResetUserAgent("null");
-  SetDriverFetchUrlForTesting(
-      "http://test.com/xPuzzle.jpg.pagespeed.ic.0.webp");
-  const ResourceContext reconciled = ReconciledResourceContext();
-  EXPECT_EQ(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA,
-            reconciled.libwebp_level());
-  EXPECT_EQ(ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA,
-            reconciled.avif_level());
-  EXPECT_EQ(minting_key,
-            ImageUrlEncoder::CacheKeyFromResourceContext(reconciled));
+  for (StringPiece agent : {"null", "avif"}) {
+    if (agent == "avif") {
+      ResetForAvif();
+    } else {
+      ResetUserAgent(agent);
+    }
+    SetDriverFetchUrlForTesting(
+        "http://test.com/xPuzzle.jpg.pagespeed.ic.0.webp");
+    const ResourceContext reconciled = ReconciledResourceContext();
+    EXPECT_EQ(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA,
+              reconciled.libwebp_level())
+        << agent;
+    EXPECT_EQ(ResourceContext::AVIF_NONE, reconciled.avif_level()) << agent;
+    EXPECT_EQ(webp_minting_key,
+              ImageUrlEncoder::CacheKeyFromResourceContext(reconciled))
+        << agent;
+  }
 }
 
 TEST_F(ImageRewriteTest, WebpCommittedUrlWithoutAvifFiltersReconcilesNoAvif) {

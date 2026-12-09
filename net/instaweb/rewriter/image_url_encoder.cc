@@ -341,54 +341,29 @@ void ImageUrlEncoder::SetAvifCapability(const RewriteDriver& driver,
     return;
   }
 
-  // Committed-URL reconcile rule (keyed on the URL's committed ".avif" /
-  // ".webp" extension, nothing else): reconcile = reproduce the CANONICAL
-  // metadata key of the MINTING population; BOTH capability dimensions are
-  // forced, because both ride in the stored key.  A committed URL can only have
-  // been minted by a client whose Accept advertised the committed format, and
-  // an AVIF-advertising client in practice advertises WebP as well -- so the
-  // dominant minting population for ".avif" is both-capable, and its stored key
-  // carries BOTH canonical tokens.  Forcing only one dimension (or forcing the
-  // other to NONE) recomputes a key no minter ever stored and self-MISSes.
-  //  * Otherwise (same-capability re-fetch, the common path) do NOT force:
-  //    SetAvifLevel re-derives the natural level, which already reproduces the
-  //    stored key (blanket-forcing would recompute a different token and cause
-  //    a metadata self-MISS -- not poisoning, thanks to the disjoint alphabet,
-  //    but not a hit either).
+  // Committed-URL rule (keyed on the URL's committed ".avif" / ".webp"
+  // extension, nothing else).  With the matching serve-to-any-agent option on,
+  // the format levels for a fetch of such a URL do not depend on the requesting
+  // client, so clients that differ only in format support share one metadata
+  // entry for it.  The levels carry the named format only, so the format choice
+  // made while rebuilding (pick-smaller) can only produce the format the URL
+  // names.  For any other URL the level is derived from the request.
   if (options->serve_rewritten_avif_urls_to_any_agent() &&
       !driver.fetch_url().empty() &&
       IsAvifRewrittenUrl(driver.decoded_base_url())) {
-    // Canonical key of the ".avif"-minting population: both dimensions at
-    // their canonical serve-to-any-agent levels, mirroring WebP's
-    // LIBWEBP_LOSSY_LOSSLESS_ALPHA assumption in SetWebpAndMobileUserAgent.
-    // SetWebpAndMobileUserAgent (which ran first) took the non-".webp"
-    // else-branch and re-derived a per-agent libwebp_level; override it so the
-    // key is agent-independent in BOTH dimensions and matches the both-capable
-    // minter's stored key.
+    // AVIF at its canonical serve-to-any-agent level and no WebP, overriding
+    // the per-agent libwebp_level that SetWebpAndMobileUserAgent (which ran
+    // first) derived for this non-".webp" URL.
     context->set_avif_level(ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA);
-    context->set_libwebp_level(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA);
+    context->set_libwebp_level(ResourceContext::LIBWEBP_NONE);
   } else if (options->serve_rewritten_webp_urls_to_any_agent() &&
              !driver.fetch_url().empty() &&
              IsWebpRewrittenUrl(driver.decoded_base_url())) {
-    // Canonical key of the ".webp"-minting population.  The libwebp dimension
-    // was already forced to LIBWEBP_LOSSY_LOSSLESS_ALPHA by
-    // SetWebpAndMobileUserAgent.  The AVIF dimension of the minter's stored key
-    // depends on the server config, not the agent: with any AVIF conversion
-    // filter enabled, a ".webp" URL is minted by both-capable clients whose key
-    // carried the canonical AVIF token (the format choice losing to WebP does
-    // not remove the capability token from the key); without AVIF filters
-    // (including ".webp" URLs minted before AVIF existed) the stored key has no
-    // A-token, so force AVIF_NONE.  This keeps Decode()'s clearing of
-    // avif_level on legacy WebP terminators consistent: legacy-encoded URLs
-    // predate AVIF and reconcile to the no-A-token key.
-    const bool avif_conversion_enabled =
-        options->Enabled(RewriteOptions::kConvertJpegToAvif) ||
-        options->Enabled(RewriteOptions::kConvertToAvifLossless) ||
-        options->Enabled(RewriteOptions::kConvertToAvifAnimated) ||
-        options->Enabled(RewriteOptions::kRecompressAvif);
-    context->set_avif_level(avif_conversion_enabled
-                                ? ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA
-                                : ResourceContext::AVIF_NONE);
+    // SetWebpAndMobileUserAgent already forced the libwebp dimension to
+    // LIBWEBP_LOSSY_LOSSLESS_ALPHA; the AVIF capability is cleared.  This
+    // also matches Decode()'s clearing of avif_level on legacy WebP
+    // terminators.
+    context->set_avif_level(ResourceContext::AVIF_NONE);
   } else {
     SetAvifLevel(*options, *driver.request_properties(), context);
   }
