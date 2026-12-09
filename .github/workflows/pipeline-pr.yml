@@ -4384,7 +4384,8 @@ jobs:
               # with the saved status. The collector always exits 0.
               rc=0
               ./test/system/run_system_tests.sh --skip-build --verbosity=2 automatic/ system/ \
-                --ignore=system/test_daemon_html_conformance.py || rc=$?
+                --ignore=system/test_daemon_html_conformance.py \
+                -o junit_family=xunit2 --junitxml=/workspace/_systest-logs/cidev-apache-sys-junit.xml || rc=$?
               bash tools/ci/collect-systest-diagnostics.sh apache "$rc" /workspace/_systest-logs || true
               exit "$rc"
             '
@@ -4414,9 +4415,247 @@ jobs:
           # Already gzip-compressed.
           compression-level: 0
 
+      - name: (ci-dev) Upload the system-test JUnit
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cidev-apache-sys-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _systest-logs/cidev-apache-sys-junit.xml
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Remove the test container
         if: always()
         run: docker rm -f "ci-systest-pr-apache-sys-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" 2>/dev/null || true
+
+  # ci-dev only: the Apache system tests as one job with the conformance table
+  # (no --ignore), with JUnit, to compare against apache-sys-tests plus the shards.
+  apache-sys-baseline:
+    permissions:
+      contents: read
+    name: (ci-dev) Apache System Tests baseline, whole set with the table
+    needs: [changes, linux-build]
+    if: ${{ needs.changes.outputs.apache_sys == 'true' }}
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
+    timeout-minutes: 90
+    env:
+      # Names this job's diagnostics tarball (job, run and attempt), so only
+      # this job's own tarball is ever collected and uploaded.
+      SYSTEST_DIAG_TAG: pr-apache-base-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Unlock a previous run's vendored toolchain files
+        run: |
+          [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+
+      - name: Download the build bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-artifacts-linux-x64
+          path: ${{ runner.temp }}/bundle
+
+      # The bundle holds the two modules flat, with a checksum list; the
+      # system-test scripts look for them under bazel-bin/.
+      - name: Place the modules
+        run: |
+          set -euo pipefail
+          (cd "${RUNNER_TEMP}/bundle" && sha256sum -c checksums.sha256)
+          rm -rf bazel-bin
+          mkdir -p bazel-bin/pagespeed/nginx
+          cp "${RUNNER_TEMP}/bundle/libmod_pagespeed.so" bazel-bin/libmod_pagespeed.so
+          cp "${RUNNER_TEMP}/bundle/ngx_pagespeed_module.so" bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+
+      - name: Check the modules are present
+        run: ls -la bazel-bin/libmod_pagespeed.so bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+
+      - name: Docker daemon gate
+        run: |
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; echo "docker daemon not ready ($i/30)"; sleep 2; done
+          docker info >/dev/null 2>&1 || { echo "::error::the container daemon is unreachable after 60s"; exit 1; }
+
+      - name: Ensure the dev image
+        run: |
+          CONTENT_IMAGE=$(bash tools/ci/ensure-dev-image.sh x64 docker)
+          echo "DOCKER_IMAGE=${CONTENT_IMAGE}" >> "$GITHUB_ENV"
+
+      # The tests never run as root: they run as the runner's user, or as
+      # uid 1000 when the runner is root. A root-run server drops its workers
+      # to an unprivileged user that cannot write the logs the tests read, so
+      # a root runner service hands the workspace to uid 1000 instead.
+      # Under a rootless daemon (tools/ci/container-identity.sh) the runner's
+      # uid inside the container maps to a subordinate id on the host, which
+      # cannot write the checkout; the tests write it in two places only (the
+      # pytest cache and the failure diagnostics), so those two are made
+      # writable. The next job's start hook hands what they leave back to the
+      # runner user.
+      - name: Container identity
+        run: |
+          u="$(id -u)"; g="$(id -g)"
+          if [ "$u" = 0 ]; then
+            u=1000; g=1000
+            chown -R "${u}:${g}" "${GITHUB_WORKSPACE}"
+          else
+            out="$(sh tools/ci/container-identity.sh)" || exit 1
+            eval "$out"
+            if [ "${DOCKER_ROOTLESS}" = 1 ]; then
+              for d in _systest-logs test/system/.pytest_cache; do
+                mkdir -p "${GITHUB_WORKSPACE}/${d}"
+                chmod 1777 "${GITHUB_WORKSPACE}/${d}"
+              done
+            fi
+          fi
+          echo "CI_UID=${u}" >> "$GITHUB_ENV"
+          echo "CI_GID=${g}" >> "$GITHUB_ENV"
+          echo "dev:x:${u}:${g}::/workspace:/bin/bash" > "${RUNNER_TEMP}/ci-passwd"
+          cat /etc/passwd >> "${RUNNER_TEMP}/ci-passwd"
+
+      # The daemon lane: the optimizer worker and client library built from
+      # the commit test/system/optimizer-test-pin.json names, so the daemon
+      # cases run against the real library. On a build runner they are built
+      # in a container of their own, as the container identity, into a
+      # runner-local directory that keeps one build per pin and recipe
+      # (test/system/optimizer_lane.sh), with the remote cache where the host
+      # has one, so a host builds a pin once. The test container gets that
+      # one build read-only. A hosted runner has neither, and leaves the lane
+      # out (the daemon cases skip there).
+      - name: Optimizer lane
+        run: |
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
+            echo "::notice::hosted runner: the daemon lane (optimizer built from the test pin) is left out"
+            echo "PAGESPEED_DAEMON_LANE=0" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          eval "$(sh tools/ci/container-identity.sh)"
+          source tools/ci/slot-budget.sh
+          slot_budget 8g || exit 1
+          dir="${CI_OPTIMIZER_LANE_DIR:-${HOME}/.cache/pagespeed-optimizer-lane}"
+          mkdir -p "${dir}"
+          out="${RUNNER_TEMP}/optimizer-lane"
+          rm -rf "${out}" && mkdir -p "${out}/home"
+          u="${CONTAINER_USER%:*}"; g="${CONTAINER_USER##*:}"
+          { echo "lane:x:${u}:${g}::/tmp/lane-home:/bin/bash"; cat /etc/passwd; } > "${out}/passwd"
+          ARGS=()
+          source tools/ci/remote-cache-docker-args.sh
+          remote_cache_docker_args ARGS
+          NAME="ci-optimizer-lane-pr-apache-base-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker rm -f "${NAME}" >/dev/null 2>&1 || true
+          rc=0
+          docker run --rm --init --name "${NAME}" "${ARGS[@]}" \
+            --user "${CONTAINER_USER}" \
+            -v "${out}/passwd:/etc/passwd:ro" \
+            ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
+            --memory="${SLOT_MEM_GB}g" --memory-swap="${SLOT_MEM_GB}g" \
+            -e HOME=/tmp/lane-home -e USER=lane \
+            -e PAGESPEED_DAEMON_ARTIFACT_DIR=/optimizer-lane \
+            -e PAGESPEED_OPTIMIZER_LANE_IMAGE="${DOCKER_IMAGE}" \
+            -e PAGESPEED_OPTIMIZER_BAZEL_JOBS="${CI_SLOT_CPUS:-}" \
+            -e PAGESPEED_OPTIMIZER_BAZEL_RAM_MB="$((SLOT_MEM_GB * 1024 * 3 / 4))" \
+            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -v "${dir}:/optimizer-lane" \
+            -v "${out}:/out" \
+            -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+            -w /workspace \
+            "${DOCKER_IMAGE}" \
+            bash test/system/optimizer_lane.sh build /out/build.log /out/result || rc=$?
+          if [ "${rc}" -ne 0 ]; then
+            echo "::error::the optimizer lane build failed (exit ${rc}); the build log tail is above"
+            exit 1
+          fi
+          built="$(cat "${out}/result")"
+          case "${built}" in
+            /optimizer-lane/*) ;;
+            *) echo "::error::the optimizer lane build named an unexpected directory"; exit 1 ;;
+          esac
+          { echo "PAGESPEED_DAEMON_LANE=require"
+            echo "OPTIMIZER_LANE_BUILD=${dir}/${built#/optimizer-lane/}"
+            echo "OPTIMIZER_LANE_OWNER=${u}"; } >> "$GITHUB_ENV"
+
+      # The default test sets (automatic/, system/) without the HTML cache
+      # conformance table, which runs in shards in apache-conformance.
+      # --ignore drops the file at collection, so the table's session checks
+      # see no conformance item and stand down. Named test sets replace the
+      # run script's default -v, so --verbosity=2 keeps the default -vv
+      # (pytest.ini's -v plus one).
+      - name: Run Apache system tests
+        id: systest
+        run: |
+          NAME="ci-systest-pr-apache-base-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          # The daemon lane's build, read-only (the Optimizer lane step).
+          LANE=()
+          if [ -n "${OPTIMIZER_LANE_BUILD:-}" ]; then
+            LANE=(-v "${OPTIMIZER_LANE_BUILD}:/optimizer-lane-build:ro"
+                  -e PAGESPEED_DAEMON_ARTIFACT_PIN_DIR=/optimizer-lane-build
+                  -e PAGESPEED_DAEMON_ARTIFACT_OWNER="${OPTIMIZER_LANE_OWNER}")
+          fi
+          docker rm -f "${NAME}" 2>/dev/null || true
+          docker run --rm --init \
+            --name "${NAME}" \
+            --user "${CI_UID}:${CI_GID}" \
+            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
+            --cap-add NET_BIND_SERVICE \
+            --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+            -e HOME=/workspace -e USER=dev \
+            -e SYSTEST_DIAG_TAG \
+            -e PAGESPEED_DAEMON_LANE \
+            "${LANE[@]}" \
+            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -w /workspace \
+            "${DOCKER_IMAGE}" \
+            bash -c '
+              # Do not let a failing test run end this script before the
+              # diagnostics: capture the exit status, run the collector (crash
+              # lines into the job log; on failure one tarball of an allow-list
+              # of logs, see tools/ci/collect-systest-diagnostics.sh), then exit
+              # with the saved status. The collector always exits 0.
+              rc=0
+              ./test/system/run_system_tests.sh --skip-build --verbosity=2 automatic/ system/ \
+                -o junit_family=xunit2 --junitxml=/workspace/_systest-logs/cidev-apache-base-junit.xml || rc=$?
+              bash tools/ci/collect-systest-diagnostics.sh apache "$rc" /workspace/_systest-logs || true
+              exit "$rc"
+            '
+
+      # Only when the test step itself failed: take this job's own tarball
+      # into the job's scratch directory and upload it from there. Neither
+      # step can change the job's result; a refused upload (artifact storage
+      # full) must not add a failure of its own.
+      - name: Collect system-test diagnostics
+        if: failure() && steps.systest.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          mkdir -p "${RUNNER_TEMP}/systest-diag"
+          cp "${GITHUB_WORKSPACE}/_systest-logs/systest-diagnostics-${SYSTEST_DIAG_TAG}.tar.gz" \
+            "${RUNNER_TEMP}/systest-diag/" \
+            || echo "No diagnostics tarball for ${SYSTEST_DIAG_TAG}"
+
+      - name: Upload system-test diagnostics
+        if: failure() && steps.systest.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cidev-apache-base-systest-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/systest-diag/
+          if-no-files-found: warn
+          retention-days: 3
+          # Already gzip-compressed.
+          compression-level: 0
+
+      - name: (ci-dev) Upload the baseline JUnit
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cidev-apache-base-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: _systest-logs/cidev-apache-base-junit.xml
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Remove the test container
+        if: always()
+        run: docker rm -f "ci-systest-pr-apache-base-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" 2>/dev/null || true
 
   # The Apache HTML cache conformance table (system/test_daemon_html_conformance.py),
   # left out of apache-sys-tests and run here in N shard containers at once.
@@ -4431,20 +4670,26 @@ jobs:
   apache-conformance:
     permissions:
       contents: read
-    name: Apache HTML cache conformance (changed port)
+    name: Apache HTML cache conformance (changed port) rep ${{ matrix.rep }}
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.apache_sys == 'true' }}
+    # ci-dev only: repeat the job; every name below carries the repeat.
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     # 90 minutes leaves room for the optimizer lane build.
     timeout-minutes: 90
     env:
       # Each shard's diagnostics tarball is <tag>-s<k>.
-      SYSTEST_DIAG_TAG: pr-apache-conf-${{ github.run_id }}-${{ github.run_attempt }}
+      SYSTEST_DIAG_TAG: pr-apache-conf-${{ github.run_id }}-${{ github.run_attempt }}-r${{ matrix.rep }}
       # The shard directory of this port and run attempt: exactly the
       # shards' JUnit, exit status and log files, nothing else (the merge
       # checks that).
-      CONF_DIR: _systest-logs/conformance/apache-${{ github.run_id }}-${{ github.run_attempt }}
+      CIDEV_REP: r${{ matrix.rep }}
+      CONF_DIR: _systest-logs/conformance/apache-${{ github.run_id }}-${{ github.run_attempt }}-r${{ matrix.rep }}
     steps:
       - name: Unlock a previous run's vendored toolchain files
         run: |
@@ -4524,7 +4769,7 @@ jobs:
               chmod 1777 "${p}"
             fi
           done
-          PROBE="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-probe"
+          PROBE="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${CIDEV_REP}-probe"
           docker rm -f "${PROBE}" 2>/dev/null || true
           docker run --rm --init --name "${PROBE}" --network none \
             --user "${u}:${g}" \
@@ -4596,7 +4841,7 @@ jobs:
           ARGS=()
           source tools/ci/remote-cache-docker-args.sh
           remote_cache_docker_args ARGS
-          NAME="ci-optimizer-lane-pr-apache-conf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          NAME="ci-optimizer-lane-pr-apache-conf-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${CIDEV_REP}"
           docker rm -f "${NAME}" >/dev/null 2>&1 || true
           rc=0
           docker run --rm --init --name "${NAME}" "${ARGS[@]}" \
@@ -4665,7 +4910,7 @@ jobs:
           D="${GITHUB_WORKSPACE}/${CONF_DIR}"
           declare -a pids
           for k in $(seq 1 "${SHARDS_N}"); do
-            NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-s${k}"
+            NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${CIDEV_REP}-s${k}"
             docker rm -f "${NAME}" 2>/dev/null || true
             docker run --rm --init \
               --name "${NAME}" \
@@ -4745,7 +4990,7 @@ jobs:
           set -uo pipefail
           LANE_OFF=()
           [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] && LANE_OFF=(--lane-off)
-          NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-merge"
+          NAME="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${CIDEV_REP}-merge"
           docker rm -f "${NAME}" 2>/dev/null || true
           docker run --rm --init \
             --name "${NAME}" \
@@ -4759,6 +5004,15 @@ jobs:
             "${DOCKER_IMAGE}" \
             python3 -m pagespeed_test_framework.conformance_shard_merge \
               --port apache --shards "${SHARDS_N}" --dir "/workspace/${CONF_DIR}" ${LANE_OFF[@]+"${LANE_OFF[@]}"}
+
+      - name: (ci-dev) Upload the shard directory
+        if: ${{ always() && steps.systest.conclusion != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cidev-apache-conformance-shards-${{ github.run_id }}-${{ github.run_attempt }}-r${{ matrix.rep }}
+          path: ${{ env.CONF_DIR }}
+          if-no-files-found: warn
+          retention-days: 7
 
       # On any failure: every shard's diagnostics tarball (<tag>-s<k>, written
       # outside the shard directory) and the shard directory itself.
@@ -4781,7 +5035,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: apache-conformance-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          name: apache-conformance-logs-${{ github.run_id }}-${{ github.run_attempt }}-r${{ matrix.rep }}
           path: ${{ runner.temp }}/systest-diag/
           if-no-files-found: warn
           retention-days: 3
@@ -4793,7 +5047,7 @@ jobs:
         env:
           SHARDS_N: ${{ steps.shards.outputs.n }}
         run: |
-          p="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          p="ci-conf-pr-apache-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${CIDEV_REP}"
           for k in $(seq 1 "${SHARDS_N:-0}"); do
             docker rm -f "${p}-s${k}" 2>/dev/null || true
           done
