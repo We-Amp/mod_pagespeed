@@ -75,7 +75,8 @@ set -uo pipefail
 # tier (pipeline-full.yml) but its bookkeeping jobs (event guard, path filter,
 # fleet-off notice), under their caller prefixes. tools/ci/test_ci_release_gate.sh
 # compares this list with the two workflows. The path-gated PR-tier jobs (the
-# two changed-port system tests) are listed too: the candidate dispatch sets
+# changed-port system tests and the nginx HTML cache conformance job) are
+# listed too: the candidate dispatch sets
 # every path filter true, so they run there, and skipped still fails.
 REQUIRED=(
   'pr / Vendor Dependencies'
@@ -92,6 +93,7 @@ REQUIRED=(
   'pr / IIS System Tests'
   'pr / Apache System Tests (changed port)'
   'pr / nginx System Tests (changed port)'
+  'pr / nginx HTML cache conformance (changed port)'
   'full / Vendor Dependencies'
   'full / Linux Build'
   'full / Linux ASan + UBSan'
