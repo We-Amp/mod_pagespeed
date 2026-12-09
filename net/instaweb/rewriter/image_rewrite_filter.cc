@@ -2451,8 +2451,8 @@ void ImageRewriteFilter::EncodeUserAgentIntoResourceContext(
   ImageUrlEncoder::SetWebpAndMobileUserAgent(*driver(), context);
   // AVIF is an INDEPENDENT capability from WebP: a both-capable request carries
   // both avif_level and libwebp_level non-NONE, and both ride in the metadata
-  // cache key. SetAvifCapability applies the committed-".avif"-URL reconcile
-  // rule, mirroring SetWebpAndMobileUserAgent's WebP reconcile.
+  // cache key. For a fetch of a committed ".avif" or ".webp" URL,
+  // SetAvifCapability keeps only the named format's capability (see there).
   ImageUrlEncoder::SetAvifCapability(*driver(), context);
   CssUrlEncoder::SetInliningImages(*driver()->request_properties(), context);
   ImageUrlEncoder::SetSmallScreen(*driver(), context);

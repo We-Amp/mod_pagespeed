@@ -106,14 +106,12 @@ class ImageUrlEncoder : public UrlSegmentEncoder {
                            const RequestProperties& request_properties,
                            ResourceContext* resource_context);
 
-  // Sets the AVIF request capability in resource context, applying the
-  // committed-URL reconcile rule for a fetch of a rewritten ".avif" URL:
-  // under serve_rewritten_avif_urls_to_any_agent, an any-agent /
-  // differing-capability serve assumes a canonical AvifLevel so the fetch-side
-  // key reproduces the stored key (mirrors SetWebpAndMobileUserAgent's
-  // LIBWEBP_LOSSY_LOSSLESS_ALPHA any-agent assumption);
-  // otherwise the level is derived naturally via SetAvifLevel (a same-capability
-  // client reproduces its own stored key with no forcing).  context may be NULL.
+  // Sets the AVIF request capability in resource context.  For a fetch of a
+  // rewritten ".avif" (".webp") URL under
+  // serve_rewritten_avif_urls_to_any_agent
+  // (serve_rewritten_webp_urls_to_any_agent), only the named format's
+  // capability is set; otherwise the level is derived via SetAvifLevel.
+  // context may be NULL.
   static void SetAvifCapability(const RewriteDriver& driver,
                                 ResourceContext* context);
 
