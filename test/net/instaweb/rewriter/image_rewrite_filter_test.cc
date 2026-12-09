@@ -435,6 +435,23 @@ class ImageRewriteTest : public RewriteTestBase {
     html_parse.FinishParse();
   }
 
+  // Rewrites a page holding one <img src="leaf"> served from `file` for the
+  // current client and returns the absolute URL in the rewritten src.
+  GoogleString RewriteOneImagePage(StringPiece leaf, StringPiece file,
+                                   const ContentType& type) {
+    AddFileToMockFetcher(StrCat(kTestDomain, leaf), file, type, 100);
+    rewrite_driver()->AddFilters();
+    ParseUrl(StrCat(kTestDomain, "one_image.html"),
+             StrCat("<head/><body><img src=\"", leaf, "\"/></body>"));
+    StringVector srcs;
+    CollectImgSrcs("one_image", output_buffer_, &srcs);
+    EXPECT_EQ(1UL, srcs.size());
+    if (srcs.empty()) {
+      return "";
+    }
+    return GoogleUrl(html_gurl(), srcs[0]).Spec().as_string();
+  }
+
   void DataUrlResource() {
     static const char* kCuppaData =
         "data:image/png;base64,"
@@ -4103,6 +4120,114 @@ TEST_F(ImageRewriteTest, AvifUrlIsRebuiltAsAvifOnColdCache) {
   EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
 }
 
+// An ".avif" URL made from an animated GIF is rebuilt as animated AVIF when
+// its stored copy is gone, as when the page was rewritten.
+TEST_F(ImageRewriteTest, AnimatedAvifUrlIsRebuiltAsAnimatedAvif) {
+  const StringPiece kAvifMimeType = kContentTypeAvif.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertToAvifAnimated);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+
+  ResetForAvif();
+  const GoogleString url =
+      RewriteOneImagePage("animated.gif", kCradleAnimation, kContentTypeGif);
+  ASSERT_TRUE(StringPiece(url).ends_with(".avif")) << url;
+
+  GoogleString page_copy, content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchAvif(url, "avif", &page_copy, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+  // An animated AVIF file declares the "avis" brand.
+  ASSERT_NE(GoogleString::npos, page_copy.substr(0, 32).find("avis"));
+
+  // Only the stored ".avif" response is gone.
+  lru_cache()->Delete(HttpCacheKey(url));
+  EXPECT_TRUE(FetchAvif(url, "avif", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_NE(GoogleString::npos, content.substr(0, 32).find("avis"));
+
+  // Cold cache, and a client that accepts neither format.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchAvif(url, "null", &content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_NE(GoogleString::npos, content.substr(0, 32).find("avis"));
+}
+
+// The same for a ".webp" URL made from an animated GIF.
+TEST_F(ImageRewriteTest, AnimatedWebpUrlIsRebuiltAsAnimatedWebp) {
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertToWebpAnimated);
+  options()->set_image_recompress_quality(85);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+
+  ClearRewriteDriver();
+  SetupForWebpAnimated();
+  SetDriverRequestHeaders();
+  const GoogleString url =
+      RewriteOneImagePage("animated.gif", kCradleAnimation, kContentTypeGif);
+  ASSERT_TRUE(StringPiece(url).ends_with(".webp")) << url;
+
+  GoogleString page_copy, content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchWebp(url, "webp", &page_copy, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  // An animated WebP file carries an "ANIM" chunk.
+  ASSERT_NE(GoogleString::npos, page_copy.find("ANIM"));
+
+  // Only the stored ".webp" response is gone.
+  lru_cache()->Delete(HttpCacheKey(url));
+  EXPECT_TRUE(FetchWebp(url, "webp", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_EQ(page_copy, content);
+
+  // Cold cache, and a client that accepts neither format.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(url, "null", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_EQ(page_copy, content);
+}
+
+// With convert_to_webp_animated on and convert_to_webp_lossless off, a still
+// graphic PNG becomes lossless WebP for the page; its ".webp" URL is rebuilt
+// the same way.
+TEST_F(ImageRewriteTest, StillPngWebpUrlIsRebuiltAsWebp) {
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableFilter(RewriteOptions::kConvertToWebpAnimated);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+
+  ClearRewriteDriver();
+  SetupForWebpAnimated();
+  SetDriverRequestHeaders();
+  const GoogleString url =
+      RewriteOneImagePage("still.png", kCuppaPngFile, kContentTypePng);
+  ASSERT_TRUE(StringPiece(url).ends_with(".webp")) << url;
+
+  GoogleString page_copy, content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchWebp(url, "webp", &page_copy, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+
+  // Only the stored ".webp" response is gone.
+  lru_cache()->Delete(HttpCacheKey(url));
+  EXPECT_TRUE(FetchWebp(url, "webp", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_EQ(page_copy, content);
+
+  // Cold cache, and a client that accepts neither format.
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(url, "null", &content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_EQ(page_copy, content);
+}
+
 // ---- Committed-URL cache-key reconcile ----
 //
 // The metadata cache key folds BOTH capability dimensions (libwebp_level and
@@ -4171,6 +4296,53 @@ TEST_F(ImageRewriteTest, AvifCommittedUrlKeyCarriesOnlyAvif) {
       "http://test.com/xPuzzle.jpg.pagespeed.ic.0.avif");
   EXPECT_EQ(committed_key, ImageUrlEncoder::CacheKeyFromResourceContext(
                                ReconciledResourceContext()));
+}
+
+// With the animated conversion filters on, a committed URL is fetched at the
+// animated level of its own format, for any client: the key an accepting
+// client mints under when the page is rewritten.
+TEST_F(ImageRewriteTest, AnimatedCommittedUrlKeysUseAnimatedLevel) {
+  options()->EnableFilter(RewriteOptions::kConvertToAvifAnimated);
+  options()->EnableFilter(RewriteOptions::kConvertToWebpAnimated);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+
+  for (StringPiece agent : {"null", "avif"}) {
+    if (agent == "avif") {
+      ResetForAvif();
+    } else {
+      ResetUserAgent(agent);
+    }
+    SetDriverFetchUrlForTesting(
+        "http://test.com/xanimated.gif.pagespeed.ic.0.avif");
+    const ResourceContext avif = ReconciledResourceContext();
+    EXPECT_EQ(ResourceContext::AVIF_ANIMATED, avif.avif_level()) << agent;
+    EXPECT_EQ(ResourceContext::LIBWEBP_NONE, avif.libwebp_level()) << agent;
+    EXPECT_EQ(".Ah", ImageUrlEncoder::CacheKeyFromResourceContext(avif))
+        << agent;
+
+    if (agent == "avif") {
+      ResetForAvif();
+    } else {
+      ResetUserAgent(agent);
+    }
+    SetDriverFetchUrlForTesting(
+        "http://test.com/xanimated.gif.pagespeed.ic.0.webp");
+    const ResourceContext webp = ReconciledResourceContext();
+    EXPECT_EQ(ResourceContext::LIBWEBP_ANIMATED, webp.libwebp_level()) << agent;
+    EXPECT_EQ(ResourceContext::AVIF_NONE, webp.avif_level()) << agent;
+    EXPECT_EQ("a", ImageUrlEncoder::CacheKeyFromResourceContext(webp)) << agent;
+  }
+
+  // The page rewrite for an accepting client mints under the same levels.
+  ResetForAvif();
+  EXPECT_EQ(ResourceContext::AVIF_ANIMATED,
+            MintingResourceContext().avif_level());
+  ClearRewriteDriver();
+  SetupForWebpAnimated();
+  SetDriverRequestHeaders();
+  EXPECT_EQ(ResourceContext::LIBWEBP_ANIMATED,
+            MintingResourceContext().libwebp_level());
 }
 
 TEST_F(ImageRewriteTest, WebpCommittedUrlWithAvifEnabledKeyCarriesOnlyWebp) {
