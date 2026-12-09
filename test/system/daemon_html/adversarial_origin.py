@@ -59,7 +59,7 @@ and the path info in X-FC-Path-Info. GET and HEAD answer a page, fresh for
 and "fc-path-info:<path info>:fc-path-info" beside the usual markers; any
 other method answers 303 to the client's path. /fc/local.php answers every
 method with 200 and Location: /fc/index.php (a CGI gateway's local
-redirect). /fc/short.php is /fc/index.php with a lifetime of 8 s.
+redirect). /fc/short.php is /fc/index.php with a lifetime of 9 s.
 /fc/ssi.php is /fc/index.php with a server-side include of the file
 ssi-fragment.txt beside the script, whose text is itself an SSI directive.
 /fc/plain.php is /fc/index.php without a Cache-Control line, as a stock
@@ -274,7 +274,7 @@ HTML_TYPE = "text/html; charset=utf-8"
 # None, extra headers, paragraph).
 SIMPLE = {
     "/item": ("max-age=60", [], "Item page, invalidated by POST /item."),
-    "/short": ("max-age=8", [], "Short lifetime."),
+    "/short": ("max-age=9", [], "Short lifetime."),
     "/cap": ("max-age=3600", [], "Long lifetime, above a typical cap."),
     "/smax": ("max-age=5, s-maxage=60", [], "Shared lifetime differs."),
     "/ext": ("max-age=30, stale-while-revalidate=600, immutable", [],
@@ -499,7 +499,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD"):
             return self._page(303, "no-store", "See other", body,
                               extra=[("Location", uri or "/")])
-        lifetime = {"short": "max-age=8", "plain": None}.get(name, "max-age=300")
+        lifetime = {"short": "max-age=9", "plain": None}.get(name, "max-age=300")
         self._page(200, lifetime, "front controller " + name, body)
 
     def _simple(self, path):
