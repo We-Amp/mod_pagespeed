@@ -18,7 +18,9 @@ on:
 concurrency:
   # Keyed on the ref: a stray dispatch from another ref runs no jobs (both
   # jobs require refs/heads/ci-dev) and must not cancel a ci-dev run.
-  group: ci-dev-${{ github.ref }}
+  # ci-dev only: one group per run, so several validation dispatches can run
+  # side by side without cancelling each other.
+  group: ci-dev-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: true
 
 permissions: {}
