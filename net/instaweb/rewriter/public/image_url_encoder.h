@@ -110,7 +110,8 @@ class ImageUrlEncoder : public UrlSegmentEncoder {
   // rewritten ".avif" (".webp") URL under
   // serve_rewritten_avif_urls_to_any_agent
   // (serve_rewritten_webp_urls_to_any_agent), only the named format's
-  // capability is set; otherwise the level is derived via SetAvifLevel.
+  // capability is set, at the animated level when the matching animated
+  // conversion filter is on; otherwise the level is derived via SetAvifLevel.
   // context may be NULL.
   static void SetAvifCapability(const RewriteDriver& driver,
                                 ResourceContext* context);

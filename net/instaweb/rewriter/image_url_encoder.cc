@@ -353,16 +353,20 @@ void ImageUrlEncoder::SetAvifCapability(const RewriteDriver& driver,
       IsAvifRewrittenUrl(driver.decoded_base_url())) {
     // AVIF at its canonical serve-to-any-agent level and no WebP, overriding
     // the per-agent libwebp_level that SetWebpAndMobileUserAgent (which ran
-    // first) derived for this non-".webp" URL.
-    context->set_avif_level(ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA);
+    // first) derived for this non-".webp" URL.  With animated conversion on,
+    // use the animated level, as SetAvifLevel does for a client that accepts
+    // AVIF, so the URL is rebuilt the way the page rewrite made it.
+    context->set_avif_level(
+        options->Enabled(RewriteOptions::kConvertToAvifAnimated)
+            ? ResourceContext::AVIF_ANIMATED
+            : ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA);
     context->set_libwebp_level(ResourceContext::LIBWEBP_NONE);
   } else if (options->serve_rewritten_webp_urls_to_any_agent() &&
              !driver.fetch_url().empty() &&
              IsWebpRewrittenUrl(driver.decoded_base_url())) {
-    // SetWebpAndMobileUserAgent already forced the libwebp dimension to
-    // LIBWEBP_LOSSY_LOSSLESS_ALPHA; the AVIF capability is cleared.  This
-    // also matches Decode()'s clearing of avif_level on legacy WebP
-    // terminators.
+    // SetWebpAndMobileUserAgent already set the libwebp dimension for this
+    // ".webp" URL; the AVIF capability is cleared.  This also matches
+    // Decode()'s clearing of avif_level on legacy WebP terminators.
     context->set_avif_level(ResourceContext::AVIF_NONE);
   } else {
     SetAvifLevel(*options, *driver.request_properties(), context);
@@ -419,8 +423,14 @@ void ImageUrlEncoder::SetWebpAndMobileUserAgent(const RewriteDriver& driver,
     // See
     // https://developers.google.com/speed/webp/faq#which_web_browsers_natively_support_webp
     // which indicates that the latest versions of all browsers that support
-    // webp, support webp lossless as well.
-    context->set_libwebp_level(ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA);
+    // webp, support webp lossless as well.  With animated conversion on, use
+    // the animated level, as SetLibWebpLevel does for a client that accepts
+    // WebP, so the URL is rebuilt the way the page rewrite made it (animated
+    // WebP for an animated GIF, lossless WebP for a still graphic).
+    context->set_libwebp_level(
+        options->Enabled(RewriteOptions::kConvertToWebpAnimated)
+            ? ResourceContext::LIBWEBP_ANIMATED
+            : ResourceContext::LIBWEBP_LOSSY_LOSSLESS_ALPHA);
   } else {
     SetLibWebpLevel(*options, *driver.request_properties(), context);
   }
