@@ -931,6 +931,17 @@ GoogleString CssFilter::Context::UserAgentCacheKey(
   return key;
 }
 
+bool CssFilter::Context::FetchOutputVariesByRequest() const {
+  // The images in a stylesheet are rewritten, and inlined, for the client that
+  // asked.  Only the result for a client with no capabilities at all (no
+  // WebP or AVIF, no image inlining, no Save-Data or small-screen variant) is
+  // one that every client can use.
+  const ResourceContext no_capabilities;
+  return UserAgentCacheKey(resource_context()) !=
+         StrCat(ImageUrlEncoder::CacheKeyFromResourceContext(no_capabilities),
+                "A");
+}
+
 GoogleString CssFilter::Context::CacheKeySuffix() const {
   GoogleString suffix;
   if (rewrite_inline_element_ != nullptr) {

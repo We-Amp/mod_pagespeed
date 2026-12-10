@@ -3039,6 +3039,124 @@ TEST_F(CssFilterTest, WebpRewriting) {
                     "A.%s.pagespeed.cf.0.css");
 }
 
+// With mismatched hashes served publicly, a stylesheet under a stale hash is
+// public only as rewritten for a client with no image capabilities.  Rewritten
+// for a client that accepts WebP it points at ".webp" images, and stays
+// private.
+TEST_F(CssFilterTest, PublicMismatchedHashCssForWebpClientIsPrivate) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kRecompressJpeg);
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  options()->set_image_jpeg_recompress_quality(85);
+  options()->set_image_jpeg_quality_for_save_data(35);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  server_context()->ComputeSignature(options());
+  UseMd5Hasher();
+
+  // Lifetimes longer than the implicit one, so the shorter one shows.
+  AddFileToMockFetcher(StrCat(kTestDomain, kPuzzleJpgFile), kPuzzleJpgFile,
+                       kContentTypeJpeg, 1000);
+  SetResponseWithDefaultHeaders(
+      "foo.css", kContentTypeCss,
+      StrCat("body{background:url(", kPuzzleJpgFile, ")}"), 1000);
+  const GoogleString stale_css =
+      StrCat(kTestDomain, "A.foo.css.pagespeed.cf.0.css");
+
+  GoogleString content;
+  ResponseHeaders headers;
+  // Each case runs twice: rebuilt, then answered from the stored result.
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    content.clear();
+    headers.Clear();
+    ClearRewriteDriver();
+    SetCurrentUserAgent("null");
+    SetDriverRequestHeaders();
+    ASSERT_TRUE(FetchResourceUrl(stale_css, &content, &headers));
+    EXPECT_TRUE(StringPiece(content).ends_with(".jpg)}")) << content;
+    EXPECT_TRUE(headers.IsProxyCacheable());
+    EXPECT_FALSE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+    EXPECT_LT(RewriteOptions::kDefaultImplicitCacheTtlMs,
+              headers.cache_ttl_ms());
+
+    content.clear();
+    headers.Clear();
+    ClearRewriteDriver();
+    SetupForWebp();
+    SetDriverRequestHeaders();
+    ASSERT_TRUE(FetchResourceUrl(stale_css, &content, &headers));
+    EXPECT_TRUE(StringPiece(content).ends_with(".webp)}")) << content;
+    EXPECT_FALSE(headers.IsProxyCacheable());
+    EXPECT_TRUE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+    EXPECT_EQ(RewriteOptions::kDefaultImplicitCacheTtlMs,
+              headers.cache_ttl_ms());
+
+    // A client that asks for the Save-Data quality: JPEG images, private.
+    content.clear();
+    headers.Clear();
+    ClearRewriteDriver();
+    SetCurrentUserAgent("null");
+    AddRequestAttribute(HttpAttributes::kSaveData, "on");
+    SetDriverRequestHeaders();
+    ASSERT_TRUE(FetchResourceUrl(stale_css, &content, &headers));
+    EXPECT_TRUE(StringPiece(content).ends_with(".jpg)}")) << content;
+    EXPECT_FALSE(headers.IsProxyCacheable());
+    EXPECT_TRUE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+    EXPECT_EQ(RewriteOptions::kDefaultImplicitCacheTtlMs,
+              headers.cache_ttl_ms());
+  }
+}
+
+// With image inlining in CSS on, a stylesheet is rewritten differently for a
+// client that supports inlined images, so its answer under a stale hash is
+// private.
+TEST_F(CssFilterTest, PublicMismatchedHashCssForInliningClientIsPrivate) {
+  static const char kInliningUserAgent[] =
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/535.19 "
+      "(KHTML, like Gecko) Chrome/18.0.1025.151 Safari/535.19";
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  options()->EnableFilter(RewriteOptions::kInlineImages);
+  options()->set_css_image_inline_max_bytes(1);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  server_context()->ComputeSignature(options());
+  UseMd5Hasher();
+
+  SetResponseWithDefaultHeaders("foo.css", kContentTypeCss,
+                                "body { color: red }", 1000);
+  const GoogleString stale_css =
+      StrCat(kTestDomain, "A.foo.css.pagespeed.cf.0.css");
+
+  GoogleString content;
+  ResponseHeaders headers;
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    content.clear();
+    headers.Clear();
+    ClearRewriteDriver();
+    SetCurrentUserAgent("null");
+    SetDriverRequestHeaders();
+    ASSERT_TRUE(FetchResourceUrl(stale_css, &content, &headers));
+    EXPECT_EQ("body{color:red}", content);
+    EXPECT_TRUE(headers.IsProxyCacheable());
+    EXPECT_LT(RewriteOptions::kDefaultImplicitCacheTtlMs,
+              headers.cache_ttl_ms());
+
+    content.clear();
+    headers.Clear();
+    ClearRewriteDriver();
+    SetCurrentUserAgent(kInliningUserAgent);
+    SetDriverRequestHeaders();
+    ASSERT_TRUE(FetchResourceUrl(stale_css, &content, &headers));
+    EXPECT_EQ("body{color:red}", content);
+    EXPECT_FALSE(headers.IsProxyCacheable());
+    EXPECT_TRUE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+    EXPECT_EQ(RewriteOptions::kDefaultImplicitCacheTtlMs,
+              headers.cache_ttl_ms());
+  }
+}
+
 TEST_F(CssFilterTest, WebpLaRewriting) {
   options()->ClearSignatureForTesting();
   options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);

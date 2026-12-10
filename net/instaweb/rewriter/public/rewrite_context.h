@@ -661,6 +661,12 @@ class RewriteContext {
   // IPRO or .pagespeed. URLs) and false otherwise.
   bool IsFetchRewrite() const { return fetch_.get() != nullptr; }
 
+  // True if, on a fetch, something taken from the request rather than from
+  // the requested URL (which formats the client accepts, say) can change the
+  // output.  The answer to a URL with a mismatched hash is then private, even
+  // where such answers are otherwise public (see FixFetchFallbackHeaders).
+  virtual bool FetchOutputVariesByRequest() const { return false; }
+
   // Adjust headers sent out for a stale or in-place result. We may send out
   // stale results in the fallback fetch pathway, but these results should not
   // be cached much.  By default we strip Set-Cookie* headers and Etags, and

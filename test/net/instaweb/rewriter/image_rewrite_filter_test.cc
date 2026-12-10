@@ -4433,6 +4433,307 @@ TEST_F(ImageRewriteTest, AvifCommittedUrlWithoutServeOptionNotForced) {
   EXPECT_EQ(".", ImageUrlEncoder::CacheKeyFromResourceContext(reconciled));
 }
 
+// ---- Mismatched hashes served publicly ----
+//
+// With publicly_cache_mismatched_hashes_experimental on, the answer to a URL
+// under a hash that matches nothing is public only when every client of that
+// URL would get the same thing.  The origin lifetime in these tests is longer
+// than the implicit one, so a private answer also shows the shorter lifetime.
+
+const int kLongOriginTtlSec = 1000;
+
+void ExpectPublicWithOriginLifetime(const ResponseHeaders& response) {
+  EXPECT_TRUE(response.IsProxyCacheable());
+  EXPECT_FALSE(response.HasValue(HttpAttributes::kCacheControl, "private"));
+  EXPECT_LT(RewriteOptions::kDefaultImplicitCacheTtlMs,
+            response.cache_ttl_ms());
+}
+
+void ExpectPrivateWithImplicitLifetime(const ResponseHeaders& response) {
+  EXPECT_FALSE(response.IsProxyCacheable());
+  EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "private"));
+  EXPECT_TRUE(response.IsBrowserCacheable());
+  EXPECT_EQ(RewriteOptions::kDefaultImplicitCacheTtlMs,
+            response.cache_ttl_ms());
+}
+
+// `url` with a hash that matches nothing and the extension `ext`.
+GoogleString StaleHashUrl(StringPiece url, StringPiece ext) {
+  const GoogleUrl gurl(url);
+  ResourceNamer namer;
+  EXPECT_TRUE(namer.DecodeIgnoreHashAndSignature(gurl.LeafSansQuery()));
+  namer.set_hash("0");
+  namer.set_ext(ext);
+  return StrCat(gurl.AllExceptLeaf(), namer.Encode());
+}
+
+// A ".jpg" URL under a stale hash is public only while it is answered as
+// JPEG.  Rebuilt as WebP or AVIF for a client that accepts that format, it
+// stays private.
+TEST_F(ImageRewriteTest, PublicMismatchedHashIsPrivateInAnotherFormat) {
+  const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+  const StringPiece kAvifMimeType = kContentTypeAvif.mime_type();
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kConvertJpegToAvif);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_serve_rewritten_avif_urls_to_any_agent(true);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+
+  // A client that accepts neither format gets a ".jpg" URL in the page.
+  GoogleString img_src;
+  ResetUserAgent("null");
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  RewriteImageFromHtml("img", kContentTypeJpeg, &img_src);
+  const GoogleUrl jpg_gurl(html_gurl(), img_src);
+
+  // The same URL under a hash that matches nothing.
+  const GoogleString stale_jpg = StaleHashUrl(jpg_gurl.Spec(), "jpg");
+  const GoogleString stale_webp = StaleHashUrl(jpg_gurl.Spec(), "webp");
+  const GoogleString stale_avif = StaleHashUrl(jpg_gurl.Spec(), "avif");
+
+  GoogleString content;
+  ResponseHeaders response;
+  // Each case runs twice: the first fetch for a client rebuilds the image,
+  // the second is answered from the result that rebuild stored.
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    // Answered as JPEG, the ".jpg" URL is public, as the option asks.
+    EXPECT_TRUE(FetchWebp(stale_jpg, "null", &content, &response));
+    EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPublicWithOriginLifetime(response);
+
+    // The other spellings of the extension name JPEG as well.
+    for (const char* ext : {"jpeg", "JPG"}) {
+      SCOPED_TRACE(ext);
+      EXPECT_TRUE(FetchWebp(StaleHashUrl(jpg_gurl.Spec(), ext), "null",
+                            &content, &response));
+      EXPECT_STREQ(kJpegMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      ExpectPublicWithOriginLifetime(response);
+    }
+
+    // Answered as WebP, it is private and no shared cache may keep it.
+    EXPECT_TRUE(FetchWebp(stale_jpg, "webp", &content, &response));
+    EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+
+    // The same for AVIF.
+    EXPECT_TRUE(FetchAvif(stale_jpg, "avif", &content, &response));
+    EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+
+    // A URL that names the format it is answered in, the same for every
+    // client, stays public.
+    for (const char* agent : {"webp", "null"}) {
+      SCOPED_TRACE(agent);
+      EXPECT_TRUE(FetchWebp(stale_webp, agent, &content, &response));
+      EXPECT_STREQ(kWebpMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      ExpectPublicWithOriginLifetime(response);
+    }
+    for (const char* agent : {"avif", "null"}) {
+      SCOPED_TRACE(agent);
+      EXPECT_TRUE(FetchAvif(stale_avif, agent, &content, &response));
+      EXPECT_STREQ(kAvifMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      ExpectPublicWithOriginLifetime(response);
+    }
+  }
+}
+
+// The Save-Data and small-screen qualities are picked for the client that
+// asks.  In the format the URL names, such an answer is still private.
+TEST_F(ImageRewriteTest, PublicMismatchedHashIsPrivateInAnotherQuality) {
+  const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+  static const char kSmallScreenUserAgent[] =
+      "Mozilla/5.0 (Linux; U; Android 4.0.1; en-us; "
+      "Galaxy Nexus Build/ICL27) AppleWebKit/534.30 (KHTML, like Gecko) "
+      "Version/4.0 Mobile Safari/534.30";
+
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->set_image_jpeg_recompress_quality(75);
+  options()->set_image_jpeg_recompress_quality_for_small_screens(55);
+  options()->set_image_jpeg_quality_for_save_data(35);
+  options()->set_image_webp_recompress_quality(70);
+  options()->set_image_webp_recompress_quality_for_small_screens(50);
+  options()->set_image_webp_quality_for_save_data(30);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  rewrite_driver()->AddFilters();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  const GoogleString stale_jpg =
+      Encode("http://rewrite_image.test/", "ic", "0", kPuzzleJpgFile, "jpg");
+  const GoogleString stale_webp =
+      Encode("http://rewrite_image.test/", "ic", "0", kPuzzleJpgFile, "webp");
+
+  GoogleString plain_jpeg, plain_webp, content;
+  ResponseHeaders response;
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    // The regular quality is public under either name.
+    EXPECT_TRUE(FetchWebp(stale_jpg, "null", &plain_jpeg, &response));
+    EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPublicWithOriginLifetime(response);
+    EXPECT_TRUE(FetchWebp(stale_webp, "null", &plain_webp, &response));
+    EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPublicWithOriginLifetime(response);
+
+    // Save-Data: the same format, another quality.
+    for (const GoogleString& url : {stale_jpg, stale_webp}) {
+      SCOPED_TRACE(url);
+      content.clear();
+      response.Clear();
+      ClearRewriteDriver();
+      AddRequestAttribute(HttpAttributes::kSaveData, "on");
+      SetDriverRequestHeaders();
+      EXPECT_TRUE(FetchResourceUrl(url, &content, &response));
+      EXPECT_STREQ(url == stale_jpg ? kJpegMimeType : kWebpMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      EXPECT_LT(content.size(),
+                (url == stale_jpg ? plain_jpeg : plain_webp).size());
+      ExpectPrivateWithImplicitLifetime(response);
+    }
+
+    // A small screen: the ".webp" URL is WebP for every client, in the
+    // small-screen quality for this one.
+    EXPECT_TRUE(
+        FetchWebp(stale_webp, kSmallScreenUserAgent, &content, &response));
+    EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_LT(content.size(), plain_webp.size());
+    ExpectPrivateWithImplicitLifetime(response);
+  }
+}
+
+// A stale ".webp" URL whose image is not converted to WebP is answered in the
+// image's own format, which is not what the URL names: private.
+TEST_F(ImageRewriteTest, PublicMismatchedHashOriginalUnderWebpNameIsPrivate) {
+  UseMd5Hasher();
+  // No conversion to WebP.
+  options()->EnableFilter(RewriteOptions::kRecompressJpeg);
+  options()->EnableFilter(RewriteOptions::kConvertGifToPng);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  rewrite_driver()->AddFilters();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  // A GIF that cannot be made smaller: the rewrite fails and the original
+  // goes out.
+  AddFileToMockFetcher(StrCat("http://rewrite_image.test/", k1x1GifFile),
+                       k1x1GifFile, kContentTypeGif, kLongOriginTtlSec);
+  const GoogleString stale_jpeg_as_webp =
+      Encode("http://rewrite_image.test/", "ic", "0", kPuzzleJpgFile, "webp");
+  const GoogleString stale_gif_as_webp =
+      Encode("http://rewrite_image.test/", "ic", "0", k1x1GifFile, "webp");
+
+  GoogleString content;
+  ResponseHeaders response;
+  for (const char* agent : {"webp", "null"}) {
+    SCOPED_TRACE(agent);
+    EXPECT_TRUE(FetchWebp(stale_jpeg_as_webp, agent, &content, &response));
+    EXPECT_STREQ("image/jpeg", response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+
+    EXPECT_TRUE(FetchWebp(stale_gif_as_webp, agent, &content, &response));
+    EXPECT_STREQ("image/gif", response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+  }
+}
+
+// A stale ".png" URL rebuilt as WebP for a client that accepts it is private;
+// answered as PNG it is public.
+TEST_F(ImageRewriteTest, PublicMismatchedHashPngAnsweredAsWebpIsPrivate) {
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kRecompressPng);
+  options()->EnableFilter(RewriteOptions::kConvertToWebpAnimated);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(true);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+
+  ClearRewriteDriver();
+  SetupForWebpAnimated();
+  SetDriverRequestHeaders();
+  const GoogleString url =
+      RewriteOneImagePage("still.png", kCuppaPngFile, kContentTypePng);
+  ASSERT_TRUE(StringPiece(url).ends_with(".webp")) << url;
+  const GoogleString stale_png = StaleHashUrl(url, "png");
+
+  GoogleString content;
+  ResponseHeaders response;
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    content.clear();
+    response.Clear();
+    ClearRewriteDriver();
+    SetupForWebpAnimated();
+    SetDriverRequestHeaders();
+    EXPECT_TRUE(FetchResourceUrl(stale_png, &content, &response));
+    EXPECT_STREQ("image/webp", response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_FALSE(response.IsProxyCacheable());
+    EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "private"));
+
+    EXPECT_TRUE(FetchWebp(stale_png, "null", &content, &response));
+    EXPECT_STREQ("image/png", response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_TRUE(response.IsProxyCacheable());
+  }
+}
+
+// Without serve_rewritten_webp_urls_to_any_agent a ".webp" URL is rebuilt for
+// the client that asks, so its answer is private in WebP too.
+TEST_F(ImageRewriteTest, PublicMismatchedHashWebpForThisClientOnlyIsPrivate) {
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(false);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  rewrite_driver()->AddFilters();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  const GoogleString stale_webp =
+      Encode("http://rewrite_image.test/", "ic", "0", kPuzzleJpgFile, "webp");
+
+  GoogleString content;
+  ResponseHeaders response;
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(FetchWebp(stale_webp, "webp", &content, &response));
+    EXPECT_STREQ("image/webp", response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+
+    EXPECT_TRUE(FetchWebp(stale_webp, "null", &content, &response));
+    EXPECT_STREQ("image/jpeg", response.Lookup1(HttpAttributes::kContentType));
+    ExpectPrivateWithImplicitLifetime(response);
+  }
+}
+
+// Without the option every mismatched-hash answer is private, whatever its
+// format.
+TEST_F(ImageRewriteTest, MismatchedHashIsPrivateByDefault) {
+  UseMd5Hasher();
+  AddRecompressImageFilters();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  rewrite_driver()->AddFilters();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg, 100);
+  const GoogleString stale_jpg =
+      Encode("http://rewrite_image.test/", "ic", "0", kPuzzleJpgFile, "jpg");
+
+  GoogleString content;
+  ResponseHeaders response;
+  EXPECT_TRUE(FetchWebp(stale_jpg, "null", &content, &response));
+  EXPECT_STREQ("image/jpeg", response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_FALSE(response.IsProxyCacheable());
+  EXPECT_TRUE(FetchWebp(stale_jpg, "webp", &content, &response));
+  EXPECT_STREQ("image/webp", response.Lookup1(HttpAttributes::kContentType));
+  EXPECT_FALSE(response.IsProxyCacheable());
+}
+
 // If we drop a rewrite because of load, make sure it returns the original URL.
 // This verifies that Issue 707 is fixed.
 TEST_F(ImageRewriteTest, TooBusyReturnsOriginalResource) {

@@ -1102,6 +1102,35 @@ TEST_F(RewriteContextTest, FetchNonOptimizableWithPublicCaching) {
             headers.CacheExpirationTimeMs() - timer()->NowMs());
 }
 
+// Options that came with the request's headers or cookies are not part of the
+// URL, so the answer made with them is private even where mismatched hashes
+// are otherwise served publicly.
+TEST_F(RewriteContextTest, PublicMismatchedHashWithRequestOptionsIsPrivate) {
+  options()->set_implicit_cache_ttl_ms(kOriginTtlMs - 100 * Timer::kSecondMs);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+  InitTrimFilters(kRewrittenResource);
+  InitResources();
+  UseMd5Hasher();
+  const GoogleString stale_url = Encode(kTestDomain, "tw", "0", "b.css", "css");
+
+  // Control: public, with the origin lifetime.
+  GoogleString output;
+  ResponseHeaders headers;
+  EXPECT_TRUE(FetchResourceUrl(stale_url, &output, &headers));
+  EXPECT_EQ("b", output);
+  EXPECT_TRUE(headers.IsProxyCacheable());
+  EXPECT_EQ(kOriginTtlMs + 0, headers.cache_ttl_ms());
+
+  output.clear();
+  headers.Clear();
+  rewrite_driver()->request_context()->set_options_from_request_headers(true);
+  EXPECT_TRUE(FetchResourceUrl(stale_url, &output, &headers));
+  EXPECT_EQ("b", output);
+  EXPECT_FALSE(headers.IsProxyCacheable());
+  EXPECT_TRUE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+  EXPECT_EQ(options()->implicit_cache_ttl_ms(), headers.cache_ttl_ms());
+}
+
 TEST_F(RewriteContextTest, FetchNonOptimizableLowTtl) {
   InitTrimFilters(kRewrittenResource);
   InitResources();

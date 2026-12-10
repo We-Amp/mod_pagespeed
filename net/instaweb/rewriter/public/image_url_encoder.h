@@ -116,6 +116,13 @@ class ImageUrlEncoder : public UrlSegmentEncoder {
   static void SetAvifCapability(const RewriteDriver& driver,
                                 ResourceContext* context);
 
+  // True when the driver is fetching a rewritten ".webp" (".avif") URL under
+  // serve_rewritten_webp_urls_to_any_agent
+  // (serve_rewritten_avif_urls_to_any_agent).  The format levels of such a
+  // fetch are set from the URL's name and are the same for every client.
+  static bool FetchUrlNamesWebpForAnyAgent(const RewriteDriver& driver);
+  static bool FetchUrlNamesAvifForAnyAgent(const RewriteDriver& driver);
+
   // Determines whether the given URL is a pagespeed-rewritten webp URL.
   static bool IsWebpRewrittenUrl(const GoogleUrl& gurl);
 
