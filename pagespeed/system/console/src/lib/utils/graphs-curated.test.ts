@@ -15,6 +15,7 @@ import {
   curatedSample,
   intervalPercent,
   keepFocus,
+  liveSavingsFamilies,
   lastIntervalIdle,
   mergeCurated,
   parseCountersParam,
@@ -363,5 +364,49 @@ describe("lastIntervalIdle", () => {
     expect(lastIntervalIdle([5, 0], [10, 0])).toBe(false);
     expect(lastIntervalIdle([5, null], [10, 10])).toBe(false);
     expect(lastIntervalIdle([5], [10])).toBe(false);
+  });
+});
+
+describe("the inline-scripts family (counted apart by newer modules)", () => {
+  const FILES = ["css_filter_total_bytes_saved", "javascript_total_bytes_saved", "image_rewrite_total_bytes_saved"];
+  const INLINE = "javascript_inline_total_bytes_saved";
+  const log = (graphs: Record<string, Array<number | null>>): GraphsView => ({
+    kind: "data",
+    timestamps: [1_000_000, 1_600_000],
+    graphs: Object.entries(graphs).map(([name, data]) => ({ name, data })),
+  });
+  const files = Object.fromEntries(FILES.map((n) => [n, [100, 200]]));
+
+  it("a module without it: neither side sums it, and the history is there", () => {
+    const h = curatedFromLog(log(files), new Set(FILES));
+    expect(h.series.module_saved).toEqual([300, 600]);
+  });
+
+  it("live has it and the log does not: a gap, and no burst where the log meets the live tail", () => {
+    const h = curatedFromLog(log(files), new Set([...FILES, INLINE]));
+    expect(h.series.module_saved).toEqual([null, null]);
+    const live = {
+      names: [...CURATED_SERIES],
+      timestamps: [1_700, 1_705],
+      series: CURATED_SERIES.map((name) => (name === "module_saved" ? [40_000_600, 40_001_100] : [null, null])),
+    };
+    const merged = mergeCurated(h, live, 0);
+    const chart = curatedCharts(merged.timestamps, merged.raw).find((c) => c.id === "module_saved");
+    expect(chart?.series.filter((x) => x !== null)).toEqual([100]);
+  });
+
+  it("live and log both have it: summed, a gap only at a sample the log wrote without it", () => {
+    const h = curatedFromLog(log({ ...files, [INLINE]: [null, 1_000] }), new Set([...FILES, INLINE]));
+    expect(h.series.module_saved).toEqual([null, 1_600]);
+  });
+
+  it("before a live sample, the log's own value decides", () => {
+    expect(curatedFromLog(log({ ...files, [INLINE]: [10, 20] })).series.module_saved).toEqual([310, 620]);
+    expect(curatedFromLog(log(files)).series.module_saved).toEqual([300, 600]);
+  });
+
+  it("names the families a live sample reports", () => {
+    expect(liveSavingsFamilies({ css_filter_total_bytes_saved: 1, [INLINE]: 2 })).toEqual(new Set(["css_filter_total_bytes_saved", INLINE]));
+    expect(liveSavingsFamilies(null)).toBeUndefined();
   });
 });

@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { serveSavingsView } from "./serve-savings";
+import { leadSavings, serveSavingsView, togetherText } from "./serve-savings";
 
 const zero = { hits: 0, optimized_bytes: 0, original_bytes: 0 };
 // The block as a live module-serves host reports it.
@@ -67,5 +67,31 @@ describe("serveSavingsView", () => {
     expect(serveSavingsView(null)).toBeNull();
     expect(serveSavingsView([])).toBeNull();
     expect(serveSavingsView("css")).toBeNull();
+  });
+});
+
+describe("leadSavings", () => {
+  const split = (available: boolean) => ({
+    coveredOriginal: 20_000_000,
+    compressedOriginal: 6_000_000,
+    coveredServed: 2_000_000,
+    encodingSaved: 14_000_000,
+    rewriteSaved: 4_000_000,
+    unsplit: 0,
+    unsplitOver: 0,
+    htmlGrew: false,
+    coverage: 0.99,
+    available,
+  });
+  it("leads with optimization where the optimizer splits its savings; compression stays apart", () => {
+    const total = { saved: 18_000_000, original: 20_000_000, percent: 90, split: split(true) };
+    expect(leadSavings(total)).toEqual({ kind: "optimization", optimization: 4_000_000, compression: 14_000_000, total });
+    expect(togetherText(total)).toBe("Together with compression: 17.2 MB, 90% of 19.1 MB.");
+  });
+  it("falls back to the combined figure without a usable split", () => {
+    const total = { saved: 100, original: 200, percent: 50, split: split(false) };
+    expect(leadSavings(total)).toEqual({ kind: "combined", total });
+    expect(leadSavings({ ...total, split: null })?.kind).toBe("combined");
+    expect(leadSavings(null)).toBeNull();
   });
 });

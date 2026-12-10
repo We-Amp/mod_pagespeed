@@ -207,7 +207,7 @@ test("filter and sort cover the current page, and say so", async ({ page }) => {
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
   await page.getByTestId("urls-search").fill("");
   // Sort by variants descending: the 3-variant row first.
-  await page.getByRole("button", { name: "Variants" }).click();
+  await page.getByRole("button", { name: "Stored entries" }).click();
   const firstRow = page.getByTestId("urls-table").locator("tbody tr").first();
   await expect(firstRow).toContainText("https://www.example.test/");
 });
