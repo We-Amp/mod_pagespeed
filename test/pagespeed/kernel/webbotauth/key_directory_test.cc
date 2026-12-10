@@ -311,6 +311,238 @@ TEST(ChainedKeyDirectoryProviderTest, UnknownKidIsNotFoundAndEmptyChainErrors) {
   EXPECT_EQ(KeyLookupResult::kError, empty.GetKey("h", "k1", 1000).status);
 }
 
+// ---- Key sources -----------------------------------------------------------
+
+// Every found key names the source it came from: the local file is "file", a
+// warmed directory is its directory host.
+TEST(KeySourceTest, ProvidersNameTheirSource) {
+  StaticKeyDirectory local(OneKeyDoc());
+  KeyLookupResult r = local.GetKey("ignored.example", "only", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  EXPECT_FALSE(r.wildcard);
+
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", "keys.example.com", TwoKeyDoc(), 1000,
+                        3600);
+  CachedKeyDirectoryProvider cache_only(nullptr, &cache, "wba",
+                                        /*read_through=*/false);
+  r = cache_only.GetKey("keys.example.com", "k1", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ("keys.example.com", r.source);
+  EXPECT_FALSE(r.wildcard);
+
+  // Read-through: a key the inner provider found without naming a source is
+  // attributed to the host it was looked up under.
+  LRUCache cache2(1 << 16);
+  CountingProvider inner(KeyLookupResult::Found(Raw(kX)));
+  CachedKeyDirectoryProvider read_through(&inner, &cache2, "wba");
+  r = read_through.GetKey("keys.example.com", "k1", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ("keys.example.com", r.source);
+}
+
+// A single JWK without a kid answers any keyid, and says so; a keyid that is
+// that key's thumbprint names it and is not a wildcard answer.
+TEST(KeySourceTest, SingleKeyWithoutKidIsMarkedWildcard) {
+  StaticKeyDirectory local(
+      StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX, "\"}"));
+  KeyLookupResult r = local.GetKey("h", "anything", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_TRUE(r.wildcard);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  r = local.GetKey("h", Ed25519JwkThumbprint(kX), 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_FALSE(r.wildcard);
+}
+
+TEST(KeySourceTest, SplitKeySourceQualifier) {
+  const std::vector<GoogleString> sources = {"file", "keys.example.com"};
+  StringPiece id, source;
+  EXPECT_TRUE(SplitKeySourceQualifier("k1@file", sources, &id, &source));
+  EXPECT_EQ("k1", id.as_string());
+  EXPECT_EQ("file", source.as_string());
+  EXPECT_TRUE(
+      SplitKeySourceQualifier("k1@KEYS.example.com", sources, &id, &source));
+  EXPECT_EQ("k1", id.as_string());
+  EXPECT_EQ("KEYS.example.com", source.as_string());
+  // The LAST "@" splits.
+  EXPECT_TRUE(SplitKeySourceQualifier("a@file@file", sources, &id, &source));
+  EXPECT_EQ("a@file", id.as_string());
+  // Not a configured source, no "@", or nothing after it: not a qualifier.
+  EXPECT_FALSE(
+      SplitKeySourceQualifier("k1@other.example", sources, &id, &source));
+  EXPECT_FALSE(SplitKeySourceQualifier("k1", sources, &id, &source));
+  EXPECT_FALSE(SplitKeySourceQualifier("k1@", sources, &id, &source));
+  EXPECT_FALSE(SplitKeySourceQualifier("k1@file", std::vector<GoogleString>(),
+                                       &id, &source));
+  // A bare qualifier splits with an empty identifier, for the caller to
+  // reject.
+  EXPECT_TRUE(SplitKeySourceQualifier("@file", sources, &id, &source));
+  EXPECT_TRUE(id.empty());
+}
+
+// ---- LocalFirstKeyDirectoryProvider ----------------------------------------
+
+GoogleString KidDoc(StringPiece kid, const char* x) {
+  return StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"",
+                kid, "\",\"x\":\"", x, "\"}]}");
+}
+
+// A keyid that names a key in the local file is answered from the local file,
+// also when the fetched directory has that keyid.
+TEST(LocalFirstKeyDirectoryProviderTest, LocalKidMatchIsAnsweredFirst) {
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", "h", TwoKeyDoc(), 1000, 3600);  // k1->kX
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  StaticKeyDirectory local(KidDoc("k1", kX2));  // k1 -> a DIFFERENT key
+  LocalFirstKeyDirectoryProvider provider(&local, &fetched);
+
+  KeyLookupResult r = provider.GetKey("h", "k1", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);  // the local file's key
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+
+  // A keyid only the fetched directory has comes from there.
+  r = provider.GetKey("h", "k2", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_EQ("h", r.source);
+}
+
+// The same holds for a keyid that is the thumbprint of a local key: the local
+// file answers it, also when the fetched directory holds that key too.
+TEST(LocalFirstKeyDirectoryProviderTest, LocalThumbprintMatchIsAnsweredFirst) {
+  const GoogleString tp = Ed25519JwkThumbprint(kX2);
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", "h", KidDoc("fetched-kid", kX2), 1000,
+                        3600);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  KeyLookupResult from_fetched = fetched.GetKey("h", tp, 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, from_fetched.status);
+  EXPECT_EQ("h", from_fetched.source);
+  StaticKeyDirectory local(KidDoc("local-kid", kX2));
+  LocalFirstKeyDirectoryProvider provider(&local, &fetched);
+
+  KeyLookupResult r = provider.GetKey("h", tp, 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+}
+
+// The local file's single key without a kid answers any keyid, but only when
+// the fetched directory does not have the keyid.
+TEST(LocalFirstKeyDirectoryProviderTest,
+     FetchedIsAnsweredBeforeLocalSingleKey) {
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", "h", OneKeyDoc(), 1000,
+                        3600);  // only->kX
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  StaticKeyDirectory local(
+      StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX2, "\"}"));
+  LocalFirstKeyDirectoryProvider provider(&local, &fetched);
+
+  KeyLookupResult r = provider.GetKey("h", "only", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX), r.raw_key_32);  // the fetched directory's key
+  EXPECT_EQ("h", r.source);
+  EXPECT_FALSE(r.wildcard);
+
+  // A keyid nothing names falls to the local single key, last.
+  r = provider.GetKey("h", "something-else", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  EXPECT_TRUE(r.wildcard);
+
+  // The single key's own thumbprint names it: local first, not a wildcard.
+  r = provider.GetKey("h", Ed25519JwkThumbprint(kX2), 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_FALSE(r.wildcard);
+
+  // Once the fetched entry has lapsed the local single key answers.
+  r = provider.GetKey("h", "only", 1000 + 3600);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(Raw(kX2), r.raw_key_32);
+  EXPECT_TRUE(r.wildcard);
+}
+
+// The same key bytes under the keyid in both: the result lists the other
+// source, whichever answered. Different bytes: it does not.
+TEST(LocalFirstKeyDirectoryProviderTest, SameKeyInBothListsTheOtherSource) {
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", "h", TwoKeyDoc(), 1000, 3600);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+
+  StaticKeyDirectory same(KidDoc("k1", kX));  // k1 -> kX in both
+  LocalFirstKeyDirectoryProvider both(&same, &fetched);
+  KeyLookupResult r = both.GetKey("h", "k1", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  EXPECT_EQ((std::vector<GoogleString>{"h"}), r.other_sources);
+
+  StaticKeyDirectory different(KidDoc("k1", kX2));
+  LocalFirstKeyDirectoryProvider differing(&different, &fetched);
+  r = differing.GetKey("h", "k1", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
+  EXPECT_TRUE(r.other_sources.empty());
+
+  // The local file's single key without a kid, the same key as the fetched
+  // directory's k2: the directory answers and lists the file.
+  StaticKeyDirectory single(
+      StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX2, "\"}"));
+  LocalFirstKeyDirectoryProvider with_single(&single, &fetched);
+  r = with_single.GetKey("h", "k2", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ("h", r.source);
+  EXPECT_EQ((std::vector<GoogleString>{kKeySourceFile}), r.other_sources);
+  r = with_single.GetKey("h", "k1", 1000);  // k1 -> kX, not the single key
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ("h", r.source);
+  EXPECT_TRUE(r.other_sources.empty());
+}
+
+TEST(LocalFirstKeyDirectoryProviderTest, MissesAndAbsentProviders) {
+  LRUCache cache(1 << 16);  // empty
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  StaticKeyDirectory local(KidDoc("k1", kX));
+
+  LocalFirstKeyDirectoryProvider both(&local, &fetched);
+  EXPECT_EQ(KeyLookupResult::kNotFound, both.GetKey("h", "nope", 1000).status);
+  EXPECT_EQ(KeyLookupResult::kFound, both.GetKey("h", "k1", 1000).status);
+
+  // Only a fetched directory configured.
+  WarmKeyDirectoryCache(&cache, "wba", "h", KidDoc("k9", kX2), 1000, 3600);
+  LocalFirstKeyDirectoryProvider fetched_only(nullptr, &fetched);
+  KeyLookupResult r = fetched_only.GetKey("h", "k9", 1000);
+  ASSERT_EQ(KeyLookupResult::kFound, r.status);
+  EXPECT_EQ("h", r.source);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            fetched_only.GetKey("h", "k1", 1000).status);
+
+  LocalFirstKeyDirectoryProvider local_only(&local, nullptr);
+  EXPECT_EQ(KeyLookupResult::kFound, local_only.GetKey("h", "k1", 1000).status);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            local_only.GetKey("h", "k9", 1000).status);
+
+  LocalFirstKeyDirectoryProvider neither(nullptr, nullptr);
+  EXPECT_EQ(KeyLookupResult::kError, neither.GetKey("h", "k1", 1000).status);
+
+  // Both errored -> kError; one error and one miss -> kNotFound.
+  CountingProvider erroring(KeyLookupResult::Error());
+  LocalFirstKeyDirectoryProvider errors(&erroring, &erroring);
+  EXPECT_EQ(KeyLookupResult::kError, errors.GetKey("h", "k1", 1000).status);
+  LocalFirstKeyDirectoryProvider mixed(&local, &erroring);
+  EXPECT_EQ(KeyLookupResult::kNotFound, mixed.GetKey("h", "nope", 1000).status);
+}
+
 }  // namespace
 }  // namespace webbotauth
 }  // namespace net_instaweb

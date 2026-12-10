@@ -54,7 +54,13 @@ struct VerifyResult {
   Verdict verdict = Verdict::kUnknown;
   GoogleString keyid;     // populated when a signature was parsed (logging)
   GoogleString bot_name;  // populated when verdict == kVerifiedBot
-  GoogleString reason;    // diagnostic only; NEVER a trust assertion
+  // The key source the verifying key came from (KeyLookupResult::source);
+  // populated when the signature verified.
+  GoogleString key_source;
+  // The string the per-signer counter is keyed on (see ClassifyVerified);
+  // populated when the signature verified.
+  GoogleString counter_key;
+  GoogleString reason;  // diagnostic only; NEVER a trust assertion
 };
 
 // The single entry point. `provider` resolves keys (injectable; the test uses a

@@ -19,6 +19,7 @@ import {
   statGroupKey,
   type SortState,
   type StatRow,
+  wholeServerFamilyNote,
 } from "./stat-table";
 import { NEUTRAL_STAT_DESCRIPTION, STAT_DESCRIPTIONS } from "$lib/data/stat-descriptions";
 import statNames from "../../../test-fixtures/stat-names.fixture.json";
@@ -348,5 +349,18 @@ describe("the delta column toggle", () => {
     expect(loadDeltaColumn(store)).toBe(true); // an explicit "1"
     saveDeltaColumn(true, store);
     expect(store.getItem(DELTA_COLUMN_STORAGE_KEY)).toBe("1");
+  });
+});
+
+describe("whole-server families on a per-host console", () => {
+  it("the shared cache backends are whole-server; this host's own families are not", () => {
+    expect(wholeServerFamilyNote("cyclone")).toContain("not this host's alone");
+    expect(wholeServerFamilyNote("file")).toContain("not this host's alone");
+    expect(wholeServerFamilyNote("rewriting")).toBeNull();
+    expect(wholeServerFamilyNote("http")).toBeNull();
+  });
+  it("only the shared-memory family says it reads zero here; an all-zero other family gets the neutral note", () => {
+    expect(wholeServerFamilyNote("shm")).toContain("shows zeros here");
+    expect(wholeServerFamilyNote("external")).toBe("Shared by every host on this server: these counters are not this host's alone.");
   });
 });

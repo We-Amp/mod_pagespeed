@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import ScopeChip from "$lib/ScopeChip.svelte";
   import { usePolling } from "$lib/api/polling.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
@@ -14,6 +15,8 @@
     DEFAULT_SORT,
     buildRows,
     groupStatRows,
+    WHOLE_SERVER_FAMILIES,
+    wholeServerFamilyNote,
     loadDeltaColumn,
     loadDescriptionColumn,
     nameSegments,
@@ -175,6 +178,7 @@
          shown each column needs more room to stay readable. -->
     <div class="stat-groups" class:stat-groups-described={showDescriptions}>
     {#each groups as group (group.key)}
+      {@const familyNote = scope.isGlobal ? null : wholeServerFamilyNote(group.key)}
       <details class="stat-group" open={groupOpen(group)}>
         <summary
           aria-label="{group.label}, {group.rows.length} {group.rows.length === 1 ? 'counter' : 'counters'}"
@@ -182,7 +186,10 @@
             e.preventDefault();
             groupToggled[group.key] = !groupOpen(group);
           }}
-        >{group.label} <span class="stat-group-count">{group.rows.length}</span></summary>
+        >{group.label} <span class="stat-group-count">{group.rows.length}</span>{#if !scope.isGlobal && WHOLE_SERVER_FAMILIES.has(group.key)}<ScopeChip label="whole server" />{/if}</summary>
+        {#if familyNote !== null}
+          <p class="note stat-group-note" data-testid="stat-group-whole-server-{group.key}">{familyNote}</p>
+        {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="table-frame" role="region" aria-label="{group.label} statistics" tabindex="0">
@@ -284,6 +291,9 @@
     color: var(--ps-text);
   }
 
+  .stat-group-note {
+    margin: var(--ps-space-xs) 0;
+  }
   .stat-group-count {
     margin-left: var(--ps-space-xs);
     font-weight: 500;

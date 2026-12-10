@@ -15,6 +15,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "ed25519.h"
 #include "gtest/gtest.h"
@@ -240,6 +241,270 @@ class RslCapValidatorTest : public ::testing::Test {
   unsigned char private_key_[64];
   GoogleString pub_;
 };
+
+// ---- Issuer pin and key sources --------------------------------------------
+
+// A provider that answers every key it holds with a fixed source name.
+class SourceKeyProvider : public KeyDirectoryProvider {
+ public:
+  explicit SourceKeyProvider(StringPiece source)
+      : source_(source.data(), source.size()) {}
+  void Add(StringPiece keyid, StringPiece raw_key_32) {
+    keys_[keyid.as_string()] = raw_key_32.as_string();
+  }
+  KeyLookupResult GetKey(StringPiece /*host*/, StringPiece keyid,
+                         int64_t /*now*/) override {
+    auto it = keys_.find(keyid.as_string());
+    if (it == keys_.end()) return KeyLookupResult::NotFound();
+    return KeyLookupResult::Found(it->second, source_);
+  }
+
+ private:
+  GoogleString source_;
+  std::map<GoogleString, GoogleString> keys_;
+};
+
+// The validator reports the source of the key that verified the token.
+TEST_F(RslCapValidatorTest, ReportsTheKeySource) {
+  SourceKeyProvider dir(kDirHost);
+  dir.Add("kid-1", pub_);
+  const GoogleString token =
+      MintToken(public_key_, private_key_, "kid-1", "issuer.example",
+                "agent-007", kNow + 3600, {"premium"}, {"render"});
+  RslCapValidator validator(&dir);
+  RslCapToken parsed;
+  GoogleString key_source = "stale";
+  EXPECT_EQ(RslCapStatus::kAuthorized,
+            validator.Validate(StrCat("License ", token), "premium", "render",
+                               kDirHost, kNow, &parsed, &key_source));
+  EXPECT_EQ(kDirHost, key_source);
+  EXPECT_EQ("issuer.example", parsed.iss);
+
+  // No key found: the source is cleared, not left over.
+  const GoogleString unknown =
+      MintToken(public_key_, private_key_, "kid-9", "issuer.example",
+                "agent-007", kNow + 3600, {"premium"}, {"render"});
+  EXPECT_EQ(RslCapStatus::kUnknownIssuer,
+            validator.Validate(StrCat("License ", unknown), "premium", "render",
+                               kDirHost, kNow, &parsed, &key_source));
+  EXPECT_EQ("", key_source);
+}
+
+TEST(RslCapIssuerPinTest, ParsesIssuerAndOptionalSource) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirHost};
+  RslCapIssuerPin pin = ParseRslCapIssuerPin("issuer.example", sources);
+  EXPECT_EQ("issuer.example", pin.issuer);
+  EXPECT_EQ("", pin.source);
+
+  pin = ParseRslCapIssuerPin("issuer.example@file", sources);
+  EXPECT_EQ("issuer.example", pin.issuer);
+  EXPECT_EQ("file", pin.source);
+
+  pin =
+      ParseRslCapIssuerPin("https://issuer.example@Directory.Example", sources);
+  EXPECT_EQ("https://issuer.example", pin.issuer);
+  EXPECT_EQ("Directory.Example", pin.source);
+
+  // Not a configured source: the whole value is the issuer.
+  pin = ParseRslCapIssuerPin("billing@issuer.example", sources);
+  EXPECT_EQ("billing@issuer.example", pin.issuer);
+  EXPECT_EQ("", pin.source);
+  pin = ParseRslCapIssuerPin("issuer.example@file", {kDirHost});
+  EXPECT_EQ("issuer.example@file", pin.issuer);
+  EXPECT_EQ("", pin.source);
+  // A bare qualifier is not an issuer plus a source.
+  pin = ParseRslCapIssuerPin("@file", sources);
+  EXPECT_EQ("@file", pin.issuer);
+  EXPECT_EQ("", pin.source);
+
+  pin = ParseRslCapIssuerPin("", sources);
+  EXPECT_EQ("", pin.issuer);
+}
+
+TEST(RslCapIssuerPinTest, AcceptsByIssuerAndKeySource) {
+  const std::vector<GoogleString> two = {kKeySourceFile, kDirHost};
+  const std::vector<GoogleString> one = {kDirHost};
+
+  // No pin: every token passes, whatever its source.
+  RslCapIssuerPin none = ParseRslCapIssuerPin("", two);
+  EXPECT_FALSE(RslCapIssuerPinIsUnbound(none, two.size()));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(none, two.size(), "anyone", kDirHost));
+
+  // One issuer key source: a pin without a source works as it always has.
+  RslCapIssuerPin plain_one = ParseRslCapIssuerPin("issuer.example", one);
+  EXPECT_FALSE(RslCapIssuerPinIsUnbound(plain_one, one.size()));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(plain_one, one.size(), "issuer.example",
+                                     kDirHost));
+  EXPECT_FALSE(
+      RslCapIssuerPinAccepts(plain_one, one.size(), "other.example", kDirHost));
+
+  // Two sources, pin bound to the local file: the pinned issuer's token is
+  // accepted only when the file's key verified it.
+  RslCapIssuerPin bound = ParseRslCapIssuerPin("issuer.example@file", two);
+  EXPECT_FALSE(RslCapIssuerPinIsUnbound(bound, two.size()));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(bound, two.size(), "issuer.example",
+                                     kKeySourceFile));
+  EXPECT_FALSE(
+      RslCapIssuerPinAccepts(bound, two.size(), "issuer.example", kDirHost));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(bound, two.size(), "issuer.example", ""));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(bound, two.size(), "other.example",
+                                      kKeySourceFile));
+
+  // Two sources, pin bound to the directory (case-insensitive source).
+  RslCapIssuerPin bound_dir =
+      ParseRslCapIssuerPin("issuer.example@DIRECTORY.example", two);
+  EXPECT_TRUE(RslCapIssuerPinAccepts(bound_dir, two.size(), "issuer.example",
+                                     kDirHost));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(bound_dir, two.size(), "issuer.example",
+                                      kKeySourceFile));
+
+  // Two sources and a pin that names none: reported at load, accepts nothing.
+  RslCapIssuerPin unbound = ParseRslCapIssuerPin("issuer.example", two);
+  EXPECT_TRUE(RslCapIssuerPinIsUnbound(unbound, two.size()));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(unbound, two.size(), "issuer.example",
+                                      kKeySourceFile));
+  EXPECT_FALSE(
+      RslCapIssuerPinAccepts(unbound, two.size(), "issuer.example", kDirHost));
+}
+
+// One issuer key source: a pin whose text ends in "@<that source>" accepts
+// the issuer before the "@" and also an issuer written exactly like the pin.
+// With two sources it is the issuer before the "@" from that source only.
+TEST(RslCapIssuerPinTest, OneSourceKeepsAnIssuerThatEndsInTheSourceName) {
+  const std::vector<GoogleString> one = {kDirHost};
+  const std::vector<GoogleString> two = {kKeySourceFile, kDirHost};
+  const char kPin[] = "billing@directory.example";
+
+  RslCapIssuerPin pin = ParseRslCapIssuerPin(kPin, one);
+  EXPECT_EQ("billing", pin.issuer);
+  EXPECT_EQ("directory.example", pin.source);
+  EXPECT_EQ(kPin, pin.spec);
+  EXPECT_FALSE(RslCapIssuerPinIsUnbound(pin, one.size()));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(pin, one.size(), kPin, kDirHost));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(pin, one.size(), "billing", kDirHost));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(pin, one.size(), "other", kDirHost));
+
+  pin = ParseRslCapIssuerPin(kPin, two);
+  EXPECT_FALSE(RslCapIssuerPinAccepts(pin, two.size(), kPin, kDirHost));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(pin, two.size(), "billing", kDirHost));
+  EXPECT_FALSE(
+      RslCapIssuerPinAccepts(pin, two.size(), "billing", kKeySourceFile));
+}
+
+// A source name that two configured issuer key sources share cannot bind a
+// pin: the pin accepts no token.
+TEST(RslCapIssuerPinTest, SharedSourceNameAcceptsNothing) {
+  const std::vector<GoogleString> shared = {kKeySourceFile, "FILE"};
+  RslCapIssuerPin pin = ParseRslCapIssuerPin("issuer.example@file", shared);
+  EXPECT_TRUE(pin.shared_source);
+  EXPECT_FALSE(RslCapIssuerPinAccepts(pin, shared.size(), "issuer.example",
+                                      kKeySourceFile));
+  EXPECT_FALSE(
+      RslCapIssuerPinAccepts(pin, shared.size(), "issuer.example", "FILE"));
+}
+
+// A key that both issuer key sources hold belongs to both: a pin that names
+// either source accepts a token verified with it.
+TEST(RslCapIssuerPinTest, SameKeyInBothSourcesPassesEitherPin) {
+  const std::vector<GoogleString> two = {kKeySourceFile, kDirHost};
+  const std::vector<GoogleString> also_dir = {kDirHost};
+  const std::vector<GoogleString> none;
+  RslCapIssuerPin dir_pin =
+      ParseRslCapIssuerPin("issuer.example@directory.example", two);
+  EXPECT_FALSE(RslCapIssuerPinAccepts(dir_pin, two.size(), "issuer.example",
+                                      kKeySourceFile, &none));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(dir_pin, two.size(), "issuer.example",
+                                     kKeySourceFile, &also_dir));
+  EXPECT_FALSE(RslCapIssuerPinAccepts(dir_pin, two.size(), "other.example",
+                                      kKeySourceFile, &also_dir));
+
+  // End to end through the layered provider and the validator.
+  unsigned char public_key[32];
+  unsigned char private_key[64];
+  GoogleString pub;
+  MintKeypair(&pub, public_key, private_key, 3);
+  SourceKeyProvider file(kKeySourceFile);
+  file.Add("kid-1", pub);
+  SourceKeyProvider fetched(kDirHost);
+  fetched.Add("kid-1", pub);
+  LocalFirstKeyDirectoryProvider provider(&file, &fetched);
+  RslCapValidator validator(&provider);
+  const GoogleString token =
+      MintToken(public_key, private_key, "kid-1", "issuer.example", "agent-007",
+                kNow + 3600, {"premium"}, {"render"});
+  RslCapToken parsed;
+  GoogleString key_source;
+  std::vector<GoogleString> other_sources;
+  ASSERT_EQ(
+      RslCapStatus::kAuthorized,
+      validator.Validate(StrCat("License ", token), "premium", "render",
+                         kDirHost, kNow, &parsed, &key_source, &other_sources));
+  EXPECT_EQ(kKeySourceFile, key_source);
+  EXPECT_EQ(also_dir, other_sources);
+  EXPECT_TRUE(RslCapIssuerPinAccepts(dir_pin, two.size(), parsed.iss,
+                                     key_source, &other_sources));
+  EXPECT_TRUE(RslCapIssuerPinAccepts(
+      ParseRslCapIssuerPin("issuer.example@file", two), two.size(), parsed.iss,
+      key_source, &other_sources));
+}
+
+// The local key file layered over a fetched issuer directory, with the pin
+// bound to the file: a kid the file names is checked against the file's key,
+// and the pin applies to tokens verified with a key from the file.
+TEST_F(RslCapValidatorTest, IssuerPinBoundToSourceEndToEnd) {
+  unsigned char pub2_raw[32];
+  unsigned char priv2[64];
+  GoogleString pub2;
+  MintKeypair(&pub2, pub2_raw, priv2, 7);
+
+  SourceKeyProvider file(kKeySourceFile);
+  file.Add("kid-1", pub_);
+  SourceKeyProvider fetched(kDirHost);
+  fetched.Add("kid-1", pub2);  // the directory's key for the same kid
+  fetched.Add("kid-2", pub2);
+  LocalFirstKeyDirectoryProvider provider(&file, &fetched);
+  RslCapValidator validator(&provider);
+
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirHost};
+  const RslCapIssuerPin pin =
+      ParseRslCapIssuerPin("issuer.example@file", sources);
+
+  struct Case {
+    const unsigned char* pub;
+    const unsigned char* priv;
+    const char* kid;
+    RslCapStatus status;
+    const char* source;
+    bool passes_pin;
+  };
+  const Case cases[] = {
+      // The file's key, the file's kid: authorized, passes.
+      {public_key_, private_key_, "kid-1", RslCapStatus::kAuthorized, "file",
+       true},
+      // The same kid signed with the directory's key: the kid is checked
+      // against the file's key.
+      {pub2_raw, priv2, "kid-1", RslCapStatus::kBadSignature, "file", false},
+      // The directory's key under its own kid: a valid token, but its key is
+      // not from the pinned issuer's source.
+      {pub2_raw, priv2, "kid-2", RslCapStatus::kAuthorized, kDirHost, false},
+  };
+  for (const Case& c : cases) {
+    const GoogleString token =
+        MintToken(c.pub, c.priv, c.kid, "issuer.example", "agent-007",
+                  kNow + 3600, {"premium"}, {"render"});
+    RslCapToken parsed;
+    GoogleString key_source;
+    const RslCapStatus status =
+        validator.Validate(StrCat("License ", token), "premium", "render",
+                           kDirHost, kNow, &parsed, &key_source);
+    EXPECT_EQ(c.status, status) << c.kid;
+    EXPECT_EQ(c.source, key_source) << c.kid;
+    const bool passes =
+        status == RslCapStatus::kAuthorized &&
+        RslCapIssuerPinAccepts(pin, sources.size(), parsed.iss, key_source);
+    EXPECT_EQ(c.passes_pin, passes) << c.kid;
+  }
+}
 
 // (a) valid + authorized -> kAuthorized (allow).
 TEST_F(RslCapValidatorTest, ValidAuthorized) {

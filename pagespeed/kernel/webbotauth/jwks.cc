@@ -261,6 +261,14 @@ bool JwkToDirectoryKey(const Jwk& jwk, DirectoryKey* key) {
   GoogleString raw;
   if (!Base64UrlDecode(jwk.x, &raw)) return false;
   if (raw.size() != 32) return false;
+  // A kid is compared with the keyid of a signature and shown in operator
+  // configuration and logs. A control character can be in neither, so a key
+  // that carries one (written as an escape in the document) is not loaded at
+  // all, rather than loaded under a different name or as a key without kid.
+  for (char c : jwk.kid) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u < 0x20 || u == 0x7F) return false;
+  }
   // The thumbprint is computed over the canonical encoding of the decoded
   // key, so a padded `x` or one with non-zero trailing bits names the same key
   // by the same thumbprint.
@@ -290,6 +298,11 @@ GoogleString Ed25519JwkThumbprint(StringPiece x_member) {
          digest);
   return Base64UrlEncodeUnpadded(
       StringPiece(reinterpret_cast<const char*>(digest), sizeof(digest)));
+}
+
+GoogleString Ed25519KeyThumbprint(StringPiece raw_key_32) {
+  if (raw_key_32.size() != 32) return GoogleString();
+  return Ed25519JwkThumbprint(Base64UrlEncodeUnpadded(raw_key_32));
 }
 
 size_t ParseEd25519Keys(StringPiece jwks_document,

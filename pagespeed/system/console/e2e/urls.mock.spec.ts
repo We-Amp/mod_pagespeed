@@ -9,7 +9,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import * as F from "./support/fixtures";
-import { mockAdmin, openConsole, type Reply, type Responder } from "./support/mock-admin";
+import { mockAdmin, openConsole, ORIGIN, type Reply, type Responder } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
@@ -331,4 +331,17 @@ test("the URL list starts with the hosts the optimizer served most", async ({ pa
   await page.getByTestId("urls-order-default").click();
   await expect(page.getByTestId("urls-order")).toContainText("most-served hosts first");
   await expect(first).toContainText("https://www.example.test/z-page");
+});
+
+test("a per-vhost console whose whole-server console refuses visitors shows no link to it, and no filter for a list it cannot show", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  // The server keeps the whole-server console closed: every path under it is a 403.
+  await page.route(`${ORIGIN}/pagespeed_global_admin/**`, (route) => route.fulfill({ status: 403, contentType: "text/html", body: "Forbidden" }));
+  await openConsole(page, "pagespeed_admin", "#/urls");
+  await ready(page);
+  await expect(page.getByTestId("urls-per-vhost")).toBeVisible();
+  await expect(page.getByRole("link", { name: "whole-server console" })).toHaveCount(0);
+  await expect(page.getByTestId("urls-search")).toHaveCount(0);
+  // Inspecting one URL still works on a per-host console.
+  await expect(page.getByRole("button", { name: "Inspect" })).toBeVisible();
 });

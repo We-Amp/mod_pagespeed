@@ -19,6 +19,8 @@
 </script>
 
 <script lang="ts">
+  import { wholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { openHref } from "$lib/utils/whole-server-reach";
   // Overview: the console's landing page -- is the module working, is the
   // optimizer daemon healthy, and what have they saved. It answers first:
   // one sentence with the state and the figures behind it, then a row of
@@ -213,7 +215,7 @@
   let lensActive = $derived(activeLensHost(scope, lens) !== null);
   let moduleChip = $derived(scopeChipShown(scope.isGlobal, scope.isGlobal, lensActive));
   let optimizerChip = $derived(scopeChipShown(true, scope.isGlobal, lensActive));
-  let wholeServerHref = $derived(globalConsoleHref(api.basePath, "#/savings"));
+  let wholeServerHref = $derived(openHref(globalConsoleHref(api.basePath, "#/savings"), wholeServerReach.state));
   let scopeLine = $derived(overviewScopeLine(scope.isGlobal, scope.config));
   let optimizer = $derived(daemonView?.daemon === "ok" ? optimizerStateText(daemonView.health) : null);
   let availability = $derived(daemonView && daemonView.daemon !== "ok" ? availabilityText(daemonView.daemon) : null);

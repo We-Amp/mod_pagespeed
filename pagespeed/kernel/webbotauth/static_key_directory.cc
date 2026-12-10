@@ -22,13 +22,18 @@ KeyLookupResult StaticKeyDirectory::GetKey(StringPiece /*host*/,
     return KeyLookupResult::NotFound();
   }
   const DirectoryKey* match = FindDirectoryKey(keys_, keyid);
+  bool wildcard = false;
   // Single-JWK shape: a missing kid is the documented operator convenience.
   if (match == nullptr && single_jwk_ &&
       SingleKidlessKeyMatches(keys_, keyid)) {
     match = &keys_[0];
+    wildcard = true;
   }
   if (match == nullptr) return KeyLookupResult::NotFound();
-  return KeyLookupResult::Found(match->raw_key_32);
+  KeyLookupResult result =
+      KeyLookupResult::Found(match->raw_key_32, kKeySourceFile);
+  result.wildcard = wildcard;
+  return result;
 }
 
 }  // namespace webbotauth

@@ -23,6 +23,7 @@
 //       [--components=@authority,signature-agent] \
 //       [--field=signature-agent="https://..."] [--tamper]
 //   --emit=all prints labeled lines for jwks + headers.
+//   --key=N (any emit mode) uses the N-th fixed keypair instead of the first.
 //
 // --components selects the covered components (comma-separated; lowercase
 // names are RFC 9421 field components). --field (repeatable, name=value)
@@ -162,6 +163,7 @@ int Run(int argc, char** argv) {
   GoogleString lic_csv;
   GoogleString scope_csv;
   GoogleString exp_in_str;  // seconds from now until expiry (default 3600)
+  int key_number = 0;       // --key=N selects one of several fixed keypairs
 
   for (int i = 1; i < argc; ++i) {
     GoogleString v;
@@ -202,6 +204,8 @@ int Run(int argc, char** argv) {
       scope_csv = v;
     } else if (FlagValue(argv[i], "--exp-in=", &v)) {
       exp_in_str = v;
+    } else if (FlagValue(argv[i], "--key=", &v)) {
+      key_number = atoi(v.c_str());
     } else if (strcmp(argv[i], "--tamper") == 0) {
       tamper = true;
     } else {
@@ -211,9 +215,11 @@ int Run(int argc, char** argv) {
   }
 
   // Deterministic keypair (same seed shape as verifier_test): bytes 1..32.
+  // --key=N (default 0) adds N to every seed byte, for a smoke that needs
+  // more than one signer.
   unsigned char seed[32];
   for (int i = 0; i < 32; ++i) {
-    seed[i] = static_cast<unsigned char>(i + 1);
+    seed[i] = static_cast<unsigned char>(i + 1 + key_number);
   }
   unsigned char public_key[32];
   unsigned char private_key[64];

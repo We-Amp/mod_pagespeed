@@ -42,8 +42,10 @@ class StaticKeyDirectory : public KeyDirectoryProvider {
   // the document, by RFC 7638 thumbprint or by `kid` (a thumbprint wins; see
   // FindDirectoryKey); kNotFound otherwise (unknown keyid, malformed doc, bad
   // length). A single JWK without a `kid` matches any keyid not in thumbprint
-  // form (SingleKidlessKeyMatches). Never returns
-  // kError: there is no fetch/SSRF surface to fail.
+  // form (SingleKidlessKeyMatches); such a result has `wildcard` set, so a
+  // caller layering this file with another source can tell it from a keyid
+  // that named the key. Every found key carries the source kKeySourceFile.
+  // Never returns kError: there is no fetch/SSRF surface to fail.
   KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
                          int64_t now_unix_sec) override;
 

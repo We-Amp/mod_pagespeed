@@ -5,6 +5,8 @@
 
 <script lang="ts">
   import { hostSavingsView } from "$lib/utils/host-savings";
+  import { wholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { openHref } from "$lib/utils/whole-server-reach";
   // URLs: the optimizer's cached-URL index, one page at a time — the
   // index-level answer to "what happened to URL X?". Whole-server console
   // only: the module gates the leaves (403 on a per-vhost console) and a
@@ -166,7 +168,11 @@
   let belowFloor = $derived(
     healthData !== null && optimizerFloor(healthData.version) === "below",
   );
-  let globalHref = $derived(globalConsoleUrlsHref(api.basePath));
+  // The index is whole-server only: a per-host console shows no list.
+  let perVhostOnly = $derived(
+    knownPerVhostScope(scope.config, scope.isGlobal) || (urlsError !== null && urlsError !== undefined && errorCode(urlsError) === "whole_server_console_only"),
+  );
+  let globalHref = $derived(openHref(globalConsoleUrlsHref(api.basePath), wholeServerReach.state));
 
   function goToPage(requested: number) {
     offset = Math.max(0, requested);
@@ -207,6 +213,8 @@
     }}
   >
     {#snippet toolbar()}
+      <!-- A per-host console has no list to filter: the index is the whole server's. -->
+      {#if !perVhostOnly}
       <input
         class="field field-search"
         type="search"
@@ -220,6 +228,7 @@
         }}
       />
       <span class="visually-hidden" role="status" data-testid="urls-count-status">{countStatus}</span>
+      {/if}
     {/snippet}
   </PageHeader>
 

@@ -215,9 +215,15 @@ export function parseCacheCohorts(summary: string): CacheCohort[] | null {
   });
 }
 
-/** Parse backend_stats into key-value pairs. */
+/**
+ * Parse backend_stats into key-value pairs. A section whose "Scope" line says
+ * its hit, read and eviction counts are for this server process marks those
+ * rows "(this process)": the server answers from one of several processes,
+ * so they change between reads in a way the whole-cache rows do not.
+ */
 export function parseBackendStats(raw: string): Array<{ key: string; value: string }> {
   if (!raw || !raw.trim()) return [];
+  let perProcess = false;
   return raw
     .split("\n")
     .filter((l) => l.trim())
@@ -237,8 +243,22 @@ export function parseBackendStats(raw: string): Array<{ key: string; value: stri
         return { key: line.substring(0, spIdx).trim(), value: line.substring(spIdx + 1).trim() };
       }
       return { key: line.trim(), value: "" };
+    })
+    .map((row) => {
+      // A section header ("... statistics:") starts a new section.
+      if (row.value === "" && / statistics$/.test(row.key)) perProcess = false;
+      else if (row.key === "Scope" && /for this server process/.test(row.value)) perProcess = true;
+      return perProcess && PER_PROCESS_ROW.test(row.key) ? { ...row, key: `${row.key} (this process)` } : row;
     });
 }
+
+/**
+ * The rows a per-process Scope line covers: hit, miss, read and eviction
+ * counts, as whole words. "RAM cache bytes" is not one: the Scope line
+ * does not name it, so it is not marked.
+ */
+const PER_PROCESS_ROW = /\b(hits|misses|reads|evictions)\b/i;
+
 
 /** Format a role label for display. */
 export function formatRole(role: string): string {
