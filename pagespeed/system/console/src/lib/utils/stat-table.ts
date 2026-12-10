@@ -76,6 +76,22 @@ export const STAT_FAMILIES: ReadonlyArray<readonly [key: string, label: string, 
   ["process", "Server process", "child_shutdown_ process_start_ timestamp_ statistics_"],
 ];
 
+/**
+ * The families a per-host console cannot narrow to its host: the cache
+ * backends are shared by every host and count into the server's own
+ * statistics. A per-host console reads the whole server's figures for most
+ * of them, and zeros for the shared-memory cache, which is kept in the
+ * whole-server statistics only.
+ */
+export const WHOLE_SERVER_FAMILIES: ReadonlySet<string> = new Set(["file", "shm", "cyclone", "external"]);
+
+/** What a per-host console says under a whole-server family; null for a family of this host's own. */
+export function wholeServerFamilyNote(key: string): string | null {
+  if (!WHOLE_SERVER_FAMILIES.has(key)) return null;
+  if (key === "shm") return "Counted in the whole server's statistics only: a per-host console shows zeros here.";
+  return "Shared by every host on this server: these counters are not this host's alone.";
+}
+
 /** Where a counter no family claims goes: last, under an honest name. */
 export const OTHER_FAMILY = { key: "other", label: "Other" } as const;
 

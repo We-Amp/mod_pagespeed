@@ -4,6 +4,8 @@
 -->
 
 <script lang="ts">
+  import { wholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { openHref } from "$lib/utils/whole-server-reach";
   // Logs: the module's message log and the optimizer daemon's log ring on
   // one timeline, newest first (timeline.ts), read by ONE composite poll
   // every 5 seconds: message_history from its cursor (mergeMessages) and
@@ -223,7 +225,7 @@
   let rows = $derived(groupTimeline(filtered, grouped));
   let visibleRows = $derived(rows.slice(0, TIMELINE_RENDER_CAP));
   let notes = $derived(streamNotes(optimizer.rows));
-  let globalHref = $derived(globalConsoleLogsHref(api.basePath, levelParam));
+  let globalHref = $derived(openHref(globalConsoleLogsHref(api.basePath, levelParam), wholeServerReach.state));
   // The raw view's rows: the optimizer's buffer in arrival order, markers kept.
   let rawRows = $derived(
     filterLogRows(optimizer.rows, enabledLevels, text).filter(
