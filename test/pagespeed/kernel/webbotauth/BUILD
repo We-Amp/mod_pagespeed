@@ -25,6 +25,7 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache:cache",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "@ed25519",
     ],

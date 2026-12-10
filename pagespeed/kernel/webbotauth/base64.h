@@ -1,7 +1,8 @@
 // Copyright 2026 We-Amp B.V.
 // Licensed under the Apache License, Version 2.0 (the "License").
 //
-// Self-contained, dependency-free base64 decoders for the Web-Bot-Auth
+// Self-contained, dependency-free base64 decoders (and a base64url encoder)
+// for the Web-Bot-Auth
 // verifier.  This is plain RFC 4648 encoding (NOT cryptography -- the Ed25519
 // primitive is reused from @ed25519, see verifier.cc).  We implement it here,
 // rather than depending on pagespeed/kernel/util:base64_util, to keep the
@@ -28,6 +29,10 @@ bool Base64Decode(StringPiece in, GoogleString* out);
 // Decode URL-safe base64url (alphabet '-' '_'), padding optional (JWK style).
 // Returns true on success, false on any invalid character.
 bool Base64UrlDecode(StringPiece in, GoogleString* out);
+
+// Encode raw bytes as URL-safe base64url without padding (the JWK and RFC
+// 7638 thumbprint form).
+GoogleString Base64UrlEncodeUnpadded(StringPiece in);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

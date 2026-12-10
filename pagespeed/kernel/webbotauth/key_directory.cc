@@ -101,23 +101,23 @@ int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
   if (ttl_sec < kTtlMinSec) ttl_sec = kTtlMinSec;
   if (ttl_sec > kTtlMaxSec) ttl_sec = kTtlMaxSec;
 
-  std::vector<std::pair<GoogleString, GoogleString> > keys;
-  webbotauth::ExtractAllEd25519Keys(jwks_body, &keys);
+  std::vector<webbotauth::DirectoryKey> keys;
+  webbotauth::ParseEd25519Keys(jwks_body, &keys);
+  std::vector<std::pair<GoogleString, GoogleString> > entries;
+  webbotauth::AppendKeyIdPairs(keys, &entries);
 
-  int written = 0;
-  for (auto& key : keys) {
-    const GoogleString& kid = key.first;
-    const GoogleString& raw_key = key.second;
+  for (const auto& entry : entries) {
+    const GoogleString& keyid = entry.first;
+    const GoogleString& raw_key = entry.second;
     GoogleString blob = SerializeCacheEntry(
         KeyLookupResult::kFound, raw_key, now_unix_sec, now_unix_sec + ttl_sec);
     SharedString sv(blob);
-    cache->Put(CachedKeyDirectoryProvider::CacheKey(realm, host, kid), sv);
+    cache->Put(CachedKeyDirectoryProvider::CacheKey(realm, host, keyid), sv);
     if (written_kids != nullptr) {
-      written_kids->insert(kid);
+      written_kids->insert(keyid);
     }
-    ++written;
   }
-  return written;
+  return static_cast<int>(keys.size());
 }
 
 GoogleString CachedKeyDirectoryProvider::CacheKey(StringPiece realm,
