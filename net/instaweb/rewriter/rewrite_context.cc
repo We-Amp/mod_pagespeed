@@ -903,9 +903,14 @@ class RewriteContext::FetchContext {
     if (success_) {
       // A combination served without some of its inputs is not the one the
       // URL names, whatever its hash: it is never served as the immutable
-      // public resource.
+      // public resource.  Neither is an image in another format than the
+      // URL's extension names: the hash commits to the content, the
+      // extension to its format, and the URL is not one a page holds.  It is
+      // answered like a mismatched hash, below.
       if (output_resource_->hash() == requested_hash_ &&
-          !rewrite_context_->fetch_left_out_inputs_) {
+          !rewrite_context_->fetch_left_out_inputs_ &&
+          !ImageFormatNotNamed(output_resource_->UncompressedHeaders()
+                                   ->DetermineContentType())) {
         // The body below is the uncompressed one, so the headers must
         // describe that one as well.
         response_headers->CopyFrom(*(output_resource_->UncompressedHeaders()));
@@ -941,8 +946,9 @@ class RewriteContext::FetchContext {
         FailForHashMismatch();
         return;
       } else {
-        // Our rewrite produced a different hash than what was requested;
-        // we better not give it an ultra-long TTL.  It is the output that
+        // Our rewrite produced a different hash than what was requested, or
+        // an image in another format than the requested URL names; we better
+        // not give it an ultra-long TTL.  It is the output that
         // was just built all the same: an optimized response, counted with
         // the sizes recorded when it was written.
         StringPiece contents = output_resource_->ExtractUncompressedContents();
@@ -1167,8 +1173,13 @@ class RewriteContext::FetchContext {
   MessageHandler* handler() { return handler_; }
   OutputResourcePtr output_resource() { return output_resource_; }
   const GoogleString& requested_hash() const { return requested_hash_; }
-  // The content type the requested URL's extension names; null if none.
-  const ContentType* requested_type() const { return requested_type_; }
+  // True if served_type is an image format other than the one the requested
+  // URL's extension names.
+  bool ImageFormatNotNamed(const ContentType* served_type) const {
+    return served_type != nullptr && served_type->IsImage() &&
+           (requested_type_ == nullptr ||
+            requested_type_->type() != served_type->type());
+  }
 
   void set_success(bool success) { success_ = success; }
   void set_detached(bool value) { detached_ = value; }
@@ -3497,7 +3508,9 @@ void RewriteContext::FetchNotModifiedCacheDone(
 
   // Only a current record for exactly the requested hash may speak for the
   // response. Inputs past their lifetime could have changed their caching
-  // headers, so a stale record does not qualify.
+  // headers, so a stale record does not qualify.  Neither does a record of an
+  // image in another format than the requested URL names: the full response
+  // to that URL is not the immutable one either (see FetchDone).
   const CachedResult* vouching_result = nullptr;
   if (owned_cache_result->cache_ok && !stale_rewrite_ &&
       num_output_partitions() == 1) {
@@ -3506,7 +3519,12 @@ void RewriteContext::FetchNotModifiedCacheDone(
     if (result->optimizable() && result->has_output_cache_control() &&
         CreateOutputResourceForCachedOutput(result, &output_resource) &&
         output_resource->hash() == fetch_->requested_hash()) {
-      vouching_result = result;
+      // The record keeps the output's format in the extension of its URL.
+      const ContentType* recorded_type = NameExtensionToContentType(
+          StrCat(".", output_resource->full_name().ext()));
+      if (!fetch_->ImageFormatNotNamed(recorded_type)) {
+        vouching_result = result;
+      }
     }
   }
   fetch_->NotModifiedDone(vouching_result);
@@ -3720,9 +3738,7 @@ void RewriteContext::FixFetchFallbackHeaders(const CachedResult& cached_result,
   // name, say), which other clients may not be able to show.
   const ContentType* served_type = headers->DetermineContentType();
   const bool image_format_not_named =
-      IsFetchRewrite() && served_type != nullptr && served_type->IsImage() &&
-      (fetch_->requested_type() == nullptr ||
-       fetch_->requested_type()->type() != served_type->type());
+      IsFetchRewrite() && fetch_->ImageFormatNotNamed(served_type);
   const RequestContextPtr& request_context = Driver()->request_context();
   const bool options_from_request =
       request_context.get() != nullptr &&
