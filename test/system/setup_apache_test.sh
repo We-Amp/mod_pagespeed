@@ -3227,6 +3227,20 @@ EOF
     # Set ServerName to avoid warning
     echo "ServerName localhost" | sudo tee "$APACHE_CONF_DIR/conf-available/servername.conf" > /dev/null
 
+    # Keep an idle keep-alive connection from holding a prefork child for as
+    # long as the module's fetch deadline. The module fetches a page's
+    # resources from this same server and keeps those connections open, and
+    # under prefork each idle one holds a whole child until KeepAliveTimeout
+    # expires, plus up to 2 s of lingering close while the module has not yet
+    # closed its end. A burst of such fetches can leave every one of the
+    # sixteen children busy or idle in keep-alive, and a new fetch then waits
+    # for one of them. With the distribution default of 5 s that wait can
+    # reach about 7 s, past the module's default fetch timeout
+    # (FetcherTimeOutMs, 5 s), so the fetch times out and the rewrite is built
+    # without that input (#1115). At 1 s it stays near 3 s. Keep-alive itself
+    # stays on.
+    echo "KeepAliveTimeout 1" | sudo tee "$APACHE_CONF_DIR/conf-available/pagespeed-test-keepalive.conf" > /dev/null
+
     # Pin a FIXED prefork pool: sixteen children are started up front and
     # MinSpareServers/MaxSpareServers keep exactly sixteen, so no child is
     # spawned or reaped while a test runs. A newly started child does start-up
@@ -3409,6 +3423,12 @@ EOF
     sudo a2enmod rewrite headers deflate proxy proxy_http expires ssl reqtimeout include cgi lua 2>/dev/null || true
     sudo a2enmod pagespeed 2>/dev/null || true
     sudo a2enconf servername 2>/dev/null || true
+    sudo a2enconf pagespeed-test-keepalive 2>/dev/null || true
+    if [ -e "$APACHE_CONF_DIR/conf-enabled/pagespeed-test-keepalive.conf" ]; then
+        log_info "Test server: $(cat "$APACHE_CONF_DIR/conf-enabled/pagespeed-test-keepalive.conf")"
+    else
+        log_warn "pagespeed-test-keepalive.conf is not enabled: the server keeps its default KeepAliveTimeout"
+    fi
 
     # Verify configuration
     if ! sudo apache2ctl configtest 2>&1 | grep -q "Syntax OK"; then
