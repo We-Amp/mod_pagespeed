@@ -492,6 +492,177 @@ void SharedMemStatisticsTestBase::TestHistogramExtremeBuckets() {
   EXPECT_LE(h1->Median(), h1->BucketLimit(0));
 }
 
+// Values that all fall in one wide bucket: the percentile estimates must stay
+// between the smallest and the largest recorded value, and must not be read off
+// the bucket bounds.
+void SharedMemStatisticsTestBase::TestHistogramPercentileWithinRange() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  h1->SetMaxValue(5 * 1000 * 1000);  // 500 buckets, each 10000 wide.
+  for (int i = 0; i < 100; ++i) {
+    h1->Add(116 + (i % 69));  // 116 .. 184
+  }
+  EXPECT_EQ(116, h1->Minimum());
+  EXPECT_EQ(184, h1->Maximum());
+  double previous = h1->Minimum();
+  for (double perc : {0.0, 1.0, 10.0, 50.0, 90.0, 95.0, 99.0, 100.0}) {
+    const double estimate = h1->Percentile(perc);
+    EXPECT_LE(h1->Minimum(), estimate) << "percentile " << perc;
+    EXPECT_GE(h1->Maximum(), estimate) << "percentile " << perc;
+    EXPECT_LE(previous, estimate) << "percentile " << perc;
+    previous = estimate;
+  }
+  EXPECT_NEAR(150, h1->Median(), 5);
+  EXPECT_EQ(h1->Maximum(), h1->Percentile(100));
+
+  // A single repeated value has only one possible estimate.
+  h1->Clear();
+  for (int i = 0; i < 10; ++i) {
+    h1->Add(607);
+  }
+  EXPECT_EQ(607, h1->Median());
+  EXPECT_EQ(607, h1->Percentile(99));
+}
+
+// When the values below the percentile exactly fill the buckets so far, the
+// estimate comes from the next bucket that holds values, not from the empty
+// bucket that follows.
+void SharedMemStatisticsTestBase::TestHistogramPercentileSkipsEmptyBuckets() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  // Default range: 500 buckets, each 10 wide.
+  h1->Add(1);
+  h1->Add(1);
+  h1->Add(1000);
+  h1->Add(1000);
+  h1->Add(1000);
+  EXPECT_EQ(1000, h1->Median());
+  EXPECT_EQ(1000, h1->Percentile(99));
+  EXPECT_EQ(1, h1->Percentile(0));
+}
+
+// Values outside the configured range land in the two catcher buckets, which
+// have an infinite bound. Estimates from them must still be finite and inside
+// the recorded range.
+void SharedMemStatisticsTestBase::TestHistogramPercentileCatcherBuckets() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  h1->SetMaxValue(100);
+  for (int v = 150; v <= 250; v += 10) {
+    h1->Add(v);  // All at or above the upper bound.
+  }
+  for (double perc : {0.0, 50.0, 99.0, 100.0}) {
+    const double estimate = h1->Percentile(perc);
+    EXPECT_LE(150, estimate) << "percentile " << perc;
+    EXPECT_GE(250, estimate) << "percentile " << perc;
+  }
+  EXPECT_NEAR(200, h1->Median(), 10);
+
+  Histogram* h2 = stats_->GetHistogram(kHist2);
+  h2->SetMaxValue(1000);
+  h2->SetMinValue(100);
+  for (int v = 10; v <= 50; v += 10) {
+    h2->Add(v);  // All below the lower bound.
+  }
+  for (double perc : {0.0, 50.0, 99.0, 100.0}) {
+    const double estimate = h2->Percentile(perc);
+    EXPECT_LE(10, estimate) << "percentile " << perc;
+    EXPECT_GE(50, estimate) << "percentile " << perc;
+  }
+  EXPECT_NEAR(30, h2->Median(), 10);
+}
+
+// Checks, in steps of half a percent, that every percentile estimate lies
+// between the smallest and largest value recorded and that the estimates do
+// not decrease as the percentile grows.
+static void ExpectPercentilesOrderedAndInRange(Histogram* h) {
+  const double minimum = h->Minimum();
+  const double maximum = h->Maximum();
+  double previous = minimum;
+  for (int step = 0; step <= 200; ++step) {
+    const double perc = step / 2.0;
+    const double estimate = h->Percentile(perc);
+    EXPECT_LE(minimum, estimate) << "percentile " << perc;
+    EXPECT_GE(maximum, estimate) << "percentile " << perc;
+    EXPECT_LE(previous, estimate) << "percentile " << perc;
+    previous = estimate;
+  }
+  EXPECT_EQ(maximum, h->Percentile(100));
+}
+
+// The bound of a bucket is computed from the range and the bucket width, and
+// rounding can put it a step above the configured maximum: -5 + 500 * (5.7 /
+// 500) is 0.7000000000000002. An estimate must not pick that up.
+void SharedMemStatisticsTestBase::TestHistogramPercentileRoundedBucketBound() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  h1->SetMinValue(-5);
+  h1->SetMaxValue(0.7);
+  for (int i = 0; i < 5; ++i) {
+    h1->Add(0.7);
+  }
+  EXPECT_EQ(0.7, h1->Maximum());
+  EXPECT_EQ(0.7, h1->Median());
+  EXPECT_EQ(0.7, h1->Percentile(99));
+  ExpectPercentilesOrderedAndInRange(h1);
+}
+
+// A bucket that holds the largest value recorded but not the smallest: its
+// values are spread from the bucket's lower bound up to that largest value.
+void SharedMemStatisticsTestBase::
+    TestHistogramPercentileLargestValueInBucket() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  // Default range: 500 buckets, each 10 wide.
+  h1->Add(1);
+  h1->Add(1003);
+  h1->Add(1005);
+  h1->Add(1007);
+  EXPECT_EQ(1, h1->Percentile(0));
+  EXPECT_LE(1000, h1->Median());
+  EXPECT_NEAR(1005, h1->Median(), 1);
+  EXPECT_EQ(1007, h1->Percentile(99));
+  ExpectPercentilesOrderedAndInRange(h1);
+}
+
+// Values on both sides of zero, each in a bucket of its own.
+void SharedMemStatisticsTestBase::TestHistogramPercentileNegativeBuckets() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  h1->EnableNegativeBuckets();
+  h1->SetMaxValue(100);  // 500 buckets from -100 to 100, each 0.4 wide.
+  for (double value : {-50.0, -20.0, -10.0, 0.0, 10.0, 20.0, 50.0}) {
+    h1->Add(value);
+  }
+  EXPECT_EQ(-50, h1->Minimum());
+  EXPECT_EQ(50, h1->Maximum());
+  EXPECT_EQ(-50, h1->Percentile(0));
+  EXPECT_NEAR(-20, h1->Percentile(20), 0.5);
+  EXPECT_NEAR(0, h1->Median(), 0.5);
+  EXPECT_NEAR(20, h1->Percentile(80), 0.5);
+  EXPECT_EQ(50, h1->Percentile(99));
+  ExpectPercentilesOrderedAndInRange(h1);
+}
+
+// Many buckets with different counts, gaps between them, and values in the
+// catcher bucket above the range.
+void SharedMemStatisticsTestBase::
+    TestHistogramPercentileOrderedAcrossBuckets() {
+  ParentInit();
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  // Default range: 500 buckets, each 10 wide, up to 5000.
+  for (int i = 0; i < 500; ++i) {
+    h1->Add(3 + (i * i) % 4000);
+  }
+  for (int i = 0; i < 20; ++i) {
+    h1->Add(7000 + 13 * i);
+  }
+  EXPECT_EQ(520, h1->Count());
+  ExpectPercentilesOrderedAndInRange(h1);
+  // The 99th percentile is one of the values above the range.
+  EXPECT_LE(5000, h1->Percentile(99));
+}
+
 void SharedMemStatisticsTestBase::TestTimedVariableEmulation() {
   // Simple test of timed variable emulation. Not using ParentInit
   // here since we want to add some custom things.

@@ -43,6 +43,10 @@ const char JavascriptRewriteConfig::kTotalBytesSaved[] =
     "javascript_total_bytes_saved";
 const char JavascriptRewriteConfig::kTotalOriginalBytes[] =
     "javascript_total_original_bytes";
+const char JavascriptRewriteConfig::kInlineTotalBytesSaved[] =
+    "javascript_inline_total_bytes_saved";
+const char JavascriptRewriteConfig::kInlineTotalOriginalBytes[] =
+    "javascript_inline_total_original_bytes";
 const char JavascriptRewriteConfig::kMinifyUses[] = "javascript_minify_uses";
 const char JavascriptRewriteConfig::kNumReducingMinifications[] =
     "javascript_reducing_minifications";
@@ -69,6 +73,9 @@ JavascriptRewriteConfig::JavascriptRewriteConfig(
       minification_failures_(stats->GetVariable(kMinificationFailures)),
       total_bytes_saved_(stats->GetVariable(kTotalBytesSaved)),
       total_original_bytes_(stats->GetVariable(kTotalOriginalBytes)),
+      inline_total_bytes_saved_(stats->GetVariable(kInlineTotalBytesSaved)),
+      inline_total_original_bytes_(
+          stats->GetVariable(kInlineTotalOriginalBytes)),
       num_uses_(stats->GetVariable(kMinifyUses)),
       num_reducing_minifications_(
           stats->GetVariable(kNumReducingMinifications)),
@@ -82,6 +89,8 @@ void JavascriptRewriteConfig::InitStats(Statistics* statistics) {
   statistics->AddVariable(kMinificationFailures);
   statistics->AddVariable(kTotalBytesSaved);
   statistics->AddVariable(kTotalOriginalBytes);
+  statistics->AddVariable(kInlineTotalBytesSaved);
+  statistics->AddVariable(kInlineTotalOriginalBytes);
   statistics->AddVariable(kMinifyUses);
   statistics->AddVariable(kNumReducingMinifications);
 
@@ -99,6 +108,7 @@ JavascriptCodeBlock::JavascriptCodeBlock(const StringPiece& original_code,
       original_code_(original_code.data(), original_code.size()),
       rewritten_(false),
       successfully_rewritten_(false),
+      inline_script_(false),
       handler_(handler) {}
 
 JavascriptCodeBlock::~JavascriptCodeBlock() {}
@@ -194,11 +204,18 @@ bool JavascriptCodeBlock::Rewrite() {
       // Minification will actually be used.
       successfully_rewritten_ = true;
       config_->num_reducing_uses()->Add(1);
-      config_->total_original_bytes()->Add(original_code_.size());
       // Note: This unsigned arithmetic is guaranteed not to underflow because
       // of the if statement above.
-      config_->total_bytes_saved()->Add(original_code_.size() -
-                                        rewritten_code_.size());
+      const size_t bytes_saved = original_code_.size() - rewritten_code_.size();
+      if (inline_script_) {
+        // An inline script is minified again each time its page is parsed, so
+        // it is kept out of the totals that grow once per resource.
+        config_->inline_total_original_bytes()->Add(original_code_.size());
+        config_->inline_total_bytes_saved()->Add(bytes_saved);
+      } else {
+        config_->total_original_bytes()->Add(original_code_.size());
+        config_->total_bytes_saved()->Add(bytes_saved);
+      }
     }
   } else {  // Minification failed.
     handler_->Message(kInfo,

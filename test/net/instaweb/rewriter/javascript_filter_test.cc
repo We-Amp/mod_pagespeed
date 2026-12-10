@@ -127,6 +127,10 @@ class JavascriptFilterTest : public RewriteTestBase {
         statistics()->GetVariable(JavascriptRewriteConfig::kTotalBytesSaved);
     total_original_bytes_ =
         statistics()->GetVariable(JavascriptRewriteConfig::kTotalOriginalBytes);
+    inline_total_bytes_saved_ = statistics()->GetVariable(
+        JavascriptRewriteConfig::kInlineTotalBytesSaved);
+    inline_total_original_bytes_ = statistics()->GetVariable(
+        JavascriptRewriteConfig::kInlineTotalOriginalBytes);
     num_uses_ = statistics()->GetVariable(JavascriptRewriteConfig::kMinifyUses);
     did_not_shrink_ =
         statistics()->GetVariable(JavascriptRewriteConfig::kJSDidNotShrink);
@@ -201,6 +205,8 @@ class JavascriptFilterTest : public RewriteTestBase {
   Variable* did_not_shrink_;
   Variable* total_bytes_saved_;
   Variable* total_original_bytes_;
+  Variable* inline_total_bytes_saved_;
+  Variable* inline_total_original_bytes_;
   Variable* num_uses_;
 };
 
@@ -743,10 +749,36 @@ TEST_F(JavascriptFilterTest, InlineJavascript) {
 
   EXPECT_EQ(1, blocks_minified_->Get());
   EXPECT_EQ(0, minification_failures_->Get());
+  // An inline script is counted in the inline pair, not in the totals that
+  // grow once per resource.
   EXPECT_EQ(STATIC_STRLEN(kJsData) - STATIC_STRLEN(kJsMinData),
-            total_bytes_saved_->Get());
-  EXPECT_EQ(STATIC_STRLEN(kJsData), total_original_bytes_->Get());
+            inline_total_bytes_saved_->Get());
+  EXPECT_EQ(STATIC_STRLEN(kJsData), inline_total_original_bytes_->Get());
+  EXPECT_EQ(0, total_bytes_saved_->Get());
+  EXPECT_EQ(0, total_original_bytes_->Get());
   EXPECT_EQ(1, num_uses_->Get());
+}
+
+// Parsing the same page again minifies its inline script again. That must not
+// move the per-resource totals, which a script file moves only once.
+TEST_F(JavascriptFilterTest, InlineScriptOnEveryParseStaysOutOfTotals) {
+  InitFiltersAndTest(100);
+  const GoogleString page =
+      StrCat(GenerateHtml(kOrigJsName), absl::StrFormat(kInlineJs, kJsData));
+  const GoogleString expected =
+      StrCat(GenerateHtml(expected_rewritten_path_.c_str()),
+             absl::StrFormat(kInlineJs, kJsMinData));
+  const int64 saved = STATIC_STRLEN(kJsData) - STATIC_STRLEN(kJsMinData);
+  const int64 original = STATIC_STRLEN(kJsData);
+  for (int parse = 1; parse <= 3; ++parse) {
+    ValidateExpected("inline_and_file", page, expected);
+    // The script file: optimized on the first parse, from the cache after.
+    EXPECT_EQ(saved, total_bytes_saved_->Get()) << "parse " << parse;
+    EXPECT_EQ(original, total_original_bytes_->Get()) << "parse " << parse;
+    // The inline script: once per parse.
+    EXPECT_EQ(parse * saved, inline_total_bytes_saved_->Get());
+    EXPECT_EQ(parse * original, inline_total_original_bytes_->Get());
+  }
 }
 
 TEST_F(JavascriptFilterTest, NoMinificationInlineJS) {

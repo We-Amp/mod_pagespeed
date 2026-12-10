@@ -55,6 +55,8 @@ class JavascriptRewriteConfig {
   static const char kMinificationFailures[];
   static const char kTotalBytesSaved[];
   static const char kTotalOriginalBytes[];
+  static const char kInlineTotalBytesSaved[];
+  static const char kInlineTotalOriginalBytes[];
   static const char kMinifyUses[];
   static const char kNumReducingMinifications[];
 
@@ -84,6 +86,10 @@ class JavascriptRewriteConfig {
   Variable* minification_failures() { return minification_failures_; }
   Variable* total_bytes_saved() { return total_bytes_saved_; }
   Variable* total_original_bytes() { return total_original_bytes_; }
+  Variable* inline_total_bytes_saved() { return inline_total_bytes_saved_; }
+  Variable* inline_total_original_bytes() {
+    return inline_total_original_bytes_;
+  }
   Variable* num_uses() { return num_uses_; }
   Variable* num_reducing_uses() { return num_reducing_minifications_; }
 
@@ -106,12 +112,17 @@ class JavascriptRewriteConfig {
   Variable* libraries_identified_;
   // # of JS blocks we failed to minify.
   Variable* minification_failures_;
-  // Sum of all bytes saved from minifying JS.
+  // Sum of all bytes saved from minifying JS files. Grows once per file, when
+  // it is minified; inline scripts are counted separately, below.
   Variable* total_bytes_saved_;
-  // Sum of original bytes of all successfully minified JS blocks.
+  // Sum of original bytes of all successfully minified JS files.
   // total_bytes_saved_ / total_original_bytes_ should be the average
-  // percentage reduction of JS block size.
+  // percentage reduction of JS file size.
   Variable* total_original_bytes_;
+  // The same pair for inline <script> blocks. An inline script is minified
+  // each time its page is parsed, so these grow with every page view.
+  Variable* inline_total_bytes_saved_;
+  Variable* inline_total_original_bytes_;
   // # of uses of the minified JS (updating <script> src= attributes or
   // contents).
   Variable* num_uses_;
@@ -149,6 +160,10 @@ class JavascriptCodeBlock {
                       const StringPiece& message_id, MessageHandler* handler);
 
   virtual ~JavascriptCodeBlock();
+
+  // Marks this block as the body of an inline <script>, so that Rewrite()
+  // counts its savings in the inline statistics. Call before Rewrite().
+  void set_inline_script(bool inline_script) { inline_script_ = inline_script; }
 
   // Attempt to rewrite the file. Returns true if we should use the
   // rewritten version. Must be called before successfully_rewritten(),
@@ -243,6 +258,9 @@ class JavascriptCodeBlock {
   // before produced.
   bool rewritten_;
   bool successfully_rewritten_;
+
+  // Whether this is the body of an inline <script>; see set_inline_script().
+  bool inline_script_;
 
   MessageHandler* handler_;
 

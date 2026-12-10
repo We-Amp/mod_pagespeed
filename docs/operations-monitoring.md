@@ -20,7 +20,7 @@ never added together.
 |---|---|
 | `image_rewrite_total_bytes_saved`, `image_rewrite_total_original_bytes` | images |
 | `css_filter_total_bytes_saved`, `css_filter_total_original_bytes` | stylesheets |
-| `javascript_total_bytes_saved`, `javascript_total_original_bytes` | scripts |
+| `javascript_total_bytes_saved`, `javascript_total_original_bytes` | script files |
 
 These grow once per resource, at the moment it is optimized. Serving the
 optimized resource afterwards, a thousand times or from the cache after a
@@ -28,6 +28,12 @@ restart, adds nothing. On a site with a warm cache they therefore stand still
 for hours, and after a restart with the cache kept they stay at zero until
 something is optimized anew. That is expected: they measure optimization work,
 not what visitors received.
+
+Inline scripts have their own pair, `javascript_inline_total_bytes_saved` and
+`javascript_inline_total_original_bytes`. An inline `<script>` is part of its
+page and is minified each time the page is parsed and rewritten, so this pair
+grows with every page view and is not a once-per-resource figure. It is kept
+out of the three pairs above for that reason.
 
 ### Delivered
 
