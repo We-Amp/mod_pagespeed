@@ -80,10 +80,12 @@ bool DeserializeCacheEntry(StringPiece blob, KeyLookupResult::Status* status,
                            GoogleString* raw_key_32, int64_t* fetched_at,
                            int64_t* expires_at);
 
-// Populate `cache` with every kid-bearing OKP/Ed25519 key found in `jwks_body`
-// for directory `host` within trust `realm`, as POSITIVE entries that expire at
-// now_unix_sec + clamp(ttl_sec, [kTtlMinSec, kTtlMaxSec]). Returns the number of
-// keys written. `realm` namespaces the cache so distinct trust domains (A1
+// Populate `cache` with every OKP/Ed25519 key found in `jwks_body` for
+// directory `host` within trust `realm`, as POSITIVE entries that expire at
+// now_unix_sec + clamp(ttl_sec, [kTtlMinSec, kTtlMaxSec]). Each key is cached
+// under its `kid` when it has one and under its RFC 7638 thumbprint (see
+// ExtractAllEd25519Keys), so a keyid of either form resolves and a key without
+// a `kid` is still found. Returns the number of keys written. `realm` namespaces the cache so distinct trust domains (A1
 // Web-Bot-Auth vs A3 RSL-CAP) can never collide even under the same `host`.
 // This is the cache-population core of the background warmer (A2), factored here
 // (no fetcher/thread deps) so it is unit-testable with an in-memory cache and a
@@ -91,9 +93,9 @@ bool DeserializeCacheEntry(StringPiece blob, KeyLookupResult::Status* status,
 // non-blocking cache writes nothing (the cache-only request reader can only read
 // a blocking cache). Only positive entries are written -- the warmer never caches
 // negatives or errors (strict-expiry: stale entries lapse on their own TTL).
-// If `written_kids` is non-null it is filled with the set of kids written, so a
-// caller (the warmer) can prune kids that have vanished from the directory since
-// the previous refresh.
+// If `written_kids` is non-null it is filled with the set of keyids (kids and
+// thumbprints) written, so a caller (the warmer) can prune keyids that have
+// vanished from the directory since the previous refresh.
 int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
                           StringPiece host, StringPiece jwks_body,
                           int64_t now_unix_sec, int64_t ttl_sec,

@@ -19,9 +19,11 @@
 #define PAGESPEED_KERNEL_WEBBOTAUTH_STATIC_KEY_DIRECTORY_H_
 
 #include <cstdint>
+#include <vector>
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/webbotauth/jwks.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 
 namespace net_instaweb {
@@ -32,19 +34,25 @@ namespace webbotauth {
 // there is no TTL because there is no fetch). Total and never throws.
 class StaticKeyDirectory : public KeyDirectoryProvider {
  public:
-  explicit StaticKeyDirectory(StringPiece jwks_document)
-      : jwks_document_(jwks_document.data(), jwks_document.size()) {}
+  // The document is parsed once, here: every key's RFC 7638 thumbprint is
+  // computed at load time, never per request.
+  explicit StaticKeyDirectory(StringPiece jwks_document);
 
-  // kFound + the 32-byte key if `keyid` is a valid OKP/Ed25519 entry in the
-  // document; kNotFound otherwise (unknown keyid, malformed doc, bad length).
-  // Never returns kError: there is no fetch/SSRF surface to fail.
+  // kFound + the 32-byte key if `keyid` names a valid OKP/Ed25519 entry in
+  // the document, by RFC 7638 thumbprint or by `kid` (a thumbprint wins; see
+  // FindDirectoryKey); kNotFound otherwise (unknown keyid, malformed doc, bad
+  // length). A single JWK without a `kid` matches any keyid not in thumbprint
+  // form (SingleKidlessKeyMatches). Never returns
+  // kError: there is no fetch/SSRF surface to fail.
   KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
                          int64_t now_unix_sec) override;
 
-  bool empty() const { return jwks_document_.empty(); }
+  bool empty() const { return empty_; }
 
  private:
-  const GoogleString jwks_document_;
+  bool empty_ = true;
+  bool single_jwk_ = false;
+  std::vector<DirectoryKey> keys_;
 };
 
 }  // namespace webbotauth

@@ -38,6 +38,8 @@ cc_library(
         "verifier.h",
     ],
     deps = [
+        # SHA-256 for RFC 7638 JWK thumbprints (jwks.cc).
+        "@boringssl//:crypto",
         "@ed25519",
         # cache_interface.h lives in :pagespeed_base; the verifier core depends
         # only on the CacheInterface ABSTRACTION, never on CycloneCache itself

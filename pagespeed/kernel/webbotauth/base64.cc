@@ -72,5 +72,37 @@ bool Base64UrlDecode(StringPiece in, GoogleString* out) {
   return DecodeImpl(in, /*url_safe=*/true, out);
 }
 
+GoogleString Base64UrlEncodeUnpadded(StringPiece in) {
+  static constexpr char kAlphabet[] =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  GoogleString out;
+  out.reserve((in.size() * 4 + 2) / 3);
+  size_t i = 0;
+  for (; i + 3 <= in.size(); i += 3) {
+    const uint32_t v =
+        (static_cast<uint32_t>(static_cast<uint8_t>(in[i])) << 16) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(in[i + 1])) << 8) |
+        static_cast<uint32_t>(static_cast<uint8_t>(in[i + 2]));
+    out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+    out.push_back(kAlphabet[(v >> 6) & 0x3F]);
+    out.push_back(kAlphabet[v & 0x3F]);
+  }
+  const size_t rest = in.size() - i;
+  if (rest == 1) {
+    const uint32_t v = static_cast<uint32_t>(static_cast<uint8_t>(in[i])) << 16;
+    out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+  } else if (rest == 2) {
+    const uint32_t v =
+        (static_cast<uint32_t>(static_cast<uint8_t>(in[i])) << 16) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(in[i + 1])) << 8);
+    out.push_back(kAlphabet[(v >> 18) & 0x3F]);
+    out.push_back(kAlphabet[(v >> 12) & 0x3F]);
+    out.push_back(kAlphabet[(v >> 6) & 0x3F]);
+  }
+  return out;
+}
+
 }  // namespace webbotauth
 }  // namespace net_instaweb
