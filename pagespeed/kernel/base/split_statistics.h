@@ -105,6 +105,7 @@ class SplitHistogram : public Histogram {
   void SetMinValue(double value) override;
   void SetMaxValue(double value) override;
   void SetSuggestedNumBuckets(int i) override;
+  void SetTwoDigitBuckets(int max_power_of_ten) override;
   double BucketStart(int index) override;
   double BucketLimit(int index) override;
   double BucketCount(int index) override;

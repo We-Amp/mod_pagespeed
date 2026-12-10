@@ -43,8 +43,12 @@ const char kMisses[] = "_misses";
 // TODO(jmarantz): tie this to CacheBatcher::kDefaultMaxQueueSize,
 // but for now I want to get discrete counts in each bucket.
 const int kGetCountHistogramMaxValue = 500;
-const int kSizeHistogramMaxValue = 5 * 1000 * 1000;
-const int kLatencyHistogramMaxValueUs = 1 * 1000 * 1000;
+// Sizes and latencies span several orders of magnitude (a shared-memory hit
+// takes microseconds, a cold disk read can take a second), so their
+// histograms use two-significant-digit buckets: sizes up to 10^8 bytes,
+// latencies up to 10^7 microseconds (10 seconds).
+const int kSizeHistogramMaxPowerOfTen = 8;
+const int kLatencyHistogramMaxPowerOfTenUs = 7;
 
 }  // namespace
 
@@ -70,10 +74,6 @@ CacheStats::CacheStats(StringPiece prefix, CacheInterface* cache, Timer* timer,
       misses_(statistics->GetVariable(StrCat(prefix, kMisses))),
       prefix_(prefix.data(), prefix.size()) {
   get_count_histogram_->SetMaxValue(kGetCountHistogramMaxValue);
-  insert_size_bytes_histogram_->SetMaxValue(kSizeHistogramMaxValue);
-  lookup_size_bytes_histogram_->SetMaxValue(kSizeHistogramMaxValue);
-  hit_latency_us_histogram_->SetMaxValue(kLatencyHistogramMaxValueUs);
-  insert_latency_us_histogram_->SetMaxValue(kLatencyHistogramMaxValueUs);
 }
 
 CacheStats::~CacheStats() {}
@@ -86,14 +86,14 @@ void CacheStats::InitStats(StringPiece prefix, Statistics* statistics) {
   Histogram* get_count_histogram =
       statistics->AddHistogram(StrCat(prefix, kGetCountHistogram));
   get_count_histogram->SetMaxValue(kGetCountHistogramMaxValue);
-  statistics->AddHistogram(StrCat(prefix, kHitLatencyHistogram));
-  statistics->AddHistogram(StrCat(prefix, kInsertLatencyHistogram));
-  Histogram* insert_size_bytes_histogram =
-      statistics->AddHistogram(StrCat(prefix, kInsertSizeHistogram));
-  insert_size_bytes_histogram->SetMaxValue(kSizeHistogramMaxValue);
-  Histogram* lookup_size_bytes_histogram =
-      statistics->AddHistogram(StrCat(prefix, kLookupSizeHistogram));
-  lookup_size_bytes_histogram->SetMaxValue(kSizeHistogramMaxValue);
+  statistics->AddHistogram(StrCat(prefix, kHitLatencyHistogram))
+      ->SetTwoDigitBuckets(kLatencyHistogramMaxPowerOfTenUs);
+  statistics->AddHistogram(StrCat(prefix, kInsertLatencyHistogram))
+      ->SetTwoDigitBuckets(kLatencyHistogramMaxPowerOfTenUs);
+  statistics->AddHistogram(StrCat(prefix, kInsertSizeHistogram))
+      ->SetTwoDigitBuckets(kSizeHistogramMaxPowerOfTen);
+  statistics->AddHistogram(StrCat(prefix, kLookupSizeHistogram))
+      ->SetTwoDigitBuckets(kSizeHistogramMaxPowerOfTen);
   statistics->AddVariable(StrCat(prefix, kDeletes));
   statistics->AddVariable(StrCat(prefix, kHits));
   statistics->AddVariable(StrCat(prefix, kInserts));
