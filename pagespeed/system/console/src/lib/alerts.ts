@@ -559,7 +559,8 @@ export const ALERT_RULES: readonly AlertRule[] = [
       const groups = loggedGroups(cur, isAdminPublic);
       return groups === undefined ? undefined : groups.length > 0;
     },
-    message: () => "This console is public by configuration.",
+    // Not the label again: what it means for whoever opens the address.
+    message: () => "PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.",
     fix: "Nothing to do: PublicAdminAccess is on, so the module does not warn about remote admin requests.",
   },
   {

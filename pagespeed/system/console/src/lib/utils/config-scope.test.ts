@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, it, expect } from "vitest";
-import { displayHost, knownPerVhostScope, resolveScope, scopeLine, statisticsScopeLine } from "./config-scope";
+import { displayHost, knownPerVhostScope, publicByConfiguration, resolveScope, scopeLine, statisticsScopeLine } from "./config-scope";
 
 describe("scopeLine", () => {
   it("names the vhost for a per-vhost console", () => {
@@ -84,5 +84,15 @@ describe("statisticsScopeLine with a host", () => {
   it("ignores the host on the global console", () => {
     expect(statisticsScopeLine(true, "www.example.test")).toBe(
       "Aggregate statistics across all virtual hosts (process-wide)");
+  });
+});
+
+describe("publicByConfiguration", () => {
+  it("reads PublicAdminAccess from the configuration text", () => {
+    expect(publicByConfiguration("Version: 18: on\n\nOptions\n  PublicAdminAccess (paa)                True\n")).toBe(true);
+    expect(publicByConfiguration("Options\n  PublicAdminAccess (paa)   on")).toBe(true);
+    expect(publicByConfiguration("Options\n  PublicAdminAccess (paa)   False")).toBe(false);
+    expect(publicByConfiguration("Options\n  StatisticsLogging (sl)   True")).toBe(false);
+    expect(publicByConfiguration(undefined)).toBe(false);
   });
 });

@@ -262,7 +262,9 @@ describe("buildUrlRows", () => {
 
 describe("nextUrlSortState", () => {
   it("flips the direction on the active key, else starts natural", () => {
-    expect(nextUrlSortState(DEFAULT_URL_SORT, "url")).toEqual({ key: "url", asc: false });
+    // From the default (traffic) order, the first click on URL sorts it ascending.
+    expect(nextUrlSortState(DEFAULT_URL_SORT, "url")).toEqual({ key: "url", asc: true });
+    expect(nextUrlSortState({ key: "url", asc: true }, "url")).toEqual({ key: "url", asc: false });
     expect(nextUrlSortState(DEFAULT_URL_SORT, "host")).toEqual({ key: "host", asc: true });
     expect(nextUrlSortState(DEFAULT_URL_SORT, "variants")).toEqual({ key: "variants", asc: false });
   });
@@ -295,5 +297,30 @@ describe("the list's view in the address", () => {
   it("a malformed offset is the first page", () => {
     for (const offset of ["-3", "x", ""]) expect(urlsViewFromParams(new URLSearchParams({ offset })).offset).toBe(0);
     expect(urlsViewFromParams(new URLSearchParams("offset=2.5")).offset).toBe(2);
+  });
+});
+
+describe("the default order: the hosts the optimizer served most first", () => {
+  const body = {
+    urls: [
+      { url: "/fixture-a", hostname: "lab.example.test", scheme: "https", alternate_count: 3 },
+      { url: "/", hostname: "www.example.test", scheme: "https", alternate_count: 1 },
+      { url: "/fixture-b", hostname: "lab.example.test", scheme: "https", alternate_count: 2 },
+      { url: "/about", hostname: "www.example.test", scheme: "https", alternate_count: 1 },
+    ],
+  } as unknown as Parameters<typeof buildUrlRows>[0];
+  it("orders by the hosts' serves, then by URL", () => {
+    const serves = new Map([["www.example.test", 280], ["lab.example.test", 3]]);
+    const rows = buildUrlRows(body, [], "", DEFAULT_URL_SORT, null, serves);
+    expect(rows.map((r) => r.display)).toEqual([
+      "https://www.example.test/",
+      "https://www.example.test/about",
+      "https://lab.example.test/fixture-a",
+      "https://lab.example.test/fixture-b",
+    ]);
+  });
+  it("without serves per host: by host, then URL", () => {
+    const rows = buildUrlRows(body, [], "", DEFAULT_URL_SORT);
+    expect(rows[0].host).toBe("lab.example.test");
   });
 });

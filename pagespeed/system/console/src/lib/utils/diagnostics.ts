@@ -457,8 +457,14 @@ function startLine(label: string, startMs: number | null, at: number): string {
 /** What a section says when its read failed. */
 const UNREAD = "could not be read";
 
+// The server is read from the Server response header, which a proxy in
+// front of the web server replaces with its own: the line says so, so a
+// report from behind a proxy is not taken as the web server's.
 function serverLine(server: Dialect | null): string {
-  return `Web server: ${DIALECTS.find((d) => d.id === server)?.label ?? "not detected"}`;
+  const label = DIALECTS.find((d) => d.id === server)?.label;
+  return label === undefined
+    ? "Web server: not detected"
+    : `Web server: ${label} (from the Server response header; a proxy in front of the web server sets its own)`;
 }
 
 function findingsLines(findings: DiagnosticsFinding[] | null): string[] {

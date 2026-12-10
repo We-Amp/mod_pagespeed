@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import { hostSavingsView } from "$lib/utils/host-savings";
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
   // URLs: the optimizer's cached-URL index, one page at a time — the
@@ -80,6 +81,9 @@
         knownPerVhostScope(scope.config, scope.isGlobal)
           ? Promise.reject(wholeServerConsoleOnlyError())
           : api.daemonCacheUrls(offset, URLS_PAGE_SIZE, activeLensHost(scope, lens) ?? undefined),
+        // The optimizer's serves per host order the list (most served first);
+        // without them the list keeps its URL order.
+        knownPerVhostScope(scope.config, scope.isGlobal) ? Promise.resolve(null) : api.daemonStats(),
       ]).then((results) => {
         const urls = results[2];
         // The index's hosts feed the lens (served or indexed by the optimizer).
@@ -128,12 +132,18 @@
     ),
   );
 
+  let hostServes = $derived.by(() => {
+    const stats = poll.data?.[3];
+    const view = stats?.status === "fulfilled" && stats.value !== null ? hostSavingsView(stats.value.serve_savings_by_host) : null;
+    return new Map((view?.hosts ?? []).map((r) => [r.host, r.hits] as const));
+  });
+
   // Rows of the current page, filtered and sorted CLIENT-SIDE (server-side
   // filter/sort does not exist); the note under the table says so. Under a
   // lens only that host's rows: the previous host's page, still shown until
   // the new answer arrives, never appears under the new lens.
   let rows = $derived(
-    buildUrlRows(urlsData ?? undefined, cooldowns, search, sort, lensHost),
+    buildUrlRows(urlsData ?? undefined, cooldowns, search, sort, lensHost, hostServes),
   );
   let pageCount = $derived(
     urlsData && Array.isArray(urlsData.urls) ? urlsData.urls.length : 0,
@@ -168,6 +178,21 @@
     offset = Math.max(0, requested);
     remember();
     poll.invalidate();
+  }
+
+  /** The order in force, in words. */
+  function orderText(state: UrlSortState): string {
+    const dir = state.asc ? "ascending" : "descending";
+    switch (state.key) {
+      case "traffic":
+        return hostServes.size > 0 ? "most-served hosts first, then by URL" : "by host, then by URL (no serves per host reported yet)";
+      case "url":
+        return `by URL, ${dir}`;
+      case "host":
+        return `by host, ${dir}`;
+      default:
+        return state.asc ? "fewest stored entries first" : "most stored entries first";
+    }
   }
 
   function onsort(key: UrlSortState["key"]) {
@@ -263,6 +288,13 @@
         </p>
       </div>
     {:else}
+      <!-- The order in force, and the way back to the default one. -->
+      <p class="note urls-order" data-testid="urls-order">
+        Order: {orderText(sort)}.
+        {#if sort.key !== "traffic"}
+          <button type="button" class="btn btn-secondary btn-compact" data-testid="urls-order-default" onclick={() => (sort = DEFAULT_URL_SORT)}>Most served hosts first</button>
+        {/if}
+      </p>
       <p class="note" data-testid="urls-entries-note">
         Stored entries: the URL's optimized variants plus the records the optimizer keeps with them (the original and its content hash).
       </p>

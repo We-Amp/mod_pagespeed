@@ -8,12 +8,17 @@ import type {
 } from "$lib/api/types";
 import { normalizeLensHost } from "./host-lens";
 
-export type UrlSortKey = "url" | "host" | "variants";
+/**
+ * "traffic": the hosts the optimizer served most first (its serves per
+ * host), then by URL, so a site's real pages lead the list rather than a
+ * test host that happens to hold many entries. The default.
+ */
+export type UrlSortKey = "traffic" | "url" | "host" | "variants";
 export interface UrlSortState {
   key: UrlSortKey;
   asc: boolean;
 }
-export const DEFAULT_URL_SORT: UrlSortState = { key: "url", asc: true };
+export const DEFAULT_URL_SORT: UrlSortState = { key: "traffic", asc: true };
 
 export interface UrlRow {
   key: CacheEntryKey | null; // null: the entry cannot be opened (bad host/scheme/path)
@@ -145,6 +150,8 @@ export function buildUrlRows(
   search: string,
   sort: UrlSortState,
   lensHost: string | null = null,
+  /** Responses the optimizer served per host (normalized host name), for the "traffic" order. */
+  hostServes: ReadonlyMap<string, number> = new Map(),
 ): UrlRow[] {
   const entries = Array.isArray(body?.urls) ? body.urls : [];
   const cooldownByKey = new Map<string, DaemonCooldownEntry>();
@@ -178,7 +185,13 @@ export function buildUrlRows(
         row.host.toLowerCase().includes(query),
     );
   }
+  const served = (host: string) => hostServes.get(normalizeLensHost(host) ?? "") ?? 0;
   rows.sort((a, b) => {
+    if (sort.key === "traffic") {
+      const cmp = served(b.host) - served(a.host);
+      if (cmp !== 0) return cmp;
+      return a.host.localeCompare(b.host) || a.display.localeCompare(b.display);
+    }
     if (sort.key === "variants") {
       const cmp = a.variants - b.variants;
       // Equal counts keep a stable, readable url order in both directions.
