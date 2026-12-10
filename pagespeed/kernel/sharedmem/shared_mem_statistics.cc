@@ -312,6 +312,9 @@ double SharedMemHistogram::AverageInternal() {
 // Return estimated value that is larger than perc% of all data.
 // e.g. Percentile(50) is the median. Percentile(99) is the value larger than
 // 99% of the data.
+//
+// The estimate never leaves the range of the recorded values: it is at least
+// Minimum() and at most Maximum().
 double SharedMemHistogram::PercentileInternal(const double perc) {
   if (buffer_ == nullptr) {
     return -1.0;
@@ -321,30 +324,56 @@ double SharedMemHistogram::PercentileInternal(const double perc) {
   }
   // Floor of count_below is the number of values below the percentile.
   // We are indeed looking for the next value in histogram.
-  double count_below = floor(buffer_->count_ * perc / 100);
+  const double count_below = floor(buffer_->count_ * perc / 100);
+  if (count_below >= buffer_->count_) {
+    // Nothing recorded is larger than every value.
+    return buffer_->max_;
+  }
+  // Find the bucket that holds the (count_below + 1)th smallest value. Empty
+  // buckets are skipped, so the estimate comes from a bucket that has values.
   double count = 0;
-  int i;
-  // Find the bucket which is closest to the bucket that contains
-  // the number we want.
-  for (i = 0; i < num_buckets_; ++i) {
-    if (count + buffer_->values_[i] <= count_below) {
-      count += buffer_->values_[i];
-      if (count == count_below) {
-        // The first number in (i+1)th bucket is the number we want. Its
-        // estimated value is the lower-bound of (i+1)th bucket.
-        return BucketStart(i + 1);
-      }
-    } else {
+  int i = 0;
+  for (; i < num_buckets_ - 1; ++i) {
+    if (count + buffer_->values_[i] > count_below) {
       break;
     }
+    count += buffer_->values_[i];
   }
-  // The (count_below + 1 - count)th number in bucket i is the number we want.
-  // However, we do not know its exact value as we do not have a trace of all
-  // values.
-  double fraction = (count_below + 1 - count) / BucketCount(i);
-  double bound = std::min(BucketWidth(), buffer_->max_ - BucketStart(i));
-  double ret = BucketStart(i) + fraction * bound;
-  return ret;
+  const double in_bucket = buffer_->values_[i];
+  if (in_bucket <= 0) {
+    // The bucket counts and count_ disagree; stay inside the recorded range.
+    return buffer_->max_;
+  }
+  // We do not have a trace of all values, so we spread the values of bucket i
+  // evenly over the part of it that can hold values at all: the bucket narrowed
+  // by the smallest and largest value recorded. This also gives the two
+  // catcher buckets, which have no bound of their own, a finite range.
+  const double bucket_start = BucketStart(i);
+  const double bucket_limit = BucketStart(i + 1);
+  const bool has_min = buffer_->min_ >= bucket_start;
+  const bool has_max = buffer_->max_ < bucket_limit;
+  const double lo = has_min ? buffer_->min_ : bucket_start;
+  const double hi = has_max ? buffer_->max_ : bucket_limit;
+  if (hi <= lo) {
+    // A bucket bound is computed and can be off by a rounding step, so lo is
+    // limited to the recorded range here as well.
+    return std::clamp(lo, buffer_->min_, buffer_->max_);
+  }
+  // Rank of the wanted value among those in bucket i, from 1 to in_bucket.
+  const double rank = count_below + 1 - count;
+  // Bucket bounds include their start, so the first value of a bucket is put
+  // at lo; that is exact for whole-number values in buckets one unit wide.
+  // Where the largest value recorded is in this bucket, the last value is
+  // known to sit at hi.
+  double fraction;
+  if (!has_max) {
+    fraction = (rank - 1) / in_bucket;
+  } else if (!has_min) {
+    fraction = rank / in_bucket;
+  } else {
+    fraction = in_bucket > 1 ? (rank - 1) / (in_bucket - 1) : 0;
+  }
+  return std::clamp(lo + fraction * (hi - lo), buffer_->min_, buffer_->max_);
 }
 
 double SharedMemHistogram::StandardDeviationInternal() {

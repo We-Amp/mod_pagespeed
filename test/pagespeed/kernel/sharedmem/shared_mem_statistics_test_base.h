@@ -61,6 +61,13 @@ class SharedMemStatisticsTestBase : public testing::Test {
   void TestHistogramPercentileSmallSample();
   void TestHistogramNoExtraClear();
   void TestHistogramExtremeBuckets();
+  void TestHistogramPercentileWithinRange();
+  void TestHistogramPercentileSkipsEmptyBuckets();
+  void TestHistogramPercentileCatcherBuckets();
+  void TestHistogramPercentileRoundedBucketBound();
+  void TestHistogramPercentileLargestValueInBucket();
+  void TestHistogramPercentileNegativeBuckets();
+  void TestHistogramPercentileOrderedAcrossBuckets();
   void TestTimedVariableEmulation();
   void TestConsoleStatisticsLogger();
 
@@ -145,6 +152,41 @@ TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramExtremeBuckets) {
   SharedMemStatisticsTestBase::TestHistogramExtremeBuckets();
 }
 
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileWithinRange) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileWithinRange();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileSkipsEmptyBuckets) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileSkipsEmptyBuckets();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileCatcherBuckets) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileCatcherBuckets();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileRoundedBucketBound) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileRoundedBucketBound();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileLargestValueInBucket) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileLargestValueInBucket();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileNegativeBuckets) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileNegativeBuckets();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramPercentileOrderedAcrossBuckets) {
+  SharedMemStatisticsTestBase::TestHistogramPercentileOrderedAcrossBuckets();
+}
+
 TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramNoExtraClear) {
   SharedMemStatisticsTestBase::TestHistogramNoExtraClear();
 }
@@ -157,7 +199,13 @@ REGISTER_TYPED_TEST_SUITE_P(
     SharedMemStatisticsTestTemplate, TestCreate, TestSet, TestClear, TestAdd,
     TestSetReturningPrevious, TestHistogram, TestHistogramRender,
     TestHistogramPercentileSmallSample, TestHistogramNoExtraClear,
-    TestHistogramExtremeBuckets, TestTimedVariableEmulation);
+    TestHistogramExtremeBuckets, TestHistogramPercentileWithinRange,
+    TestHistogramPercentileSkipsEmptyBuckets,
+    TestHistogramPercentileCatcherBuckets,
+    TestHistogramPercentileRoundedBucketBound,
+    TestHistogramPercentileLargestValueInBucket,
+    TestHistogramPercentileNegativeBuckets,
+    TestHistogramPercentileOrderedAcrossBuckets, TestTimedVariableEmulation);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SharedMemStatisticsTestTemplate);
 
