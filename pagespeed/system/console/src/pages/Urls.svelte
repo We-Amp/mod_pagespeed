@@ -170,7 +170,7 @@
   );
   // The index is whole-server only: a per-host console shows no list.
   let perVhostOnly = $derived(
-    knownPerVhostScope(scope.config, scope.isGlobal) || (urlsError !== null && urlsError !== undefined && errorCode(urlsError) === "whole_server_console_only"),
+    knownPerVhostScope(scope.config, scope.isGlobal) || (urlsError !== null && errorCode(urlsError) === "whole_server_console_only"),
   );
   let globalHref = $derived(openHref(globalConsoleUrlsHref(api.basePath), wholeServerReach.state));
 
@@ -369,6 +369,8 @@
     display: block;
     width: max-content;
     max-width: var(--ps-url-column-max);
+    /* The URL wraps inside its own column, never over the next one. */
+    overflow-wrap: anywhere;
   }
 
   /* The phone's card rows: the URL simply wraps in the card. (640px: the

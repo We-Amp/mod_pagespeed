@@ -14,7 +14,7 @@
  */
 
 import { num } from "$lib/alerts";
-import { TERMS } from "$lib/data/terms";
+import { TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
 import type { DaemonStatsResponse } from "$lib/api/types";
 import { toRatesPerSecond, type Sample } from "./graph-series";
 import type { GraphsView } from "./graphs-view";
@@ -50,7 +50,7 @@ export const CURATED_CHARTS: readonly CuratedChartSpec[] = [
   { id: "module_saved", title: TERMS.savedByRewriting, unit: "bytes-per-second", source: "module" },
   { id: "optimizer_saved", title: TERMS.savedByOptimizerCache, unit: "bytes-per-second", source: "optimizer" },
   { id: "hit_rate", title: TERMS.servedOptimized, unit: "percent", source: "module" },
-  { id: "fetch_failures", title: "Resource fetch failures", unit: "per-second", source: "module" },
+  { id: "fetch_failures", title: UNUSABLE_RESOURCES, unit: "per-second", source: "module" },
   { id: "queue", title: "Optimizer jobs in progress", unit: "count", source: "optimizer" },
 ];
 

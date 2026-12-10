@@ -333,15 +333,28 @@ export function displayLogText(s: string): string {
   return out;
 }
 
-/** Local "2026-10-02 10:25:51.123": the date as well, like the module's messages on the Logs page. */
-export function formatLogTimestamp(ms: number): string {
+/**
+ * Local "2026-10-02 10:25:51.123": the date as well, like the module's
+ * messages on the Logs page. `precise` false: to the second only, for a
+ * source that records whole seconds (the module's messages), so no
+ * ".000" claims a precision it does not have.
+ */
+export function formatLogTimestamp(ms: number, precise = true): string {
   if (!Number.isFinite(ms) || ms <= 0) return "—";
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return "—"; // out of Date's range (> 8.64e15)
   const p2 = (n: number) => n.toString().padStart(2, "0");
   const date = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
   const time = `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
-  return `${date} ${time}.${d.getMilliseconds().toString().padStart(3, "0")}`;
+  return precise ? `${date} ${time}.${d.getMilliseconds().toString().padStart(3, "0")}` : `${date} ${time}`;
+}
+
+/** "UTC+01:00": the viewer's offset at `ms`, which the log times are shown in. */
+export function localZoneText(ms: number): string {
+  const offset = -new Date(ms).getTimezoneOffset();
+  const sign = offset < 0 ? "−" : "+";
+  const abs = Math.abs(offset);
+  return `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
 /** The whole-server console's Logs page (keeping a known level preset), from a per-vhost mount. */

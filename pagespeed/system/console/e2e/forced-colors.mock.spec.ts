@@ -411,7 +411,7 @@ for (const scheme of ["light", "dark"] as const) {
         ["#/statistics", "main input.field", null],
         ["#/histograms", "main input.field", null],
         ["#/graphs", "main input.field", null],
-        ["#/caches", "#lookup-url", "Cache Lookup"],
+        ["#/caches", "#lookup-url", "Cache lookup"],
       ] as const) {
         await open(page, scheme, hash);
         if (tab !== null) await page.getByRole("tab", { name: tab }).click();

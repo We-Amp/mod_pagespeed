@@ -85,7 +85,7 @@ describe("ALERT_RULES", () => {
     const fix = (id: string) => ALERT_RULES.find((r) => r.id === id)?.fix;
     expect(fix("daemon-check-failed")).toBe("Optimizer status shows each check; the optimizer's log usually names the cause.");
     expect(fix("error-rate")).toBe("Logs (the optimizer's entries) lists the errors; most name the URL and the step that failed.");
-    expect(fix("fetch-failures")).toBe("Check that the web server itself can reach the origin for these URLs; Logs lists them.");
+    expect(fix("fetch-failures")).toBe("Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.");
     expect(fix("recent-warnings")).toBe(
       "Logs lists them grouped by kind, newest first; the kinds that need action have their own findings here.",
     );

@@ -45,3 +45,19 @@ test("the bucket detail keeps one-percent granularity in the console's percent f
   const detail = page.locator(".detail-table");
   await expect(detail.getByRole("cell", { name: "100%", exact: true }).first()).toBeVisible();
 });
+
+test("a percentile in a wide bucket reads as that bucket, on screen and in its title", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), histograms: F.HISTOGRAMS });
+  await openConsole(page, "pagespeed_admin", "#/histograms");
+  // "Rewrite Latency ms": all three samples in [10, 15): its median is somewhere in that bucket.
+  const cells = page.locator("tr", { has: page.getByRole("button", { name: "Rewrite Latency ms" }) }).locator("td");
+  // Unit, Count, Avg, Std dev, Min, Median, Max, 90%, 95%, 99%.
+  // The bucket's range, kept inside the recorded minimum and maximum (10 and 14).
+  await expect(cells.nth(5)).toHaveText("10–14");
+  await expect(cells.nth(5)).toHaveAttribute("title", /In the bucket \[10, 14\)/);
+  await expect(cells.nth(6)).toHaveText("14.0");
+  await expect(cells.nth(7)).toHaveText("—");
+  const spread = page.locator("tr", { has: page.getByRole("button", { name: "Html Time us" }) }).locator("td");
+  await expect(spread.nth(5)).toHaveText("1,500–1,800");
+  await expect(page.getByTestId("histograms-percentile-note")).toContainText("only as precise as the bucket it falls in");
+});

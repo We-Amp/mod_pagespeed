@@ -106,7 +106,7 @@ test.describe("the timeline", () => {
     const rows = page.getByTestId("log-group");
     await expect(rows).toHaveCount(2);
     await expect(rows.first().getByTestId("log-repeats")).toHaveText("×3");
-    await expect(rows.first().locator(".log-time")).toHaveText("2026-10-02 10:25:51.000");
+    await expect(rows.first().locator(".log-time")).toHaveText("2026-10-02 10:25:51");
     await expect(rows.first().locator(".log-text")).toHaveText("No permission to rewrite 'https://umami.example.test/script.js'");
     const show = rows.first().getByRole("button", { name: "Show 3 entries" });
     await expect(show).toHaveAttribute("aria-expanded", "false");

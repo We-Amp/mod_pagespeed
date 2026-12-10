@@ -149,6 +149,9 @@ test("a per-host console marks the shared cache families as whole-server, and sa
   await expect(page.getByTestId("stat-group-whole-server-file")).toContainText("not this host's alone");
   await expect(page.getByTestId("stat-group-whole-server-shm")).toContainText("shows zeros here");
   await expect(page.locator("summary", { hasText: "Cyclone cache" }).getByTestId("scope-chip-server")).toBeVisible();
+  // The chip is said too: the summary's name, and the table region is described by the note.
+  await expect(page.locator("summary", { hasText: "Cyclone cache" })).toHaveAttribute("aria-label", /, whole server$/);
+  await expect(page.getByRole("region", { name: "Cyclone cache statistics" })).toHaveAttribute("aria-describedby", "stat-group-note-cyclone");
 });
 
 test("the whole-server console shows no whole-server notes on its cache families", async ({ page }) => {

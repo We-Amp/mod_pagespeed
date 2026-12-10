@@ -250,9 +250,9 @@ test.describe("Polling", () => {
       cache: (n) => (n === 0 ? F.CACHE_STRUCTURE : F.MODULE_FAILURE),
     });
     await openConsole(page, "pagespeed_admin", "#/caches");
-    await expect(page.getByRole("heading", { name: "HTTP Cache" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
     await runFor(page, 30_000);
     await expect(page.getByText("Last refresh failed")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "HTTP Cache" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible();
   });
 });

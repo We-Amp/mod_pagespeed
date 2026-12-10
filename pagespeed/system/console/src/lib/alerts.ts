@@ -594,19 +594,20 @@ export const ALERT_RULES: readonly AlertRule[] = [
   },
   {
     id: "fetch-failures",
-    label: "Module fetch failures",
+    label: "Resources not usable for optimization",
     severity: "warning",
     kind: "rate",
     link: "#/logs?source=module&level=warning",
     check: (cur, prev) => rose(cur, prev, moduleOf, "num_resource_fetch_failures"),
     message: (cur, prev) =>
-      `The module could not fetch ${plural(
+      `The module could not use ${plural(
         rise(cur, prev, moduleOf, "num_resource_fetch_failures") ?? 0,
         "resource",
         "resources",
-      )} for optimization (${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the server started); ` +
+      )} for optimization: a failed fetch, or an answer that could not be cached, remembered ones included ` +
+      `(${fmt(num(cur.module, "num_resource_fetch_failures") ?? 0)} since the server started); ` +
       "those are served as the origin sent them.",
-    fix: "Check that the web server itself can reach the origin for these URLs; Logs lists them.",
+    fix: "Check that the web server itself can reach the origin for these URLs, and that they are sent with caching headers that allow storing them; Logs lists them.",
   },
   {
     id: "browser-stopped",

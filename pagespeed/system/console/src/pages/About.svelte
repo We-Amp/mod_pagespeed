@@ -108,7 +108,7 @@
         rel="noopener noreferrer"
         class="legal-link"
       >
-        Privacy Policy
+        Privacy policy
       </a>
       <a
         href={TERMS_URL}
@@ -116,7 +116,7 @@
         rel="noopener noreferrer"
         class="legal-link"
       >
-        Terms of Service
+        Terms of service
       </a>
     </div>
   </section>

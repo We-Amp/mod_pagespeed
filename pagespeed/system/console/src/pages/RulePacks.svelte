@@ -128,6 +128,10 @@
   function timeOf(iso: string | null | undefined): string {
     return iso ? iso.replace("T", " ").replace(/Z$/, " UTC") : "—";
   }
+
+  /** Characters of the monospace font that fit the clipped columns' width (18rem): a longer value is cut. */
+  const CLIP_CHARS = 30;
+  const clipped = (value: string | null | undefined): boolean => (value ?? "").length > CLIP_CHARS;
 </script>
 
 <div class="page">
@@ -407,11 +411,15 @@
               {#each shown as row, i (i)}
                 <tr data-testid="rp-decision">
                   <td class="mono nowrap">{timeOf(row.at)}</td>
-                  <td class="mono">{row.pack_id ?? ""}{row.pack_version ? `@${row.pack_version}` : ""}</td>
-                  <td class="mono">{row.host ?? ""}</td>
-                  <td class="mono wrap">{row.path ?? ""}</td>
-                  <td class="mono">{row.rule ?? ""}</td>
-                  <td>{row.action ?? ""}</td>
+                  <td class="mono nowrap">{row.pack_id ?? ""}{row.pack_version ? `@${row.pack_version}` : ""}</td>
+                  <!-- A clipped value unfolds when it has focus, so it can be read without a pointer;
+                       only a value long enough to be clipped takes a tab stop. -->
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <td class="mono clip" tabindex={clipped(row.host) ? 0 : undefined} title={row.host ?? undefined}>{row.host ?? ""}</td>
+                  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+                  <td class="mono clip" tabindex={clipped(row.path) ? 0 : undefined} title={row.path ?? undefined}>{row.path ?? ""}</td>
+                  <td class="mono nowrap">{row.rule ?? ""}</td>
+                  <td class="nowrap">{row.action ?? ""}</td>
                   <td>{row.reason ?? ""}{row.defect ? ` (${row.defect})` : ""}{row.claimed_by ? ` by ${row.claimed_by}` : ""}</td>
                 </tr>
               {/each}
@@ -440,6 +448,20 @@
 
   .mono {
     font-family: var(--ps-font-mono);
+  }
+
+  /* Decision rows stay one line each: a long host or path is cut with an
+     ellipsis (the whole value is its title), short columns never wrap. */
+  .clip {
+    max-width: 18rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .clip:focus,
+  .clip:focus-visible {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .info-wide {

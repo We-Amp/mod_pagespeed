@@ -472,7 +472,7 @@ test("the variants table sorts from the keyboard", async ({ page }) => {
 test("the Cache lookup result links to the detail view with path, host and scheme", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", F.allReplies());
   await openConsole(page, "pagespeed_admin", "#/caches");
-  await page.getByRole("tab", { name: "Cache Lookup" }).click();
+  await page.getByRole("tab", { name: "Cache lookup" }).click();
   await page.getByLabel("URL to look up:").fill("https://www.example.test/hero.png");
   await page.getByRole("button", { name: "Lookup" }).click();
   const link = page.getByRole("link", { name: "Inspect in the optimizer's URL index" });

@@ -211,7 +211,7 @@ test.describe("Console shell", () => {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/#\/logs$/);
     await expect(page.getByRole("heading", { level: 1, name: "Logs" })).toBeFocused();
-    await expect(page).toHaveTitle("Logs — mod_pagespeed Admin Console");
+    await expect(page).toHaveTitle("Logs — mod_pagespeed admin console");
   });
 
   test("focus is visible when moving through the page with the keyboard", async ({ page }) => {
@@ -273,7 +273,7 @@ test.describe("Console shell", () => {
     await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
     await openConsole(page, "pagespeed_admin", "#/caches");
     await ready(page);
-    const structureTab = page.getByRole("tab", { name: "Cache Structure" });
+    const structureTab = page.getByRole("tab", { name: "Cache structure" });
     await tabTo(page, structureTab);
     await expectVisibleFocus(structureTab);
   });

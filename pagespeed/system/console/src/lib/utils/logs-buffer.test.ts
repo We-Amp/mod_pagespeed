@@ -14,6 +14,7 @@ import {
   displayLogText,
   filterLogRows,
   formatLogTimestamp,
+  localZoneText,
   globalConsoleLogsHref,
   isKnownLogLevel,
   logsLevelFilter,
@@ -451,5 +452,16 @@ describe("globalConsoleLogsHref", () => {
     expect(globalConsoleLogsHref("/site/pagespeed_admin", "bogus")).toBe("/site/pagespeed_global_admin/#/logs");
     expect(globalConsoleLogsHref("/pagespeed_global_admin", null)).toBeNull();
     expect(globalConsoleLogsHref("/renamed_admin", "error")).toBeNull();
+  });
+});
+
+describe("log times say what they are", () => {
+  it("a whole-second source is shown to the second, never with an invented .000", () => {
+    const ts = new Date(2026, 0, 1, 1, 2, 3, 0).getTime();
+    expect(formatLogTimestamp(ts, false)).toBe("2026-01-01 01:02:03");
+    expect(formatLogTimestamp(ts)).toBe("2026-01-01 01:02:03.000");
+  });
+  it("names the viewer's offset", () => {
+    expect(localZoneText(Date.UTC(2026, 0, 1))).toMatch(/^UTC[+−]\d{2}:\d{2}$/);
   });
 });

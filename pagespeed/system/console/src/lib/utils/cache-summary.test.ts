@@ -17,7 +17,7 @@ const layers = (s: string) => flattenTree(parseCacheSummary(s));
 describe("cache summaries", () => {
   it("the HTTP cache: a disk cache behind a statistics prefix", () => {
     const l = layers(HTTP);
-    expect(l.map((x) => x.label)).toEqual(["HTTP Cache", "Cyclone Disk Cache"]);
+    expect(l.map((x) => x.label)).toEqual(["HTTP cache", "Cyclone disk cache"]);
     expect(l[1].prefix).toBe("file_cache");
   });
 
@@ -25,9 +25,9 @@ describe("cache summaries", () => {
     const l = layers(METADATA);
     expect(l.map((x) => x.label)).toEqual([
       "Compression",
-      "Write-Through (L1, then L2)",
-      "Shared Memory (64-byte blocks)",
-      "Cyclone Disk Cache (Small Tier)",
+      "Write-through (L1, then L2)",
+      "Shared memory (64-byte blocks)",
+      "Cyclone disk cache (Small tier)",
     ]);
     expect(l.map((x) => x.role)).toEqual(["", "", "l1", "l2"]);
   });
@@ -35,13 +35,13 @@ describe("cache summaries", () => {
   it("the property cache: one pipeline per cohort", () => {
     const cohorts = parseCacheCohorts(PROPERTY)!;
     expect(cohorts.map((c) => c.name)).toEqual(["beacon_cohort", "dom"]);
-    expect(cohorts[0].layers.map((x) => x.label)).toContain("Write-Through (L1, then L2)");
+    expect(cohorts[0].layers.map((x) => x.label)).toContain("Write-through (L1, then L2)");
   });
 
   it("labels: known types in words, unknown types as themselves, arguments in parentheses", () => {
-    expect(nodeLabel("SharedMemCache<64>")).toBe("Shared Memory (64-byte blocks)");
+    expect(nodeLabel("SharedMemCache<64>")).toBe("Shared memory (64-byte blocks)");
     expect(nodeLabel("SomethingNew")).toBe("SomethingNew");
-    expect(nodeLabel("CycloneCache", ["small_tier"])).toBe("Cyclone Disk Cache (Small Tier)");
+    expect(nodeLabel("CycloneCache", ["small_tier"])).toBe("Cyclone disk cache (Small tier)");
   });
 
   it("kinds: one word per cache layer, no pictures", () => {
@@ -51,7 +51,7 @@ describe("cache summaries", () => {
     expect(nodeKindLabel("SomethingNew")).toBe("Cache");
     // METADATA is Compressed(WriteThroughCache(SharedMemCache<64>, CycloneCache)):
     // WriteThroughCache is not in the kinds map, so it takes the generic
-    // "Cache" — its full label ("Write-Through (L1, then L2)") says what it is.
+    // "Cache" — its full label ("Write-through (L1, then L2)") says what it is.
     expect(layers(METADATA).map((x) => x.kind)).toEqual(["Compressed", "Cache", "Memory", "Disk"]);
   });
 
