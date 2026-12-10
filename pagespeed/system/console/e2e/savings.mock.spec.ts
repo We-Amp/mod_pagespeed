@@ -631,6 +631,19 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
+test("the chart draws the logged history on the first visit", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", {
+    stats_json: (n: number) => statsWithSavings(1000 + n * 100),
+    "v1/daemon/health": HEALTH_OK,
+    "v1/daemon/stats": DAEMON_STATS,
+    graphs: F.graphsDeliveredHistory(),
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  // Nine hours of log history: a line before a second live sample.
+  await expect(page.getByTestId("savings-chart-window")).toContainText(/Last 9 h/);
+  await expect(page.getByRole("img", { name: /Savings rate \(bytes per second\)/ })).toBeVisible();
+});
+
 test("the chart names its real window and shows latest values in the card", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", goldenReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings");

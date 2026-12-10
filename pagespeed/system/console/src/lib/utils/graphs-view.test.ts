@@ -97,3 +97,16 @@ describe("perVhostConsoleHref", () => {
     expect(perVhostConsoleHref("")).toBeNull();
   });
 });
+
+describe("a counter the log does not record", () => {
+  it("comes back as nulls when asked by name, and reads as absent: live-only, not a line of gaps", () => {
+    const v = graphsView({
+      timestamps: [1000, 2000, 3000],
+      variables: { num_resource_fetch_failures: [null, null, null], num_flushes: [1, null, 3] },
+    });
+    expect(v.kind).toBe("data");
+    if (v.kind !== "data") return;
+    expect(v.graphs.map((g) => g.name)).toEqual(["num_flushes"]);
+    expect(v.graphs[0].data).toEqual([1, null, 3]);
+  });
+});

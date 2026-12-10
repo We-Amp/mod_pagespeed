@@ -38,7 +38,7 @@
     seriesForDisplay,
     type Sample,
   } from "$lib/utils/graph-series";
-  import { hasHistory, historyCadenceText, widerRange } from "$lib/utils/graph-range";
+  import { defaultRangeMinutes, heldSpanText, historyCadenceText, nextLogOldest, RANGE_MINUTES } from "$lib/utils/graph-range";
   import { mergeSeries, sliceSince } from "$lib/utils/merge-series";
   import {
     graphsView,
@@ -46,7 +46,7 @@
     perVhostConsoleHref,
     type GraphsView,
   } from "$lib/utils/graphs-view";
-  import { liveSeries, pushSample, SAVINGS_GROUP } from "$lib/utils/live-series";
+  import { LIVE_POLL_SECONDS, liveSeries, pushSample, SAVINGS_GROUP } from "$lib/utils/live-series";
   import type { DaemonStatsResponse } from "$lib/api/types";
   import EmptyState from "$lib/EmptyState.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
@@ -54,6 +54,7 @@
   import { router } from "$lib/router.svelte";
   import {
     CURATED_GROUP,
+    CURATED_LOG_VARIABLES,
     CURATED_SERIES,
     countersHref,
     curatedCharts,
@@ -93,8 +94,14 @@
   let focusHost = $derived(lensHost ?? siteHost);
 
   let timeRange = $state("15");
-  /** False until the viewer picks a range: until then the range widens to one that has history. */
+  /**
+   * False until the viewer picks a range: until then the first read asks for
+   * the widest range and the page starts on the narrowest one that holds the
+   * whole logged history.
+   */
   let rangeChosen = false;
+  /** True once the default range has been set from the log (or there was none to set it from). */
+  let rangeDefaulted = false;
   /** null: the viewer never chose — the default follows the reply's gauges field. */
   let deltaChoice = $state<boolean | null>(loadDeltaView());
   let search = $state("");
@@ -110,6 +117,9 @@
 
   let updatedAt = $state<number | null>(null);
   let cadenceText = $derived(historyCadenceText(logView));
+  /** The log's oldest sample as far as the reads so far show (the first read is of the widest range). */
+  let logOldest = $state<number | null>(null);
+  let heldText = $derived(updatedAt === null ? null : heldSpanText(logView, parseInt(timeRange, 10), updatedAt, logOldest));
 
   const timeRangeOptions = [
     { label: "Last 5 minutes", value: "5" },
@@ -120,8 +130,7 @@
     { label: "Last 24 hours", value: "1440" },
   ];
 
-  function buildParams(): TimeRangeParams {
-    const minutes = parseInt(timeRange, 10);
+  function buildParams(minutes = parseInt(timeRange, 10)): TimeRangeParams {
     const now = Date.now();
     return { start: now - minutes * 60 * 1000, end: now };
   }
@@ -150,7 +159,7 @@
     // The sample is recorded with the host it was read for, so a later
     // change of host never draws it under the new one.
     const sampleHost = activeLensHost(scope, lens) ?? siteHost;
-    pushSample(liveSeries, CURATED_GROUP, at, curatedSample(variablesOf(stats), daemon, sampleHost), 5);
+    pushSample(liveSeries, CURATED_GROUP, at, curatedSample(variablesOf(stats), daemon, sampleHost), LIVE_POLL_SECONDS);
     curatedFocus.record(at, sampleHost);
     for (const [name, value] of Object.entries(variablesOf(stats))) {
       liveSeries.register(name, ["value"]);
@@ -164,17 +173,22 @@
       // be retried on every statistics poll.
       logRequested = false;
       logFetchedAt = Date.now();
+      // The default charts read their counters by name: the log's default
+      // reply is a fixed set that leaves some of them out. Every counter
+      // (counters=all) is that default set.
+      const names = showAll ? undefined : [...CURATED_LOG_VARIABLES, ...pinned];
+      // Until a range is set, read the widest one: the page starts on the
+      // narrowest range that holds all of it.
+      const probing = !rangeChosen && !rangeDefaulted;
       try {
-        logView = graphsView(await api.getGraphs(buildParams()));
-        // A viewer who never chose a range gets the narrowest one with
-        // history: the log is sampled every few minutes, so a short range is
-        // usually empty. Stops at the first range with data, or the widest.
-        if (!rangeChosen && logView.kind !== "absent" && logView.kind !== "no-log" && !hasHistory(logView)) {
-          const wider = widerRange(parseInt(timeRange, 10));
-          if (wider !== null) {
-            timeRange = String(wider);
-            logRequested = true;
-          }
+        const params = buildParams(probing ? RANGE_MINUTES[RANGE_MINUTES.length - 1] : undefined);
+        logView = graphsView(await api.getGraphs(params, names));
+        const widest = (params.end ?? 0) - (params.start ?? 0) >= RANGE_MINUTES[RANGE_MINUTES.length - 1] * 60_000;
+        logOldest = nextLogOldest(logOldest, logView, params.start ?? 0, widest);
+        if (probing) {
+          rangeDefaulted = true;
+          const minutes = defaultRangeMinutes(logView, Date.now());
+          if (minutes !== null && !rangeChosen) timeRange = String(minutes);
         }
       } catch (e) {
         if (!(e instanceof Error) || !isGraphsAbsent(e)) throw e;
@@ -183,7 +197,7 @@
     }
     updatedAt = Date.now();
     return at;
-  }, 5000);
+  }, LIVE_POLL_SECONDS * 1000);
 
   const vhostHref = perVhostConsoleHref(api.basePath);
 
@@ -320,6 +334,8 @@
 
   function setPinned(next: string[]): void {
     pinned = next;
+    // A newly pinned counter's history is read by name.
+    logRequested = true;
     history.replaceState(history.state, "", countersHref(next, window.location.hash));
   }
 
@@ -409,6 +425,9 @@
   {#if cadenceText}
     <p class="note" data-testid="graphs-cadence">{cadenceText}</p>
   {/if}
+  {#if heldText}
+    <p class="note" data-testid="graphs-held-span">{heldText}</p>
+  {/if}
 
   {#if logView !== null && logView.kind === "absent"}
     <p class="note" data-testid="graphs-absent">
@@ -462,12 +481,15 @@
               {@const title = curatedTitle(chart)}
               {@const format = curatedFormat(chart.unit)}
               {@const latest = chart.unit === "percent" ? lastSampleForDisplay(chart.series) : latestForDisplay(chart.series)}
+              <!-- A share is per interval: its figure is the newest interval's, and
+                   an interval without requests says so instead of a bare dash. -->
+              {@const share = chart.unit === "percent"}
               <section class="card" data-testid="curated-{chart.id}">
                 <div class="chart-head">
                   <h3 class="card-title chart-title">{title}</h3>
                   <p class="chart-figure">
-                    <span class="metric-label">Latest</span>
-                    <span class="chart-figure-value" data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest === null ? "—" : format(latest)}</span>
+                    <span class="metric-label">{share ? "Last interval" : "Latest"}</span>
+                    <span class="chart-figure-value" class:chart-figure-none={share && latest === null && chart.noRequests} data-testid="curated-latest" title={latest === null ? undefined : latestTitle(chart.timestamps, chart.series)}>{latest !== null ? format(latest) : share && chart.noRequests ? "No requests" : "—"}</span>
                   </p>
                 </div>
                 <TimeSeriesChart
@@ -638,6 +660,11 @@
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--ps-text);
+  }
+  .chart-figure-none {
+    font-size: var(--ps-font-size-sm);
+    font-weight: 400;
+    color: var(--ps-text-secondary);
   }
   .control-label {
     color: var(--ps-text-secondary);

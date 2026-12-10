@@ -14,6 +14,11 @@
  */
 import { RingBuffer } from "./ring-buffer";
 
+/** The live poll's interval on the pages that feed the live series (Graphs, Savings), in seconds. */
+export const LIVE_POLL_SECONDS = 5;
+/** Live samples more than this many intervals apart are a break in the line (pushSample), not jitter. */
+export const LIVE_BREAK_FACTOR = 2.5;
+
 /** One hour at the console's 5 s poll interval. */
 export const LIVE_SERIES_CAPACITY = 720;
 
@@ -99,7 +104,7 @@ export function pushSample(
   intervalSeconds: number,
 ): void {
   const newest = store.newestTimestamp(group);
-  if (newest !== null && atSeconds - newest > 2.5 * intervalSeconds) {
+  if (newest !== null && atSeconds - newest > LIVE_BREAK_FACTOR * intervalSeconds) {
     store.push(
       group,
       newest + intervalSeconds,

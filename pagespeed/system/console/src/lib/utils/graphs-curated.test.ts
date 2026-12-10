@@ -6,6 +6,7 @@ import type { DaemonStatsResponse } from "$lib/api/types";
 import type { GraphsView } from "./graphs-view";
 import {
   CURATED_CHARTS,
+  CURATED_LOG_VARIABLES,
   CURATED_SERIES,
   CuratedFocus,
   countersHref,
@@ -14,6 +15,7 @@ import {
   curatedSample,
   intervalPercent,
   keepFocus,
+  lastIntervalIdle,
   mergeCurated,
   parseCountersParam,
 } from "./graphs-curated";
@@ -138,18 +140,64 @@ describe("curatedFromLog", () => {
         { name: "ipro_daemon_served", data: [10, 20] },
         { name: "ipro_daemon_fallthrough", data: [5, null] },
         { name: "css_filter_total_bytes_saved", data: [100, 200] },
+        { name: "javascript_total_bytes_saved", data: [10, 20] },
+        { name: "image_rewrite_total_bytes_saved", data: [1, -5] },
         { name: "num_resource_fetch_failures", data: [1, 1] },
       ],
     };
     const h = curatedFromLog(view);
     expect(h.timestamps).toEqual([1000, 1060]);
     expect(h.series.requests).toEqual([15, null]);
-    expect(h.series.module_saved).toEqual([100, 200]);
+    // Every family summed, a regressed one counted as nothing saved (as the live sample counts it).
+    expect(h.series.module_saved).toEqual([111, 220]);
     expect(h.series.hit_served).toEqual([10, 20]);
     expect(h.series.hit_total).toEqual([15, null]);
     expect(h.series.fetch_failures).toEqual([1, 1]);
     expect(h.series.optimizer_saved).toEqual([null, null]);
     expect(h.series.queue).toEqual([null, null]);
+  });
+
+  it("a savings family the log lacks is a gap, never zero", () => {
+    // The shape this guards against: the log's default reply carried the image family
+    // only, while the live sample sums all three. Summing what the log had
+    // put the history at a fraction of the live figure, and the step between
+    // them plotted as megabytes per second saved.
+    const view: GraphsView = {
+      kind: "data",
+      timestamps: [1_000_000, 1_600_000],
+      graphs: [
+        { name: "image_rewrite_total_bytes_saved", data: [12_000_000, 12_100_000] },
+        { name: "css_filter_total_bytes_saved", data: [5_000_000, null] },
+      ],
+    };
+    const h = curatedFromLog(view);
+    expect(h.series.module_saved).toEqual([null, null]);
+    // The live tail: every family, 2 KB/s apart, a few seconds after the log.
+    const live = {
+      names: [...CURATED_SERIES],
+      timestamps: [1_605, 1_610],
+      series: CURATED_SERIES.map((name) => (name === "module_saved" ? [30_000_000, 30_010_000] : [null, null])),
+    };
+    const merged = mergeCurated(h, live, 0);
+    const chart = curatedCharts(merged.timestamps, merged.raw).find((c) => c.id === "module_saved");
+    // No rate across the seam: only the live interval, 10 KB in 5 s.
+    expect(chart?.series).toEqual([null, null, null, 2_000]);
+  });
+
+  it("names every counter it reads, so the log is asked for them", () => {
+    for (const name of [
+      "css_filter_total_bytes_saved",
+      "javascript_total_bytes_saved",
+      "image_rewrite_total_bytes_saved",
+      "ipro_daemon_served",
+      "ipro_daemon_served_original",
+      "ipro_daemon_fallthrough",
+      "ipro_daemon_fallthrough_css",
+      "num_resource_fetch_failures",
+    ]) {
+      expect(CURATED_LOG_VARIABLES).toContain(name);
+    }
+    expect(CURATED_LOG_VARIABLES.length).toBeLessThanOrEqual(40);
   });
 
   it("no log: no history", () => {
@@ -256,5 +304,64 @@ describe("the counters parameter", () => {
     expect(countersHref(["x", "y"], "#/graphs?lens=a.test")).toBe("#/graphs?lens=a.test&counters=x%2Cy");
     expect(countersHref([], "#/graphs?counters=x")).toBe("#/graphs");
     expect(parseCountersParam(new URLSearchParams("counters=x%2Cy").get("counters")).pinned).toEqual(["x", "y"]);
+  });
+});
+
+describe("the seams between the log and the live tail", () => {
+  const liveOf = (timestamps: number[], values: Record<string, Array<number | null>>) => ({
+    names: [...CURATED_SERIES],
+    timestamps,
+    series: CURATED_SERIES.map((name) => values[name] ?? timestamps.map(() => null)),
+  });
+  const logOf = (timestamps: number[], graphs: Record<string, Array<number | null>>): GraphsView => ({
+    kind: "data",
+    timestamps,
+    graphs: Object.entries(graphs).map(([name, data]) => ({ name, data })),
+  });
+
+  it("a restart between the last log sample and the live tail is a gap, never a negative or a burst", () => {
+    const h = curatedFromLog(
+      logOf([1_000_000, 1_600_000], {
+        css_filter_total_bytes_saved: [10_000_000, 10_001_000],
+        javascript_total_bytes_saved: [40_000_000, 40_006_000],
+        image_rewrite_total_bytes_saved: [30_000_000, 30_000_000],
+      }),
+    );
+    // The web server restarted: the live sums start again near zero.
+    const merged = mergeCurated(h, liveOf([1_700, 1_705], { module_saved: [1_000, 1_500] }), 0);
+    const chart = curatedCharts(merged.timestamps, merged.raw).find((c) => c.id === "module_saved");
+    expect(chart?.series).toEqual([null, 7_000 / 600, null, 100]);
+  });
+
+  it("a family the live sample has and the log does not record is a gap at the seam, not a burst", () => {
+    // A family newer than the log's counter list: live has it, the log never does.
+    const h = curatedFromLog(
+      logOf([1_000_000, 1_600_000], {
+        css_filter_total_bytes_saved: [100, 200],
+        javascript_total_bytes_saved: [100, 200],
+      }),
+    );
+    expect(h.series.module_saved).toEqual([null, null]);
+    const merged = mergeCurated(h, liveOf([1_700, 1_705], { module_saved: [50_000_400, 50_000_900] }), 0);
+    const chart = curatedCharts(merged.timestamps, merged.raw).find((c) => c.id === "module_saved");
+    expect(chart?.series.filter((x) => x !== null)).toEqual([100]);
+  });
+
+  it("log samples inside the live tail are left out: no holes in the optimizer's live-only line", () => {
+    const h = curatedFromLog(logOf([1_000_000, 1_702_000], { ipro_daemon_served: [1, 2], ipro_daemon_fallthrough: [0, 0] }));
+    const merged = mergeCurated(h, liveOf([1_700, 1_705], { optimizer_saved: [10, 20] }), 0);
+    expect(merged.timestamps).toEqual([1_000, 1_700, 1_705]);
+    expect(merged.raw.optimizer_saved).toEqual([null, 10, 20]);
+  });
+});
+
+describe("lastIntervalIdle", () => {
+  it("only an interval in which neither counter moved had no requests", () => {
+    expect(lastIntervalIdle([5, 5], [10, 10])).toBe(true);
+    expect(lastIntervalIdle([5, 6], [10, 11])).toBe(false);
+    // A reset (a decrease) or a missing sample is not "no requests".
+    expect(lastIntervalIdle([5, 0], [10, 0])).toBe(false);
+    expect(lastIntervalIdle([5, null], [10, 10])).toBe(false);
+    expect(lastIntervalIdle([5], [10])).toBe(false);
   });
 });

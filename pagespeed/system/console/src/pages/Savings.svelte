@@ -4,7 +4,7 @@
 -->
 
 <script module lang="ts">
-  import { liveSeries, pushSample, SAVINGS_GROUP, SAVINGS_SERIES } from "$lib/utils/live-series";
+  import { LIVE_POLL_SECONDS, liveSeries, pushSample, SAVINGS_GROUP, SAVINGS_SERIES } from "$lib/utils/live-series";
 
   // Registered once per tab: the store survives navigating between console
   // pages; a reload starts afresh. Nothing is persisted.
@@ -29,11 +29,11 @@
   import ScopeChip from "$lib/ScopeChip.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import TimeSeriesChart from "$lib/TimeSeriesChart.svelte";
+  import { mergeSavings, SAVINGS_LOG_VARIABLES, savingsFromLog } from "$lib/utils/savings-history";
   import { dashArray, seriesToken } from "$lib/utils/chart-style";
   import { bytesRateTicks, chartWindowLabel } from "$lib/utils/chart-summary";
   import { formatBytes, formatCount, formatIsoTitle, formatPercent, formatSignedBytes, formatSignedBytesRate } from "$lib/utils/format";
   import {
-    DELIVERED_VARIABLES,
     deliveredFamilies,
     deliveredFamily,
     deliveredWindow,
@@ -104,7 +104,7 @@
     // Recorded before the read: a missing endpoint is not asked again on every poll.
     logFetchedAt = Date.now();
     try {
-      logView = graphsView(await api.getGraphs({ end: Date.now() }, DELIVERED_VARIABLES));
+      logView = graphsView(await api.getGraphs({ end: Date.now() }, SAVINGS_LOG_VARIABLES));
     } catch (e) {
       // The module refuses the read while it writes no statistics log (the
       // default): say how to get one. No endpoint at all: say nothing. Any
@@ -162,7 +162,7 @@
           SAVINGS_GROUP,
           sample.at / 1000,
           [moduleRaw, optimizerRaw, counts ? sent.total.original : null, counts ? sent.total.sent : null],
-          5,
+          LIVE_POLL_SECONDS,
         );
         if (!sample.module.ok) {
           const status = sample.module.error instanceof ApiError ? sample.module.error.status : null;
@@ -170,7 +170,7 @@
         }
         return sample;
       }),
-    5000,
+    LIVE_POLL_SECONDS * 1000,
   );
 
   let moduleError = $derived.by(() => {
@@ -317,9 +317,11 @@
   let chartView = $derived.by(() => {
     // Re-derive after each completed sample; the store itself is not reactive.
     const sampled = poll.data;
-    const view = liveSeries.get(SAVINGS_GROUP);
-    if (sampled === undefined && view === null) return null;
-    if (view === null || view.timestamps.length < 2) return null;
+    const live = liveSeries.get(SAVINGS_GROUP);
+    if (sampled === undefined && live === null) return null;
+    // The logged history first, so the chart draws on the first visit.
+    const view = mergeSavings(savingsFromLog(logView), live);
+    if (view.timestamps.length < 2) return null;
     // Bytes saved per second: the rate view divides by the seconds between
     // samples, so poll-spacing jitter is not a chart artefact.
     const rate = (name: string) => toRatesPerSecond(view.timestamps, view.series[view.names.indexOf(name)] ?? []);

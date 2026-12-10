@@ -12,6 +12,7 @@
  */
 
 import type { Sample } from "./graph-series";
+import { LIVE_BREAK_FACTOR, LIVE_POLL_SECONDS } from "./live-series";
 
 export interface MergedSeries {
   /** Epoch seconds, ascending. */
@@ -69,4 +70,41 @@ export function sliceSince(
     timestamps: timestampsSec.slice(start, n),
     values: values.slice(start, n),
   };
+}
+
+/** Live samples further apart than this are a break in the live tail (a paused or hidden tab, a visit that ended): the log fills it. */
+export const LIVE_RUN_GAP_SEC = LIVE_POLL_SECONDS * LIVE_BREAK_FACTOR;
+
+/**
+ * The log's samples outside the runs of the live tail. Inside a run (two
+ * adjacent live samples at most `maxGapSec` apart) the live samples are
+ * denser and carry every series, and a log sample there would only put in a
+ * timestamp at which a series the log does not carry (the optimizer's) has
+ * no value: a hole in its line. Between runs (the tab was hidden, or the
+ * viewer left and came back) and before or after the tail, the log's
+ * samples stay.
+ */
+export function outsideLiveRuns<T>(
+  logTimestampsSec: readonly number[],
+  logValues: readonly T[],
+  liveTimestampsSec: readonly number[],
+  maxGapSec: number = LIVE_RUN_GAP_SEC,
+): { timestamps: number[]; values: T[] } {
+  const n = Math.min(logTimestampsSec.length, logValues.length);
+  const timestamps: number[] = [];
+  const values: T[] = [];
+  let j = 0;
+  for (let i = 0; i < n; i++) {
+    const t = logTimestampsSec[i];
+    // The last live sample at or before t (both lists ascend).
+    while (j + 1 < liveTimestampsSec.length && liveTimestampsSec[j + 1] <= t) j++;
+    const a = liveTimestampsSec[j];
+    const b = liveTimestampsSec[j + 1];
+    const insideRun = a !== undefined && b !== undefined && a <= t && t <= b && b - a <= maxGapSec;
+    if (!insideRun) {
+      timestamps.push(t);
+      values.push(logValues[i]);
+    }
+  }
+  return { timestamps, values };
 }

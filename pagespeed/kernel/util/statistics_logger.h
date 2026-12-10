@@ -63,7 +63,11 @@ class StatisticsLogger {
   // timestamp to now and dump the current state of the Statistics.
   void UpdateAndDumpIfRequired();
 
-  // Trim file down if it gets above max_logfile_size_kb.
+  // If the file is above max_logfile_size_kb, drop its oldest records so that
+  // about half of that size remains. The most recent records are kept. If
+  // that fails the file is left alone for the next call, and it is removed
+  // only when not even one record fits in half the size, or when it keeps
+  // failing and the file has reached twice the size.
   void TrimLogfileIfNeeded();
 
   // Preload all the variables required for statistics logging.  This
@@ -112,6 +116,21 @@ class StatisticsLogger {
                  const VarMap& parsed_var_data, Writer* writer,
                  MessageHandler* message_handler) const;
   void AddVariable(StringPiece var_name);
+
+  enum TrimResult {
+    // The logfile holds its most recent records only (or was short enough).
+    kTrimmed,
+    // No record starts within the part to keep. The logfile is as it was.
+    kNoRecordFits,
+    // The logfile could not be read completely, or the copy could not be
+    // written or put in its place. The logfile is as it was.
+    kTrimFailed,
+  };
+
+  // Rewrites the logfile to hold only its most recent records, about
+  // keep_bytes of them, cut at the start of a record. The kept records are
+  // written to "<logfile>.trim", which then replaces the logfile.
+  TrimResult DropOldestRecords(int64 keep_bytes);
 
   // Initializes all stats that will be needed for logging. Only call this in
   // tests to make sure getting those stats will work.

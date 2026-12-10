@@ -177,11 +177,10 @@ void SystemRewriteOptions::AddProperties() {
                     &SystemRewriteOptions::statistics_logging_interval_ms_,
                     "asli", RewriteOptions::kStatisticsLoggingIntervalMs,
                     "How often to log statistics, in milliseconds.", true);
-  // 2 Weeks of data w/ 10 minute intervals.
-  // Takes about 0.1s to parse 1MB file for modpagespeed.com/pagespeed_console
-  // TODO(sligocki): Increase once we have a better method for reading
-  // historical data.
-  AddSystemProperty(1L * 1024 /* 1 Megabytes */,
+  // A sample is roughly 5 KB and a full log keeps between half this size and
+  // all of it (see StatisticsLogger::TrimLogfileIfNeeded), so with a sample
+  // every 10 minutes 2 megabytes always cover more than a day.
+  AddSystemProperty(2L * 1024 /* 2 megabytes */,
                     &SystemRewriteOptions::statistics_logging_max_file_size_kb_,
                     "aslfs", RewriteOptions::kStatisticsLoggingMaxFileSizeKb,
                     "Max size for statistics logging file.", false);

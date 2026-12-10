@@ -229,8 +229,9 @@ test.describe("Polling", () => {
       { delayMs: { graphs: 800 } },
     );
     await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
-    // The default 15-minute range reads the log on the first paint. (The
-    // card's heading names the graph; the chart's text summary repeats it.)
+    // The first read asks for the widest range (the page then starts on the
+    // narrowest that holds the history). (The card's heading names the
+    // graph; the chart's text summary repeats it.)
     await expect(page.getByRole("heading", { name: "range_0" })).toBeVisible();
     await page.getByLabel("Time range").selectOption("360");
     // The 360-minute read is still in flight (800 ms delay) when the range
@@ -239,7 +240,7 @@ test.describe("Polling", () => {
     await expect(page.getByRole("heading", { name: "range_2" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "range_1" })).toHaveCount(0);
     expect(mock.calls("graphs")).toBe(3);
-    expect(spans).toEqual([15 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
+    expect(spans).toEqual([1440 * 60 * 1000, 360 * 60 * 1000, 1440 * 60 * 1000]);
   });
 
   test("Caches keeps its data when a refresh fails", async ({ page }) => {

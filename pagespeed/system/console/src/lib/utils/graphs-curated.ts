@@ -21,7 +21,7 @@ import type { GraphsView } from "./graphs-view";
 import { parseHash } from "./hash-route";
 import { hostRow, hostSavingsView } from "./host-savings";
 import { LIVE_SERIES_CAPACITY, type LiveSeriesView } from "./live-series";
-import { mergeSeries, sliceSince } from "./merge-series";
+import { mergeSeries, outsideLiveRuns, sliceSince } from "./merge-series";
 import { daemonSavedRaw, moduleSavedRaw, MODULE_SAVINGS_FAMILIES, optimizedCopyHitRate } from "./savings";
 
 export const CURATED_GROUP = "curated";
@@ -58,6 +58,17 @@ export interface CuratedChart extends CuratedChartSpec {
   timestamps: number[];
   series: Sample[];
   hasData: boolean;
+  /** A share chart whose newest interval really had no requests (both counters read, neither moved). */
+  noRequests: boolean;
+}
+
+/** True when the newest interval had no requests: both samples read, the total unchanged. A reset or a missing sample is not that. */
+export function lastIntervalIdle(served: readonly Sample[], total: readonly Sample[]): boolean {
+  const n = Math.min(served.length, total.length);
+  if (n < 2) return false;
+  const [s0, s1, t0, t1] = [served[n - 2], served[n - 1], total[n - 2], total[n - 1]];
+  if (s0 === null || s1 === null || t0 === null || t1 === null) return false;
+  return t1 === t0 && s1 === s0;
 }
 
 export interface CuratedHistory {
@@ -67,6 +78,44 @@ export interface CuratedHistory {
 }
 
 const CLASS_FALLTHROUGHS = ["ipro_daemon_fallthrough_css", "ipro_daemon_fallthrough_js", "ipro_daemon_fallthrough_image"] as const;
+
+/**
+ * Every counter curatedFromLog reads, asked of the statistics log by name.
+ * The log's default reply is a fixed set of graph counters that leaves out
+ * some of the savings families (JavaScript and CSS), so a history read
+ * without these names would plot images only and the first live sample
+ * (every family) as a jump.
+ */
+// The module answers at most 64 names (kMaxGraphVarTitles in admin_site.h);
+// this list plus the pinned counters (at most 24) stays well under that.
+export const CURATED_LOG_VARIABLES: readonly string[] = [
+  "ipro_daemon_served",
+  "ipro_daemon_served_original",
+  "ipro_daemon_fallthrough",
+  ...CLASS_FALLTHROUGHS,
+  "num_resource_fetch_failures",
+  ...MODULE_SAVINGS_FAMILIES.map((f) => f.savedCounter),
+];
+
+/**
+ * The module's bytes saved at rewrite time at one logged sample: the sum of
+ * every family, or a gap when the log lacks any of them there. The live
+ * sample (moduleSavedRaw) always sums every family, so a history summed
+ * over fewer families would sit far below it and the step between the two
+ * would plot as a burst of savings that never happened.
+ */
+export function moduleSavedAt(at: (name: string) => number | null): number | null {
+  let total = 0;
+  for (const f of MODULE_SAVINGS_FAMILIES) {
+    const x = at(f.savedCounter);
+    // Every family, a newer one included: the statistics log records a
+    // fixed list of counters, so a family the live sample has and the log
+    // lacks would otherwise step the history up to the live figure.
+    if (x === null) return null;
+    total += Math.max(0, x);
+  }
+  return total;
+}
 
 function blankSeries(length: number): Record<CuratedSeries, Sample[]> {
   const out = {} as Record<CuratedSeries, Sample[]>;
@@ -156,6 +205,7 @@ export function curatedCharts(timestamps: readonly number[], raw: Record<Curated
       timestamps: [...timestamps],
       series,
       hasData: series.some((x) => x !== null && Number.isFinite(x)),
+      noRequests: spec.id === "hit_rate" && lastIntervalIdle(raw.hit_served, raw.hit_total),
     };
   });
 }
@@ -190,9 +240,8 @@ export function curatedFromLog(view: GraphsView | null): CuratedHistory {
     const withOriginals = (x: number | null): number | null => (x === null ? null : x + originals);
     const all = sum(["ipro_daemon_served", "ipro_daemon_fallthrough"], i);
     series.requests[i] = withOriginals(all);
-    // A family the log does not carry counts as nothing saved, as moduleSavedRaw counts it.
-    const known = MODULE_SAVINGS_FAMILIES.map((f) => at(f.savedCounter, i)).filter((x): x is number => x !== null);
-    series.module_saved[i] = known.length === 0 ? null : known.reduce((acc, x) => acc + Math.max(0, x), 0);
+    // A family the log does not carry at this sample is a gap, never zero.
+    series.module_saved[i] = moduleSavedAt((name) => at(name, i));
     const classes = sum(CLASS_FALLTHROUGHS, i);
     series.hit_served[i] = served;
     series.hit_total[i] = served === null ? null : withOriginals(classes !== null ? served + classes : all);
@@ -209,8 +258,11 @@ export function mergeCurated(
 ): { timestamps: number[]; raw: Record<CuratedSeries, Sample[]> } {
   const raw = blankSeries(0);
   let timestamps: number[] = [];
+  // The log outside the live tail's runs: inside one a log sample would be a hole in the optimizer's live-only series.
+  const liveTimes = live === null ? [] : live.timestamps;
   CURATED_SERIES.forEach((name, k) => {
-    const fromLog = sliceSince(log.timestamps, log.series[name], sinceSec);
+    const held = outsideLiveRuns(log.timestamps, log.series[name], liveTimes);
+    const fromLog = sliceSince(held.timestamps, held.values, sinceSec);
     const fromLive = live === null ? { timestamps: [], values: [] } : sliceSince(live.timestamps, live.series[k] ?? [], sinceSec);
     const merged = mergeSeries(fromLog.timestamps, fromLog.values, fromLive.timestamps, fromLive.values);
     raw[name] = merged.values;
