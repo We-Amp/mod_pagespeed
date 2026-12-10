@@ -695,6 +695,20 @@ TEST_F(StatisticsLoggerTest, FromStats) {
   }
 }
 
+// The inline script savings are written to the log, so a reader of the log
+// gets values for them and not gaps.
+TEST_F(StatisticsLoggerTest, InlineScriptSavingsAreLogged) {
+  stats_.GetVariable("javascript_inline_total_bytes_saved")->Add(1234);
+  stats_.GetVariable("javascript_inline_total_original_bytes")->Add(5678);
+  GoogleString logged;
+  StringWriter writer(&logged);
+  DumpConsoleVarsToWriter(MockTimer::kApr_5_2010_ms, &writer);
+  EXPECT_THAT(logged, ::testing::HasSubstr(
+                          "javascript_inline_total_bytes_saved: 1234"));
+  EXPECT_THAT(logged, ::testing::HasSubstr(
+                          "javascript_inline_total_original_bytes: 5678"));
+}
+
 TEST_F(StatisticsLoggerTest, LogfileTrimming) {
   const int64 kMaxLogfileSizeBytes = kMaxLogfileSizeKb * 1024;
 

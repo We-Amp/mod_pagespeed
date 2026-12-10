@@ -163,6 +163,8 @@
   "javascript_blocks_minified",
   "javascript_did_not_shrink",
   "javascript_failed_to_write",
+  "javascript_inline_total_bytes_saved",
+  "javascript_inline_total_original_bytes",
   "javascript_libraries_identified",
   "javascript_minification_disabled",
   "javascript_minification_failures",
