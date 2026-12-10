@@ -13,6 +13,10 @@ The reload's generation probes are waited for the same way, but only the
 ones the new generation answered: a child of the previous generation may
 still take a probe right after the signal and log it elsewhere.
 
+The probes' budget starts once the server parent logs its "... resuming
+normal operations" line for this reload (AH00163 under prefork: it has
+reread the configuration); the configuration load has a cap of its own.
+
 Run with: python -m pytest -v test_daemon_html_provider_apache.py
 """
 
@@ -99,6 +103,12 @@ class _FakeServer:
         self.log_path = log_path
         self.script = list(script)
         self.port = 50000
+        # With an error log: how many probes came before its "resuming normal
+        # operations" line (AH00163 under prefork).
+        # Until that line only the previous generation runs, and it answers
+        # 404 (its configuration has no probe path for this generation).
+        self.error_log = None
+        self.before_resume = 0
 
     def connect(self, host):
         self.port += 1
@@ -131,6 +141,11 @@ class _FakeServer:
                 pass
 
             def getresponse(self):
+                if server.error_log is not None:
+                    with open(server.error_log) as f:
+                        if "resuming normal operations" not in f.read():
+                            server.before_resume += 1
+                            return Answer(404)
                 status, line = server.script.pop(0)
                 if line is not None:
                     with open(server.log_path, "a") as f:
@@ -143,17 +158,120 @@ class _FakeServer:
         return Conn()
 
 
-def _reloading_provider(log_path, script, monkeypatch, vhost=None):
+RESUMED = ("[Thu Dec 10 05:00:00.000000 2026] [mpm_prefork:notice] [pid 4242] "
+           "AH00163: Apache/2.4 configured -- resuming normal operations\n")
+RESTARTING = ("[Thu Dec 10 05:00:00.000000 2026] [mpm_prefork:notice] [pid 4242] "
+              "AH00171: Graceful restart requested, doing restart\n")
+
+
+class _Clock:
+    """The provider's clock: real time plus whatever a fake configuration
+    load claims to have taken. Everything else is the time module's."""
+
+    def __init__(self):
+        self.skew = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.skew
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+PARENT = ("4242", "777")
+
+
+class _FakeParent:
+    """Stands in for sudo and /proc. stat and tail read the fake error log
+    (or fail, when told to); SIGUSR1 makes the parent write `writes` to the
+    error log after load_s (nothing, when None), with the provider's clock
+    moved on by load_skew_s more; after exit_s the parent is gone."""
+
+    def __init__(self, error_log, clock, load_s=0.0, load_skew_s=0.0):
+        self.error_log = error_log
+        self.clock = clock
+        self.load_s = load_s
+        self.load_skew_s = load_skew_s
+        self.writes = RESUMED
+        self.truncate = False
+        self.exit_s = None
+        self.exited = threading.Event()
+        self.fail = set()
+        self.loaders = []
+
+    def server_parent(self, pid):
+        return "an exited process" if self.exited.is_set() else PARENT
+
+    def run(self, argv, **kw):
+        ok = apache.subprocess.CompletedProcess
+        text = kw.get("text", False)
+        if argv[:2] == ["sudo", "stat"] and "stat" in self.fail:
+            return ok(argv, 1, "", "stat: cannot statx: Permission denied\n")
+        if argv[:2] == ["sudo", "tail"] and "tail" in self.fail:
+            return ok(argv, 1, b"", b"tail: cannot open: Permission denied\n")
+        if argv[:3] == ["sudo", "stat", "-c"]:
+            return ok(argv, 0, f"{os.path.getsize(argv[-1])}\n", "")
+        if argv[:3] == ["sudo", "tail", "-c"]:
+            with open(argv[-1], "rb") as f:
+                f.seek(int(argv[3].lstrip("+")) - 1)
+                data = f.read()
+            return ok(argv, 0, data.decode("latin-1") if text else data, "" if text else b"")
+        if argv[:3] == ["sudo", "kill", "-USR1"]:
+            def load():
+                if self.exit_s is not None:
+                    time.sleep(self.exit_s)
+                    self.exited.set()
+                if self.load_s is None:
+                    return
+                time.sleep(self.load_s)
+                self.clock.skew += self.load_skew_s
+                with open(self.error_log, "w" if self.truncate else "a") as f:
+                    f.write(self.writes)
+            t = threading.Thread(target=load)
+            t.start()
+            self.loaders.append(t)
+        return ok(argv, 0, "", "")
+
+
+FAKE_PARENTS = []
+
+
+@pytest.fixture(autouse=True)
+def _join_fake_parents():
+    yield
+    while FAKE_PARENTS:
+        for t in FAKE_PARENTS.pop().loaders:
+            t.join()
+
+
+@pytest.fixture
+def error_log():
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    yield path
+    os.unlink(path)
+
+
+def _reloading_provider(log_path, script, monkeypatch, error_log, vhost=None,
+                        load_s=0.0, load_skew_s=0.0):
     p = _provider(log_path)
     p.generation = 7
     p.live = {"vhost": vhost or {}}
     p.tested_shapes = {"shape"}
     p.process_ports = {}
     server = _FakeServer(log_path, script)
+    server.error_log = error_log
+    p.fake_server = server
     p._connect = server.connect
     p._parent_pid = lambda: 4242
-    monkeypatch.setattr(apache.subprocess, "run",
-                        lambda *a, **kw: apache.subprocess.CompletedProcess(a, 0, "", ""))
+    p.error_log = error_log
+    clock = _Clock()
+    monkeypatch.setattr(apache, "time", clock)
+    p.fake_parent = _FakeParent(error_log, clock, load_s, load_skew_s)
+    FAKE_PARENTS.append(p.fake_parent)
+    p.parent_identity = PARENT
+    monkeypatch.setattr(apache, "_server_parent", p.fake_parent.server_parent)
+    monkeypatch.setattr(apache.subprocess, "run", p.fake_parent.run)
     return p
 
 
@@ -161,35 +279,186 @@ NEW = (410, "{port} 410 GET {path} 9001")
 
 
 def test_a_probe_the_previous_generation_answered_elsewhere_is_not_waited_for(
-        log_path, monkeypatch):
+        log_path, error_log, monkeypatch):
     # Right after the signal a child of the previous generation takes the
     # first probe; the row's host moved to another listener with this
     # reload, so the old configuration answers it in another vhost (404)
     # and logs it there. The new generation answers the next five.
-    p = _reloading_provider(log_path, [(404, None)] + [NEW] * 5, monkeypatch)
+    p = _reloading_provider(log_path, [(404, None)] + [NEW] * 5, monkeypatch, error_log)
     p._graceful("shape")
     p.settle()
     assert sum(p.answered.values()) == 5
 
 
-def test_an_unfinished_new_generation_probe_still_holds_settle(log_path, monkeypatch):
-    p = _reloading_provider(log_path, [NEW] * 4 + [(410, None)], monkeypatch)
+def test_an_unfinished_new_generation_probe_still_holds_settle(log_path, error_log,
+                                                               monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 4 + [(410, None)], monkeypatch, error_log)
     p._graceful("shape")
     with pytest.raises(AssertionError, match=r"never finished.*410 GET /__dhc_generation_7"):
         p.settle()
 
 
 def test_a_stray_previous_generation_line_does_not_end_a_portless_settle(
-        log_path, monkeypatch):
+        log_path, error_log, monkeypatch):
     # htaccess-keyed-address: settle() compares totals only. The previous
     # generation's answer is logged in the row's own log (same vhost), the
     # new generation's last probe is not there yet: settle() must wait.
     p = _reloading_provider(
         log_path, [(404, "0 404 GET {path} 8001")] + [NEW] * 4 + [(410, None)],
-        monkeypatch, vhost={"front_controller": "htaccess-keyed-address"})
+        monkeypatch, error_log, vhost={"front_controller": "htaccess-keyed-address"})
     p._graceful("shape")
     with pytest.raises(AssertionError, match="never finished"):
         p.settle()
+
+
+def test_the_probes_start_once_the_parent_logs_ah00163(log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log,
+                            load_s=0.3)
+    p._graceful("shape")
+    assert p.fake_server.before_resume == 0
+    assert sum(p.answered.values()) == 5
+
+
+def test_a_configuration_load_past_the_cap_fails_with_its_own_message(
+        log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=0.0)
+    p.fake_parent.writes = RESTARTING
+    p.config_load_cap_s = 0.3
+    with pytest.raises(AssertionError,
+                       match=r"server parent did not finish loading the configuration "
+                             r"within 0\.3 s; error log since the reload:\n.*AH00171"):
+        p._graceful("shape")
+    # No probe was sent: the slow step is named, not the probes.
+    assert p.answered == {}
+
+
+def test_the_probe_budget_starts_at_ah00163_not_at_the_signal(
+        log_path, error_log, monkeypatch):
+    # The configuration load takes 31 s, longer than the whole 30 s probe
+    # budget; the new generation then answers at once. Counted from the
+    # signal the budget would be spent before the first probe.
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log,
+                            load_s=0.1, load_skew_s=31)
+    p._graceful("shape")
+    assert sum(p.answered.values()) == 5
+
+
+def test_an_ah00163_line_before_the_signal_is_ignored(log_path, error_log, monkeypatch):
+    # The previous reload's AH00163 is already in the log: the wait must
+    # not take it for this reload's.
+    with open(error_log, "a") as f:
+        f.write(RESUMED)
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log,
+                            load_s=None)
+    p.config_load_cap_s = 0.3
+    with pytest.raises(AssertionError, match="did not finish loading the configuration"):
+        p._graceful("shape")
+
+
+def test_the_event_mpm_line_ends_the_wait_too(log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=0.1)
+    p.fake_parent.writes = RESUMED.replace("mpm_prefork", "mpm_event").replace(
+        "AH00163", "AH00489")
+    p._graceful("shape")
+    assert sum(p.answered.values()) == 5
+
+
+def test_a_parent_that_exits_while_loading_fails_at_once(log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=None)
+    p.fake_parent.exit_s = 0.2
+    with open(error_log, "a") as f:
+        f.write(RESTARTING)
+    start = time.monotonic()
+    with pytest.raises(AssertionError,
+                       match=r"server parent exited while loading the configuration "
+                             r"\(an exited process\)"):
+        p._graceful("shape")
+    assert time.monotonic() - start < 5
+    assert p.answered == {}
+
+
+def test_a_configuration_failed_line_fails_at_once(log_path, error_log, monkeypatch):
+    # The parent logs AH00020 and exits; the line is enough, even while
+    # /proc still shows the process.
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=0.2)
+    p.fake_parent.writes = (RESTARTING +
+                            "AH00526: Syntax error on line 3 of /etc/apache2/sites-enabled/x\n"
+                            "AH00020: Configuration Failed, exiting\n")
+    start = time.monotonic()
+    with pytest.raises(AssertionError,
+                       match=r"(?s)exited while loading the configuration \(logged that the "
+                             r"configuration failed\).*AH00526: Syntax error"):
+        p._graceful("shape")
+    assert time.monotonic() - start < 5
+
+
+def test_an_error_log_that_cannot_be_read_fails_with_the_step(log_path, error_log,
+                                                              monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=None)
+    p.fake_parent.fail.add("tail")
+    with pytest.raises(AssertionError) as e:
+        p._graceful("shape")
+    assert str(e.value).startswith(f"reading the error log {error_log} while waiting "
+                                   "for the reload failed: tail: cannot open")
+    assert "b'" not in str(e.value)
+
+
+def test_an_error_log_size_that_cannot_be_read_fails_before_the_signal(
+        log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log)
+    p.fake_parent.fail.add("stat")
+    with pytest.raises(AssertionError, match="cannot read its size before the reload"):
+        p._graceful("shape")
+    assert p.fake_parent.loaders == []  # never signalled
+
+
+def test_an_error_log_that_shrinks_is_read_from_its_start(log_path, error_log, monkeypatch):
+    # Rotated or truncated after the offset was taken: the new, shorter log
+    # holds this reload's line.
+    with open(error_log, "a") as f:
+        f.write(RESTARTING * 20)
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=0.1)
+    p.fake_parent.truncate = True
+    p.config_load_cap_s = 2
+    p._graceful("shape")
+    assert sum(p.answered.values()) == 5
+
+
+def test_a_failure_code_inside_another_message_does_not_fail_the_reload(
+        log_path, error_log, monkeypatch):
+    # Only a line whose message starts with the code is the parent's own.
+    p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log, load_s=0.1)
+    # Old children log these while the parent loads; its resume line follows.
+    noise = ("[Thu Dec 10 05:00:00.000000 2026] [pagespeed:warn] [pid 951] "
+             "Fetch timed out: http://127.0.0.1:8090/AH00020: x\n"
+             "[Thu Dec 10 05:00:00.000000 2026] [core:error] [pid 952] "
+             "[client 127.0.0.1:5000] AH00126: Invalid URI \"/AH00016: x\"\n")
+    p.fake_parent.writes = noise
+
+    def then_resume():
+        time.sleep(0.8)
+        with open(error_log, "a") as f:
+            f.write(RESUMED)
+    t = threading.Thread(target=then_resume)
+    t.start()
+    p.fake_parent.loaders.append(t)
+    p._graceful("shape")
+    assert sum(p.answered.values()) == 5
+    # The same codes as the message's own start do fail it, with or
+    # without the fields in front.
+    assert apache.CONFIG_FAILED_LINE.match("AH00016: Configuration Failed")
+    assert apache.CONFIG_FAILED_LINE.match(
+        "[Thu Dec 10 05:00:00.0 2026] [core:emerg] [pid 1] AH00020: Configuration Failed, exiting")
+
+
+def test_the_error_log_is_read_from_exactly_the_offset(log_path, error_log, monkeypatch):
+    head = "no bracket on this line\n[x] AH00163: half"
+    tail = " a line\nAH00020: next\n"
+    with open(error_log, "w") as f:
+        f.write(head + tail)
+    p = _reloading_provider(log_path, [], monkeypatch, error_log)
+    assert p._error_log_since(len(head)) == tail
+    assert p._error_log_since(0) == head + tail
 
 
 if __name__ == "__main__":

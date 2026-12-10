@@ -321,8 +321,29 @@ class _Origin:
         self.server.server_close()
 
 
+# The parent's line after it reread the configuration on a (re)start, by MPM:
+# prefork AH00163, worker AH00292, event AH00489.
+RESUMED_LINE = re.compile(r"AH00(?:163|292|489).*resuming normal operations")
+# The parent's line before it exits on a configuration that does not load:
+# AH00013-AH00016 at the first start, AH00017-AH00020 ("..., exiting") on a
+# restart (AH00020 "Configuration Failed, exiting"). The code starts the
+# message: after the "[...] " fields, or at the start of the line (startup
+# messages have no fields), never inside a URL or a quoted message.
+CONFIG_FAILED_LINE = re.compile(r"^(?:\[[^\]]*\] )*AH000(?:1[3-9]|20): ")
+
+
 class ApacheProvider(conf.Provider):
     port = "apache"
+    # After SIGUSR1 the parent rereads the whole configuration (starting
+    # every cache), then logs "... resuming normal operations" (AH00163 under
+    # prefork) and starts the new generation's children. The load gets a cap
+    # of its own; the probe budget starts at that line and covers only the
+    # new generation taking over. A reload that fails reports its own error
+    # within 80 s (the load cap plus the probe budget), and two configuration
+    # loads at the cap (a row may reload twice) fit under the 120 s per-test
+    # timeout in pytest.ini where pytest-timeout is installed.
+    config_load_cap_s = 50.0
+    probe_budget_s = 30.0
 
     def __init__(self, server_config) -> None:
         self.server_config = server_config
@@ -903,17 +924,22 @@ class ApacheProvider(conf.Provider):
             if shape is not None:
                 self.tested_shapes.add(shape)
         pid = self._parent_pid()
+        offset = self._error_log_size()
+        if offset is None:
+            raise AssertionError(f"error log {self.error_log}: cannot read its size "
+                                 "before the reload")
         kill = subprocess.run(["sudo", "kill", "-USR1", str(pid)], capture_output=True, text=True)
         if kill.returncode != 0:
             raise AssertionError(f"SIGUSR1 to the server parent {pid} failed: "
                                  f"{kill.stderr.strip()[-300:]}")
+        self._wait_config_loaded(pid, offset)
         # Live once the probe of this generation is answered by mod_alias,
         # several times in a row (old children may still take a connection).
         # Only those answers are waited for by settle(): a child of the
         # previous generation answers from its own configuration, where the
         # row's host may sit on another listener, so its line may go to
         # another vhost's access log and never reach the row's.
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + self.probe_budget_s
         good = 0
         while time.monotonic() < deadline:
             try:
@@ -931,6 +957,63 @@ class ApacheProvider(conf.Provider):
             time.sleep(0.1)
         raise AssertionError("the server never answered with the row's configuration")
 
+    def _error_log_size(self) -> Optional[int]:
+        """The server error log's size, read with the privileges the server
+        log needs (None when it cannot be read)."""
+        out = subprocess.run(["sudo", "stat", "-c", "%s", self.error_log],
+                             capture_output=True, text=True)
+        return int(out.stdout.strip()) if out.returncode == 0 else None
+
+    def _error_log_since(self, offset: int) -> str:
+        """The server error log past offset (from its start when it is now
+        shorter than offset: truncated or rotated)."""
+        size = self._error_log_size()
+        if size is None:
+            raise AssertionError(f"error log {self.error_log}: cannot read its size "
+                                 "while waiting for the reload")
+        if size < offset:
+            offset = 0
+        out = subprocess.run(["sudo", "tail", "-c", f"+{offset + 1}", self.error_log],
+                             capture_output=True)
+        if out.returncode != 0:
+            err = out.stderr.decode("utf-8", "replace").strip()[-200:]
+            raise AssertionError(f"reading the error log {self.error_log} while waiting "
+                                 f"for the reload failed: {err}")
+        return out.stdout.decode("latin-1")
+
+    def _wait_config_loaded(self, pid: int, offset: int) -> None:
+        """Returns once the server error log holds a new "... configured --
+        resuming normal operations" line past offset (AH00163 under prefork,
+        AH00292 worker, AH00489 event): the parent has reread the
+        configuration and goes on to the new generation. Fails at once when
+        the parent is gone or logs that the configuration failed (AH00013 to
+        AH00020, see CONFIG_FAILED_LINE), and after config_load_cap_s
+        otherwise. Never signals."""
+        deadline = time.monotonic() + self.config_load_cap_s
+        while True:
+            text = self._error_log_since(offset)
+            for line in text.splitlines():
+                if RESUMED_LINE.search(line):
+                    return
+            gone = None
+            if any(CONFIG_FAILED_LINE.match(line) for line in text.splitlines()):
+                gone = "logged that the configuration failed"
+            elif self.parent_identity is not None:
+                identity = _server_parent(str(pid))
+                if identity != self.parent_identity:
+                    gone = (identity if isinstance(identity, str)
+                            else f"pid {pid} is now another process")
+            if gone is not None:
+                raise AssertionError(
+                    f"the server parent exited while loading the configuration ({gone}); "
+                    f"error log since the reload:\n{text[-1024:]}")
+            if time.monotonic() > deadline:
+                raise AssertionError(
+                    "the server parent did not finish loading the configuration "
+                    f"within {self.config_load_cap_s:g} s; error log since the "
+                    f"reload:\n{text[-1024:]}")
+            time.sleep(0.1)
+
     # ---- Provider
 
     def setup(self, row_id: str, live: dict, bodies: Dict[str, str]) -> Iterable[str]:
@@ -938,9 +1021,7 @@ class ApacheProvider(conf.Provider):
         self.live = live
         self.fragment = "dhc-" + re.sub(r"[^a-z0-9]", "-", row_id.lower())
         self.protected = None
-        out = subprocess.run(["sudo", "stat", "-c", "%s", self.error_log],
-                             capture_output=True, text=True)
-        self.error_log_offset = int(out.stdout.strip()) if out.returncode == 0 else 0
+        self.error_log_offset = self._error_log_size() or 0
         if "worker" in live:
             # The lane's conformance worker runs in one state for every row:
             # a row that names one is checked against what the worker states.
