@@ -469,22 +469,25 @@ StatisticsLogger::TrimResult StatisticsLogger::DropOldestRecords(
   file_system_->Close(in, message_handler_);
   ok = file_system_->Close(out, message_handler_) && ok;
 
-  TrimResult result = kTrimmed;
-  if (!ok || bytes_read < length) {
-    // Writing failed, or the read stopped early: an error looks like the end
-    // of the file.
-    result = kTrimFailed;
-  } else if (bytes_read > length && last_char != '\n') {
-    // Something was appended in between, and the copy has what was appended
-    // so far. That is fine when it ends with a complete line. Here it ends in
-    // the middle of one: a sample is still being written. Putting the copy in
-    // place now would lose the rest of that sample, so wait for the next one.
-    result = kTrimFailed;
-  } else if (kept == 0) {
-    result = kNoRecordFits;
-  } else if (!file_system_->RenameFile(temp_name.c_str(), logfile_name_.c_str(),
-                                       message_handler_)) {
-    result = kTrimFailed;
+  // The copy is not used when writing it failed, or when the read stopped
+  // early: an error looks like the end of the file.
+  const bool incomplete = !ok || bytes_read < length;
+  // Reading more than was measured means something was appended in between,
+  // and the copy has what was appended so far. That is fine when it ends with
+  // a complete line. When it ends in the middle of one, a sample is still
+  // being written: putting the copy in place now would lose the rest of that
+  // sample, so the trim waits for the next one.
+  const bool partial_sample = bytes_read > length && last_char != '\n';
+
+  TrimResult result = kTrimFailed;
+  if (!incomplete && !partial_sample) {
+    if (kept == 0) {
+      result = kNoRecordFits;
+    } else if (file_system_->RenameFile(temp_name.c_str(),
+                                        logfile_name_.c_str(),
+                                        message_handler_)) {
+      result = kTrimmed;
+    }
   }
   if (result != kTrimmed) {
     file_system_->RemoveFile(temp_name.c_str(), message_handler_);
