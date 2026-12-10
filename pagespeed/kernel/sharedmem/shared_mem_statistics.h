@@ -118,6 +118,11 @@ class SharedMemHistogram : public Histogram {
   // avoid clearing the histogram as new child processes attach to it.
   void SetSuggestedNumBuckets(int i) override;
 
+  // See Histogram::SetTwoDigitBuckets. Like SetSuggestedNumBuckets this sets
+  // the number of buckets, so it only has an effect before the histogram is
+  // attached to its shared memory.
+  void SetTwoDigitBuckets(int max_power_of_ten) override;
+
   // Return the amount of shared memory this Histogram objects needs for its
   // use.
   size_t AllocationSize(AbstractSharedMem* shm_runtime) {
@@ -177,6 +182,9 @@ class SharedMemHistogram : public Histogram {
   };
   // Number of buckets in this histogram.
   int num_buckets_;
+  // 0 for evenly wide buckets between min_value_ and max_value_. Otherwise the
+  // buckets follow SetTwoDigitBuckets and end at 10^two_digit_max_power_.
+  int two_digit_max_power_;
   HistogramBody* buffer_;  // may be NULL if init failed.
   SharedMemHistogram(const SharedMemHistogram&) = delete;
   SharedMemHistogram& operator=(const SharedMemHistogram&) = delete;

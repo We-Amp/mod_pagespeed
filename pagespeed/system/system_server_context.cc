@@ -62,6 +62,10 @@ class PurgeSet;
 namespace {
 
 const char kHtmlRewriteTimeUsHistogram[] = "Html Time us Histogram";
+// Most pages take well under a millisecond and a few take much longer, so
+// the histogram's buckets are two significant digits wide, up to 10^7
+// microseconds (10 seconds).
+const int kHtmlRewriteTimeUsMaxPowerOfTen = 7;
 const char kLocalFetcherStatsPrefix[] = "http";
 const char kCacheFlushCount[] = "cache_flush_count";
 const char kCacheFlushTimestampMs[] = "cache_flush_timestamp_ms";
@@ -338,10 +342,8 @@ void SystemServerContext::InitStats(Statistics* statistics) {
   statistics->AddVariable(kStatistics404Count);
   Histogram* html_rewrite_time_us_histogram =
       statistics->AddHistogram(kHtmlRewriteTimeUsHistogram);
-  // We set the boundary at 2 seconds which is about 2 orders of magnitude worse
-  // than anything we have reasonably seen, to make sure we don't cut off actual
-  // samples.
-  html_rewrite_time_us_histogram->SetMaxValue(2 * Timer::kSecondUs);
+  html_rewrite_time_us_histogram->SetTwoDigitBuckets(
+      kHtmlRewriteTimeUsMaxPowerOfTen);
   UrlAsyncFetcherStats::InitStats(kLocalFetcherStatsPrefix, statistics);
 }
 
@@ -401,7 +403,6 @@ void SystemServerContext::ChildInit(SystemRewriteDriverFactory* factory) {
 
     html_rewrite_time_us_histogram_ =
         statistics()->GetHistogram(kHtmlRewriteTimeUsHistogram);
-    html_rewrite_time_us_histogram_->SetMaxValue(2 * Timer::kSecondUs);
   }
 }
 

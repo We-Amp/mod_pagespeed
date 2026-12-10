@@ -55,6 +55,48 @@ const char kStatisticsObjName[] = "statistics";
 // statistics.
 const char kTimestampVariable[] = "timestamp_";
 
+// Bucket layout of SetTwoDigitBuckets, counted without the catcher buckets:
+// buckets 0..99 are [0, 1) .. [99, 100), then each power of ten up has 90
+// buckets that are two significant digits wide.
+const int kTwoDigitUnitBuckets = 100;
+const int kTwoDigitBucketsPerDecade = 90;
+const int kTwoDigitMinPower = 2;
+const int kTwoDigitMaxPower = 15;  // Whole numbers stay exact in a double.
+
+int TwoDigitNumBuckets(int max_power_of_ten) {
+  return kTwoDigitUnitBuckets +
+         kTwoDigitBucketsPerDecade * (max_power_of_ten - kTwoDigitMinPower);
+}
+
+// Index of the bucket for a value that is at least 0 and below the upper
+// bound.
+int TwoDigitBucketIndex(double value) {
+  if (value < kTwoDigitUnitBuckets) {
+    return static_cast<int>(value);
+  }
+  double scale = 10;
+  int base = kTwoDigitUnitBuckets;
+  while (value >= scale * 100) {
+    scale *= 10;
+    base += kTwoDigitBucketsPerDecade;
+  }
+  return base + static_cast<int>(value / scale) - 10;
+}
+
+// Lower bound of a bucket; for the index one past the last bucket this is the
+// upper bound of the range.
+double TwoDigitBucketStart(int index) {
+  if (index < kTwoDigitUnitBuckets) {
+    return index;
+  }
+  const int above = index - kTwoDigitUnitBuckets;
+  double scale = 10;
+  for (int i = above / kTwoDigitBucketsPerDecade; i > 0; --i) {
+    scale *= 10;
+  }
+  return (10 + above % kTwoDigitBucketsPerDecade) * scale;
+}
+
 }  // namespace
 
 // Our shared memory storage format is an array of (mutex, int64).
@@ -117,6 +159,7 @@ AbstractMutex* SharedMemVariable::mutex() const { return mutex_.get(); }
 
 SharedMemHistogram::SharedMemHistogram(StringPiece name, Statistics* stats)
     : num_buckets_(kDefaultNumBuckets + kOutOfBoundsCatcherBuckets),
+      two_digit_max_power_(0),
       buffer_(nullptr) {}
 
 SharedMemHistogram::~SharedMemHistogram() {}
@@ -129,7 +172,10 @@ void SharedMemHistogram::Init() {
   ScopedMutex hold_lock(mutex_.get());
   buffer_->enable_negative_ = false;
   buffer_->min_value_ = 0;
-  buffer_->max_value_ = kMaxValue;
+  buffer_->max_value_ =
+      two_digit_max_power_ != 0
+          ? TwoDigitBucketStart(num_buckets_ - kOutOfBoundsCatcherBuckets)
+          : kMaxValue;
   ClearInternal();
 }
 
@@ -161,6 +207,9 @@ int SharedMemHistogram::FindBucket(double value) {
   // We add +1 in most of these case here to skip the leftmost catcher bucket.
   // (The one exception is when using index_zero, which already included the
   //  offset).
+  if (two_digit_max_power_ != 0) {
+    return 1 + TwoDigitBucketIndex(value);
+  }
   if (buffer_->enable_negative_) {
     if (value > 0) {
       // When value > 0 and bucket_->max_value_ = +Inf,
@@ -178,7 +227,9 @@ int SharedMemHistogram::FindBucket(double value) {
 }
 
 void SharedMemHistogram::Add(double value) {
-  if (buffer_ == nullptr) {
+  // A value that is not a number has no bucket and would turn the sum, and
+  // with it the average, into not-a-number as well, so it is not recorded.
+  if (buffer_ == nullptr || std::isnan(value)) {
     return;
   }
   ScopedMutex hold_lock(mutex_.get());
@@ -249,7 +300,7 @@ void SharedMemHistogram::ClearInternal() {
 int SharedMemHistogram::NumBuckets() { return num_buckets_; }
 
 void SharedMemHistogram::EnableNegativeBuckets() {
-  if (buffer_ == nullptr) {
+  if (buffer_ == nullptr || two_digit_max_power_ != 0) {
     return;
   }
   DCHECK_EQ(0, buffer_->min_value_) << "Cannot call EnableNegativeBuckets and"
@@ -263,7 +314,7 @@ void SharedMemHistogram::EnableNegativeBuckets() {
 }
 
 void SharedMemHistogram::SetMinValue(double value) {
-  if (buffer_ == nullptr) {
+  if (buffer_ == nullptr || two_digit_max_power_ != 0) {
     return;
   }
   DCHECK_EQ(false, buffer_->enable_negative_)
@@ -281,7 +332,7 @@ void SharedMemHistogram::SetMinValue(double value) {
 }
 
 void SharedMemHistogram::SetMaxValue(double value) {
-  if (buffer_ == nullptr) {
+  if (buffer_ == nullptr || two_digit_max_power_ != 0) {
     return;
   }
   DCHECK_LT(0, value) << "Upper-bound of a histogram should be larger than 0.";
@@ -296,7 +347,31 @@ void SharedMemHistogram::SetMaxValue(double value) {
 
 void SharedMemHistogram::SetSuggestedNumBuckets(int i) {
   DCHECK_GT(i, 0) << "Number of buckets should be larger than 0";
+  if (two_digit_max_power_ != 0) {
+    return;
+  }
   num_buckets_ = i + kOutOfBoundsCatcherBuckets;
+}
+
+void SharedMemHistogram::SetTwoDigitBuckets(int max_power_of_ten) {
+  max_power_of_ten =
+      std::clamp(max_power_of_ten, kTwoDigitMinPower, kTwoDigitMaxPower);
+  if (buffer_ != nullptr) {
+    // Already attached to shared memory sized for the current layout. This
+    // happens when the same setup runs again on a histogram that has it. A
+    // different layout cannot be applied any more.
+    if (two_digit_max_power_ != max_power_of_ten) {
+      LOG(WARNING) << "Histogram bucket layout not changed: "
+                   << "SetTwoDigitBuckets(" << max_power_of_ten
+                   << ") was called after the histogram was set up with "
+                   << two_digit_max_power_
+                   << "; call it right after AddHistogram()";
+    }
+    return;
+  }
+  two_digit_max_power_ = max_power_of_ten;
+  num_buckets_ =
+      TwoDigitNumBuckets(max_power_of_ten) + kOutOfBoundsCatcherBuckets;
 }
 
 double SharedMemHistogram::AverageInternal() {
@@ -434,6 +509,9 @@ double SharedMemHistogram::BucketStart(int index) {
 
   index -= 1;  // Skip over the left out-of-bounds catcher bucket.
 
+  if (two_digit_max_power_ != 0) {
+    return TwoDigitBucketStart(index);
+  }
   if (buffer_->enable_negative_) {
     // should not use (max - min) / buckets, in case max = + Inf.
     return (index * BucketWidth() + -buffer_->max_value_);

@@ -19,6 +19,8 @@
 
 #include "test/pagespeed/kernel/sharedmem/shared_mem_statistics_test_base.h"
 
+#include <cmath>
+#include <limits>
 #include <memory>
 
 #include "pagespeed/kernel/base/function.h"
@@ -41,6 +43,9 @@ const char kVar1[] = "v1";
 const char kVar2[] = "num_flushes";
 const char kHist1[] = "H1";
 const char kHist2[] = "Html Time us Histogram";
+// A histogram with two-significant-digit buckets up to 10^7.
+const char kHistTwoDigit[] = "two_digit_latency_us";
+const int kHistTwoDigitMaxPower = 7;
 
 // We cannot init the logger unless all stats are initialized.
 const char kStatsLogFile[] = "";
@@ -93,7 +98,11 @@ bool SharedMemStatisticsTestBase::AddVars(SharedMemStatistics* stats) {
 bool SharedMemStatisticsTestBase::AddHistograms(SharedMemStatistics* stats) {
   Histogram* hist1 = stats->AddHistogram(kHist1);
   Histogram* hist2 = stats->AddHistogram(kHist2);
-  return ((hist1 != nullptr) && (hist2 != nullptr));
+  Histogram* two_digit = stats->AddHistogram(kHistTwoDigit);
+  if (two_digit != nullptr) {
+    two_digit->SetTwoDigitBuckets(kHistTwoDigitMaxPower);
+  }
+  return ((hist1 != nullptr) && (hist2 != nullptr) && (two_digit != nullptr));
 }
 
 SharedMemStatistics* SharedMemStatisticsTestBase::ChildInit() {
@@ -661,6 +670,210 @@ void SharedMemStatisticsTestBase::
   ExpectPercentilesOrderedAndInRange(h1);
   // The 99th percentile is one of the values above the range.
   EXPECT_LE(5000, h1->Percentile(99));
+}
+
+// The index of the only bucket of h that holds a value, or -1.
+static int OnlyBucketWithValues(Histogram* h) {
+  int found = -1;
+  for (int i = 0, n = h->NumBuckets(); i < n; ++i) {
+    if (h->BucketCount(i) != 0) {
+      EXPECT_EQ(-1, found) << "more than one bucket holds values";
+      found = i;
+    }
+  }
+  return found;
+}
+
+void SharedMemStatisticsTestBase::TestHistogramTwoDigitBuckets() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  // 100 unit buckets, 90 for each power of ten from 100 to 10^7, and the two
+  // catcher buckets.
+  ASSERT_EQ(100 + 90 * 5 + 2, h->NumBuckets());
+
+  // The bounds are whole numbers, increase strictly, and no bucket above 100
+  // is wider than a tenth of its lower bound.
+  EXPECT_EQ(0, h->BucketStart(1));
+  EXPECT_EQ(1, h->BucketLimit(1));
+  EXPECT_EQ(99, h->BucketStart(100));
+  EXPECT_EQ(100, h->BucketStart(101));
+  EXPECT_EQ(110, h->BucketStart(102));
+  EXPECT_EQ(990, h->BucketStart(190));
+  EXPECT_EQ(1000, h->BucketStart(191));
+  EXPECT_EQ(1100, h->BucketStart(192));
+  EXPECT_EQ(9900000, h->BucketStart(h->NumBuckets() - 2));
+  EXPECT_EQ(10000000, h->BucketStart(h->NumBuckets() - 1));
+  for (int i = 1; i < h->NumBuckets() - 1; ++i) {
+    const double start = h->BucketStart(i);
+    const double limit = h->BucketLimit(i);
+    ASSERT_LT(start, limit) << "bucket " << i;
+    EXPECT_EQ(start, std::floor(start)) << "bucket " << i;
+    if (start >= 100) {
+      EXPECT_LE(limit - start, start / 10) << "bucket " << i;
+      EXPECT_GT(limit - start, start / 100) << "bucket " << i;
+    } else {
+      EXPECT_EQ(1, limit - start) << "bucket " << i;
+    }
+  }
+
+  // Every value lands in the bucket whose bounds contain it.
+  const double kValues[] = {0,       0.5,     1,      19.5,   99,     99.9,
+                            100,     109.99,  110,    999,    1000,   1099,
+                            25000,   99999,   100000, 750000, 999999, 1000000,
+                            9899999, 9900000, 9999999};
+  for (double value : kValues) {
+    h->Clear();
+    h->Add(value);
+    const int bucket = OnlyBucketWithValues(h);
+    ASSERT_LT(0, bucket) << value;
+    ASSERT_GT(h->NumBuckets() - 1, bucket) << value;
+    EXPECT_LE(h->BucketStart(bucket), value) << value;
+    EXPECT_GT(h->BucketLimit(bucket), value) << value;
+  }
+
+  // Values outside the range go to the catcher buckets.
+  for (double value : {10000000.0, 5e9}) {
+    h->Clear();
+    h->Add(value);
+    EXPECT_EQ(h->NumBuckets() - 1, OnlyBucketWithValues(h)) << value;
+  }
+  h->Clear();
+  h->Add(-3);
+  EXPECT_EQ(0, OnlyBucketWithValues(h));
+
+  // The range calls of evenly wide histograms are ignored: they neither move
+  // the bounds nor clear the values.
+  h->Clear();
+  h->Add(42);
+  h->SetMaxValue(5000);
+  h->SetMinValue(10);
+  h->EnableNegativeBuckets();
+  h->SetSuggestedNumBuckets(10);
+  h->SetTwoDigitBuckets(kHistTwoDigitMaxPower);
+  EXPECT_EQ(1, h->Count());
+  EXPECT_EQ(100 + 90 * 5 + 2, h->NumBuckets());
+  EXPECT_EQ(42, h->BucketStart(OnlyBucketWithValues(h)));
+}
+
+// A latency histogram in microseconds: nearly every value is a few tens of
+// microseconds and a few are a thousand times larger. With evenly wide buckets
+// all of the small values share one bucket and the median is a guess; with
+// two-digit buckets the percentiles are close to the values.
+void SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsPercentiles() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  for (int i = 0; i < 9990; ++i) {
+    h->Add(2 + (i % 36));  // 2 .. 37, evenly.
+  }
+  for (int i = 0; i < 10; ++i) {
+    h->Add(30000);
+  }
+  EXPECT_EQ(2, h->Minimum());
+  EXPECT_EQ(30000, h->Maximum());
+  EXPECT_NEAR(19.5, h->Median(), 1);
+  EXPECT_NEAR(34, h->Percentile(90), 1);
+  EXPECT_NEAR(37, h->Percentile(99), 1);
+  EXPECT_EQ(30000, h->Percentile(100));
+
+  // Larger values are within a tenth of the truth.
+  h->Clear();
+  for (int i = 0; i < 1000; ++i) {
+    h->Add(1000 + 100 * i);  // 1000 .. 100900
+  }
+  EXPECT_NEAR(51000, h->Median(), 5100);
+  EXPECT_NEAR(100000, h->Percentile(99), 10000);
+}
+
+// Another process sets the same layout before it attaches, as every process
+// must, and then sees the same buckets and adds to the same counts.
+void SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsChildAttaches() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  h->Add(5);
+  h->Add(250);
+  h->Add(30000);
+  ASSERT_TRUE(CreateChild(
+      &SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsChild));
+  test_env_->WaitForChildren();
+  // The child added 250 and 5000000.
+  EXPECT_EQ(5, h->Count());
+  EXPECT_EQ(5, h->Minimum());
+  EXPECT_EQ(5000000, h->Maximum());
+  int buckets_with_values = 0;
+  for (int i = 0, n = h->NumBuckets(); i < n; ++i) {
+    const double count = h->BucketCount(i);
+    if (count == 0) {
+      continue;
+    }
+    ++buckets_with_values;
+    const double start = h->BucketStart(i);
+    if (start == 250) {
+      EXPECT_EQ(2, count);
+    } else {
+      EXPECT_EQ(1, count) << "bucket starting at " << start;
+      EXPECT_TRUE(start == 5 || start == 30000 || start == 5000000)
+          << "bucket starting at " << start;
+    }
+  }
+  EXPECT_EQ(4, buckets_with_values);
+}
+
+void SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsChild() {
+  std::unique_ptr<SharedMemStatistics> stats(ChildInit());
+  Histogram* h = stats->GetHistogram(kHistTwoDigit);
+  // The layout matches the parent's, and the parent's values are visible.
+  if (h->NumBuckets() != 100 + 90 * 5 + 2 || h->BucketStart(102) != 110 ||
+      h->Count() != 3 || h->Maximum() != 30000) {
+    test_env_->ChildFailed();
+    return;
+  }
+  h->Add(250);
+  h->Add(5000000);
+}
+
+// Once a histogram is attached to its shared memory, asking for a different
+// layout changes nothing: not the buckets and not the values.
+void SharedMemStatisticsTestBase::
+    TestHistogramTwoDigitBucketsLateLayoutIgnored() {
+  ParentInit();
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  h->Add(250);
+  h->SetTwoDigitBuckets(kHistTwoDigitMaxPower + 2);
+  EXPECT_EQ(100 + 90 * 5 + 2, h->NumBuckets());
+  EXPECT_EQ(1, h->Count());
+  EXPECT_EQ(10000000, h->BucketStart(h->NumBuckets() - 1));
+
+  // The same for a histogram that was set up with evenly wide buckets.
+  Histogram* h1 = stats_->GetHistogram(kHist1);
+  const int num_buckets = h1->NumBuckets();
+  h1->Add(42);
+  h1->SetTwoDigitBuckets(kHistTwoDigitMaxPower);
+  EXPECT_EQ(num_buckets, h1->NumBuckets());
+  EXPECT_EQ(1, h1->Count());
+  EXPECT_EQ(10, h1->BucketLimit(1));  // Still 10 wide.
+}
+
+// A value that is not a number is not recorded, in either layout.
+void SharedMemStatisticsTestBase::TestHistogramIgnoresNotANumber() {
+  ParentInit();
+  const double not_a_number = std::numeric_limits<double>::quiet_NaN();
+  for (const char* name : {kHist1, kHistTwoDigit}) {
+    Histogram* h = stats_->GetHistogram(name);
+    h->Add(7);
+    h->Add(not_a_number);
+    h->Add(9);
+    EXPECT_EQ(2, h->Count()) << name;
+    EXPECT_EQ(8, h->Average()) << name;
+    EXPECT_EQ(7, h->Minimum()) << name;
+    EXPECT_EQ(9, h->Maximum()) << name;
+    EXPECT_EQ(9, h->Percentile(100)) << name;
+  }
+  // Infinity is a value: it lands in the catcher bucket above the range.
+  Histogram* h = stats_->GetHistogram(kHistTwoDigit);
+  h->Clear();
+  h->Add(std::numeric_limits<double>::infinity());
+  EXPECT_EQ(1, h->Count());
+  EXPECT_EQ(1, h->BucketCount(h->NumBuckets() - 1));
 }
 
 void SharedMemStatisticsTestBase::TestTimedVariableEmulation() {
