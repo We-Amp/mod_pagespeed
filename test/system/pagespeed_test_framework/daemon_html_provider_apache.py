@@ -346,6 +346,8 @@ class ApacheProvider(conf.Provider):
         self.mode = "off"
         self.fragment = ""
         self.answered: Dict[int, int] = {}
+        # The status, method and path of the last answer counted per port.
+        self.answered_what: Dict[int, str] = {}
         self.answered_lock = threading.Lock()
         self.process_ports: Dict[str, set] = {}
         self.purge_ports: set = set()
@@ -907,12 +909,21 @@ class ApacheProvider(conf.Provider):
                                  f"{kill.stderr.strip()[-300:]}")
         # Live once the probe of this generation is answered by mod_alias,
         # several times in a row (old children may still take a connection).
+        # Only those answers are waited for by settle(): a child of the
+        # previous generation answers from its own configuration, where the
+        # row's host may sit on another listener, so its line may go to
+        # another vhost's access log and never reach the row's.
         deadline = time.monotonic() + 30
         good = 0
         while time.monotonic() < deadline:
             try:
-                r = self._send("GET", f"/__dhc_generation_{self.generation}", HOST, [])
-                good = good + 1 if r.status == 410 else 0
+                r = self._send("GET", f"/__dhc_generation_{self.generation}", HOST, [],
+                               count=False)
+                if r.status == 410:
+                    self._count(self.last_port, f"410 GET /__dhc_generation_{self.generation}")
+                    good += 1
+                else:
+                    good = 0
             except OSError:
                 good = 0
             if good >= 5:
@@ -1000,6 +1011,7 @@ class ApacheProvider(conf.Provider):
     def _start_window(self) -> None:
         with self.answered_lock:
             self.answered = {}
+            self.answered_what = {}
             self.process_ports = {}
             self.purge_ports = set()
         self.log_offset = self._log_size()
@@ -1023,15 +1035,28 @@ class ApacheProvider(conf.Provider):
         except OSError:
             return counts
         for line in data.splitlines():
-            parts = line.split(" ", 1)
+            parts = line.split(" ")
+            if (len(parts) >= 4 and parts[3].startswith("/__dhc_generation_")
+                    and parts[1] != "410"):
+                # A probe a previous generation answered: never counted
+                # (_graceful), so its line must not count either (the
+                # portless settle compares totals).
+                continue
             if parts and parts[0].isdigit():
                 counts[int(parts[0])] = counts.get(int(parts[0]), 0) + 1
         return counts
 
+    def _count(self, local_port: int, what: str) -> None:
+        """Counts an answered request: settle() waits for its log line."""
+        with self.answered_lock:
+            self.answered[local_port] = self.answered.get(local_port, 0) + 1
+            self.answered_what[local_port] = what
+
     def settle(self) -> None:
         """Returns once the access log holds a line for every request this
-        provider has an answer for (since the row's window started).  Every
-        request it sends counts: the row's, its probes', its purges'."""
+        provider counted (since the row's window started): the row's, its
+        purges', and the reload probes the new generation answered (a probe
+        an older generation answered is not waited for)."""
         with self.answered_lock:
             want = dict(self.answered)
         deadline = time.monotonic() + self.settle_timeout_s
@@ -1048,9 +1073,12 @@ class ApacheProvider(conf.Provider):
             if all(got.get(p, 0) >= n for p, n in want.items()):
                 return
             if time.monotonic() > deadline:
+                with self.answered_lock:
+                    what = dict(self.answered_what)
+                missing = sorted(p for p, n in want.items() if got.get(p, 0) < n)
                 raise AssertionError(
                     "requests answered but never finished on the server: "
-                    f"{sorted(p for p, n in want.items() if got.get(p, 0) < n)}")
+                    f"{[f'{p} ({what[p]})' if p in what else p for p in missing]}")
             time.sleep(0.02)
 
     def _connect(self, host: str) -> http.client.HTTPConnection:
@@ -1072,7 +1100,7 @@ class ApacheProvider(conf.Provider):
         return conn
 
     def _send(self, method: str, path: str, host: str, headers: HeaderLines,
-              process: Optional[str] = None) -> Response:
+              process: Optional[str] = None, count: bool = True) -> Response:
         if process is None:
             conn = self._connect(host)
         else:
@@ -1101,10 +1129,10 @@ class ApacheProvider(conf.Provider):
         finally:
             if process is None:
                 conn.close()
-        if True:  # Every answered request is waited for by settle().
-            with self.answered_lock:
-                self.answered[local_port] = self.answered.get(local_port, 0) + 1
-                if process is not None:
+        if count:  # Every counted request is waited for by settle().
+            self._count(local_port, f"{response.status} {method} {path}")
+            if process is not None:
+                with self.answered_lock:
                     self.process_ports.setdefault(process, set()).add(local_port)
         self.last_port = local_port
         return response
@@ -1136,8 +1164,7 @@ class ApacheProvider(conf.Provider):
         for line in head_lines[1:]:
             name, _, value = line.partition(":")
             out.append((name.strip(), value.strip()))
-        with self.answered_lock:
-            self.answered[local_port] = self.answered.get(local_port, 0) + 1
+        self._count(local_port, f"{status} {method} {path}")
         self.last_port = local_port
         return Response(status, out, body)
 
