@@ -348,9 +348,7 @@ void ImageUrlEncoder::SetAvifCapability(const RewriteDriver& driver,
   // entry for it.  The levels carry the named format only, so the format choice
   // made while rebuilding (pick-smaller) can only produce the format the URL
   // names.  For any other URL the level is derived from the request.
-  if (options->serve_rewritten_avif_urls_to_any_agent() &&
-      !driver.fetch_url().empty() &&
-      IsAvifRewrittenUrl(driver.decoded_base_url())) {
+  if (FetchUrlNamesAvifForAnyAgent(driver)) {
     // AVIF at its canonical serve-to-any-agent level and no WebP, overriding
     // the per-agent libwebp_level that SetWebpAndMobileUserAgent (which ran
     // first) derived for this non-".webp" URL.  With animated conversion on,
@@ -361,9 +359,7 @@ void ImageUrlEncoder::SetAvifCapability(const RewriteDriver& driver,
             ? ResourceContext::AVIF_ANIMATED
             : ResourceContext::AVIF_LOSSY_LOSSLESS_ALPHA);
     context->set_libwebp_level(ResourceContext::LIBWEBP_NONE);
-  } else if (options->serve_rewritten_webp_urls_to_any_agent() &&
-             !driver.fetch_url().empty() &&
-             IsWebpRewrittenUrl(driver.decoded_base_url())) {
+  } else if (FetchUrlNamesWebpForAnyAgent(driver)) {
     // SetWebpAndMobileUserAgent already set the libwebp dimension for this
     // ".webp" URL; the AVIF capability is cleared.  This also matches
     // Decode()'s clearing of avif_level on legacy WebP terminators.
@@ -371,6 +367,20 @@ void ImageUrlEncoder::SetAvifCapability(const RewriteDriver& driver,
   } else {
     SetAvifLevel(*options, *driver.request_properties(), context);
   }
+}
+
+bool ImageUrlEncoder::FetchUrlNamesWebpForAnyAgent(
+    const RewriteDriver& driver) {
+  return driver.options()->serve_rewritten_webp_urls_to_any_agent() &&
+         !driver.fetch_url().empty() &&
+         IsWebpRewrittenUrl(driver.decoded_base_url());
+}
+
+bool ImageUrlEncoder::FetchUrlNamesAvifForAnyAgent(
+    const RewriteDriver& driver) {
+  return driver.options()->serve_rewritten_avif_urls_to_any_agent() &&
+         !driver.fetch_url().empty() &&
+         IsAvifRewrittenUrl(driver.decoded_base_url());
 }
 
 bool ImageUrlEncoder::IsWebpRewrittenUrl(const GoogleUrl& gurl) {
@@ -417,9 +427,7 @@ void ImageUrlEncoder::SetWebpAndMobileUserAgent(const RewriteDriver& driver,
     return;
   }
 
-  if (driver.options()->serve_rewritten_webp_urls_to_any_agent() &&
-      !driver.fetch_url().empty() &&
-      IsWebpRewrittenUrl(driver.decoded_base_url())) {
+  if (FetchUrlNamesWebpForAnyAgent(driver)) {
     // See
     // https://developers.google.com/speed/webp/faq#which_web_browsers_natively_support_webp
     // which indicates that the latest versions of all browsers that support

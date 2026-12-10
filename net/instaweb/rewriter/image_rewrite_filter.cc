@@ -496,6 +496,9 @@ class ImageRewriteFilter::Context : public SingleRewriteContext {
   // Implements EncodeUserAgentIntoResourceContext of RewriteContext.
   void EncodeUserAgentIntoResourceContext(ResourceContext* context) override;
 
+  // Implements FetchOutputVariesByRequest of RewriteContext.
+  bool FetchOutputVariesByRequest() const override;
+
   void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                ResponseHeaders* headers) override {
     AddLinkRelCanonicalForFallbackHeaders(headers);
@@ -835,6 +838,28 @@ GoogleString ImageRewriteFilter::Context::UserAgentCacheKey(
 void ImageRewriteFilter::Context::EncodeUserAgentIntoResourceContext(
     ResourceContext* context) {
   filter_->EncodeUserAgentIntoResourceContext(context);
+}
+
+bool ImageRewriteFilter::Context::FetchOutputVariesByRequest() const {
+  const ResourceContext* context = resource_context();
+  if (context == nullptr) {
+    // Nothing to tell what the output was made for.
+    return true;
+  }
+  // What a client that asks for nothing gets under this URL: no format
+  // capability, and none of the Save-Data, small-screen or mobile variants.
+  // Only for a ".webp" or ".avif" URL under the matching serve-to-any-agent
+  // option are the format levels the same for every client; anywhere else
+  // they follow the request.  Comparing cache keys covers whatever the key
+  // distinguishes.
+  ResourceContext same_for_every_client;
+  if (ImageUrlEncoder::FetchUrlNamesAvifForAnyAgent(*Driver()) ||
+      ImageUrlEncoder::FetchUrlNamesWebpForAnyAgent(*Driver())) {
+    same_for_every_client.set_libwebp_level(context->libwebp_level());
+    same_for_every_client.set_avif_level(context->avif_level());
+  }
+  return ImageUrlEncoder::CacheKeyFromResourceContext(*context) !=
+         ImageUrlEncoder::CacheKeyFromResourceContext(same_for_every_client);
 }
 
 ImageRewriteFilter::ImageRewriteFilter(RewriteDriver* driver)

@@ -324,6 +324,9 @@ class CssFilter::Context : public SingleRewriteContext {
   GoogleString UserAgentCacheKey(
       const ResourceContext* resource_context) const override;
 
+  // Implements FetchOutputVariesByRequest of RewriteContext.
+  bool FetchOutputVariesByRequest() const override;
+
  private:
   void GetCssBaseUrlToUse(const ResourcePtr& input_resource,
                           GoogleUrl* css_base_gurl_to_use);

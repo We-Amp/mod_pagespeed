@@ -779,6 +779,8 @@ class RewriteContext::FetchContext {
         async_fetch_(fetch),
         output_resource_(output_resource),
         original_output_url_(output_resource->UrlEvenIfHashNotSet()),
+        requested_type_(NameExtensionToContentType(
+            StrCat(".", output_resource->full_name().ext()))),
         handler_(handler),
         deadline_alarm_(nullptr),
         success_(false),
@@ -1165,6 +1167,8 @@ class RewriteContext::FetchContext {
   MessageHandler* handler() { return handler_; }
   OutputResourcePtr output_resource() { return output_resource_; }
   const GoogleString& requested_hash() const { return requested_hash_; }
+  // The content type the requested URL's extension names; null if none.
+  const ContentType* requested_type() const { return requested_type_; }
 
   void set_success(bool success) { success_ = success; }
   void set_detached(bool value) { detached_ = value; }
@@ -1208,6 +1212,8 @@ class RewriteContext::FetchContext {
   // for use in absolutification. We need this since we may be doing a fallback
   // simultaneously to a rewrite which may be mutating output_resource_.
   GoogleString original_output_url_;
+  // Taken from the requested URL up front, for the same reason.
+  const ContentType* requested_type_;
   MessageHandler* handler_;
   GoogleString requested_hash_;  // hash we were requested as. May be empty.
   QueuedAlarm* deadline_alarm_;
@@ -3704,8 +3710,26 @@ void RewriteContext::FixFetchFallbackHeaders(const CachedResult& cached_result,
     }
   }
   int64 ttl_ms = min_cache_expiry_time_ms - date_ms;
+  // Nothing on this path adds a Vary, so a shared cache can store the
+  // response under the URL alone and give it to every client of that URL.  It
+  // therefore stays private, whatever the option below says, when it was made
+  // for the client that asked (FetchOutputVariesByRequest), when options came
+  // with the request's headers or cookies (options in the query are part of
+  // the URL and do not count), and when it is an image in a format other than
+  // the one the requested URL names (the original served under a ".webp"
+  // name, say), which other clients may not be able to show.
+  const ContentType* served_type = headers->DetermineContentType();
+  const bool image_format_not_named =
+      IsFetchRewrite() && served_type != nullptr && served_type->IsImage() &&
+      (fetch_->requested_type() == nullptr ||
+       fetch_->requested_type()->type() != served_type->type());
+  const RequestContextPtr& request_context = Driver()->request_context();
+  const bool options_from_request =
+      request_context.get() != nullptr &&
+      request_context->options_from_request_headers();
   if (!Options()->publicly_cache_mismatched_hashes_experimental() ||
-      fetch_left_out_inputs_) {
+      fetch_left_out_inputs_ || image_format_not_named ||
+      options_from_request || FetchOutputVariesByRequest()) {
     // Shorten cache length, and prevent proxies caching this, as it's under
     // the "wrong" URL.
     cache_control_suffix = ",private";
