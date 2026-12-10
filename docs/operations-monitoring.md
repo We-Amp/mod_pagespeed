@@ -113,9 +113,27 @@ the cache; the rewrite-time counters only when something is optimized anew.
 
 To keep a history across restarts, turn on statistics logging. It needs two
 settings: `StatisticsLogging on`, and `LogDir` set to a directory the server
-can write to; without a `LogDir` nothing is logged. The log is off by default,
-takes a sample every few minutes, and starts over when its file reaches its
-size limit (`StatisticsLoggingMaxFileSizeKb`), so it holds a limited history.
+can write to; without a `LogDir` nothing is logged. The log is off by default
+and takes a sample every `StatisticsLoggingIntervalMs` (default 600000, ten
+minutes).
+
+The log holds a limited history. Each log file, one for the whole server and
+one per virtual host, is capped at `StatisticsLoggingMaxFileSizeKb` (default
+2048). When a file passes the cap, its oldest samples are dropped and the most
+recent half of the cap stays, so a file that has filled up once always holds
+between half the cap and the full cap of the latest samples. A sample takes
+roughly 5 KB, which with the defaults is about 200 to 400 samples, or 33 to 67
+hours: always more than a day. To keep a longer history, raise the cap: the
+span grows in proportion, and so does the time it takes to read the log for
+the console's graphs. Shortening the interval shortens the span the same way.
+
+While old samples are dropped, the server writes the part it keeps to a file
+named after the log with `.trim` added, in the same directory, and then puts it
+in place of the log. A `.trim` file that stays behind after a crash is harmless
+and is overwritten the next time. If the log cannot be read or replaced at that
+moment, or another sample is being written to it just then, it is left as it
+is and the next sample tries again, so the file can be over the cap for a
+while; a log that keeps failing starts over when it reaches twice the cap.
 
 ### In the admin console
 

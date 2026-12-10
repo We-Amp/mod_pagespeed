@@ -131,6 +131,13 @@ class SystemRewriteOptionsTest
   SystemRewriteOptions options_;
 };
 
+// The default size limit of the statistics log. A full log keeps at least half
+// of it, which at one sample of about 5 KB every 10 minutes has to cover a day.
+TEST_F(SystemRewriteOptionsTest, StatisticsLoggingDefaults) {
+  EXPECT_EQ(2048, options_.statistics_logging_max_file_size_kb());
+  EXPECT_EQ(10 * 60 * 1000, options_.statistics_logging_interval_ms());
+}
+
 TEST_F(SystemRewriteOptionsTest, StaticAssetCdn) {
   // Check parsing.
   EXPECT_FALSE(options_.has_static_assets_to_cdn());

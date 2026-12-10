@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/util/statistics_logger.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <iterator>
 #include <map>
@@ -357,14 +358,138 @@ void StatisticsLogger::DumpConsoleVarsToWriter(int64 current_time_ms,
 
 void StatisticsLogger::TrimLogfileIfNeeded() {
   int64 size_bytes;
-  if (file_system_->Size(logfile_name_, &size_bytes, message_handler_) &&
-      size_bytes > max_logfile_size_kb_ * 1024) {
-    // TODO(sligocki): Rotate a set of logfiles and just delete the
-    // oldest one each time instead of deleting the entire log.
-    // NOTE: Update SharedMemStatisticsTestBase.TestLogfileTrimming when we
-    // make this change so that it correctly tests the total log size.
-    file_system_->RemoveFile(logfile_name_.c_str(), message_handler_);
+  const int64 max_bytes = max_logfile_size_kb_ * 1024;
+  if (!file_system_->Size(logfile_name_, &size_bytes, message_handler_) ||
+      size_bytes <= max_bytes) {
+    return;
   }
+  // Keep the most recent half of the size limit, so the log always holds
+  // between half the limit and the limit once it has filled up.
+  switch (DropOldestRecords(max_bytes / 2)) {
+    case kTrimmed:
+      break;
+    case kNoRecordFits:
+      // Not even one record fits in half the limit. Start over, so the size
+      // limit still holds.
+      file_system_->RemoveFile(logfile_name_.c_str(), message_handler_);
+      break;
+    case kTrimFailed:
+      // The log could not be read or replaced this time. It stays, so no
+      // history is lost, and the next sample tries again; until then it is
+      // over the limit by what was added since. Only a log that keeps failing
+      // and reaches twice the limit starts over, so that it stays bounded.
+      if (size_bytes > 2 * max_bytes) {
+        file_system_->RemoveFile(logfile_name_.c_str(), message_handler_);
+      }
+      break;
+  }
+}
+
+StatisticsLogger::TrimResult StatisticsLogger::DropOldestRecords(
+    int64 keep_bytes) {
+  const int kChunkSize = 16 * 1024;
+  char buf[kChunkSize];
+
+  // Measure the file. FileSystem::Size reports the space allocated on disk,
+  // which is not the number of bytes that can be read.
+  int64 length = 0;
+  FileSystem::InputFile* in =
+      file_system_->OpenInputFile(logfile_name_.c_str(), message_handler_);
+  if (in == nullptr) {
+    return kTrimFailed;
+  }
+  for (int n; (n = in->Read(buf, kChunkSize, message_handler_)) > 0;) {
+    length += n;
+  }
+  file_system_->Close(in, message_handler_);
+  if (length <= keep_bytes) {
+    return kTrimmed;  // Nothing to drop.
+  }
+
+  in = file_system_->OpenInputFile(logfile_name_.c_str(), message_handler_);
+  if (in == nullptr) {
+    return kTrimFailed;
+  }
+  // The kept part goes to a file next to the log that then replaces it. It is
+  // opened like the log itself, so it gets the same permissions as a newly
+  // created log, and it has a fixed name, so a file left behind by an
+  // interrupted trim is overwritten by the next one.
+  //
+  // Within one server generation only the holder of the dump lock gets here.
+  // Around a reload two generations log to the same file for a while, each
+  // under its own lock, and both can get here at the same moment. One of them
+  // then finds the file gone when it renames; it leaves the log alone and
+  // tries again at its next sample. The copy that was put in place can then
+  // have a few damaged lines where the two writers overlapped. Readers of the
+  // log skip a line that is not shaped like "name: value"; a line cut inside
+  // its number reads as a shorter number. Refusing a copy that picked up a
+  // partly written sample, below, prevents most of this.
+  const GoogleString temp_name = StrCat(logfile_name_, ".trim");
+  FileSystem::OutputFile* out =
+      file_system_->OpenOutputFile(temp_name.c_str(), message_handler_);
+  if (out == nullptr) {
+    file_system_->Close(in, message_handler_);
+    return kTrimFailed;
+  }
+
+  // Skip the oldest bytes, then copy from the first record that starts after
+  // them. A record starts with a "timestamp: " line.
+  const char kRecordStart[] = "\ntimestamp: ";
+  int64 to_skip = length - keep_bytes;
+  bool copying = false;
+  bool ok = true;
+  int64 kept = 0;
+  int64 bytes_read = 0;
+  char last_char = '\0';
+  GoogleString pending;
+  for (int n; ok && (n = in->Read(buf, kChunkSize, message_handler_)) > 0;) {
+    bytes_read += n;
+    last_char = buf[n - 1];
+    StringPiece chunk(buf, n);
+    if (to_skip > 0) {
+      const int64 skip = std::min<int64>(to_skip, n);
+      to_skip -= skip;
+      chunk.remove_prefix(skip);
+      if (chunk.empty()) {
+        continue;
+      }
+    }
+    if (!copying) {
+      StrAppend(&pending, chunk);
+      const size_t pos = pending.find(kRecordStart);
+      if (pos == GoogleString::npos) {
+        continue;
+      }
+      chunk = StringPiece(pending).substr(pos + 1);
+      copying = true;
+    }
+    ok = out->Write(chunk, message_handler_);
+    kept += chunk.size();
+  }
+  file_system_->Close(in, message_handler_);
+  ok = file_system_->Close(out, message_handler_) && ok;
+
+  TrimResult result = kTrimmed;
+  if (!ok || bytes_read < length) {
+    // Writing failed, or the read stopped early: an error looks like the end
+    // of the file.
+    result = kTrimFailed;
+  } else if (bytes_read > length && last_char != '\n') {
+    // Something was appended in between, and the copy has what was appended
+    // so far. That is fine when it ends with a complete line. Here it ends in
+    // the middle of one: a sample is still being written. Putting the copy in
+    // place now would lose the rest of that sample, so wait for the next one.
+    result = kTrimFailed;
+  } else if (kept == 0) {
+    result = kNoRecordFits;
+  } else if (!file_system_->RenameFile(temp_name.c_str(), logfile_name_.c_str(),
+                                       message_handler_)) {
+    result = kTrimFailed;
+  }
+  if (result != kTrimmed) {
+    file_system_->RemoveFile(temp_name.c_str(), message_handler_);
+  }
+  return result;
 }
 
 void StatisticsLogger::DumpJSON(bool dump_for_graphs,
