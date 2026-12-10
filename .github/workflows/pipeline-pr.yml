@@ -4193,7 +4193,11 @@ jobs:
   # Apache and nginx system tests, for a pull request that touches the port
   # (or the shared daemon adapter and serve arm) they exercise. Same bodies as
   # the full tier's jobs, against this tier's own linux-build bundle, x64
-  # only. Skipped (not failed) when the path filter finds nothing, and with
+  # only.
+  # The Apache jobs (system tests and the conformance table) run on
+  # fleet-light-native, the light runners on native Linux: each Apache test
+  # reloads the server, and on light runners in a virtualized Linux guest that
+  # made every test about three times slower and the timed waits time out. Skipped (not failed) when the path filter finds nothing, and with
   # linux-build when the fleet scope skips the build runner legs.
   # ---------------------------------------------------------------------
   apache-sys-tests:
@@ -4203,7 +4207,7 @@ jobs:
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.apache_sys == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     timeout-minutes: 90
     env:
       # Names this job's diagnostics tarball (job, run and attempt), so only
@@ -4431,7 +4435,7 @@ jobs:
     needs: [changes, linux-build]
     if: ${{ needs.changes.outputs.apache_sys == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     # 90 minutes leaves room for the optimizer lane build.
     timeout-minutes: 90
     env:
