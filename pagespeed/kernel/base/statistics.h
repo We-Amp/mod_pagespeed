@@ -184,6 +184,20 @@ class Histogram {
   // may chose to use a somewhat different number.
   virtual void SetSuggestedNumBuckets(int i) = 0;
 
+  // Lays the buckets out for values that span several orders of magnitude,
+  // such as latencies and sizes. Buckets are one unit wide below 100 and two
+  // significant digits wide from there up to 10^max_power_of_ten: [100, 110),
+  // [110, 120), ..., [1000, 1100), and so on, so a bucket is never wider than
+  // a tenth of its lower bound. Values at or above the upper bound go to the
+  // last bucket and negative values to the first.
+  //
+  // This replaces the range and bucket count set through SetMinValue,
+  // SetMaxValue, EnableNegativeBuckets and SetSuggestedNumBuckets, which are
+  // then ignored. Like SetSuggestedNumBuckets it decides how much memory the
+  // histogram needs, so call it right after AddHistogram(). Implementations
+  // without buckets ignore it.
+  virtual void SetTwoDigitBuckets(int max_power_of_ten) {}
+
   // Returns average of the values added.
   double Average() {
     ScopedMutex hold(lock());

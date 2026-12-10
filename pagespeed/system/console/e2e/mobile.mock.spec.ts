@@ -340,7 +340,7 @@ test.describe("card tables", () => {
     const hero = table.locator("tbody tr", { hasText: "hero.png" });
     await expect(hero).toBeVisible();
     await expect(hero.locator("[data-label='Host']")).toHaveText("www.example.test");
-    await expect(hero.locator("[data-label='Variants']")).toHaveText("2");
+    await expect(hero.locator("[data-label='Stored entries']")).toHaveText("2");
     await expect(hero.locator("[data-label='Cooldown']")).toHaveText("—");
     expect(
       await page.evaluate(

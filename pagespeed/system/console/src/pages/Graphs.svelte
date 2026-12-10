@@ -60,6 +60,7 @@
     curatedCharts,
     curatedFocus,
     curatedFromLog,
+    liveSavingsFamilies,
     curatedSample,
     keepFocus,
     mergeCurated,
@@ -109,6 +110,8 @@
   /** The module's gauge names; null while (and when) the reply omits the list. */
   let gaugeNames = $state<string[] | null>(null);
   let logView = $state<GraphsView | null>(null);
+  /** The savings families the latest live sample reports (the history sums the same ones). */
+  let liveFamilies = $state<Set<string> | undefined>(undefined);
 
   // Fetch bookkeeping, deliberately not reactive: the read budget must not
   // depend on renders.
@@ -160,6 +163,7 @@
     // change of host never draws it under the new one.
     const sampleHost = activeLensHost(scope, lens) ?? siteHost;
     pushSample(liveSeries, CURATED_GROUP, at, curatedSample(variablesOf(stats), daemon, sampleHost), LIVE_POLL_SECONDS);
+    liveFamilies = liveSavingsFamilies(variablesOf(stats));
     curatedFocus.record(at, sampleHost);
     for (const [name, value] of Object.entries(variablesOf(stats))) {
       liveSeries.register(name, ["value"]);
@@ -316,7 +320,7 @@
     const sampled = graphs.data;
     if (showAll || sampled === undefined || sampled === null) return null;
     const sinceSec = sampled - parseInt(timeRange, 10) * 60;
-    const merged = mergeCurated(curatedFromLog(logView), liveSeries.get(CURATED_GROUP), sinceSec);
+    const merged = mergeCurated(curatedFromLog(logView, liveFamilies), liveSeries.get(CURATED_GROUP), sinceSec);
     const charts = curatedCharts(merged.timestamps, keepFocus(merged.timestamps, merged.raw, curatedFocus, focusHost));
     return { shown: charts.filter((c) => c.hasData), hidden: charts.filter((c) => !c.hasData) };
   });

@@ -414,6 +414,15 @@ describe("overviewVerdict", () => {
     expect(v.text).not.toContain("281 KB");
   });
 
+  it("whole server, savings split: optimization leads and compression is named apart, never added in", () => {
+    const serves = { responses: 400, saved: 10_000_000, optimization: 2_000_000, compression: 8_000_000 };
+    const v = overviewVerdict(input({ optimizer: optimizer({ serves }) }));
+    expect(v.text).toBe(
+      "Working. The optimizer counted 400 optimized responses served from its cache since the optimizer started 3 h ago: 1.91 MB saved by optimization, and 7.63 MB by compression.",
+    );
+    expect(v.text).not.toContain("9.54 MB");
+  });
+
   it("whole server: one response is singular, and served responses that grew state no saving", () => {
     expect(overviewVerdict(input({ optimizer: optimizer({ serves: { responses: 1, saved: 10 } }) })).text).toContain(
       "The optimizer counted 1 optimized response served from its cache, 10.0 B saved",

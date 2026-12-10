@@ -4,7 +4,8 @@
 -->
 
 <script module lang="ts">
-  import { SAVINGS_QUALIFIER } from "$lib/utils/serve-savings";
+  import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER } from "$lib/utils/serve-savings";
+  import { SPLIT_TEXT } from "$lib/data/split-text";
   import { ALERT_RULES, AlertTracker, RATE_ALERT_HOLD_MS } from "$lib/alerts";
   import { createAckStore } from "$lib/utils/finding-acks";
   import { VisitOnce } from "$lib/utils/last-visit";
@@ -42,10 +43,10 @@
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
   import { sizesText, smallerText } from "$lib/utils/delivered";
-  import { moduleSavingsByType, optimizedCopyHitRate, servedOptimizedText } from "$lib/utils/savings";
-  import { TERMS } from "$lib/data/terms";
+  import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
+  import { PER_VIEW_NOTE, TERMS } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
-  import { hostSavingsView } from "$lib/utils/host-savings";
+  import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
   import { activeLensHost } from "$lib/host-lens.svelte";
@@ -217,6 +218,16 @@
   let optimizer = $derived(daemonView?.daemon === "ok" ? optimizerStateText(daemonView.health) : null);
   let availability = $derived(daemonView && daemonView.daemon !== "ok" ? availabilityText(daemonView.daemon) : null);
   let serveSavings = $derived(daemonServeSavings(daemonView?.daemonStats ?? null));
+  // What the optimizer's figure leads with: optimization where it splits its savings.
+  let serveLead = $derived(leadSavings(serveSavings));
+  // A per-host console: what the optimizer's cache served for this site (its per-host figures).
+  let siteServes = $derived.by(() => {
+    if (scope.isGlobal || daemonView?.daemon !== "ok") return null;
+    const view = hostSavingsView(daemonView.daemonStats?.serve_savings_by_host);
+    const site = siteRow(view, consoleHostName(scope.host));
+    return site.row === null ? null : site.row;
+  });
+  let serveLeadLabel = $derived(serveLead?.kind === "optimization" ? SPLIT_TEXT.rewriteLabel : TERMS.savedByOptimizerCache);
   // This sample's module read failed (the server answered, or not at all):
   // the figures on the page, if any, are the last good ones.
   let moduleStale = $derived(moduleError !== null);
@@ -257,6 +268,7 @@
         stateWord: optimizer?.word ?? "",
         serves: daemonView?.daemon === "ok" ? optimizerServes(daemonView.daemonStats) : null,
         startMs: optimizerStart,
+        site: siteServes === null ? null : { host: siteServes.host, saved: siteServes.saved, hits: siteServes.hits },
       },
     }),
   );
@@ -334,17 +346,30 @@
     <!-- The optimizer's transfer savings: the second tile on the whole-server
          console (the leading figure), the muted whole-server card on a per-host console. -->
     {#snippet optimizerSavings(lead: boolean)}
-      {#if serveSavings}
+      {#if serveSavings && serveLead}
         <div data-testid="optimizer-savings">
-          <p class={lead ? "stat-tile-value" : "metric-value figure"} data-testid={lead ? "overview-lead-figure" : undefined}>
-            {formatSignedBytes(serveSavings.saved)}
-          </p>
-          <p class={lead ? "stat-tile-context" : "note figure-context"}>
-            {optimizerBase.warming
-              ? `of ${formatBytes(serveSavings.original)} so far,`
-              : `${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
-            {@render since(optimizerBase, "since-optimizer")}
-          </p>
+          {#if serveLead.kind === "optimization"}
+            <!-- Optimization leads; compression is its own line, never added into the figure. -->
+            <p class={lead ? "stat-tile-value" : "metric-value figure"} data-testid={lead ? "overview-lead-figure" : undefined}>
+              {formatSignedBytes(serveLead.optimization)}
+            </p>
+            <p class={lead ? "stat-tile-context" : "note figure-context"} data-testid="lead-compression">
+              {SPLIT_TEXT.encodingLabel}: {formatSignedBytes(serveLead.compression)}
+            </p>
+            <p class={lead ? "stat-tile-context" : "note figure-context"}>
+              {@render since(optimizerBase, "since-optimizer")}
+            </p>
+          {:else}
+            <p class={lead ? "stat-tile-value" : "metric-value figure"} data-testid={lead ? "overview-lead-figure" : undefined}>
+              {formatSignedBytes(serveSavings.saved)}
+            </p>
+            <p class={lead ? "stat-tile-context" : "note figure-context"}>
+              {optimizerBase.warming
+                ? `of ${formatBytes(serveSavings.original)} so far,`
+                : `${formatPercent(serveSavings.percent, serveSavings.saved)} of ${formatBytes(serveSavings.original)}`}
+              {@render since(optimizerBase, "since-optimizer")}
+            </p>
+          {/if}
         </div>
       {/if}
     {/snippet}
@@ -458,9 +483,22 @@
         {#if cacheTile}
           <section class="card stat-tile" data-testid="tile-cache" aria-labelledby="tile-cache-label">
             {#if optimizerLeads}
-              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.savedByOptimizerCache}</h2>
+              <h2 class="stat-tile-label" id="tile-cache-label">{serveLeadLabel}</h2>
               {@render optimizerSavings(true)}
               <p class="stat-tile-context" data-testid="savings-relation">{SAVINGS_RELATION}</p>
+            {:else if siteServes !== null}
+              <!-- A per-host console: what the optimizer's cache saved for this site. Its
+                   per-host figures do not split compression out, so the label says so. -->
+              <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.savedByOptimizerCache}</h2>
+              <div data-testid="site-optimizer-savings">
+                <p class="stat-tile-value">{formatBytes(siteServes.saved)}</p>
+                <p class="stat-tile-context">
+                  {formatCount(siteServes.hits)} {siteServes.hits === 1 ? "response" : "responses"} for {siteServes.host}, compression included
+                </p>
+                {#if cacheRate && cacheRate.percent !== null && !moduleBase.warming}
+                  <p class="stat-tile-context">{TERMS.servedOptimized}: {formatPercent(cacheRate.percent, cacheRate.served)} of {formatCount(cacheRate.total)} {servedOptimizedText(cacheRate.mode).of}</p>
+                {/if}
+              </div>
             {:else}
               <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.servedOptimized}</h2>
               {@render servedShare(true)}
@@ -524,6 +562,9 @@
                 {/each}
               </tbody>
             </table>
+            {#if rows.some((row) => row.key === perViewRowKey(rows) && row.saved > 0)}
+              <p class="note" data-testid="module-js-per-view">{PER_VIEW_NOTE[perViewRowKey(rows)]}</p>
+            {/if}
           {:else if idle}
             <!-- Nothing counted yet: what to do next, in order. -->
             <EmptyState
@@ -577,13 +618,13 @@
         {/if}
         {#if optimizer && daemonView}
           {#if serveSavings && !optimizerLeads}
-            <p class="metric-label">{TERMS.savedByOptimizerCache}</p>
+            <p class="metric-label">{serveLeadLabel}</p>
             {@render optimizerSavings(false)}
           {:else if !serveSavings}
             <p class="note">Counters {@render since(optimizerBase, "since-optimizer")}</p>
           {/if}
           {#if serveSavings}
-            <p class="note" data-testid="savings-qualifier">{SAVINGS_QUALIFIER}</p>
+            <p class="note" data-testid="savings-qualifier">{serveLead?.kind === "optimization" ? LEAD_QUALIFIER : SAVINGS_QUALIFIER}</p>
           {/if}
           {#if optimizerLeads}
             <!-- The module's own count of those serves, with its share. -->

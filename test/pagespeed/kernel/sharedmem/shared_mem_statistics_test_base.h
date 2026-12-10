@@ -68,6 +68,11 @@ class SharedMemStatisticsTestBase : public testing::Test {
   void TestHistogramPercentileLargestValueInBucket();
   void TestHistogramPercentileNegativeBuckets();
   void TestHistogramPercentileOrderedAcrossBuckets();
+  void TestHistogramTwoDigitBuckets();
+  void TestHistogramTwoDigitBucketsPercentiles();
+  void TestHistogramTwoDigitBucketsChildAttaches();
+  void TestHistogramTwoDigitBucketsLateLayoutIgnored();
+  void TestHistogramIgnoresNotANumber();
   void TestTimedVariableEmulation();
   void TestConsoleStatisticsLogger();
 
@@ -85,6 +90,7 @@ class SharedMemStatisticsTestBase : public testing::Test {
   void TestSetChild();
   void TestClearChild();
   void TestHistogramNoExtraClearChild();
+  void TestHistogramTwoDigitBucketsChild();
 
   // Adds 10x +1 to variable 1, and 10x +2 to variable 2.
   void TestAddChild();
@@ -187,6 +193,29 @@ TYPED_TEST_P(SharedMemStatisticsTestTemplate,
   SharedMemStatisticsTestBase::TestHistogramPercentileOrderedAcrossBuckets();
 }
 
+TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramTwoDigitBuckets) {
+  SharedMemStatisticsTestBase::TestHistogramTwoDigitBuckets();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramTwoDigitBucketsPercentiles) {
+  SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsPercentiles();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramTwoDigitBucketsChildAttaches) {
+  SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsChildAttaches();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate,
+             TestHistogramTwoDigitBucketsLateLayoutIgnored) {
+  SharedMemStatisticsTestBase::TestHistogramTwoDigitBucketsLateLayoutIgnored();
+}
+
+TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramIgnoresNotANumber) {
+  SharedMemStatisticsTestBase::TestHistogramIgnoresNotANumber();
+}
+
 TYPED_TEST_P(SharedMemStatisticsTestTemplate, TestHistogramNoExtraClear) {
   SharedMemStatisticsTestBase::TestHistogramNoExtraClear();
 }
@@ -205,7 +234,11 @@ REGISTER_TYPED_TEST_SUITE_P(
     TestHistogramPercentileRoundedBucketBound,
     TestHistogramPercentileLargestValueInBucket,
     TestHistogramPercentileNegativeBuckets,
-    TestHistogramPercentileOrderedAcrossBuckets, TestTimedVariableEmulation);
+    TestHistogramPercentileOrderedAcrossBuckets, TestHistogramTwoDigitBuckets,
+    TestHistogramTwoDigitBucketsPercentiles,
+    TestHistogramTwoDigitBucketsChildAttaches,
+    TestHistogramTwoDigitBucketsLateLayoutIgnored,
+    TestHistogramIgnoresNotANumber, TestTimedVariableEmulation);
 
 GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SharedMemStatisticsTestTemplate);
 

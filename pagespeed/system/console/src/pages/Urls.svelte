@@ -263,6 +263,9 @@
         </p>
       </div>
     {:else}
+      <p class="note" data-testid="urls-entries-note">
+        Stored entries: the URL's optimized variants plus the records the optimizer keeps with them (the original and its content hash).
+      </p>
       <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="table-frame reads-across-container" role="region" aria-label="URL index" tabindex="0">
@@ -271,7 +274,7 @@
             <tr>
               <SortableHeader label="URL" active={sort.key === "url"} ascending={sort.asc} onsort={() => onsort("url")} />
               <SortableHeader label="Host" active={sort.key === "host"} ascending={sort.asc} onsort={() => onsort("host")} />
-              <SortableHeader label="Variants" active={sort.key === "variants"} ascending={sort.asc} onsort={() => onsort("variants")} align="right" />
+              <SortableHeader label="Stored entries" active={sort.key === "variants"} ascending={sort.asc} onsort={() => onsort("variants")} align="right" />
               <th scope="col">Cooldown</th>
             </tr>
           </thead>
@@ -287,7 +290,7 @@
                   {/if}
                 </th>
                 <td data-label="Host">{row.host}</td>
-                <td class="num" data-label="Variants">{formatCount(row.variants)}</td>
+                <td class="num" data-label="Stored entries">{formatCount(row.variants)}</td>
                 <td data-label="Cooldown">
                   {#if row.cooldown}
                     <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? "In cooldown"}</span>

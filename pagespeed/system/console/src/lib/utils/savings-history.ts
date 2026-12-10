@@ -28,7 +28,7 @@ export const SAVINGS_LOG_VARIABLES: readonly string[] = [
 const OWN = DELIVERED_FAMILIES.find((f) => f.key === "module") ?? DELIVERED_FAMILIES[0];
 
 /** The log's samples as a view of the Savings group (timestamps in epoch seconds). */
-export function savingsFromLog(view: GraphsView | null): LiveSeriesView {
+export function savingsFromLog(view: GraphsView | null, liveFamilies?: ReadonlySet<string>): LiveSeriesView {
   const names = [...SAVINGS_SERIES];
   if (view === null || view.kind !== "data") return { names, timestamps: [], series: names.map(() => []) };
   const byName = new Map(view.graphs.map((g) => [g.name, g.data]));
@@ -49,7 +49,7 @@ export function savingsFromLog(view: GraphsView | null): LiveSeriesView {
   const series: Sample[][] = names.map(() => []);
   timestamps.forEach((_, i) => {
     const row: Record<(typeof SAVINGS_SERIES)[number], Sample> = {
-      "module.bytes_saved": moduleSavedAt((name) => at(name, i)),
+      "module.bytes_saved": moduleSavedAt((name) => at(name, i), liveFamilies),
       "optimizer.bytes_saved": null,
       "module.delivered_original": sum(OWN.types.map((t) => t.original), i),
       "module.delivered_sent": sum(OWN.types.map((t) => t.optimized), i),

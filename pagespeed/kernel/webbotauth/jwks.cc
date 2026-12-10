@@ -4,8 +4,11 @@
 #include "pagespeed/kernel/webbotauth/jwks.h"
 
 #include <cstdint>
+#include <set>
+#include <utility>
 #include <vector>
 
+#include "openssl/sha.h"
 #include "pagespeed/kernel/webbotauth/base64.h"
 
 namespace net_instaweb {
@@ -248,53 +251,54 @@ bool ParseJwkObject(JsonScanner* sc, Jwk* jwk) {
   }
 }
 
-bool JwkMatches(const Jwk& jwk, StringPiece kid, GoogleString* raw_key_32,
-                bool allow_kidless) {
+// Validate a parsed JWK as an OKP/Ed25519 key and, if valid, fill *key with
+// its kid (possibly empty; see IsJwkThumbprintShaped), RFC 7638 thumbprint and
+// raw 32-byte key.
+bool JwkToDirectoryKey(const Jwk& jwk, DirectoryKey* key) {
   if (jwk.kty != "OKP") return false;
   if (jwk.crv != "Ed25519") return false;
-  // If the JWK specifies a kid it must equal the requested keyid. A kid-less JWK
-  // is accepted only when allow_kidless is set, i.e. a single-JWK directory
-  // (one key, host already allowlisted). In a JWKS *array* a kid-less entry must
-  // NOT match an arbitrary requested keyid: that would let the holder of a
-  // low-trust kid-less key impersonate any registered (e.g. verified-bot) keyid
-  // -- the key-directory fail-open the lookup is required to prevent.
-  if (jwk.kid.empty()) {
-    if (!allow_kidless) return false;
-  } else if (StringPiece(jwk.kid) != kid) {
-    return false;
+  if (jwk.x.empty()) return false;
+  GoogleString raw;
+  if (!Base64UrlDecode(jwk.x, &raw)) return false;
+  if (raw.size() != 32) return false;
+  // The thumbprint is computed over the canonical encoding of the decoded
+  // key, so a padded `x` or one with non-zero trailing bits names the same key
+  // by the same thumbprint.
+  key->thumbprint = Ed25519JwkThumbprint(Base64UrlEncodeUnpadded(raw));
+  // A `kid` in thumbprint form must be this key's own thumbprint; any other
+  // such `kid` is ignored, so a thumbprint only ever names the key it is the
+  // thumbprint of.
+  if (IsJwkThumbprintShaped(jwk.kid) && jwk.kid != key->thumbprint) {
+    key->kid.clear();
+  } else {
+    key->kid = jwk.kid;
   }
-  if (jwk.x.empty()) return false;
-  GoogleString raw;
-  if (!Base64UrlDecode(jwk.x, &raw)) return false;
-  if (raw.size() != 32) return false;
-  *raw_key_32 = raw;
-  return true;
-}
-
-// Validate a parsed JWK as a kid-BEARING OKP/Ed25519 key and, if valid, output
-// its kid + raw 32-byte key. Used by the enumeration path (warm-fetch); a kid is
-// REQUIRED here because the cache is keyed by (host, kid).
-bool JwkToKidKey(const Jwk& jwk, GoogleString* kid_out,
-                 GoogleString* raw_key_32) {
-  if (jwk.kty != "OKP") return false;
-  if (jwk.crv != "Ed25519") return false;
-  if (jwk.kid.empty()) return false;  // cannot cache-key a kid-less entry
-  if (jwk.x.empty()) return false;
-  GoogleString raw;
-  if (!Base64UrlDecode(jwk.x, &raw)) return false;
-  if (raw.size() != 32) return false;
-  *kid_out = jwk.kid;
-  *raw_key_32 = raw;
+  key->raw_key_32 = std::move(raw);
   return true;
 }
 
 }  // namespace
 
-bool ExtractEd25519Key(StringPiece jwks_document, StringPiece kid,
-                       GoogleString* raw_key_32) {
+GoogleString Ed25519JwkThumbprint(StringPiece x_member) {
+  // RFC 7638 section 3: the required members of an OKP key (RFC 8037 section
+  // 2) in lexicographic order, no whitespace. `x` is base64url, so it never
+  // needs JSON escaping.
+  const GoogleString canonical =
+      StrCat("{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"", x_member, "\"}");
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  SHA256(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size(),
+         digest);
+  return Base64UrlEncodeUnpadded(
+      StringPiece(reinterpret_cast<const char*>(digest), sizeof(digest)));
+}
+
+size_t ParseEd25519Keys(StringPiece jwks_document,
+                        std::vector<DirectoryKey>* out, bool* single_jwk) {
+  if (single_jwk != nullptr) *single_jwk = false;
+  const size_t before = out->size();
   JsonScanner sc(jwks_document);
   sc.SkipWs();
-  if (sc.Peek() != '{') return false;
+  if (sc.Peek() != '{') return 0;
 
   // Two accepted shapes:
   //   (1) JWKS: { "keys": [ {jwk}, ... ] }
@@ -303,62 +307,6 @@ bool ExtractEd25519Key(StringPiece jwks_document, StringPiece kid,
   // treat the top-level object as a single JWK.
   size_t start = sc.pos();
 
-  // Attempt shape (1): scan members looking for "keys".
-  if (!sc.Consume('{')) return false;
-  sc.SkipWs();
-  bool found_keys = false;
-  if (!sc.Consume('}')) {
-    while (true) {
-      GoogleString key;
-      if (!sc.ParseString(&key)) break;
-      if (!sc.Consume(':')) break;
-      if (key == "keys") {
-        found_keys = true;
-        // Parse array of JWK objects.
-        if (!sc.Consume('[')) return false;
-        sc.SkipWs();
-        if (sc.Consume(']')) return false;  // empty keys
-        while (true) {
-          Jwk jwk;
-          if (!ParseJwkObject(&sc, &jwk)) return false;
-          // Array shape: a kid is required; a kid-less entry must not wildcard.
-          if (JwkMatches(jwk, kid, raw_key_32, /*allow_kidless=*/false)) {
-            return true;
-          }
-          if (sc.Consume(',')) continue;
-          if (sc.Consume(']')) break;
-          return false;
-        }
-        return false;  // walked all keys, no match
-      } else {
-        if (!sc.SkipValue()) break;
-      }
-      if (sc.Consume(',')) continue;
-      break;
-    }
-  }
-
-  if (found_keys) return false;
-
-  // Shape (2): single JWK object.
-  JsonScanner sc2(jwks_document);
-  sc2.set_pos(start);
-  Jwk jwk;
-  if (!ParseJwkObject(&sc2, &jwk)) return false;
-  // Single-JWK shape: a missing kid is the documented operator convenience.
-  return JwkMatches(jwk, kid, raw_key_32, /*allow_kidless=*/true);
-}
-
-size_t ExtractAllEd25519Keys(
-    StringPiece jwks_document,
-    std::vector<std::pair<GoogleString, GoogleString> >* out) {
-  const size_t before = out->size();
-  JsonScanner sc(jwks_document);
-  sc.SkipWs();
-  if (sc.Peek() != '{') return 0;
-  size_t start = sc.pos();
-
-  // Shape (1): { "keys": [ {jwk}, ... ] } -- enumerate every kid-bearing key.
   if (!sc.Consume('{')) return 0;
   sc.SkipWs();
   bool found_keys = false;
@@ -375,10 +323,8 @@ size_t ExtractAllEd25519Keys(
         while (true) {
           Jwk jwk;
           if (!ParseJwkObject(&sc, &jwk)) return out->size() - before;
-          GoogleString kid, raw;
-          if (JwkToKidKey(jwk, &kid, &raw)) {
-            out->push_back(std::make_pair(kid, raw));
-          }
+          DirectoryKey dk;
+          if (JwkToDirectoryKey(jwk, &dk)) out->push_back(std::move(dk));
           if (sc.Consume(',')) continue;
           if (sc.Consume(']')) break;
           return out->size() - before;
@@ -394,17 +340,92 @@ size_t ExtractAllEd25519Keys(
 
   if (found_keys) return out->size() - before;
 
-  // Shape (2): single JWK object. Only emit if it carries a kid (a kid-less
-  // single JWK cannot be cache-keyed -- it stays a local-file-only convenience).
+  // Shape (2): single JWK object.
   JsonScanner sc2(jwks_document);
   sc2.set_pos(start);
   Jwk jwk;
   if (!ParseJwkObject(&sc2, &jwk)) return 0;
-  GoogleString kid, raw;
-  if (JwkToKidKey(jwk, &kid, &raw)) {
-    out->push_back(std::make_pair(kid, raw));
+  DirectoryKey dk;
+  if (JwkToDirectoryKey(jwk, &dk)) {
+    out->push_back(std::move(dk));
+    if (single_jwk != nullptr) *single_jwk = true;
   }
   return out->size() - before;
+}
+
+bool IsJwkThumbprintShaped(StringPiece s) {
+  if (s.size() != 43) return false;
+  for (char c : s) {
+    const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+const DirectoryKey* FindDirectoryKey(const std::vector<DirectoryKey>& keys,
+                                     StringPiece keyid) {
+  if (keyid.empty()) return nullptr;
+  for (const DirectoryKey& key : keys) {
+    if (StringPiece(key.thumbprint) == keyid) return &key;
+  }
+  for (const DirectoryKey& key : keys) {
+    if (!key.kid.empty() && StringPiece(key.kid) == keyid) return &key;
+  }
+  return nullptr;
+}
+
+bool SingleKidlessKeyMatches(const std::vector<DirectoryKey>& keys,
+                             StringPiece keyid) {
+  if (keys.size() != 1 || !keys[0].kid.empty()) return false;
+  // A keyid in thumbprint form names one key only: the wildcard never
+  // stands in for another key's thumbprint.
+  return !IsJwkThumbprintShaped(keyid) ||
+         StringPiece(keys[0].thumbprint) == keyid;
+}
+
+bool ExtractEd25519Key(StringPiece jwks_document, StringPiece kid,
+                       GoogleString* raw_key_32) {
+  std::vector<DirectoryKey> keys;
+  bool single_jwk = false;
+  ParseEd25519Keys(jwks_document, &keys, &single_jwk);
+  const DirectoryKey* match = FindDirectoryKey(keys, kid);
+  // Single-JWK shape: a missing kid is the documented operator convenience.
+  // In a JWKS *array* a kid-less entry must NOT match an arbitrary requested
+  // keyid: that would let the holder of a low-trust kid-less key impersonate
+  // any registered (e.g. verified-bot) keyid. It matches by thumbprint only.
+  if (match == nullptr && single_jwk && SingleKidlessKeyMatches(keys, kid)) {
+    match = &keys[0];
+  }
+  if (match == nullptr) return false;
+  *raw_key_32 = match->raw_key_32;
+  return true;
+}
+
+size_t AppendKeyIdPairs(
+    const std::vector<DirectoryKey>& keys,
+    std::vector<std::pair<GoogleString, GoogleString> >* out) {
+  const size_t before = out->size();
+  // Every thumbprint first, so a thumbprint wins over an equal kid of
+  // another key, the same precedence FindDirectoryKey applies.
+  std::set<GoogleString> emitted;
+  for (const DirectoryKey& key : keys) {
+    if (!emitted.insert(key.thumbprint).second) continue;
+    out->push_back(std::make_pair(key.thumbprint, key.raw_key_32));
+  }
+  for (const DirectoryKey& key : keys) {
+    if (key.kid.empty() || !emitted.insert(key.kid).second) continue;
+    out->push_back(std::make_pair(key.kid, key.raw_key_32));
+  }
+  return out->size() - before;
+}
+
+size_t ExtractAllEd25519Keys(
+    StringPiece jwks_document,
+    std::vector<std::pair<GoogleString, GoogleString> >* out) {
+  std::vector<DirectoryKey> keys;
+  ParseEd25519Keys(jwks_document, &keys);
+  return AppendKeyIdPairs(keys, out);
 }
 
 }  // namespace webbotauth

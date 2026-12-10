@@ -991,8 +991,10 @@ test("the rewrite-time figures are labelled for what they are, not as delivered 
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const card = page.getByTestId("savings-module-card");
   await expect(card.getByRole("heading", { name: /Saved at rewrite time/ })).toBeVisible();
-  await expect(page.getByTestId("savings-module-note")).toContainText("Counted once per resource, when it is first optimized");
-  await expect(page.getByTestId("savings-module-note")).toContainText("With a warm cache");
+  // Inline scripts are minified on every page view: the note never claims "once per resource" for them.
+  await expect(page.getByTestId("savings-module-note")).toContainText("counted when first optimized");
+  await expect(page.getByTestId("savings-module-note")).toContainText("Inline scripts are minified again on every page view");
+  await expect(page.getByTestId("savings-module-note")).not.toContainText("once per resource");
   await expect(card).not.toContainText("delivery");
 });
 
@@ -1268,4 +1270,66 @@ test("no optimizer connected: the optimizer-cache family says it stays empty, no
   await expect(empty).not.toContainText("yet");
   // The server's own family is unaffected.
   await expect(page.getByTestId("savings-delivered-module-total")).toContainText("38.5 MB");
+});
+
+test("with the optimizer's split, optimization leads and compression is its own figure, never added in", async ({ page }) => {
+  // CSS served compressed, almost nothing saved by optimizing it: the
+  // headline used to be the combined figure.
+  const daemon = F.DAEMON_STATS.body as Record<string, unknown>;
+  const stats = {
+    ...daemon,
+    serve_savings: {
+      css: {
+        hits: 100,
+        original_bytes: 10_000_000,
+        optimized_bytes: 2_000_000,
+        split: { original_bytes: 10_000_000, compressed_original_bytes: 2_010_000, optimized_bytes: 2_000_000 },
+      },
+    },
+  };
+  await mockAdmin(page, "pagespeed_global_admin", {
+    stats_json: F.STATS_GLOBAL,
+    "v1/daemon/health": HEALTH_OK,
+    "v1/daemon/stats": { status: 200, body: stats },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  const card = page.getByTestId("savings-optimizer-card");
+  await expect(card.getByText("Saved by optimization", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("savings-optimizer-total")).toHaveText("9.77 KB");
+  await expect(page.getByTestId("savings-optimizer-compression")).toHaveText("7.62 MB");
+  await expect(page.getByTestId("savings-optimizer-together")).toContainText("Together with compression: 7.63 MB");
+  await expect(page.getByTestId("savings-qualifier")).toContainText("counted apart");
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  const tile = page.getByTestId("tile-cache");
+  await expect(tile.getByRole("heading", { name: "Saved by optimization" })).toBeVisible();
+  await expect(tile.getByTestId("overview-lead-figure")).toHaveText("9.77 KB");
+  await expect(tile.getByTestId("lead-compression")).toContainText("Saved by mod_pagespeed compression: 7.62 MB");
+  await expect(page.getByTestId("health-summary")).toContainText("9.77 KB saved by optimization, and 7.62 MB by compression");
+});
+
+test("an optimization-led headline lists what is not yet attributed, so its lines add up to the combined figure", async ({ page }) => {
+  const daemon = F.DAEMON_STATS.body as Record<string, unknown>;
+  const stats = {
+    ...daemon,
+    serve_savings: {
+      css: {
+        hits: 100,
+        original_bytes: 10_000_000,
+        optimized_bytes: 2_000_000,
+        // 95% of the bytes split; the rest is not yet attributed.
+        split: { original_bytes: 9_500_000, compressed_original_bytes: 1_910_000, optimized_bytes: 1_900_000 },
+      },
+    },
+  };
+  await mockAdmin(page, "pagespeed_global_admin", {
+    stats_json: F.STATS_GLOBAL,
+    "v1/daemon/health": HEALTH_OK,
+    "v1/daemon/stats": { status: 200, body: stats },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/savings");
+  await expect(page.getByTestId("savings-optimizer-total")).toHaveText("9.77 KB");
+  await expect(page.getByTestId("savings-optimizer-compression")).toHaveText("7.24 MB");
+  await expect(page.getByTestId("savings-optimizer-unsplit")).toHaveText("391 KB");
+  await expect(page.getByTestId("savings-optimizer-coverage")).toHaveText("The split covers 95% of the served bytes.");
+  await expect(page.getByTestId("savings-optimizer-together")).toContainText("Together with compression: 7.63 MB");
 });

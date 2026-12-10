@@ -114,6 +114,11 @@ void SplitHistogram::SetSuggestedNumBuckets(int i) {
   rw_->SetSuggestedNumBuckets(i);
 }
 
+void SplitHistogram::SetTwoDigitBuckets(int max_power_of_ten) {
+  w_->SetTwoDigitBuckets(max_power_of_ten);
+  rw_->SetTwoDigitBuckets(max_power_of_ten);
+}
+
 double SplitHistogram::BucketStart(int index) {
   return rw_->BucketStart(index);
 }

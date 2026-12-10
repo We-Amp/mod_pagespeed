@@ -14,6 +14,7 @@
 <script lang="ts">
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
+  import { liveSavingsFamilies } from "$lib/utils/graphs-curated";
   // Savings: "how much am I saving?" -- first what was delivered (the sizes
   // of optimized responses, counted each time one is sent), then the module's
   // savings at rewrite time and the optimizer's own cache-serve figures, each
@@ -65,8 +66,9 @@
     servedOptimizedText,
     splitSummaryText,
   } from "$lib/utils/savings";
-  import { TERMS } from "$lib/data/terms";
-  import { SAVINGS_QUALIFIER, serveSavingsView } from "$lib/utils/serve-savings";
+  import { REWRITE_TIME_NOTE, TERMS } from "$lib/data/terms";
+  import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER, serveSavingsView, togetherText, unsplitText, UNSPLIT_SHOWN_BYTES } from "$lib/utils/serve-savings";
+  import { SPLIT_TEXT } from "$lib/data/split-text";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { consoleHostName, hostRow, hostSavingsView, siteRow } from "$lib/utils/host-savings";
@@ -194,6 +196,14 @@
   let reasons = $derived(reasonRows(vars, updatedAt ?? undefined, NOT_OPTIMIZED));
   let good = $derived(reasonRows(vars, updatedAt ?? undefined, ALREADY_GOOD) ?? []);
   let serveView = $derived(serveSavingsView(daemonView?.daemonStats?.serve_savings));
+  // What the optimizer's figure leads with: optimization where it splits its savings.
+  let lead = $derived(leadSavings(serveView?.total ?? null));
+  /** "Not yet attributed" beside an optimization-led headline, from 1 KB either way (as in the split line); null below. */
+  let leadUnsplit = $derived.by(() => {
+    const split = lead?.kind === "optimization" ? lead.total.split : null;
+    if (split === null || split.coverage >= 1) return null;
+    return Math.abs(split.unsplit) >= UNSPLIT_SHOWN_BYTES || split.unsplitOver > 0 ? unsplitText(split) : null;
+  });
   // Serve savings per host: the lens host on the whole-server console, the
   // console's own host on a per-vhost one (never a lens there).
   let byHost = $derived(hostSavingsView(daemonView?.daemonStats?.serve_savings_by_host));
@@ -320,7 +330,7 @@
     const live = liveSeries.get(SAVINGS_GROUP);
     if (sampled === undefined && live === null) return null;
     // The logged history first, so the chart draws on the first visit.
-    const view = mergeSavings(savingsFromLog(logView), live);
+    const view = mergeSavings(savingsFromLog(logView, liveSavingsFamilies(vars)), live);
     if (view.timestamps.length < 2) return null;
     // Bytes saved per second: the rate view divides by the seconds between
     // samples, so poll-spacing jitter is not a chart artefact.
@@ -479,8 +489,7 @@
         {#if rows && total && summary}
           <RefreshNotice error={moduleError} />
           <p class="note" data-testid="savings-module-note">
-            Counted once per resource, when it is first optimized, not each time it is sent. With a warm cache little is
-            optimized anew, so a small figure here is normal; what visitors received is under Delivered savings.
+            {REWRITE_TIME_NOTE}{#if rows.some((r) => r.key === "js_inline")} Here inline scripts have their own row.{/if} What visitors received is under Delivered savings.
           </p>
           {#if summary.active || total.saved > 0}
             <dl class="figures">
@@ -614,21 +623,49 @@
             <div class="headlines">
             <div class="headline">
             <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer">Optimizer counters (since optimizer restart)</h3>
-            <dl class="figures">
-              <div class="figure">
-                <dt class="metric-label">{TERMS.savedByOptimizerCache}</dt>
-                <dd class="metric-value num" data-testid="savings-optimizer-total">
-                  {formatSignedBytes(serveView.total.saved)}
-                  <span class="detail metric-context"
-                    >{#if optimizerSince?.warming}of {formatBytes(serveView.total.original)}; {TOO_EARLY}{:else}{formatPercent(serveView.total.percent, serveView.total.saved)} of {formatBytes(
-                        serveView.total.original,
-                      )}{/if}</span
-                  >
-                </dd>
-              </div>
-            </dl>
-            <p class="note" data-testid="savings-qualifier">{SAVINGS_QUALIFIER}</p>
-            <SavingsSplitLine split={serveView.total.split} />
+            {#if lead?.kind === "optimization"}
+              <!-- Optimization leads; compression is its own labelled figure, never added in. -->
+              <dl class="figures">
+                <div class="figure">
+                  <dt class="metric-label">{SPLIT_TEXT.rewriteLabel}</dt>
+                  <dd class="metric-value num" data-testid="savings-optimizer-total">{formatSignedBytes(lead.optimization)}</dd>
+                </div>
+                <div class="figure">
+                  <dt class="metric-label">{SPLIT_TEXT.encodingLabel}</dt>
+                  <dd class="metric-value metric-secondary num" data-testid="savings-optimizer-compression">{formatSignedBytes(lead.compression)}</dd>
+                </div>
+                {#if leadUnsplit !== null}
+                  <!-- The rest of the combined figure, so the lines add up to it. -->
+                  <div class="figure">
+                    <dt class="metric-label">{SPLIT_TEXT.unsplitLabel}</dt>
+                    <dd class="metric-value metric-secondary num" data-testid="savings-optimizer-unsplit">{leadUnsplit}</dd>
+                  </div>
+                {/if}
+              </dl>
+              {#if leadUnsplit !== null && lead.total.split !== null}
+                <p class="note" data-testid="savings-optimizer-coverage">{SPLIT_TEXT.coverageNote(Math.floor(lead.total.split.coverage * 100))}</p>
+              {/if}
+              <p class="note" data-testid="savings-qualifier">{LEAD_QUALIFIER}</p>
+              <p class="note" data-testid="savings-optimizer-together">
+                {#if optimizerSince?.warming}Together with compression: {formatSignedBytes(serveView.total.saved)} of {formatBytes(serveView.total.original)}; {TOO_EARLY}{:else}{togetherText(serveView.total)}{/if}
+              </p>
+            {:else}
+              <dl class="figures">
+                <div class="figure">
+                  <dt class="metric-label">{TERMS.savedByOptimizerCache}</dt>
+                  <dd class="metric-value num" data-testid="savings-optimizer-total">
+                    {formatSignedBytes(serveView.total.saved)}
+                    <span class="detail metric-context"
+                      >{#if optimizerSince?.warming}of {formatBytes(serveView.total.original)}; {TOO_EARLY}{:else}{formatPercent(serveView.total.percent, serveView.total.saved)} of {formatBytes(
+                          serveView.total.original,
+                        )}{/if}</span
+                    >
+                  </dd>
+                </div>
+              </dl>
+              <p class="note" data-testid="savings-qualifier">{SAVINGS_QUALIFIER}</p>
+              <SavingsSplitLine split={serveView.total.split} />
+            {/if}
             <p class="since" data-testid="since-optimizer" title={optimizerSince?.iso ?? undefined}>
               {optimizerSince?.text ?? "since restart"} (optimizer restart)
               {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
@@ -670,6 +707,8 @@
                 The optimizer served more bytes than the originals on some responses; those count as negative savings above.
               </p>
             {/if}
+            <!-- The optimizer's own figures again: not the module counters of the headline beside them. -->
+            <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer-types">Optimizer counters by type (since optimizer restart)</h3>
             <table class="data-inline breakdown reads-across" data-testid="savings-optimizer-table" aria-label="Optimizer cache serves, by type">
               <thead>
                 <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">Of original</th><th scope="col">Saved %</th></tr>
@@ -742,9 +781,15 @@
             {#if encodingsNote}
               <p class="note" data-testid="savings-encodings-note">{encodingsNote}</p>
             {/if}
-            {#if pending !== null && pending > 0}
+            {#if pending !== null && pending.pending > 0}
               <p class="note" data-testid="savings-pending">
-                Not yet optimized (pending or cold, across all types): {formatCount(pending)} requests
+                Waiting to be optimized (all types): {formatCount(pending.pending)} {pending.pending === 1 ? "request" : "requests"}
+              </p>
+            {/if}
+            {#if pending !== null && pending.cold > 0}
+              <p class="note" data-testid="savings-cold">
+                Answered with the original because nothing is stored for them (typically pages and other types the optimizer does not keep):
+                {formatCount(pending.cold)} {pending.cold === 1 ? "request" : "requests"}
               </p>
             {/if}
             {#if serveView.notServed.length > 0}
@@ -844,6 +889,10 @@
 </div>
 
 <style>
+  /* Compression, shown beside the optimization figure: same scale, one step down. */
+  .metric-secondary {
+    font-size: var(--ps-font-size-xl);
+  }
   .cards {
     display: grid;
     gap: var(--ps-space-md);

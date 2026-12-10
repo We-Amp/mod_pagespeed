@@ -10,6 +10,7 @@
 
 #include "pagespeed/kernel/webbotauth/verifier.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -17,12 +18,14 @@
 #include "gtest/gtest.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/webbotauth/base64.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
 #include "pagespeed/kernel/webbotauth/header_parser.h"
 #include "pagespeed/kernel/webbotauth/jwks.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/signature_base.h"
+#include "pagespeed/kernel/webbotauth/static_key_directory.h"
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -596,6 +599,122 @@ TEST_F(VerifierTest, KeyNotFoundIsUnknown) {
   VerifiedBotRegistry registry;
   VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
   EXPECT_EQ(Verdict::kUnknown, r.verdict) << "reason=" << r.reason;
+}
+
+// A directory with two keys and no `kid` members: a request signed by either
+// key with keyid = that key's RFC 7638 thumbprint verifies, and the thumbprint
+// works as a verified-bot registry key. A keyid that matches no thumbprint and
+// no kid stays unknown.
+TEST_F(VerifierTest, KidlessDirectoryKeysVerifyByThumbprint) {
+  unsigned char seed2[32];
+  for (int i = 0; i < 32; ++i) seed2[i] = static_cast<unsigned char>(200 - i);
+  unsigned char pub2[32];
+  unsigned char priv2[64];
+  ed25519_create_keypair(pub2, priv2, seed2);
+
+  const GoogleString x1 = Base64UrlEncodeNoPad(pub_);
+  const GoogleString x2 = Base64UrlEncodeNoPad(
+      StringPiece(reinterpret_cast<const char*>(pub2), 32));
+  const GoogleString doc =
+      StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x1,
+             "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x2, "\"}]}");
+  StaticKeyDirectory file_dir(doc);
+
+  const GoogleString tp1 = Ed25519JwkThumbprint(x1);
+  const GoogleString tp2 = Ed25519JwkThumbprint(x2);
+  VerifiedBotRegistry registry;
+  registry.Register(tp2, "MappedBot");
+
+  unsigned char saved_pub[32];
+  unsigned char saved_priv[64];
+  memcpy(saved_pub, public_key_, 32);
+  memcpy(saved_priv, private_key_, 64);
+  struct Signer {
+    const unsigned char* pub;
+    const unsigned char* priv;
+    GoogleString keyid;
+    Verdict expected;
+  };
+  const Signer signers[] = {
+      {saved_pub, saved_priv, tp1, Verdict::kSignedAgent},
+      {pub2, priv2, tp2, Verdict::kVerifiedBot},
+      {saved_pub, saved_priv, "not-a-thumbprint", Verdict::kUnknown},
+  };
+  for (const Signer& signer : signers) {
+    memcpy(public_key_, signer.pub, 32);
+    memcpy(private_key_, signer.priv, 64);
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", signer.keyid),
+         StrParam("alg", "ed25519"), StrParam("tag", kWebBotAuthTag)},
+        &req, &si, &s);
+    VerifyResult r = VerifyAndClassify(req, &file_dir, registry, now_);
+    EXPECT_EQ(signer.expected, r.verdict)
+        << "keyid=" << signer.keyid << " reason=" << r.reason;
+    memcpy(public_key_, saved_pub, 32);
+    memcpy(private_key_, saved_priv, 64);
+  }
+}
+
+// A key whose kid is another key's thumbprint is not matched by that kid: a
+// keyid in thumbprint form resolves only to the key it is the thumbprint of.
+TEST_F(VerifierTest, ThumbprintKeyidMatchesOnlyItsOwnKey) {
+  unsigned char seed2[32];
+  for (int i = 0; i < 32; ++i) seed2[i] = static_cast<unsigned char>(100 + i);
+  unsigned char pub2[32];
+  unsigned char priv2[64];
+  ed25519_create_keypair(pub2, priv2, seed2);
+  const GoogleString x1 = Base64UrlEncodeNoPad(pub_);
+  const GoogleString x2 = Base64UrlEncodeNoPad(
+      StringPiece(reinterpret_cast<const char*>(pub2), 32));
+  const GoogleString tp2 = Ed25519JwkThumbprint(x2);
+
+  // This key's kid is another key's thumbprint.
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(
+      &cache, "wba", kTestHost,
+      StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"", tp2,
+             "\",\"x\":\"", x1, "\"}]}"),
+      now_, 3600);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  StaticKeyDirectory local_file(StrCat(
+      "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x2, "\"}]}"));
+  ChainedKeyDirectoryProvider provider({&fetched, &local_file});
+  VerifiedBotRegistry registry;
+  registry.Register(tp2, "MappedBot");
+
+  auto verify = [&](StringPiece keyid) {
+    RequestView req;
+    GoogleString si, s;
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", keyid),
+         StrParam("alg", "ed25519"), StrParam("tag", kWebBotAuthTag)},
+        &req, &si, &s);
+    return VerifyAndClassify(req, &provider, registry, now_);
+  };
+
+  // Signed by the key whose kid is the other key's thumbprint, with that
+  // thumbprint as keyid.
+  VerifyResult r1 = verify(tp2);
+  EXPECT_EQ(Verdict::kUnknown, r1.verdict) << "reason=" << r1.reason;
+  EXPECT_NE("MappedBot", r1.bot_name);
+
+  // Signed by the key the thumbprint belongs to.
+  unsigned char saved_pub[32];
+  unsigned char saved_priv[64];
+  memcpy(saved_pub, public_key_, 32);
+  memcpy(saved_priv, private_key_, 64);
+  memcpy(public_key_, pub2, 32);
+  memcpy(private_key_, priv2, 64);
+  VerifyResult r2 = verify(tp2);
+  memcpy(public_key_, saved_pub, 32);
+  memcpy(private_key_, saved_priv, 64);
+  EXPECT_EQ(Verdict::kVerifiedBot, r2.verdict) << "reason=" << r2.reason;
+  EXPECT_EQ("MappedBot", r2.bot_name);
 }
 
 // --- Covered-components / tag-filtering (upstreamed from the optimizer) ---
@@ -1185,6 +1304,119 @@ TEST(CacheEntryCodecTest, RoundTrip) {
   EXPECT_EQ(key32, k);
   EXPECT_EQ(1000, fetched);
   EXPECT_EQ(1300, expires);
+}
+
+// RFC 8037 Appendix A.3: the RFC 7638 JWK SHA-256 thumbprint of the
+// Appendix A.2 Ed25519 public key.
+TEST(JwksTest, Ed25519ThumbprintKnownAnswer) {
+  EXPECT_EQ(
+      "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+      Ed25519JwkThumbprint("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"));
+}
+
+TEST(Base64Test, UrlEncodeUnpaddedRoundTrips) {
+  EXPECT_EQ("", Base64UrlEncodeUnpadded(""));
+  EXPECT_EQ("QQ", Base64UrlEncodeUnpadded("A"));
+  EXPECT_EQ("QUI", Base64UrlEncodeUnpadded("AB"));
+  EXPECT_EQ("QUJD", Base64UrlEncodeUnpadded("ABC"));
+  EXPECT_EQ("-_8", Base64UrlEncodeUnpadded("\xfb\xff"));
+  GoogleString raw32(32, '\x07');
+  GoogleString back;
+  ASSERT_TRUE(Base64UrlDecode(Base64UrlEncodeUnpadded(raw32), &back));
+  EXPECT_EQ(raw32, back);
+}
+
+// A key directory whose keys carry no `kid` (as several published directories
+// do): the signature's keyid is the key's RFC 7638 thumbprint, and the key is
+// found by it.
+TEST(JwksTest, KidlessKeysResolveByThumbprint) {
+  const char kRfcX[] = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+  GoogleString raw2(32, '\x07');
+  GoogleString x2 = Base64UrlEncodeNoPad(raw2);
+  GoogleString doc =
+      StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kRfcX,
+             "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x2, "\"}]}");
+  GoogleString out;
+  ASSERT_TRUE(ExtractEd25519Key(
+      doc, "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", &out));
+  GoogleString expected;
+  ASSERT_TRUE(Base64UrlDecode(kRfcX, &expected));
+  EXPECT_EQ(expected, out);
+  ASSERT_TRUE(ExtractEd25519Key(doc, Ed25519JwkThumbprint(x2), &out));
+  EXPECT_EQ(raw2, out);
+  // A keyid that is neither a kid nor a thumbprint finds nothing.
+  EXPECT_FALSE(ExtractEd25519Key(doc, "some-unknown-kid", &out));
+}
+
+// A key that has a kid is found by its thumbprint as well. A thumbprint takes
+// precedence over a kid, and a kid in thumbprint form that is not the key's
+// own thumbprint is ignored.
+TEST(JwksTest, ThumbprintWinsOverKid) {
+  GoogleString raw_a(32, '\x01');
+  GoogleString raw_b(32, '\x02');
+  GoogleString x_a = Base64UrlEncodeNoPad(raw_a);
+  GoogleString x_b = Base64UrlEncodeNoPad(raw_b);
+  const GoogleString tp_a = Ed25519JwkThumbprint(x_a);
+  // Key B carries key A's thumbprint as its kid.
+  GoogleString doc = StrCat(
+      "{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"a\",\"x\":\"",
+      x_a, "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"", tp_a,
+      "\",\"x\":\"", x_b, "\"}]}");
+  GoogleString out;
+  ASSERT_TRUE(ExtractEd25519Key(doc, "a", &out));
+  EXPECT_EQ(raw_a, out);
+  ASSERT_TRUE(ExtractEd25519Key(doc, tp_a, &out));
+  EXPECT_EQ(raw_a, out);
+  ASSERT_TRUE(ExtractEd25519Key(doc, Ed25519JwkThumbprint(x_b), &out));
+  EXPECT_EQ(raw_b, out);
+  // Same order when the thumbprint-form kid comes first in the document.
+  GoogleString rev =
+      StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"", tp_a,
+             "\",\"x\":\"", x_b,
+             "\"},{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x_a, "\"}]}");
+  ASSERT_TRUE(ExtractEd25519Key(rev, tp_a, &out));
+  EXPECT_EQ(raw_a, out);
+}
+
+// The thumbprint is computed over the canonical encoding of the decoded key:
+// a padded `x`, or one whose unused trailing bits are set, yields the same
+// thumbprint as the canonical `x`.
+TEST(JwksTest, ThumbprintIsCanonical) {
+  const char kCanon[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  const char kPadded[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+  const char kTrailingBits[] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB";
+  for (const char* x : {kCanon, kPadded, kTrailingBits}) {
+    std::vector<DirectoryKey> keys;
+    ASSERT_EQ(1u, ParseEd25519Keys(
+                      StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x,
+                             "\"}"),
+                      &keys))
+        << x;
+    EXPECT_EQ(Ed25519JwkThumbprint(kCanon), keys[0].thumbprint) << x;
+  }
+}
+
+// A single JWK without a kid does not stand in for a keyid in thumbprint form
+// other than its own thumbprint.
+TEST(JwksTest, SingleKidlessJwkMatchesOnlyItsOwnThumbprintForm) {
+  GoogleString raw(32, '\x03');
+  GoogleString x = Base64UrlEncodeNoPad(raw);
+  GoogleString doc =
+      StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", x, "\"}");
+  GoogleString out;
+  EXPECT_TRUE(ExtractEd25519Key(doc, "any-label", &out));
+  EXPECT_TRUE(ExtractEd25519Key(doc, Ed25519JwkThumbprint(x), &out));
+  EXPECT_FALSE(ExtractEd25519Key(
+      doc, Ed25519JwkThumbprint(Base64UrlEncodeNoPad(GoogleString(32, '\x04'))),
+      &out));
+  StaticKeyDirectory dir(doc);
+  EXPECT_EQ(KeyLookupResult::kFound, dir.GetKey("h", "any-label", 0).status);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            dir.GetKey("h",
+                       Ed25519JwkThumbprint(
+                           Base64UrlEncodeNoPad(GoogleString(32, '\x04'))),
+                       0)
+                .status);
 }
 
 // VerdictToken stability (used by the nginx variable surface).

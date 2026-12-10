@@ -104,17 +104,32 @@ export const CURATED_LOG_VARIABLES: readonly string[] = [
  * over fewer families would sit far below it and the step between the two
  * would plot as a burst of savings that never happened.
  */
-export function moduleSavedAt(at: (name: string) => number | null): number | null {
+export function moduleSavedAt(at: (name: string) => number | null, liveFamilies?: ReadonlySet<string>): number | null {
   let total = 0;
   for (const f of MODULE_SAVINGS_FAMILIES) {
     const x = at(f.savedCounter);
-    // Every family, a newer one included: the statistics log records a
+    if (f.optional) {
+      // A family only newer modules count: part of the sum exactly when
+      // the live sample has it. Then a log sample without it is a gap
+      // (right after an upgrade the history is live-only until the log
+      // fills); a module without it leaves it out on both sides. Without a
+      // live sample yet, the log's own value is used where it has one.
+      const inLive = liveFamilies === undefined ? x !== null : liveFamilies.has(f.savedCounter);
+      if (!inLive) continue;
+    }
+    // Every family the live sample sums: the statistics log records a
     // fixed list of counters, so a family the live sample has and the log
     // lacks would otherwise step the history up to the live figure.
     if (x === null) return null;
     total += Math.max(0, x);
   }
   return total;
+}
+
+/** The savings families a live statistics sample reports (by saved counter), for moduleSavedAt. */
+export function liveSavingsFamilies(vars: Record<string, unknown> | null): Set<string> | undefined {
+  if (vars === null) return undefined;
+  return new Set(MODULE_SAVINGS_FAMILIES.map((f) => f.savedCounter).filter((name) => typeof vars[name] === "number"));
 }
 
 function blankSeries(length: number): Record<CuratedSeries, Sample[]> {
@@ -211,7 +226,7 @@ export function curatedCharts(timestamps: readonly number[], raw: Record<Curated
 }
 
 /** The module's curated series rebuilt from the statistics log (the optimizer's are live only). */
-export function curatedFromLog(view: GraphsView | null): CuratedHistory {
+export function curatedFromLog(view: GraphsView | null, liveFamilies?: ReadonlySet<string>): CuratedHistory {
   if (view === null || view.kind !== "data") return { timestamps: [], series: blankSeries(0) };
   const timestamps = view.timestamps.map((t) => t / 1000);
   const byName = new Map(view.graphs.map((g) => [g.name, g.data]));
@@ -241,7 +256,7 @@ export function curatedFromLog(view: GraphsView | null): CuratedHistory {
     const all = sum(["ipro_daemon_served", "ipro_daemon_fallthrough"], i);
     series.requests[i] = withOriginals(all);
     // A family the log does not carry at this sample is a gap, never zero.
-    series.module_saved[i] = moduleSavedAt((name) => at(name, i));
+    series.module_saved[i] = moduleSavedAt((name) => at(name, i), liveFamilies);
     const classes = sum(CLASS_FALLTHROUGHS, i);
     series.hit_served[i] = served;
     series.hit_total[i] = served === null ? null : withOriginals(classes !== null ? served + classes : all);
