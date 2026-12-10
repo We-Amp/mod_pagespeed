@@ -19,6 +19,9 @@
 
 #include "pagespeed/kernel/util/statistics_logger.h"
 
+#include <sys/stat.h>
+
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <future>
@@ -32,6 +35,7 @@
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/statistics_template.h"
+#include "pagespeed/kernel/base/stdio_file_system.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
@@ -84,6 +88,14 @@ class StatisticsLoggerTest : public ::testing::Test {
   ~StatisticsLoggerTest() override {}
 
   static void SetUpTestSuite() { HtmlKeywords::Init(); }
+
+  // After a dump, the file the kept records are written to has replaced the
+  // log or is gone, and no temporary file was made.
+  void ExpectNoTrimLeftovers(const char* logfile) {
+    EXPECT_TRUE(file_system_.Exists(StrCat(logfile, ".trim").c_str(), &handler_)
+                    .is_false());
+    EXPECT_EQ(0, file_system_.num_temp_file_opens());
+  }
 
   void DumpConsoleVarsToWriter(int64 current_time_ms, Writer* writer) {
     logger_.DumpConsoleVarsToWriter(current_time_ms, writer);
@@ -732,8 +744,9 @@ TEST_F(StatisticsLoggerTest, LogfileTrimming) {
   for (int i = 0; i < logs_to_overflow * 10; ++i) {
     timer_.AdvanceMs(2 * kLoggingIntervalMs);
     logger_.UpdateAndDumpIfRequired();
-    // Test that we actually wrote out to logfile.
-    EXPECT_EQ(i + 2, file_system_.num_output_file_opens());
+    // Test that we actually wrote out to logfile. Dropping old records opens
+    // one more file, so this is a lower bound.
+    EXPECT_LE(i + 2, file_system_.num_output_file_opens());
     // Test that the logfile never gets too big.
     if (file_system_.Exists(kStatsLogFile, &handler_).is_true()) {
       int64 size_bytes;
@@ -742,5 +755,434 @@ TEST_F(StatisticsLoggerTest, LogfileTrimming) {
     }
   }
 }
+
+// Returns the timestamps of the records in a statistics logfile, in file
+// order, and checks that the file starts at a record boundary.
+static std::vector<int64> RecordTimestamps(const GoogleString& contents) {
+  const StringPiece kMarker("timestamp: ");
+  std::vector<int64> timestamps;
+  EXPECT_TRUE(StringPiece(contents).starts_with(kMarker))
+      << "logfile does not start with a record: " << contents.substr(0, 40);
+  size_t pos = 0;
+  while (pos != GoogleString::npos &&
+         StringPiece(contents).substr(pos).starts_with(kMarker)) {
+    const size_t eol = contents.find('\n', pos);
+    int64 timestamp = -1;
+    EXPECT_TRUE(StringToInt64(
+        contents.substr(pos + kMarker.size(), eol - pos - kMarker.size()),
+        &timestamp));
+    timestamps.push_back(timestamp);
+    pos = contents.find("\ntimestamp: ", pos);
+    if (pos != GoogleString::npos) {
+      ++pos;
+    }
+  }
+  return timestamps;
+}
+
+// When the logfile reaches its size limit, the oldest records are dropped and
+// the most recent ones stay: the log never starts over from nothing.
+TEST_F(StatisticsLoggerTest, LogfileKeepsRecentHistory) {
+  const char kLogFile[] = "keeps_recent_stats.log";
+  const int64 kMaxKb = 100;
+  const int64 kMaxBytes = kMaxKb * 1024;
+  StatisticsLogger logger(kLoggingIntervalMs, kMaxKb, kLogFile,
+                          stats_.AddVariable("timestamp_keeps_recent_")->impl(),
+                          &handler_, &stats_, &file_system_, &timer_);
+  logger.Init();
+
+  timer_.AdvanceMs(2 * kLoggingIntervalMs);
+  logger.UpdateAndDumpIfRequired();
+  GoogleString contents;
+  ASSERT_TRUE(file_system_.ReadFile(kLogFile, &contents, &handler_));
+  const int64 record_bytes = contents.size();
+  ASSERT_LT(0, record_bytes);
+  // The test needs several records to fit in half the limit.
+  ASSERT_LT(8 * record_bytes, kMaxBytes / 2);
+
+  const int64 records_to_fill = kMaxBytes / record_bytes + 1;
+  size_t previous_count = 1;
+  int trims = 0;
+  for (int i = 0; i < records_to_fill * 4; ++i) {
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+    ASSERT_TRUE(file_system_.Exists(kLogFile, &handler_).is_true());
+    ASSERT_TRUE(file_system_.ReadFile(kLogFile, &contents, &handler_));
+    EXPECT_GE(kMaxBytes, static_cast<int64>(contents.size()));
+    ExpectNoTrimLeftovers(kLogFile);
+
+    const std::vector<int64> timestamps = RecordTimestamps(contents);
+    ASSERT_FALSE(timestamps.empty());
+    // The newest record is the one just written, and nothing in between is
+    // missing.
+    EXPECT_EQ(timer_.NowMs(), timestamps.back());
+    for (size_t t = 1; t < timestamps.size(); ++t) {
+      ASSERT_EQ(timestamps[t - 1] + 2 * kLoggingIntervalMs, timestamps[t]);
+    }
+    if (timestamps.size() <= previous_count) {
+      // The file was trimmed: about half the limit is still there.
+      ++trims;
+      EXPECT_GE(static_cast<int64>(contents.size()),
+                kMaxBytes / 2 - 2 * record_bytes);
+      EXPECT_LE(static_cast<int64>(contents.size()), kMaxBytes / 2);
+    }
+    previous_count = timestamps.size();
+  }
+  EXPECT_LE(3, trims);
+  ExpectNoTrimLeftovers(kLogFile);
+}
+
+// A limit too small to keep even one record in half of it: the log starts
+// over, as it cannot keep a tail, and the size limit still holds.
+TEST_F(StatisticsLoggerTest, LogfileTooSmallToKeepARecordStartsOver) {
+  const char kLogFile[] = "tiny_stats.log";
+  StatisticsLogger logger(kLoggingIntervalMs, 1 /* kb */, kLogFile,
+                          stats_.AddVariable("timestamp_tiny_")->impl(),
+                          &handler_, &stats_, &file_system_, &timer_);
+  logger.Init();
+  for (int i = 0; i < 5; ++i) {
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+    // One record is larger than the whole limit, so after every sample the
+    // log is over the limit with nothing that fits in half of it: it is
+    // removed, as it always was.
+    EXPECT_TRUE(file_system_.Exists(kLogFile, &handler_).is_false());
+    ExpectNoTrimLeftovers(kLogFile);
+  }
+}
+
+// A limit that holds one record but not two, so no record fits in half of it.
+// The first sample stays; the second puts the log over the limit, nothing can
+// be kept, and the log is removed, as it always was.
+TEST_F(StatisticsLoggerTest, LogfileWithNoRecordInHalfTheLimitStartsOver) {
+  // Find out how large a record is.
+  timer_.AdvanceMs(2 * kLoggingIntervalMs);
+  logger_.UpdateAndDumpIfRequired();
+  GoogleString contents;
+  ASSERT_TRUE(file_system_.ReadFile(kStatsLogFile, &contents, &handler_));
+  const int64 record_bytes = contents.size();
+  ASSERT_LT(1024, record_bytes);
+  const int64 max_kb = record_bytes / 1024 + 1;
+  ASSERT_LE(record_bytes, max_kb * 1024);
+  ASSERT_GT(record_bytes, max_kb * 1024 / 2);
+
+  const char kLogFile[] = "one_record_stats.log";
+  StatisticsLogger logger(kLoggingIntervalMs, max_kb, kLogFile,
+                          stats_.AddVariable("timestamp_one_record_")->impl(),
+                          &handler_, &stats_, &file_system_, &timer_);
+  logger.Init();
+  for (int i = 0; i < 3; ++i) {
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+    ASSERT_TRUE(file_system_.ReadFile(kLogFile, &contents, &handler_));
+    EXPECT_EQ(1, RecordTimestamps(contents).size());
+
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+    EXPECT_TRUE(file_system_.Exists(kLogFile, &handler_).is_false());
+    EXPECT_TRUE(
+        file_system_.Exists(StrCat(kLogFile, ".trim").c_str(), &handler_)
+            .is_false());
+  }
+}
+
+// A MemFileSystem in which the things that can go wrong while the log is
+// trimmed can be made to happen.
+class TrimFaultFileSystem : public MemFileSystem {
+ public:
+  TrimFaultFileSystem(ThreadSystem* threads, Timer* timer)
+      : MemFileSystem(threads, timer) {}
+
+  // The open_number-th open for reading from now on (counted from 1) returns
+  // at most max_bytes bytes, the way a read error looks to the caller.
+  void TruncateRead(int open_number, int64 max_bytes) {
+    opens_until_short_ = open_number;
+    max_bytes_ = max_bytes;
+  }
+
+  // Just before the open_number-th open for reading from now on, text is
+  // appended to the file, the way another writer adds a sample.
+  void AppendBeforeRead(int open_number, const GoogleString& text) {
+    opens_until_append_ = open_number;
+    append_text_ = text;
+  }
+
+  void set_fail_renames(bool fail) { fail_renames_ = fail; }
+  int failed_renames() const { return failed_renames_; }
+
+  InputFile* OpenInputFile(const char* filename,
+                           MessageHandler* handler) override {
+    if (opens_until_append_ > 0 && --opens_until_append_ == 0) {
+      OutputFile* out = OpenOutputFileForAppend(filename, handler);
+      out->Write(append_text_, handler);
+      Close(out, handler);
+    }
+    InputFile* file = MemFileSystem::OpenInputFile(filename, handler);
+    if (file != nullptr && opens_until_short_ > 0 &&
+        --opens_until_short_ == 0) {
+      return new ShortInputFile(this, file, max_bytes_);
+    }
+    return file;
+  }
+
+  bool RenameFileHelper(const char* old_file, const char* new_file,
+                        MessageHandler* handler) override {
+    if (fail_renames_) {
+      ++failed_renames_;
+      return false;
+    }
+    return MemFileSystem::RenameFileHelper(old_file, new_file, handler);
+  }
+
+ private:
+  class ShortInputFile : public InputFile {
+   public:
+    ShortInputFile(FileSystem* file_system, InputFile* file, int64 max_bytes)
+        : file_system_(file_system), file_(file), remaining_(max_bytes) {}
+    int Read(char* buf, int size, MessageHandler* handler) override {
+      const int allowed = static_cast<int>(std::min<int64>(size, remaining_));
+      const int n = allowed > 0 ? file_->Read(buf, allowed, handler) : 0;
+      remaining_ -= n;
+      return n;
+    }
+    bool ReadFile(GoogleString* buf, int64 max_file_size,
+                  MessageHandler* handler) override {
+      return false;
+    }
+    bool Close(MessageHandler* handler) override {
+      return file_system_->Close(file_, handler);
+    }
+    const char* filename() override { return file_->filename(); }
+
+   private:
+    FileSystem* file_system_;
+    InputFile* file_;
+    int64 remaining_;
+  };
+
+  int opens_until_short_ = 0;
+  int64 max_bytes_ = 0;
+  int opens_until_append_ = 0;
+  GoogleString append_text_;
+  bool fail_renames_ = false;
+  int failed_renames_ = 0;
+};
+
+// Tests of what happens when trimming the log does not go smoothly. Each
+// starts with a log filled to just under its size limit, so that the next
+// sample passes the limit.
+class StatisticsLoggerTrimFaultTest : public StatisticsLoggerTest {
+ protected:
+  static constexpr int64 kMaxKb = 100;
+  static constexpr int64 kMaxBytes = kMaxKb * 1024;
+
+  StatisticsLoggerTrimFaultTest()
+      : fault_file_system_(thread_system_.get(), &timer_),
+        fault_logger_(kLoggingIntervalMs, kMaxKb, kLogFile,
+                      stats_.AddVariable("timestamp_trim_fault_")->impl(),
+                      &handler_, &stats_, &fault_file_system_, &timer_) {
+    fault_logger_.Init();
+    do {
+      Sample();
+      if (record_bytes_ == 0) {
+        record_bytes_ = Contents().size();
+      }
+    } while (static_cast<int64>(Contents().size()) + record_bytes_ <=
+             kMaxBytes);
+  }
+
+  void Sample() {
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    fault_logger_.UpdateAndDumpIfRequired();
+  }
+
+  GoogleString Contents() {
+    GoogleString contents;
+    EXPECT_TRUE(fault_file_system_.ReadFile(kLogFile, &contents, &handler_));
+    return contents;
+  }
+
+  bool TrimFileExists() {
+    return fault_file_system_
+        .Exists(StrCat(kLogFile, ".trim").c_str(), &handler_)
+        .is_true();
+  }
+
+  static const char kLogFile[];
+  TrimFaultFileSystem fault_file_system_;
+  StatisticsLogger fault_logger_;
+  int64 record_bytes_ = 0;
+};
+
+const char StatisticsLoggerTrimFaultTest::kLogFile[] = "trim_fault_stats.log";
+
+// The log is read twice when it is trimmed: once to measure it and once to
+// copy its newest part. If the copy gets fewer bytes than were measured, it
+// must not replace the log, and the log must stay as it is: the history is
+// kept and the next sample tries again.
+TEST_F(StatisticsLoggerTrimFaultTest, ShortReadKeepsTheLogAndRetries) {
+  const size_t records_before = RecordTimestamps(Contents()).size();
+
+  // The copy stops at three quarters of the limit: past the point it starts
+  // from, so some records are copied before the read stops.
+  fault_file_system_.TruncateRead(2, kMaxBytes * 3 / 4);
+  Sample();
+  GoogleString contents = Contents();
+  EXPECT_LT(kMaxBytes, static_cast<int64>(contents.size()));
+  EXPECT_EQ(records_before + 1, RecordTimestamps(contents).size());
+  EXPECT_FALSE(TrimFileExists());
+
+  // The next sample trims normally: about half the limit, ending with the
+  // sample just written, nothing missing in between.
+  Sample();
+  contents = Contents();
+  EXPECT_GE(kMaxBytes / 2 + record_bytes_, static_cast<int64>(contents.size()));
+  const std::vector<int64> timestamps = RecordTimestamps(contents);
+  ASSERT_LT(1, timestamps.size());
+  EXPECT_EQ(timer_.NowMs(), timestamps.back());
+  for (size_t t = 1; t < timestamps.size(); ++t) {
+    ASSERT_EQ(timestamps[t - 1] + 2 * kLoggingIntervalMs, timestamps[t]);
+  }
+  EXPECT_FALSE(TrimFileExists());
+}
+
+// Another writer can add a sample between the measuring and the copy. The
+// copy then reads more than was measured and has what was appended so far.
+// When that ends with a complete line, the copy is used.
+TEST_F(StatisticsLoggerTrimFaultTest, SampleAddedWhileTrimmingIsKept) {
+  const GoogleString added = "timestamp: 99\nadded_by_another_writer: 1\n";
+  fault_file_system_.AppendBeforeRead(2, added);
+  Sample();
+  const GoogleString contents = Contents();
+  // Trimmed, not left alone and not removed.
+  EXPECT_GE(kMaxBytes / 2 + static_cast<int64>(added.size()),
+            static_cast<int64>(contents.size()));
+  EXPECT_LT(kMaxBytes / 4, static_cast<int64>(contents.size()));
+  EXPECT_TRUE(StringPiece(contents).starts_with("timestamp: "));
+  EXPECT_TRUE(StringPiece(contents).ends_with(added));
+  EXPECT_FALSE(TrimFileExists());
+}
+
+// When what another writer appended ends in the middle of a line, a sample is
+// still being written. The copy is not used: the log stays, and the next
+// sample tries again.
+TEST_F(StatisticsLoggerTrimFaultTest, PartlyWrittenSampleMakesTheTrimWait) {
+  const size_t size_before = Contents().size();
+  const GoogleString partial = "timestamp: 99\nadded_by_another_writer: 12";
+  fault_file_system_.AppendBeforeRead(2, partial);
+  Sample();
+  GoogleString contents = Contents();
+  // Nothing was dropped: the old records, this sample and the partial one.
+  EXPECT_EQ(size_before + record_bytes_ + partial.size(), contents.size());
+  EXPECT_TRUE(StringPiece(contents).ends_with(partial));
+  EXPECT_FALSE(TrimFileExists());
+
+  // The other writer finishes its sample; the next sample of ours trims.
+  FileSystem::OutputFile* out =
+      fault_file_system_.OpenOutputFileForAppend(kLogFile, &handler_);
+  ASSERT_TRUE(out != nullptr);
+  out->Write("34\n", &handler_);
+  fault_file_system_.Close(out, &handler_);
+  Sample();
+  contents = Contents();
+  EXPECT_GE(kMaxBytes / 2 + record_bytes_, static_cast<int64>(contents.size()));
+  EXPECT_TRUE(StringPiece(contents).starts_with("timestamp: "));
+  EXPECT_NE(GoogleString::npos,
+            contents.find("timestamp: 99\nadded_by_another_writer: 1234\n"));
+  EXPECT_EQ(timer_.NowMs(), RecordTimestamps(contents).back());
+  EXPECT_FALSE(TrimFileExists());
+}
+
+// If the copy cannot be put in the log's place, the log stays and the next
+// sample tries again.
+TEST_F(StatisticsLoggerTrimFaultTest, FailedRenameKeepsTheLogAndRetries) {
+  const size_t records_before = RecordTimestamps(Contents()).size();
+  fault_file_system_.set_fail_renames(true);
+  Sample();
+  EXPECT_EQ(1, fault_file_system_.failed_renames());
+  GoogleString contents = Contents();
+  EXPECT_LT(kMaxBytes, static_cast<int64>(contents.size()));
+  EXPECT_EQ(records_before + 1, RecordTimestamps(contents).size());
+  EXPECT_FALSE(TrimFileExists());
+
+  fault_file_system_.set_fail_renames(false);
+  Sample();
+  contents = Contents();
+  EXPECT_GE(kMaxBytes / 2 + record_bytes_, static_cast<int64>(contents.size()));
+  EXPECT_EQ(timer_.NowMs(), RecordTimestamps(contents).back());
+  EXPECT_FALSE(TrimFileExists());
+}
+
+// A log that can never be trimmed does not grow without bound: once it has
+// reached twice the limit it starts over.
+TEST_F(StatisticsLoggerTrimFaultTest, LogThatKeepsFailingStaysBounded) {
+  fault_file_system_.set_fail_renames(true);
+  bool started_over = false;
+  size_t previous_size = Contents().size();
+  for (int i = 0; i < 4 * kMaxBytes / record_bytes_ && !started_over; ++i) {
+    Sample();
+    if (fault_file_system_.Exists(kLogFile, &handler_).is_false()) {
+      started_over = true;
+      break;
+    }
+    const size_t size = Contents().size();
+    EXPECT_GE(2 * kMaxBytes + record_bytes_, static_cast<int64>(size));
+    started_over = size < previous_size;
+    previous_size = size;
+  }
+  EXPECT_TRUE(started_over);
+  // It kept the history for as long as it stayed under twice the limit.
+  EXPECT_LT(kMaxBytes, static_cast<int64>(previous_size) + record_bytes_);
+  EXPECT_FALSE(TrimFileExists());
+}
+
+#ifndef _WIN32
+// On a real file system, a log that has been trimmed has the permissions of a
+// newly created log.
+TEST_F(StatisticsLoggerTest, TrimmedLogfileKeepsPermissionsOfNewLog) {
+  StdioFileSystem file_system;
+  const GoogleString dir = StrCat(GTestTempDir(), "/statistics_logger_mode");
+  ASSERT_TRUE(file_system.RecursivelyMakeDir(dir, &handler_));
+  const GoogleString log_file = StrCat(dir, "/stats.log");
+  const GoogleString reference = StrCat(dir, "/reference.log");
+  file_system.RemoveFile(log_file.c_str(), &handler_);
+  file_system.RemoveFile(reference.c_str(), &handler_);
+
+  // What the server gives a log it creates.
+  FileSystem::OutputFile* out =
+      file_system.OpenOutputFileForAppend(reference.c_str(), &handler_);
+  ASSERT_TRUE(out != nullptr);
+  ASSERT_TRUE(file_system.Close(out, &handler_));
+  struct stat reference_stat;
+  ASSERT_EQ(0, stat(reference.c_str(), &reference_stat));
+
+  const int64 kMaxKb = 64;
+  StatisticsLogger logger(kLoggingIntervalMs, kMaxKb, log_file,
+                          stats_.AddVariable("timestamp_mode_")->impl(),
+                          &handler_, &stats_, &file_system, &timer_);
+  logger.Init();
+  // Write until the log has been trimmed at least once: its length drops.
+  int64 previous_length = 0;
+  bool trimmed = false;
+  for (int i = 0; i < 1000 && !trimmed; ++i) {
+    timer_.AdvanceMs(2 * kLoggingIntervalMs);
+    logger.UpdateAndDumpIfRequired();
+    struct stat log_stat;
+    ASSERT_EQ(0, stat(log_file.c_str(), &log_stat));
+    trimmed = log_stat.st_size < previous_length;
+    previous_length = log_stat.st_size;
+  }
+  ASSERT_TRUE(trimmed);
+
+  struct stat log_stat;
+  ASSERT_EQ(0, stat(log_file.c_str(), &log_stat));
+  EXPECT_EQ(reference_stat.st_mode & 0777, log_stat.st_mode & 0777);
+  struct stat trim_stat;
+  EXPECT_NE(0, stat(StrCat(log_file, ".trim").c_str(), &trim_stat));
+
+  file_system.RemoveFile(log_file.c_str(), &handler_);
+  file_system.RemoveFile(reference.c_str(), &handler_);
+}
+#endif  // _WIN32
 
 }  // namespace net_instaweb
