@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import { backendStatValue, isBackendStatNote } from "$lib/utils/backend-stats-text";
   import { usePolling } from "$lib/api/polling.svelte";
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
@@ -17,6 +18,7 @@
   import { useConsole } from "$lib/api/context";
   import {
     flattenTree,
+    cacheNameText,
     formatRole,
     parseBackendStats,
     parseCacheCohorts,
@@ -140,10 +142,10 @@
   });
 
   const TABS: ReadonlyArray<{ id: CacheTab; label: string; needsPurge: boolean }> = [
-    { id: "structure", label: "Cache Structure", needsPurge: false },
-    { id: "lookup", label: "Cache Lookup", needsPurge: false },
+    { id: "structure", label: "Cache structure", needsPurge: false },
+    { id: "lookup", label: "Cache lookup", needsPurge: false },
     { id: "purge", label: "Purge", needsPurge: true },
-    { id: "purgeset", label: "Purge Set", needsPurge: true },
+    { id: "purgeset", label: "Purge set", needsPurge: true },
   ];
 
   // The purge views are offered only where purging can work.
@@ -233,7 +235,7 @@
               {@const layers = tree ? flattenTree(tree) : []}
               <div class="card cache-card">
                 <div class="cache-header">
-                  <h2 class="card-title cache-name">{cache.name}</h2>
+                  <h2 class="card-title cache-name">{cacheNameText(cache.name)}</h2>
                   {#if cache.summary === "none"}
                     <span class="badge">Not configured</span>
                   {/if}
@@ -306,17 +308,21 @@
             {@const stats = parseBackendStats(backendStats)}
             <div class="card cache-card">
               <div class="cache-header">
-                <h2 class="card-title cache-name">Backend Stats</h2>
+                <h2 class="card-title cache-name">Backend statistics</h2>
               </div>
               <div class="cache-body">
                 <p class="note stats-scope" data-testid="backend-stats-scope">Some of these counters are kept by each web-server process (here, the one that answered), so they can differ from Statistics.</p>
                 {#if stats.length > 0}
                   <div class="stats-grid">
                     {#each stats as stat}
-                      <div class="stat-row">
-                        <span class="stat-key">{stat.key}</span>
-                        <span class="stat-value">{stat.value}</span>
-                      </div>
+                      {#if isBackendStatNote(stat.key)}
+                        <p class="note stat-note">{stat.value}</p>
+                      {:else}
+                        <div class="stat-row">
+                          <span class="stat-key">{stat.key}</span>
+                          <span class="stat-value">{backendStatValue(stat.key, stat.value)}</span>
+                        </div>
+                      {/if}
                     {/each}
                   </div>
                 {:else}
@@ -704,6 +710,12 @@
   }
 
   /* ---- Stats grid (Backend Stats) ---- */
+
+  /* A section's Scope sentence spans the grid, in the page's note style. */
+  .stat-note {
+    grid-column: 1 / -1;
+    margin: var(--ps-space-xs) 0;
+  }
 
   .stats-grid {
     display: grid;

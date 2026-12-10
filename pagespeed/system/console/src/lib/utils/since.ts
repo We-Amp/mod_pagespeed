@@ -3,7 +3,7 @@
 
 /** "Since when" labels for headline numbers; see sinceLabel. */
 
-import { formatIsoTitle } from "./format";
+import { formatHistorySpan, formatIsoTitle } from "./format";
 
 /** Windows younger than this are "warming up": percentages are withheld. */
 export const WARMUP_MS = 15 * 60_000;
@@ -39,4 +39,20 @@ export function sinceLabel(
   else if (ageMs < 24 * 60 * 60_000) text = `since ${Math.floor(ageMs / 3_600_000)} h`;
   else text = `since ${Math.floor(ageMs / 86_400_000)} d`;
   return { text, iso: formatIsoTitle(start), warming: ageMs < WARMUP_MS };
+}
+
+/** What a counter's time base starts at, as a sentence ends it. */
+export type SinceEvent = "web server restart or reload" | "optimizer restart";
+
+/**
+ * A figure's time base as a sentence, to the minute, with the history
+ * span's rounding: "For 6 h 50 min, since the web server restart or
+ * reload", "For about 7 h, since …", "For under 1 min, since …"; "Since the
+ * last optimizer restart" when the start is unknown.
+ */
+export function sinceSentence(label: SinceLabel | null, event: SinceEvent, nowMs: number): string {
+  const start = label === null || label.iso === null ? NaN : Date.parse(label.iso);
+  if (!Number.isFinite(start)) return `Since the last ${event}`;
+  const span = formatHistorySpan(Math.max(0, nowMs - start) / 1000);
+  return `For ${span.charAt(0).toLowerCase()}${span.slice(1)}, since the ${event}`;
 }

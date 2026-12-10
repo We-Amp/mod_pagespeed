@@ -934,3 +934,22 @@ test("a per-site console shows what the optimizer's cache saved for its site, la
     "The optimizer's cache saved 391 KB more on 2 responses for static.example.com",
   );
 });
+
+test("the unusable-resources tile says what it counts: failed fetches and answers remembered as uncacheable", async ({ page }) => {
+  const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: {
+      status: 200,
+      body: {
+        ...stats,
+        variables: { ...stats.variables, num_resource_fetch_failures: 10, url_input_resource_recent_uncacheable_failure: 7, curl_fetch_ultimate_failure: 3 },
+      },
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/overview");
+  const tile = page.getByTestId("tile-fetch-failures");
+  await expect(tile.getByRole("heading")).toHaveText("Resources not usable for optimization");
+  await expect(tile.getByTestId("module-fetch-failures")).toHaveText("10");
+  await expect(tile.getByTestId("module-fetch-failures-parts")).toHaveText("3 failed fetches · 7 remembered as uncacheable");
+});

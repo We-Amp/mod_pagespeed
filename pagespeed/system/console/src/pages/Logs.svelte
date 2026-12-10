@@ -70,6 +70,7 @@
     displayLogText,
     filterLogRows,
     formatLogTimestamp,
+    localZoneText,
     globalConsoleLogsHref,
     readLogPages,
     visibleLogRows,
@@ -363,6 +364,7 @@
       optimizer's own recent log, newest first.
     {/if}
   </p>
+  <p class="note" data-testid="logs-zone">Times are in your time zone ({localZoneText(Date.now())}); the module's messages are to the second.</p>
 
   {#if lensHost !== null}
     <p class="note" data-testid="logs-lens">
@@ -578,7 +580,7 @@
               <span class="badge badge-outline source-badge">{row.source === "module" ? "Module" : "Optimizer"}</span>
               <span class="level-badge {levelBadgeClass(row.level)}">{row.level}</span>
               {#if row.lastTs !== null}
-                <time class="log-time" datetime={formatIsoTitle(row.lastTs)} title={formatIsoTitle(row.lastTs)}>{formatLogTimestamp(row.lastTs)}</time>
+                <time class="log-time" datetime={formatIsoTitle(row.lastTs)} title={formatIsoTitle(row.lastTs)}>{formatLogTimestamp(row.lastTs, row.source !== "module")}</time>
               {/if}
               {#if row.count > 1}
                 <span class="log-repeats" data-testid="log-repeats">×{formatCount(row.count)}</span>
@@ -599,7 +601,7 @@
                 <ol class="log-entries" data-testid="log-entries">
                   {#each row.entries as entry, i (i)}
                     <li>
-                      <span class="entry-time">{entry.ts === null ? "—" : formatLogTimestamp(entry.ts)}</span>
+                      <span class="entry-time">{entry.ts === null ? "—" : formatLogTimestamp(entry.ts, row.source !== "module")}</span>
                       <span class="entry-text">{@render linked(entry.text)}</span>
                     </li>
                   {/each}

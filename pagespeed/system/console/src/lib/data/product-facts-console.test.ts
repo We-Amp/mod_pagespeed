@@ -30,7 +30,7 @@ describe("product-facts-console", () => {
   });
 
   it("composes the document title from the canonical display name", () => {
-    expect(CONSOLE_TITLE).toBe(`${canonical.PRODUCT_DISPLAY_NAME} Admin Console`);
+    expect(CONSOLE_TITLE).toBe(`${canonical.PRODUCT_DISPLAY_NAME} admin console`);
   });
 
   it("derives bare hosts for display from the canonical URLs", () => {

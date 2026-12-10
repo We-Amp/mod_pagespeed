@@ -143,7 +143,7 @@
               class:status-dot-ok={statusTone === "ok"}
               class:status-dot-warning={statusTone === "warning"}
               aria-hidden="true"
-            ></span>{view.health.status ?? "unknown"}</span>
+            ></span>{view.health.status === "ok" ? "OK" : (view.health.status ?? "unknown")}</span>
           {#if view.health.ready !== undefined}
             <span class="ready-flag">
               {view.health.ready ? "ready" : "not ready"}
@@ -374,7 +374,7 @@
               <tbody>
                 {#each savings.served as row (row.key)}
                   <tr>
-                    <th scope="row" class="name-cell">{row.label}</th>
+                    <th scope="row" class="name-cell type-cell">{row.label}</th>
                     <td class="value-cell">{formatCount(row.hits)}</td>
                     <td class="value-cell">{formatBytes(row.original)}</td>
                     <td class="value-cell">{formatBytes(row.served)}</td>
@@ -483,6 +483,11 @@
   .name-cell {
     font-family: var(--ps-font-mono);
     word-break: break-all;
+  }
+  /* A type label ("JavaScript") is one word: it never breaks. */
+  .type-cell {
+    word-break: normal;
+    white-space: nowrap;
   }
 
   .check-cell {

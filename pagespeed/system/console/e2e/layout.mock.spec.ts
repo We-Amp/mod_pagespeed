@@ -1255,7 +1255,7 @@ test.describe("focused fields", () => {
     ["#/histograms", "filter", "main input.field", null],
     ["#/graphs", "counter search", "main input.field", null],
     ["#/graphs", "time range", "main select.field", null],
-    ["#/caches", "URL to look up", "#lookup-url", "Cache Lookup"],
+    ["#/caches", "URL to look up", "#lookup-url", "Cache lookup"],
   ] as const) {
     test(`${hash}: the ${name} field shows the focus ring`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });

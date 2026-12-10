@@ -134,37 +134,38 @@
           {:else}
             <p class="note">{formatCount(view.servingUnavailableTotal)} {text.unavailableSince}. {text.degradedHistory}</p>
           {/if}
-          <ul>
+          <ul class="report-list">
             {#each text.degradedCauses as cause (cause)}<li>{cause}</li>{/each}
           </ul>
         </div>
       {/if}
       {#if view.warnings.length > 0}
         <div role="alert" data-testid="html-cache-warnings">
-          <p class="note"><strong>{text.warnings}</strong></p>
-          <ul>
+          <h3 class="minor-title">{text.warnings}</h3>
+          <ul class="report-list">
             {#each view.warnings as w (w.name)}<li><code>{w.name}</code>: {formatCount(w.count)}. {w.text}</li>{/each}
           </ul>
         </div>
       {/if}
       {#if view.settings}
         {@const st = view.settings}
-        <ul data-testid="html-cache-settings" aria-label={text.settings}>
+        <h3 class="minor-title" data-testid="html-cache-settings-title">{text.settings}</h3>
+        <ul class="report-list" data-testid="html-cache-settings" aria-label={text.settings}>
           {#if view.mode === "serve-cached-html"}
-            <li>{text.settingScope}: <code>{st.scope}</code>{#if st.scope === "agents" || st.scope === "all"} ({text.settingScopeNote[st.scope]}){/if}</li>
+            <li>{text.settingScope}: <code>{st.scope}</code>{#if st.scope === "agents" || st.scope === "all"}{" "}({text.settingScopeNote[st.scope]}){/if}</li>
             <li>{text.settingCap}: {st.maxAgeS === null ? text.settingUnknown : st.maxAgeS === 0 ? text.settingCapNone : `${formatCount(st.maxAgeS)} s`}</li>
           {/if}
           {#if servesFromStore(view.mode)}
             <li>{text.settingAgentDefault}: {st.agentDefaultMaxAgeS === null ? text.settingUnknown : st.agentDefaultMaxAgeS === 0 ? text.settingAgentDefaultOff : `${formatCount(st.agentDefaultMaxAgeS)} s`}</li>
           {/if}
-          <li>{text.settingCredentialed}: <code>{st.credentialed}</code>{#if st.credentialed === "anonymous-only" || st.credentialed === "explicit-public"} ({text.settingCredentialedNote[st.credentialed]}){/if}</li>
+          <li>{text.settingCredentialed}: <code>{st.credentialed}</code>{#if st.credentialed === "anonymous-only" || st.credentialed === "explicit-public"}{" "}({text.settingCredentialedNote[st.credentialed]}){/if}</li>
           <li>{text.settingIgnoreList}: {st.ignoreList === null ? text.settingUnknown : st.ignoreList ? text.settingIgnoreOn : text.settingIgnoreOff}</li>
           <li>{text.settingAdditions}: {#if st.additions.length === 0}{text.settingNone}{:else}{#each st.additions as name, i (name)}{i > 0 ? ", " : ""}<code>{name}</code>{/each}{/if}</li>
         </ul>
         <p class="note">{text.settingsLibrary}</p>
       {/if}
       {#if view.mode === "serve-cached-html" || view.servedHtml + view.agentHtmlRequests + view.shadowSampled > 0}
-        <ul data-testid="html-cache-served">
+        <ul class="report-list" data-testid="html-cache-served">
           <li>{text.served}: {formatCount(view.servedHtml)}
             ({text.classC1} {formatCount(view.servedHtmlC1)}; {text.classC3} {formatCount(view.servedHtmlC3)}; {text.classPreference} {formatCount(view.servedHtmlMarkdownPreference)}; {text.classUnclassed} {formatCount(view.servedHtmlUnclassed)})</li>
           <li>{text.agentRequests}: {formatCount(view.agentHtmlRequests)}</li>
@@ -172,17 +173,18 @@
           <li>{text.invalidated}: {formatCount(view.invalidatedUnsafe)}. <span class="note">{text.invalidatedNote}</span></li>
           <li>{text.freshBodyChanged}: {formatCount(view.freshBodyChanged)}. <span class="note">{text.freshBodyChangedNote}</span></li>
         </ul>
-        <ul data-testid="html-cache-shadow" aria-label={text.shadow}>
+        <ul class="report-list" data-testid="html-cache-shadow" aria-label={text.shadow}>
           <li>{text.shadowSampled}: {formatCount(view.shadowSampled)}</li>
           <li>{text.shadowWouldServe}: {formatCount(view.wouldServeHtml)}{#if view.wouldServePercent !== null} ({view.wouldServePercent}% of {formatCount(view.shadowSampled)} sampled){/if}</li>
           <li>{text.shadowDiffers}: {formatCount(view.wouldServeBodyDiffers)}</li>
         </ul>
         {#if view.wouldFallthroughs.length > 0}
-          <table aria-label={text.shadowReasons}>
-            <thead><tr><th scope="col">{text.shadowReasons}</th><th scope="col">{text.count}</th></tr></thead>
+          <table class="data-inline report-table">
+            <caption>{text.shadowReasons}</caption>
+            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
             <tbody>
               {#each view.wouldFallthroughs as row (row.name)}
-                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
               {/each}
             </tbody>
           </table>
@@ -190,11 +192,12 @@
       {/if}
       {#if servesFromStore(view.mode)}
         {#if view.htmlFallthroughs.length > 0}
-          <table aria-label={text.htmlFallthroughs}>
-            <thead><tr><th scope="col">{text.htmlFallthroughs}</th><th scope="col">{text.count}</th></tr></thead>
+          <table class="data-inline report-table">
+            <caption>{text.htmlFallthroughs}</caption>
+            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
             <tbody>
               {#each view.htmlFallthroughs as row (row.name)}
-                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
               {/each}
             </tbody>
           </table>
@@ -202,7 +205,7 @@
         <p class="note" data-testid="html-cache-cookie-names">{text.blockingCookies}</p>
       {/if}
       {#if servesFromStore(view.mode) || view.stored > 0}
-        <ul data-testid="html-cache-engine">
+        <ul class="report-list" data-testid="html-cache-engine">
           <li>{text.stored}: {formatCount(view.stored)}. <span class="note">{text.storedNote}</span></li>
           <li>{text.removed}: {formatCount(view.removed)} ({text.removedOnRefusal}: {formatCount(view.removedOnRefusal)})</li>
           <li>{text.purgeRaceRefused}: {formatCount(view.purgeRaceRefused)}</li>
@@ -220,39 +223,41 @@
           {/if}
         </ul>
         {#if view.storeRefusals.length > 0}
-          <table aria-label={text.storeRefusals}>
-            <thead><tr><th scope="col">{text.storeRefusals}</th><th scope="col">{text.count}</th></tr></thead>
+          <table class="data-inline report-table">
+            <caption>{text.storeRefusals}</caption>
+            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
             <tbody>
               {#each view.storeRefusals as row (row.name)}
-                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
               {/each}
             </tbody>
           </table>
         {/if}
         {#if view.fallthroughs.length > 0}
-          <table aria-label={text.fallthroughs}>
-            <thead><tr><th scope="col">{text.fallthroughs}</th><th scope="col">{text.count}</th></tr></thead>
+          <table class="data-inline report-table">
+            <caption>{text.fallthroughs}</caption>
+            <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
             <tbody>
               {#each view.fallthroughs as row (row.name)}
-                <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+                <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
               {/each}
             </tbody>
           </table>
         {/if}
       {/if}
-      <ul data-testid="html-cache-totals">
+      <ul class="report-list" data-testid="html-cache-totals">
         <li>{text.evaluated}: {formatCount(view.evaluated)}</li>
         <li>{text.wouldStore}: {formatCount(view.wouldStore)}{#if view.wouldStorePercent !== null} ({view.wouldStorePercent}%){/if}</li>
         <li>{text.refused}: {formatCount(view.refused)}</li>
         {#if view.unavailable > 0}<li>{text.unavailableCount}: {formatCount(view.unavailable)}</li>{/if}
       </ul>
       {#if view.reasons.length > 0}
-        <table data-testid="html-cache-reasons">
+        <table class="data-inline report-table" data-testid="html-cache-reasons">
           <caption>{text.reasons}</caption>
-          <thead><tr><th scope="col">{text.reason}</th><th scope="col">{text.count}</th></tr></thead>
+          <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.count}</th></tr></thead>
           <tbody>
             {#each view.reasons as row (row.name)}
-              <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
             {/each}
           </tbody>
         </table>
@@ -261,12 +266,12 @@
         {#if view.refusedForLookupReasons > 0}
           <p class="note" data-testid="html-cache-refused-lookup-reasons">{text.refusedForLookupReasons}: {formatCount(view.refusedForLookupReasons)}</p>
         {/if}
-        <table data-testid="html-cache-lookup-reasons">
+        <table class="data-inline report-table" data-testid="html-cache-lookup-reasons">
           <caption>{text.lookupReasons}</caption>
-          <thead><tr><th scope="col">{text.reason}</th><th scope="col">{text.lookupCount}</th></tr></thead>
+          <thead><tr><th scope="col">{text.reason}</th><th scope="col" class="num">{text.lookupCount}</th></tr></thead>
           <tbody>
             {#each view.lookupReasons as row (row.name)}
-              <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+              <tr><td><code>{row.name}</code></td><td class="num">{formatCount(row.count)}</td></tr>
             {/each}
           </tbody>
         </table>
@@ -275,3 +280,23 @@
     {/if}
   </section>
 {/if}
+
+<style>
+  /* The report's lists and tables sit inside the section like the page's
+     other cards: indented bullets, small tables with a caption apart from
+     their column headers. */
+  .report-list {
+    margin: var(--ps-space-xs) 0 var(--ps-space-sm);
+    padding-left: 1.25rem;
+    font-size: var(--ps-font-size-sm);
+  }
+  .report-list li + li {
+    margin-top: var(--ps-space-xs);
+  }
+  .report-table {
+    margin: var(--ps-space-sm) 0;
+  }
+  .report-table code {
+    overflow-wrap: anywhere;
+  }
+</style>

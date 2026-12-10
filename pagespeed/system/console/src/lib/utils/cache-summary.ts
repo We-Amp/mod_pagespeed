@@ -99,12 +99,12 @@ export function parseCacheSummary(s: string): CacheNode | null {
 }
 
 const LABELS: Record<string, string> = {
-  HTTPCache: "HTTP Cache",
-  CycloneCache: "Cyclone Disk Cache",
+  HTTPCache: "HTTP cache",
+  CycloneCache: "Cyclone disk cache",
   Compressed: "Compression",
-  WriteThroughCache: "Write-Through (L1, then L2)",
+  WriteThroughCache: "Write-through (L1, then L2)",
   Fallback: "Fallback (small and large values)",
-  Stats: "Statistics Wrapper",
+  Stats: "Statistics wrapper",
 };
 
 /** A cache type in words; its arguments (a tier name) in parentheses. */
@@ -113,7 +113,7 @@ export function nodeLabel(type: string, args: readonly string[] = []): string {
   if (type.startsWith("SharedMemCache")) {
     // The template argument is the block size in bytes.
     const m = type.match(/<(\d+)>/);
-    label = m ? `Shared Memory (${m[1]}-byte blocks)` : "Shared Memory";
+    label = m ? `Shared memory (${m[1]}-byte blocks)` : "Shared memory";
   } else {
     label = LABELS[type] ?? type;
   }
@@ -259,10 +259,21 @@ export function parseBackendStats(raw: string): Array<{ key: string; value: stri
  */
 const PER_PROCESS_ROW = /\b(hits|misses|reads|evictions)\b/i;
 
-
-/** Format a role label for display. */
+/** Format a role label for display, in sentence case: "small_tier" reads "Small tier". */
 export function formatRole(role: string): string {
-  return role
-    .replace(/_/g, " ")
-    .replace(/\b\w/g, (c) => c.toUpperCase());
+  const words = role.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * A cache name from the server ("Metadata Cache", "HTTP Cache") in the
+ * console's sentence case: the first word as given, later capitalised words
+ * lower-cased; an acronym or a word with inner capitals (HTTP, FileSystem) is
+ * kept.
+ */
+export function cacheNameText(name: string): string {
+  return name
+    .split(" ")
+    .map((w, i) => (i > 0 && /^[A-Z][a-z]+$/.test(w) ? w.toLowerCase() : w))
+    .join(" ");
 }

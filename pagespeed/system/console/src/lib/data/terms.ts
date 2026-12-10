@@ -37,3 +37,6 @@ export const PER_VIEW_NOTE = {
   js: "JavaScript includes inline scripts, counted on every page view the module rewrites.",
   js_inline: "Inline scripts are counted on every page view the module rewrites; JavaScript is script files, counted when first optimized.",
 } as const;
+
+/** num_resource_fetch_failures in words: fetches for optimization without usable content, not only failed fetches. */
+export const UNUSABLE_RESOURCES = "Resources not usable for optimization";

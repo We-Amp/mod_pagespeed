@@ -15,6 +15,7 @@
   import { wholeServerReach } from "$lib/whole-server-reach.svelte";
   import { openHref } from "$lib/utils/whole-server-reach";
   import { liveSavingsFamilies } from "$lib/utils/graphs-curated";
+  import { nameSegments } from "$lib/utils/stat-table";
   // Savings: "how much am I saving?" -- first what was delivered (the sizes
   // of optimized responses, counted each time one is sent), then the module's
   // savings at rewrite time and the optimizer's own cache-serve figures, each
@@ -72,7 +73,7 @@
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
   import { consoleHostName, hostRow, hostSavingsView, siteRow } from "$lib/utils/host-savings";
-  import { sinceLabel } from "$lib/utils/since";
+  import { sinceLabel, sinceSentence } from "$lib/utils/since";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
   import { toRatesPerSecond } from "$lib/utils/graph-series";
@@ -436,7 +437,7 @@
           {/each}
         </div>
         <p class="since" data-testid="since-delivered" title={moduleSince?.iso ?? undefined}>
-          {moduleSince?.text ?? "since restart"} (web server restart or reload)
+          {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
           {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
         </p>
         <!-- The history is read beside the poll, so it arrives after the card
@@ -506,7 +507,7 @@
               </div>
             </dl>
             <p class="since" data-testid="since-module" title={moduleSince?.iso ?? undefined}>
-              {moduleSince?.text ?? "since restart"} (web server restart or reload)
+              {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
               {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
             </p>
             {#if rows.some((row) => row.regressed)}
@@ -549,7 +550,7 @@
               {/if}
               {#if good.length > 0}
                 <p class="note" data-testid="savings-reasons-good">
-                  Nothing to do (already good): {good.map((g) => `${g.reason.label} ${formatCount(g.count)}`).join(" · ")}
+                  Nothing to do (already good): {good.map((g) => `${g.reason.label}: ${formatCount(g.count)}`).join(" · ")}
                 </p>
               {/if}
             {/if}
@@ -667,7 +668,7 @@
               <SavingsSplitLine split={serveView.total.split} />
             {/if}
             <p class="since" data-testid="since-optimizer" title={optimizerSince?.iso ?? undefined}>
-              {optimizerSince?.text ?? "since restart"} (optimizer restart)
+              {sinceSentence(optimizerSince, "optimizer restart", sampleAt ?? Date.now())}
               {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
             </p>
             </div>
@@ -687,7 +688,7 @@
                 </div>
               </dl>
               <p class="since" data-testid="since-hit-rate" title={moduleSince?.iso ?? undefined}>
-                {moduleSince?.text ?? "since restart"} (web server restart or reload)
+                {sinceSentence(moduleSince, "web server restart or reload", sampleAt ?? Date.now())}
                 {#if moduleSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
               </p>
               </div>
@@ -825,7 +826,7 @@
               <tbody>
                 {#each hostTable.hosts as row (row.host)}
                   <tr>
-                    <th scope="row" class="host-cell">{row.host}</th>
+                    <th scope="row" class="host-cell">{#each nameSegments(row.host) as part, i (i)}{part}<wbr />{/each}</th>
                     <td class="num">{formatCount(row.hits)}</td>
                     <td class="num">{formatSignedBytes(row.saved)}</td>
                     <td class="num">{formatBytes(row.original)}</td>
@@ -846,7 +847,7 @@
           </div>
           <p class="note">{SAVINGS_QUALIFIER}</p>
           <p class="since" data-testid="since-by-host" title={optimizerSince?.iso ?? undefined}>
-            {optimizerSince?.text ?? "since restart"} (optimizer restart)
+            {sinceSentence(optimizerSince, "optimizer restart", sampleAt ?? Date.now())}
             {#if optimizerSince?.warming}<span class="badge badge-outline-warning" data-testid="warming-pill">warming up</span>{/if}
           </p>
         </section>
@@ -903,15 +904,20 @@
      side, never three. The optimizer card takes the second column over
      both rows; the first row is as tall as the module card, so the
      per-host card lies directly under it. */
-  .cards.paired {
-    grid-template-columns: repeat(
-      auto-fit,
-      minmax(min(100%, max(var(--ps-card-min), calc(50% - var(--ps-space-md)))), 1fr)
-    );
-    grid-template-rows: auto 1fr;
-  }
-  .cards.paired > .optimizer-card {
-    grid-row: span 2;
+  /* Two columns only on a wide window: below it the per-host table gets
+     the full width, so its host names and five columns are not squeezed
+     into half a laptop or tablet screen. */
+  @media (min-width: 75rem) {
+    .cards.paired {
+      grid-template-columns: repeat(
+        auto-fit,
+        minmax(min(100%, max(var(--ps-card-min), calc(50% - var(--ps-space-md)))), 1fr)
+      );
+      grid-template-rows: auto 1fr;
+    }
+    .cards.paired > .optimizer-card {
+      grid-row: span 2;
+    }
   }
   .chart-card {
     margin-top: var(--ps-space-md);
@@ -1124,8 +1130,21 @@
     overflow-x: auto;
   }
 
+  /* A host name breaks between its labels (<wbr> after each dot and
+     hyphen), never in the middle of one. */
   .host-cell {
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
+    min-width: 8rem;
+  }
+  /* Where the table reads across, a host name keeps one line. */
+  @container (min-width: 36rem) {
+    .breakdown .host-cell {
+      white-space: nowrap;
+    }
+    /* Chromium still breaks at a <wbr> under nowrap: take them out here. */
+    .breakdown .host-cell :global(wbr) {
+      display: none;
+    }
   }
 
   .reasons {

@@ -207,7 +207,16 @@ export interface ModuleSummary {
   savedPercent: number | null;
   servedByOptimizer: number | null;
   inPlaceRequests: number | null;
+  /**
+   * Resource fetches for optimization that ended without usable content
+   * (num_resource_fetch_failures): a failed fetch, an uncacheable answer, or
+   * one remembered as uncacheable. Not failed fetches alone.
+   */
   fetchFailures: number | null;
+  /** Of those, the answers remembered as uncacheable (url_input_resource_recent_uncacheable_failure). */
+  rememberedUncacheable: number | null;
+  /** Fetches with no usable outcome at the transport (curl_fetch_ultimate_failure); null where that fetcher is not used. */
+  failedFetches: number | null;
 }
 
 // The rewrite-time families, inline scripts included where the module counts
@@ -272,6 +281,8 @@ export function moduleSummary(vars: Record<string, number>): ModuleSummary {
       "ipro_daemon_fallthrough",
     ]),
     fetchFailures: sumOf(vars, ["num_resource_fetch_failures"]),
+    rememberedUncacheable: sumOf(vars, ["url_input_resource_recent_uncacheable_failure"]),
+    failedFetches: sumOf(vars, ["curl_fetch_ultimate_failure"]),
   };
 }
 

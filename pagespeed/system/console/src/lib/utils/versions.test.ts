@@ -17,6 +17,10 @@ describe("moduleTag", () => {
     expect(moduleTag("v1.16.0-86-g0cdb738df-dirty")).toBe("v1.16.0");
     expect(moduleTag("v1.16.0-86-g0cdb738df")).toBe("v1.16.0");
     expect(moduleTag("v1.16.0")).toBe("v1.16.0");
+    // A pre-release is part of the version: the top bar shows it as the module card does.
+    expect(moduleTag("v2.11.0-rehearsal.16")).toBe("v2.11.0-rehearsal.16");
+    expect(moduleTag("v2.11.0-rc.1")).toBe("v2.11.0-rc.1");
+    expect(moduleTag("v2.11.0-rehearsal.16-3-g0cdb738df-dirty")).toBe("v2.11.0-rehearsal.16");
   });
   it("falls back to the whole stamp outside a tag", () => {
     expect(moduleTag("680aa4709")).toBe("680aa4709");

@@ -34,7 +34,7 @@ export const NOT_OPTIMIZED: readonly Reason[] = [
   {
     counter: "num_cache_control_not_rewritable_resources",
     label: "Not safe to optimize",
-    fix: "Send these resources with caching headers that allow storing them, without no-transform. Failed fetches count here too; see Resource fetch failures.",
+    fix: "Send these resources with caching headers that allow storing them, without no-transform. Failed fetches count here too; see Resources not usable for optimization.",
   },
   {
     counter: "css_filter_parse_failures",

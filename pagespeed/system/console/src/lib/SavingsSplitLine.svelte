@@ -7,6 +7,10 @@
 
   let { split }: { split: EncodingSplit | null } = $props();
 
+  /** "Not yet attributed" and the coverage note: from 1 KB either way, below that rounding between counters. */
+  const showUnsplit = $derived(
+    split !== null && split.coverage < 1 && (Math.abs(split.unsplit) >= UNSPLIT_SHOWN_BYTES || split.unsplitOver > 0),
+  );
   const coveragePercent = $derived(split === null ? 0 : Math.floor(split.coverage * 100));
 </script>
 
@@ -26,14 +30,17 @@
       <dd class="num" data-testid="savings-split-encoding">{formatSignedBytes(split.encodingSaved)}</dd>
     </div>
     <!-- A few bytes not attributed are rounding between counters read one at a time: not shown. -->
-    {#if split.coverage < 1 && (Math.abs(split.unsplit) >= UNSPLIT_SHOWN_BYTES || split.unsplitOver > 0)}
+    {#if showUnsplit}
       <div class="split-row">
         <dt>{SPLIT_TEXT.unsplitLabel}</dt>
         <dd class="num" data-testid="savings-split-unsplit">{unsplitText(split)}</dd>
       </div>
-      <p class="note" data-testid="savings-split-coverage">{SPLIT_TEXT.coverageNote(coveragePercent)}</p>
     {/if}
   </dl>
+  <!-- After the list: a <dl> holds only its terms and descriptions. Shown with the row it explains. -->
+  {#if showUnsplit}
+    <p class="note" data-testid="savings-split-coverage">{SPLIT_TEXT.coverageNote(coveragePercent)}</p>
+  {/if}
 {:else if split === null}
   <p class="note" data-testid="savings-split-not-reported">{SPLIT_TEXT.notReported}</p>
 {:else}
@@ -52,7 +59,9 @@
   .split-row dt {
     margin: 0;
   }
+  /* A figure keeps its unit on its line. */
   .split-row dd {
     margin: 0;
+    white-space: nowrap;
   }
 </style>

@@ -109,7 +109,7 @@ test.describe("Daemon panels", () => {
     const uptime = page.locator(".info-item", { hasText: "Uptime" });
     await expect(uptime.locator(".info-value")).toHaveCSS("font-size", "24px");
     await expect(uptime.locator(".info-label")).toHaveCSS("text-transform", "none");
-    await expect(page.locator(".status-word")).toHaveText("ok");
+    await expect(page.locator(".status-word")).toHaveText("OK");
     await expect(page.locator(".status-word")).toHaveCSS("text-transform", "capitalize");
     await expect(page.locator(".ready-flag")).toHaveCSS("text-transform", "capitalize");
   });

@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { sinceLabel, WARMUP_MS } from "./since";
+import { sinceLabel, sinceSentence, WARMUP_MS } from "./since";
 
 const NOW = Date.parse("2026-10-02T12:00:00Z");
 
@@ -50,5 +50,20 @@ describe("sinceLabel", () => {
       warming: false,
     });
     expect(sinceLabel(-5, NOW).text).toBe("since restart");
+  });
+});
+
+describe("sinceSentence", () => {
+  it("reads as English, to the minute: how long, then since what", () => {
+    const now = Date.UTC(2026, 11, 10, 10, 0, 0);
+    expect(sinceSentence(sinceLabel(now - (6 * 60 + 50) * 60_000, now), "web server restart or reload", now)).toBe(
+      "For 6 h 50 min, since the web server restart or reload",
+    );
+    expect(sinceSentence(sinceLabel(now - (6 * 60 + 59) * 60_000 - 20_000, now), "optimizer restart", now)).toBe(
+      "For about 7 h, since the optimizer restart",
+    );
+    expect(sinceSentence(sinceLabel(now - 20_000, now), "optimizer restart", now)).toBe("For under 1 min, since the optimizer restart");
+    expect(sinceSentence(sinceLabel(null, now), "optimizer restart", now)).toBe("Since the last optimizer restart");
+    expect(sinceSentence(null, "optimizer restart", now)).toBe("Since the last optimizer restart");
   });
 });

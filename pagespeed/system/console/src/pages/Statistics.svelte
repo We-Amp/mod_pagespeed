@@ -181,18 +181,24 @@
       {@const familyNote = scope.isGlobal ? null : wholeServerFamilyNote(group.key)}
       <details class="stat-group" open={groupOpen(group)}>
         <summary
-          aria-label="{group.label}, {group.rows.length} {group.rows.length === 1 ? 'counter' : 'counters'}"
+          aria-label="{group.label}, {group.rows.length} {group.rows.length === 1 ? 'counter' : 'counters'}{familyNote !== null ? ', whole server' : ''}"
           onclick={(e) => {
             e.preventDefault();
             groupToggled[group.key] = !groupOpen(group);
           }}
         >{group.label} <span class="stat-group-count">{group.rows.length}</span>{#if !scope.isGlobal && WHOLE_SERVER_FAMILIES.has(group.key)}<ScopeChip label="whole server" />{/if}</summary>
         {#if familyNote !== null}
-          <p class="note stat-group-note" data-testid="stat-group-whole-server-{group.key}">{familyNote}</p>
+          <p class="note stat-group-note" id="stat-group-note-{group.key}" data-testid="stat-group-whole-server-{group.key}">{familyNote}</p>
         {/if}
         <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-frame" role="region" aria-label="{group.label} statistics" tabindex="0">
+        <div
+          class="table-frame"
+          role="region"
+          aria-label="{group.label} statistics"
+          aria-describedby={familyNote !== null ? `stat-group-note-${group.key}` : undefined}
+          tabindex="0"
+        >
           <table class="data data-dense stat-table">
             <colgroup>
               <col />

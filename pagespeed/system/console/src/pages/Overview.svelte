@@ -44,7 +44,7 @@
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
   import { sizesText, smallerText } from "$lib/utils/delivered";
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
-  import { PER_VIEW_NOTE, TERMS } from "$lib/data/terms";
+  import { PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
@@ -508,8 +508,20 @@
         {/if}
 
         <section class="card stat-tile" data-testid="tile-fetch-failures" aria-labelledby="tile-failures-label">
-          <h2 class="stat-tile-label" id="tile-failures-label">Resource fetch failures</h2>
+          <!-- Fetches that ended without usable content: failed, uncacheable, or remembered
+               as uncacheable. Their parts, where the module counts them, say which. -->
+          <h2 class="stat-tile-label" id="tile-failures-label">{UNUSABLE_RESOURCES}</h2>
           <p class="stat-tile-value" data-testid="module-fetch-failures">{countText(summary.fetchFailures)}</p>
+          {#if (summary.fetchFailures ?? 0) > 0 && (summary.rememberedUncacheable !== null || summary.failedFetches !== null)}
+            <p class="stat-tile-context" data-testid="module-fetch-failures-parts">
+              {[
+                summary.failedFetches === null ? null : `${formatCount(summary.failedFetches)} failed ${summary.failedFetches === 1 ? "fetch" : "fetches"}`,
+                summary.rememberedUncacheable === null ? null : `${formatCount(summary.rememberedUncacheable)} remembered as uncacheable`,
+              ]
+                .filter((x) => x !== null)
+                .join(" · ")}
+            </p>
+          {/if}
           <a class="stat-tile-link" href="#/logs?source=module&level=warning" data-testid="module-fetch-failures-link"
             >Module log</a
           >

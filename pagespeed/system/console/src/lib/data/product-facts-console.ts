@@ -24,7 +24,7 @@ export {
 } from "./product-facts.mjs";
 
 /** Document title; injected into index.html at build time (vite.config.ts). */
-export const CONSOLE_TITLE = `${PRODUCT_DISPLAY_NAME} Admin Console`;
+export const CONSOLE_TITLE = `${PRODUCT_DISPLAY_NAME} admin console`;
 
 /** Bare hosts for display (link text, aria labels). */
 export const VENDOR_HOST = new URL(VENDOR_URL).host;

@@ -8,7 +8,8 @@
   import LoadError from "$lib/LoadError.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
-  import { bucketWidths, bucketShares, unitForHistogram } from "$lib/utils/histograms";
+  import { bucketWidths, bucketShares, percentileCell, type PercentileCell, unitForHistogram } from "$lib/utils/histograms";
+  import { nameSegments } from "$lib/utils/stat-table";
   import { formatCount, formatPercent, formatSig } from "$lib/utils/format";
   import { settledCount } from "$lib/utils/filter-status";
   import type { HistogramJson } from "$lib/api/types";
@@ -71,6 +72,22 @@
   }
 </script>
 
+<!-- A percentile cell, only as precise as its bucket (see percentileCell): the bound or the range is on
+     screen, and the title says why. -->
+{#snippet percentile(cell: PercentileCell)}
+  {#if cell.kind === "value"}
+    <td class="num">{formatSig(cell.value)}</td>
+  {:else if cell.kind === "under"}
+    <td class="num coarse" title="In the bucket from 0 to {formatCount(cell.limit)}: no finer value can be read">under {formatCount(cell.limit)}</td>
+  {:else if cell.kind === "range"}
+    <td class="num coarse" title="In the bucket [{formatCount(cell.start)}, {formatCount(cell.limit)}): no finer value can be read">{formatCount(cell.start)}–{formatCount(cell.limit)}</td>
+  {:else if cell.kind === "over"}
+    <td class="num coarse" title="In the open top bucket from {formatCount(cell.start)}: no finer value can be read">{formatCount(cell.start)} or more</td>
+  {:else}
+    <td class="num" title="No value within the recorded range">—</td>
+  {/if}
+{/snippet}
+
 <div class="page">
   <PageHeader
     title="Histograms"
@@ -113,11 +130,11 @@
         <table class="data data-dense histogram-table">
           <thead>
             <tr>
-              <th scope="col">Histogram Name</th>
+              <th scope="col">Histogram</th>
               <th scope="col" class="num">Unit</th>
               <th scope="col" class="num">Count</th>
               <th scope="col" class="num">Avg</th>
-              <th scope="col" class="num">StdDev</th>
+              <th scope="col" class="num">Std dev</th>
               <th scope="col" class="num">Min</th>
               <th scope="col" class="num">Median</th>
               <th scope="col" class="num">Max</th>
@@ -143,23 +160,28 @@
                       e.stopPropagation();
                       selectHistogram(idx);
                     }}
-                  >{row.name}</button>
+                  >{#each nameSegments(row.name) as part, i (i)}{part}<wbr />{/each}</button>
                 </th>
                 <td class="num">{unitForHistogram(row.name)}</td>
                 <td class="num">{formatCount(row.count)}</td>
                 <td class="num">{row.avg === null ? "—" : formatSig(row.avg)}</td>
                 <td class="num">{row.stddev === null ? "—" : formatSig(row.stddev)}</td>
                 <td class="num">{row.min === null ? "—" : formatSig(row.min)}</td>
-                <td class="num">{row.median === null ? "—" : formatSig(row.median)}</td>
+                {@render percentile(percentileCell(row.median, row))}
                 <td class="num">{row.max === null ? "—" : formatSig(row.max)}</td>
-                <td class="num">{row.p90 === null ? "—" : formatSig(row.p90)}</td>
-                <td class="num">{row.p95 === null ? "—" : formatSig(row.p95)}</td>
-                <td class="num">{row.p99 === null ? "—" : formatSig(row.p99)}</td>
+                {@render percentile(percentileCell(row.p90, row))}
+                {@render percentile(percentileCell(row.p95, row))}
+                {@render percentile(percentileCell(row.p99, row))}
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
+
+      <p class="note" data-testid="histograms-percentile-note">
+        A percentile is only as precise as the bucket it falls in: in a wide bucket it reads "under" the bucket's end,
+        or the bucket's range; "—" has no value within the recorded minimum and maximum. The bucket view below shows the buckets.
+      </p>
 
       {#if selected?.buckets.length}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -206,6 +228,16 @@
     font-family: var(--ps-font-mono);
   }
 
+  /* Eleven columns fit a laptop-sized window: a smaller size, tight cells. */
+  .histogram-table {
+    font-size: var(--ps-font-size-xs);
+  }
+  .histogram-table :global(th),
+  .histogram-table :global(td) {
+    padding-left: var(--ps-space-xs);
+    padding-right: var(--ps-space-xs);
+  }
+
   .summary-row {
     cursor: pointer;
     transition: background-color 0.15s;
@@ -215,9 +247,12 @@
     background-color: var(--ps-primary-light);
   }
 
+  /* Long counter names break at their separators (<wbr>), so the
+     percentile columns stay on screen. */
   .name-cell {
     font-weight: 500;
     word-break: keep-all;
+    min-width: 9rem;
   }
 
   .row-select {
@@ -234,6 +269,11 @@
   .detail-wrapper {
     overflow: auto;
     max-height: 40vh;
+  }
+
+  /* A bound or a range instead of a figure: set apart from exact values. */
+  .coarse {
+    color: var(--ps-text-secondary);
   }
 
   .bucket-range {

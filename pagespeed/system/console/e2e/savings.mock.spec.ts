@@ -502,8 +502,8 @@ test("the module table heads its percentage column", async ({ page }) => {
 test("stamps each card with its own time base", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", goldenReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("since-module")).toContainText("(web server restart or reload)");
-  await expect(page.getByTestId("since-optimizer")).toContainText("(optimizer restart)");
+  await expect(page.getByTestId("since-module")).toContainText("since the web server restart or reload");
+  await expect(page.getByTestId("since-optimizer")).toContainText("since the optimizer restart");
   // The per-host table left the optimizer card and took its time base along.
   const hostStamp = page.getByTestId("savings-by-host-card").getByTestId("since-by-host");
   await expect(hostStamp).toHaveText(await page.getByTestId("since-optimizer").innerText());
@@ -524,7 +524,7 @@ test("the hit rate carries the module's time base, not the optimizer's", async (
   await expect(card.getByTestId("savings-hit-rate")).toContainText("%");
   // The rate is computed from module counters, so its stamp is the module's.
   const stamp = card.getByTestId("since-hit-rate");
-  await expect(stamp).toContainText("(web server restart or reload)");
+  await expect(stamp).toContainText("since the web server restart or reload");
   await expect(stamp).toHaveText(await page.getByTestId("since-module").innerText());
   expect(await stamp.getAttribute("title")).toEqual(
     await page.getByTestId("since-module").getAttribute("title"),
@@ -539,8 +539,8 @@ test("the hit rate carries the module's time base, not the optimizer's", async (
 test("an older module and optimizer read 'since restart'", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", HEALTHY);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
-  await expect(page.getByTestId("since-module")).toHaveText(/^\s*since restart \(web server restart or reload\)\s*$/);
-  await expect(page.getByTestId("since-optimizer")).toHaveText(/^\s*since restart \(optimizer restart\)\s*$/);
+  await expect(page.getByTestId("since-module")).toHaveText(/^\s*Since the last web server restart or reload\s*$/);
+  await expect(page.getByTestId("since-optimizer")).toHaveText(/^\s*Since the last optimizer restart\s*$/);
   await expect(page.getByTestId("warming-pill")).toHaveCount(0);
 });
 
@@ -911,7 +911,7 @@ test("lists why content was not optimized, with the fix and the setting's curren
   await expect(reasons.nth(1)).toContainText("Now: ImageMaxRewritesAtOnce 4.");
   // No saving to be had is not a reason to act.
   await expect(page.getByTestId("savings-reasons-good")).toHaveText(
-    /Nothing to do \(already good\): Recompressed image no smaller 4/,
+    /Nothing to do \(already good\): Recompressed image no smaller: 4/,
   );
 });
 
@@ -961,7 +961,7 @@ test("delivered savings: per type, original, sent and how much smaller, for this
   await expect(table.getByRole("row", { name: /CSS/ }).getByRole("cell")).toHaveText(["2.29 MB", "1.79 MB", "516 KB", "22% smaller"]);
   await expect(table.getByRole("row", { name: /JavaScript/ }).getByRole("cell")).toHaveText(["8.70 MB", "5.39 MB", "3.31 MB", "38% smaller"]);
   await expect(page.getByTestId("savings-delivered-module-basis")).toHaveText("Sizes before compression.");
-  await expect(page.getByTestId("since-delivered")).toContainText("since 1 d (web server restart or reload)");
+  await expect(page.getByTestId("since-delivered")).toContainText("For 1 d 2 h, since the web server restart or reload");
   await expect(card.getByTestId("warming-pill")).toHaveCount(0);
   await expect(page.getByTestId("savings-requests-avoided")).toHaveText(
     /1,204 images inlined · 310 stylesheets inlined · 37 stylesheet requests combined away · 1 script request combined away/,
@@ -1016,7 +1016,7 @@ test("right after a restart: empty counters read as nothing sent yet, never as 0
   await expect(card).not.toContainText("NaN");
   await expect(card).not.toContainText("Infinity");
   await expect(card).not.toContainText("0 B");
-  await expect(page.getByTestId("since-delivered")).toContainText("since 2 min (web server restart or reload)");
+  await expect(page.getByTestId("since-delivered")).toContainText("For 2 min, since the web server restart or reload");
   await expect(page.getByTestId("since-delivered").getByTestId("warming-pill")).toContainText("warming up");
 });
 

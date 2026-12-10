@@ -9,11 +9,16 @@
 
 import { availabilityText, daemonAvailability } from "./overview";
 
-/** The friendly tag portion of a build stamp ("v1.16.0-3-gabc-dirty" →
+/** The release a build stamp names, pre-release label included
+ * ("v2.11.0-rehearsal.16"), without the commits-since and hash that
+ * `git describe` adds on a development build ("v1.16.0-3-gabc-dirty" →
  * "v1.16.0"); the whole stamp when it does not start with a tag. */
 export function moduleTag(stamp: string): string {
-  const match = /^(v\d+\.\d+\.\d+)/.exec(stamp.trim());
-  return match ? match[1] : stamp.trim();
+  const s = stamp.trim();
+  const match = /^(v\d+\.\d+\.\d+(?:-(?!\d+-g[0-9a-f]+(?:-dirty)?$)[0-9A-Za-z.]+)?)(?:-\d+-g[0-9a-f]+)?(?:-dirty)?$/.exec(s);
+  if (match) return match[1];
+  const tag = /^(v\d+\.\d+\.\d+)/.exec(s);
+  return tag ? tag[1] : s;
 }
 
 /** True when the build stamp carries uncommitted changes. */

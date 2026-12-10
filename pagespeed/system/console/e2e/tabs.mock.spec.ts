@@ -13,8 +13,8 @@ test.describe("Caches tabs", () => {
     await openConsole(page, "pagespeed_admin", "#/caches");
     const tabs = page.getByRole("tablist", { name: "Cache views" });
     await expect(tabs).toBeVisible();
-    const structure = page.getByRole("tab", { name: "Cache Structure" });
-    const lookup = page.getByRole("tab", { name: "Cache Lookup" });
+    const structure = page.getByRole("tab", { name: "Cache structure" });
+    const lookup = page.getByRole("tab", { name: "Cache lookup" });
     await expect(structure).toHaveAttribute("aria-selected", "true");
     await expect(lookup).toHaveAttribute("aria-selected", "false");
     await expect(lookup).toHaveAttribute("tabindex", "-1");
