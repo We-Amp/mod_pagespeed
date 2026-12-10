@@ -251,18 +251,26 @@ void NgxRewriteOptions::AddProperties() {
       "", &NgxRewriteOptions::web_bot_auth_directory_host_, "wbadh",
       kWebBotAuthDirectoryHost, kServerScope,
       "The signer directory's host identity: the warm-fetch cache key, "
-      "paired with WebBotAuthKeyDirectoryUrl. Ignored by the local-file "
-      "static provider. Never request-derived. Default empty.",
+      "paired with WebBotAuthKeyDirectoryUrl, and the name of that key "
+      "source in WebBotAuthVerifiedBots (keyid@host=name). Ignored by the "
+      "local-file static provider. Never request-derived. Default empty.",
       false);
   add_ngx_option("", &NgxRewriteOptions::web_bot_auth_verified_bots_, "wbavb",
                  kWebBotAuthVerifiedBots, kServerScope,
-                 "Verified-bot registry: comma-separated keyid=name pairs.",
+                 "Verified-bot registry: comma-separated keyid=name pairs. "
+                 "With both WebBotAuthKeyDirectoryFile and "
+                 "WebBotAuthKeyDirectoryUrl configured, a name is applied "
+                 "only when keyid is the key's JWK thumbprint or the entry "
+                 "names its key source: keyid@file=name or "
+                 "keyid@<WebBotAuthDirectoryHost>=name.",
                  false);
   add_ngx_option("", &NgxRewriteOptions::web_bot_auth_key_directory_file_,
                  "wbakdf", kWebBotAuthKeyDirectoryFile, kServerScope,
                  "Path to a local JWKS file (the signer's published key "
                  "directory, copied locally by the operator) used to verify "
-                 "signatures. A1 v1: no network fetch. Default empty.",
+                 "signatures. No network fetch. A key id that names a key in "
+                 "this file is verified with that key, also when "
+                 "WebBotAuthKeyDirectoryUrl is configured. Default empty.",
                  false);
   // Network warm-fetch (default empty => off; local-file behavior intact).
   add_ngx_option(
@@ -330,7 +338,12 @@ void NgxRewriteOptions::AddProperties() {
                  kServerScope,
                  "Optional issuer pin: when set, an otherwise-authorized token "
                  "whose iss != this value is rejected (401). Use when a "
-                 "directory host may serve multiple issuers. Default empty.",
+                 "directory host may serve multiple issuers. With both "
+                 "RslCapKeyDirectoryFile and RslCapKeyDirectoryUrl "
+                 "configured, write issuer@file or "
+                 "issuer@<RslCapDirectoryHost> to name the source the "
+                 "issuer's keys come from; a pin that names none then "
+                 "accepts no token. Default empty.",
                  false);
   // Network warm-fetch for the RSL-CAP issuer directory (mirrors the
   // WebBotAuth* warm-fetch options; default empty => v1 static-file behavior).

@@ -16,7 +16,9 @@
 #ifndef PAGESPEED_KERNEL_WEBBOTAUTH_RSL_CAP_VALIDATOR_H_
 #define PAGESPEED_KERNEL_WEBBOTAUTH_RSL_CAP_VALIDATOR_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
@@ -95,10 +97,16 @@ class RslCapValidator {
   //      else                                            => kUnlicensed
   //
   // If `out_token` is non-null it receives the parsed token (populated as far
-  // as parsing got).
-  RslCapStatus Validate(StringPiece auth_header, StringPiece requested_license,
-                        StringPiece requested_scope, StringPiece directory_host,
-                        int64_t now_unix_sec, RslCapToken* out_token) const;
+  // as parsing got). If `key_source_out` is non-null it receives the name of
+  // the key source the issuer key came from (KeyLookupResult::source) once a
+  // key was found, and is cleared otherwise; `key_other_sources_out` likewise
+  // receives KeyLookupResult::other_sources.
+  RslCapStatus Validate(
+      StringPiece auth_header, StringPiece requested_license,
+      StringPiece requested_scope, StringPiece directory_host,
+      int64_t now_unix_sec, RslCapToken* out_token,
+      GoogleString* key_source_out = nullptr,
+      std::vector<GoogleString>* key_other_sources_out = nullptr) const;
 
   // Convenience overload that discards the parsed token.
   RslCapStatus Validate(StringPiece auth_header, StringPiece requested_license,
@@ -114,6 +122,48 @@ class RslCapValidator {
  private:
   KeyDirectoryProvider* provider_;  // not owned
 };
+
+// The operator's issuer pin,
+//
+//   pin = issuer [ "@" source ]
+//
+// An issuer names who signed a token; the key that verified the token came
+// from one key source. With more than one issuer key source configured the
+// pin says which source the pinned issuer's keys come from; the pin then
+// applies only to keys from that source.
+struct RslCapIssuerPin {
+  GoogleString issuer;  // empty: no pin
+  GoogleString source;  // the key source the pin is bound to; empty: none
+  GoogleString spec;    // the pin as written
+  // The pin names a source name that more than one configured issuer key
+  // source has, so it cannot say which is meant: it accepts no token.
+  bool shared_source = false;
+};
+
+// Parses the pin given the names of the configured issuer key sources. The
+// text after the LAST "@" is a source only when it names one of `sources`
+// (ASCII case-insensitive) and an issuer precedes it; otherwise the whole
+// value is the issuer.
+RslCapIssuerPin ParseRslCapIssuerPin(StringPiece spec,
+                                     const std::vector<GoogleString>& sources);
+
+// True when `pin` cannot accept any token as configured: an issuer is pinned
+// without a source while more than one issuer key source exists. The caller
+// reports this when the configuration is loaded.
+bool RslCapIssuerPinIsUnbound(const RslCapIssuerPin& pin, size_t source_count);
+
+// Whether an otherwise-authorized token passes the pin. No pin accepts every
+// token. A pin accepts a token whose `iss` equals the pinned issuer when the
+// pin names a key source the verifying key came from (`key_source`, or one of
+// `other_sources`, the further sources that hold the same key; may be null),
+// or, for a pin without a source, when exactly one issuer key source is
+// configured. With exactly one source a token whose `iss` equals the whole
+// pin as written also passes, so an issuer that ends in "@<that source>"
+// keeps its meaning.
+bool RslCapIssuerPinAccepts(
+    const RslCapIssuerPin& pin, size_t source_count, StringPiece token_iss,
+    StringPiece key_source,
+    const std::vector<GoogleString>* other_sources = nullptr);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

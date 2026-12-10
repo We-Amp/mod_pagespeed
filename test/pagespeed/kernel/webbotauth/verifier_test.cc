@@ -11,6 +11,7 @@
 #include "pagespeed/kernel/webbotauth/verifier.h"
 
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -1417,6 +1418,629 @@ TEST(JwksTest, SingleKidlessJwkMatchesOnlyItsOwnThumbprintForm) {
                            Base64UrlEncodeNoPad(GoogleString(32, '\x04'))),
                        0)
                 .status);
+}
+
+// ---- Verified-bot names and key sources ------------------------------------
+
+// A provider that answers from a fixed list of (keyid, key, source) rows, in
+// order, as a key source would.
+class SourceProvider : public KeyDirectoryProvider {
+ public:
+  void Add(StringPiece keyid, StringPiece raw_key_32, StringPiece source) {
+    rows_.push_back({GoogleString(keyid.data(), keyid.size()),
+                     GoogleString(raw_key_32.data(), raw_key_32.size()),
+                     GoogleString(source.data(), source.size())});
+  }
+  KeyLookupResult GetKey(StringPiece /*host*/, StringPiece keyid,
+                         int64_t /*now*/) override {
+    for (const Row& row : rows_) {
+      if (StringPiece(row.keyid) == keyid) {
+        return KeyLookupResult::Found(row.key, row.source);
+      }
+    }
+    return KeyLookupResult::NotFound();
+  }
+
+ private:
+  struct Row {
+    GoogleString keyid, key, source;
+  };
+  std::vector<Row> rows_;
+};
+
+const char kDirSource[] = "crawler.example";
+
+class KeySourceTest : public VerifierTest {
+ protected:
+  void SetUp() override {
+    VerifierTest::SetUp();
+    unsigned char seed2[32];
+    for (int i = 0; i < 32; ++i) seed2[i] = static_cast<unsigned char>(200 - i);
+    ed25519_create_keypair(public_key2_, private_key2_, seed2);
+    pub2_.assign(reinterpret_cast<const char*>(public_key2_), 32);
+    tp1_ = Ed25519KeyThumbprint(pub_);
+    tp2_ = Ed25519KeyThumbprint(pub2_);
+  }
+
+  // A fresh request signed with the fixture's first key (second == false) or
+  // second key, carrying `keyid`.
+  void Sign(bool second, StringPiece keyid, RequestView* req, GoogleString* si,
+            GoogleString* s) {
+    unsigned char saved_pub[32];
+    unsigned char saved_priv[64];
+    memcpy(saved_pub, public_key_, 32);
+    memcpy(saved_priv, private_key_, 64);
+    if (second) {
+      memcpy(public_key_, public_key2_, 32);
+      memcpy(private_key_, private_key2_, 64);
+    }
+    BuildCustomSignedRequest(
+        {"@method", "@authority", "@path"},
+        {IntParam("created", now_), StrParam("keyid", keyid),
+         StrParam("alg", "ed25519"), StrParam("tag", kWebBotAuthTag)},
+        req, si, s);
+    memcpy(public_key_, saved_pub, 32);
+    memcpy(private_key_, saved_priv, 64);
+  }
+
+  VerifyResult Classify(bool second, StringPiece keyid,
+                        KeyDirectoryProvider* provider,
+                        const VerifiedBotRegistry& registry) {
+    RequestView req;
+    GoogleString si, s;
+    Sign(second, keyid, &req, &si, &s);
+    return VerifyAndClassify(req, provider, registry, now_);
+  }
+
+  static GoogleString Jwk(StringPiece kid, StringPiece raw_key) {
+    GoogleString out = "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",";
+    if (!kid.empty()) StrAppend(&out, "\"kid\":\"", kid, "\",");
+    StrAppend(&out, "\"x\":\"", Base64UrlEncodeNoPad(raw_key), "\"}");
+    return out;
+  }
+  static GoogleString Jwks(const GoogleString& jwk) {
+    return StrCat("{\"keys\":[", jwk, "]}");
+  }
+
+  unsigned char public_key2_[32];
+  unsigned char private_key2_[64];
+  GoogleString pub2_;
+  GoogleString tp1_, tp2_;
+};
+
+TEST(JwksTest, KeyThumbprintIsTheCanonicalJwkThumbprint) {
+  // RFC 8037 Appendix A.3.
+  GoogleString raw;
+  ASSERT_TRUE(
+      Base64UrlDecode("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", &raw));
+  EXPECT_EQ("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+            Ed25519KeyThumbprint(raw));
+  EXPECT_EQ("", Ed25519KeyThumbprint("short"));
+  EXPECT_TRUE(
+      IsJwkThumbprintShaped("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"));
+  EXPECT_FALSE(IsJwkThumbprintShaped("test-key-1"));
+  EXPECT_FALSE(
+      IsJwkThumbprintShaped("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k="));
+  EXPECT_FALSE(
+      IsJwkThumbprintShaped("kPrK+qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"));
+}
+
+// The verifier reports the source of the key that verified.
+TEST_F(KeySourceTest, ResultCarriesTheKeySource) {
+  SourceProvider provider;
+  provider.Add("bot-key", pub_, kDirSource);
+  VerifiedBotRegistry registry;
+  VerifyResult r = Classify(false, "bot-key", &provider, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ(kDirSource, r.key_source);
+}
+
+// One key source: a kid entry names that source's key, as before.
+TEST_F(KeySourceTest, UnqualifiedEntryAppliesWithOneSource) {
+  SourceProvider provider;
+  provider.Add("bot-key", pub_, kKeySourceFile);
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap("bot-key=ExampleBot", {kKeySourceFile}, &registry,
+                      nullptr);
+  VerifyResult r = Classify(false, "bot-key", &provider, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("ExampleBot", r.bot_name);
+  EXPECT_EQ("bot-key", r.counter_key);
+}
+
+// Two key sources and an entry that is only a kid: the kid does not say
+// which source's key is meant, so the name is applied to neither -- whichever
+// source answers, and whichever of the two is consulted first.
+TEST_F(KeySourceTest, UnqualifiedEntryAppliesOnlyWithOneSource) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  ParseVerifiedBotMap("bot-key=ExampleBot", sources, &registry, &diag);
+  ASSERT_EQ(1u, diag.needs_source.size());
+  EXPECT_EQ("bot-key", diag.needs_source[0]);
+
+  // The file's key under that kid.
+  SourceProvider from_file;
+  from_file.Add("bot-key", pub_, kKeySourceFile);
+  VerifyResult r = Classify(false, "bot-key", &from_file, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+
+  // The directory's key for that kid.
+  SourceProvider from_dir;
+  from_dir.Add("bot-key", pub2_, kDirSource);
+  r = Classify(true, "bot-key", &from_dir, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+
+  // Both sources hold the kid; the answer does not depend on which is first.
+  SourceProvider dir_first;
+  dir_first.Add("bot-key", pub2_, kDirSource);
+  dir_first.Add("bot-key", pub_, kKeySourceFile);
+  r = Classify(true, "bot-key", &dir_first, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  SourceProvider file_first;
+  file_first.Add("bot-key", pub_, kKeySourceFile);
+  file_first.Add("bot-key", pub2_, kDirSource);
+  r = Classify(false, "bot-key", &file_first, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+}
+
+// Two sources publishing the SAME key bytes under the same kid: a kid entry
+// still names no source, so it is not applied; a thumbprint entry is.
+TEST_F(KeySourceTest, TwoSourcesIdenticalKeyBytes) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  SourceProvider provider;
+  provider.Add("bot-key", pub_, kDirSource);
+  provider.Add("bot-key", pub_, kKeySourceFile);
+  provider.Add(tp1_, pub_, kDirSource);
+
+  VerifiedBotRegistry kid_entry;
+  ParseVerifiedBotMap("bot-key=ExampleBot", sources, &kid_entry, nullptr);
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(false, "bot-key", &provider, kid_entry).verdict);
+
+  VerifiedBotRegistry thumbprint_entry;
+  VerifiedBotMapDiagnostics diag;
+  ParseVerifiedBotMap(StrCat(tp1_, "=ExampleBot"), sources, &thumbprint_entry,
+                      &diag);
+  EXPECT_TRUE(diag.needs_source.empty());
+  VerifyResult r = Classify(false, tp1_, &provider, thumbprint_entry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("ExampleBot", r.bot_name);
+}
+
+// A thumbprint entry names one key. It is applied to that key from any
+// source, and to no other key.
+TEST_F(KeySourceTest, ThumbprintEntryAppliesOnlyToItsOwnKey) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap(StrCat(tp1_, "=ExampleBot"), sources, &registry, nullptr);
+
+  SourceProvider own_key_from_dir;
+  own_key_from_dir.Add(tp1_, pub_, kDirSource);
+  VerifyResult r = Classify(false, tp1_, &own_key_from_dir, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("ExampleBot", r.bot_name);
+  EXPECT_EQ(tp1_, r.counter_key);
+
+  SourceProvider own_key_from_file;
+  own_key_from_file.Add(tp1_, pub_, kKeySourceFile);
+  EXPECT_EQ(Verdict::kVerifiedBot,
+            Classify(false, tp1_, &own_key_from_file, registry).verdict);
+
+  // A lookup that answers the first key's thumbprint with the second key.
+  SourceProvider other_key_same_name;
+  other_key_same_name.Add(tp1_, pub2_, kDirSource);
+  r = Classify(true, tp1_, &other_key_same_name, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+  EXPECT_EQ(StrCat(kDirSource, "\n", tp1_), r.counter_key);
+}
+
+// A source-qualified entry applies to a key from that source and to no other,
+// with two sources and with one.
+TEST_F(KeySourceTest, QualifiedEntryAppliesOnlyToItsSource) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  // The source is matched case-insensitively.
+  ParseVerifiedBotMap("bot-key@Crawler.Example=ExampleBot,probe@file=Probe",
+                      sources, &registry, &diag);
+  EXPECT_TRUE(diag.needs_source.empty());
+
+  SourceProvider from_dir;
+  from_dir.Add("bot-key", pub_, kDirSource);
+  from_dir.Add("probe", pub_, kDirSource);
+  VerifyResult r = Classify(false, "bot-key", &from_dir, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("ExampleBot", r.bot_name);
+  EXPECT_EQ("bot-key@Crawler.Example", r.counter_key);
+  // "probe" is named for the file; the entry does not apply to the
+  // directory's "probe".
+  r = Classify(false, "probe", &from_dir, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ(StrCat(kDirSource, "\nprobe"), r.counter_key);
+
+  SourceProvider from_file;
+  from_file.Add("bot-key", pub2_, kKeySourceFile);
+  from_file.Add("probe", pub2_, kKeySourceFile);
+  r = Classify(true, "bot-key", &from_file, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+  r = Classify(true, "probe", &from_file, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("Probe", r.bot_name);
+
+  // A provider that names no source never satisfies a qualified entry.
+  SourceProvider unnamed;
+  unnamed.Add("bot-key", pub_, "");
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(false, "bot-key", &unnamed, registry).verdict);
+
+  // One configured source: the qualifier still has to match it.
+  VerifiedBotRegistry single;
+  single.RegisterForSource("bot-key", kDirSource, "ExampleBot");
+  single.set_key_source_count(1);
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(true, "bot-key", &from_file, single).verdict);
+  EXPECT_EQ(Verdict::kVerifiedBot,
+            Classify(false, "bot-key", &from_dir, single).verdict);
+}
+
+// The per-signer counter key can be joined to a registry name (by the entry's
+// key spec, as ForEach reports it) only when that name was applied.
+TEST_F(KeySourceTest, CounterKeyJoinsANameOnlyWhenApplied) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap(
+      StrCat("bot-key@file=FileBot,other=OtherBot,", tp1_, "=ThumbBot"),
+      sources, &registry, nullptr);
+  std::map<GoogleString, GoogleString> names;  // key spec -> name
+  registry.ForEach([&names](StringPiece spec, StringPiece name) {
+    names[GoogleString(spec.data(), spec.size())] =
+        GoogleString(name.data(), name.size());
+  });
+  ASSERT_EQ(3u, names.size());
+  EXPECT_EQ("FileBot", names["bot-key@file"]);
+  EXPECT_EQ("OtherBot", names["other"]);
+  EXPECT_EQ("ThumbBot", names[tp1_]);
+
+  SourceProvider provider;
+  provider.Add("bot-key", pub2_, kDirSource);   // the directory's bot-key
+  provider.Add("other", pub2_, kDirSource);     // kid entry, two sources
+  provider.Add("unlisted", pub2_, kDirSource);  // not in the registry
+  provider.Add(tp1_, pub_, kDirSource);         // the thumbprint's own key
+
+  VerifyResult r = Classify(true, "bot-key", &provider, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict);
+  EXPECT_EQ(0u, names.count(r.counter_key)) << r.counter_key;
+  r = Classify(true, "other", &provider, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict);
+  EXPECT_EQ(0u, names.count(r.counter_key)) << r.counter_key;
+  r = Classify(true, "unlisted", &provider, registry);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict);
+  EXPECT_EQ("unlisted", r.counter_key);  // unchanged for unregistered signers
+  r = Classify(false, tp1_, &provider, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict);
+  EXPECT_EQ("ThumbBot", names[r.counter_key]);
+
+  SourceProvider file_provider;
+  file_provider.Add("bot-key", pub_, kKeySourceFile);
+  r = Classify(false, "bot-key", &file_provider, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict);
+  EXPECT_EQ("FileBot", names[r.counter_key]);
+}
+
+// The map syntax: keyid[@source]=name, the qualifier being the text after the
+// LAST "@" and only when it names a configured source.
+TEST(VerifiedBotMapTest, ParsesQualifiedAndUnqualifiedEntries) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  // Space, tab, CR and LF are trimmed around entries and their parts.
+  ParseVerifiedBotMap(
+      " plain=One , q@file=Two,\tmail@elsewhere.example =\r\n Three\n,"
+      "a@crawler.example@crawler.example=Four,@file=Skipped,=Skipped,"
+      "novalue,noname=, ,,kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k=Five",
+      sources, &registry, &diag);
+  EXPECT_EQ(2u, registry.key_source_count());
+
+  GoogleString name, spec;
+  EXPECT_TRUE(registry.Lookup("plain", &name));
+  EXPECT_EQ("One", name);
+  EXPECT_TRUE(registry.LookupForSource("q", "FILE", &name, &spec));
+  EXPECT_EQ("Two", name);
+  EXPECT_EQ("q@file", spec);
+  EXPECT_FALSE(registry.Lookup("q", &name));
+  EXPECT_FALSE(registry.LookupForSource("q", kDirSource, &name, &spec));
+  // "elsewhere.example" is not a configured source: the whole text is a keyid.
+  EXPECT_TRUE(registry.Lookup("mail@elsewhere.example", &name));
+  EXPECT_EQ("Three", name);
+  EXPECT_FALSE(
+      registry.LookupForSource("mail", "elsewhere.example", &name, &spec));
+  // A keyid that itself ends in "@<source>" is qualified by repeating it.
+  EXPECT_TRUE(
+      registry.LookupForSource("a@crawler.example", kDirSource, &name, &spec));
+  EXPECT_EQ("Four", name);
+  EXPECT_FALSE(registry.Lookup("@file", &name));
+  EXPECT_FALSE(registry.Lookup("", &name));
+  EXPECT_FALSE(registry.Lookup("novalue", &name));
+  EXPECT_FALSE(registry.Lookup("noname", &name));
+  EXPECT_TRUE(
+      registry.Lookup("kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k", &name));
+  // With two sources a qualified entry is not also a keyid as written.
+  EXPECT_FALSE(registry.Lookup("q@file", &name));
+
+  EXPECT_TRUE(registry.HasKeyid("plain"));
+  EXPECT_TRUE(registry.HasKeyid("q"));
+  EXPECT_TRUE(registry.HasKeyid("a@crawler.example"));
+  EXPECT_FALSE(registry.HasKeyid("a"));
+  EXPECT_FALSE(registry.HasKeyid("nobody"));
+  EXPECT_TRUE(registry.IsQualifiedKeySpec("q@file"));
+  EXPECT_TRUE(registry.IsQualifiedKeySpec("q@FILE"));
+  EXPECT_FALSE(registry.IsQualifiedKeySpec("q@crawler.example"));
+  EXPECT_FALSE(registry.IsQualifiedKeySpec("plain"));
+  EXPECT_FALSE(registry.IsQualifiedKeySpec("mail@elsewhere.example"));
+
+  // Reported at configuration load.
+  EXPECT_EQ((std::vector<GoogleString>{"@file=Skipped", "=Skipped", "novalue",
+                                       "noname="}),
+            diag.malformed);
+  EXPECT_EQ((std::vector<GoogleString>{"plain", "mail@elsewhere.example"}),
+            diag.needs_source);
+  EXPECT_EQ((std::vector<GoogleString>{"q@file",
+                                       "a@crawler.example@crawler.example"}),
+            diag.read_as_qualified);
+  EXPECT_TRUE(diag.file_suffix_without_file.empty());
+}
+
+// One key source: nothing needs a source, and an entry whose text ends in
+// "@<that source>" works both ways -- as the keyid before the "@" from that
+// source, and as a keyid written exactly like the entry.
+TEST_F(KeySourceTest, OneSourceKeepsKeyidsThatEndInTheSourceName) {
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  ParseVerifiedBotMap("plain=One,q@file=Two,q@other=Three", {kKeySourceFile},
+                      &registry, &diag);
+  EXPECT_TRUE(diag.needs_source.empty());
+  EXPECT_TRUE(diag.read_as_qualified.empty());
+  EXPECT_TRUE(diag.malformed.empty());
+  EXPECT_EQ(1u, registry.key_source_count());
+  GoogleString name, spec;
+  EXPECT_TRUE(registry.Lookup("plain", &name));
+  EXPECT_TRUE(registry.LookupForSource("q", "file", &name, &spec));
+  EXPECT_TRUE(registry.Lookup("q@file", &name));
+  EXPECT_EQ("Two", name);
+  EXPECT_TRUE(registry.Lookup("q@other", &name));  // not a configured source
+
+  SourceProvider file;
+  file.Add("q@file", pub_, kKeySourceFile);
+  file.Add("q", pub_, kKeySourceFile);
+  file.Add("q@other", pub_, kKeySourceFile);
+  VerifyResult r = Classify(false, "q@file", &file, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("Two", r.bot_name);
+  r = Classify(false, "q", &file, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("Two", r.bot_name);
+  r = Classify(false, "q@other", &file, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("Three", r.bot_name);
+}
+
+// An entry that ends in "@file" while no local key file is configured is a
+// keyid as written, and is reported.
+TEST(VerifiedBotMapTest, FileSuffixWithoutAKeyFileIsReported) {
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  ParseVerifiedBotMap("q@File=Two,r@crawler.example=Three", {kDirSource},
+                      &registry, &diag);
+  GoogleString name, spec;
+  EXPECT_TRUE(registry.Lookup("q@File", &name));
+  EXPECT_FALSE(registry.LookupForSource("q", "file", &name, &spec));
+  EXPECT_EQ((std::vector<GoogleString>{"q@File"}),
+            diag.file_suffix_without_file);
+  EXPECT_TRUE(diag.needs_source.empty());
+}
+
+// A fetched directory whose host is literally "file" shares its source name
+// with the local key file: "@file" then names neither, and nothing written
+// with it is registered.
+TEST(VerifiedBotMapTest, SharedSourceNameIsNotApplied) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, "File"};
+  VerifiedBotRegistry registry;
+  VerifiedBotMapDiagnostics diag;
+  ParseVerifiedBotMap("q@file=Two,plain=One", sources, &registry, &diag);
+  GoogleString name, spec;
+  EXPECT_FALSE(registry.LookupForSource("q", "file", &name, &spec));
+  EXPECT_FALSE(registry.Lookup("q@file", &name));
+  EXPECT_FALSE(registry.HasKeyid("q"));
+  EXPECT_TRUE(registry.Lookup("plain", &name));
+  EXPECT_EQ((std::vector<GoogleString>{"q@file"}), diag.shared_source);
+  EXPECT_TRUE(diag.read_as_qualified.empty());
+}
+
+// A signer whose keyid is spelled like a source-qualified entry, but which
+// that entry does not name, is never counted under the entry's key spec.
+TEST_F(KeySourceTest, CounterKeyNeverEqualsAnEntryThatDidNotNameTheKey) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap("probe@file=Probe", sources, &registry, nullptr);
+  std::vector<GoogleString> specs;
+  registry.ForEach([&specs](StringPiece spec, StringPiece /*name*/) {
+    specs.push_back(GoogleString(spec.data(), spec.size()));
+  });
+  ASSERT_EQ((std::vector<GoogleString>{"probe@file"}), specs);
+
+  // The entry's own key: counted under the entry.
+  SourceProvider file;
+  file.Add("probe", pub_, kKeySourceFile);
+  VerifyResult r = Classify(false, "probe", &file, registry);
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("probe@file", r.counter_key);
+
+  // A key whose keyid is the text "probe@file", from either source.
+  for (const char* source : {kDirSource, kKeySourceFile}) {
+    SourceProvider other;
+    other.Add("probe@file", pub2_, source);
+    other.Add("probe@FILE", pub2_, source);
+    for (const char* keyid : {"probe@file", "probe@FILE"}) {
+      r = Classify(true, keyid, &other, registry);
+      EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+      EXPECT_EQ("", r.bot_name);
+      EXPECT_EQ(StrCat(source, "\n", keyid), r.counter_key);
+      for (const GoogleString& spec : specs) {
+        EXPECT_NE(spec, r.counter_key);
+      }
+    }
+  }
+}
+
+// The same key in the local file and in the fetched directory, under the
+// same keyid: the key belongs to both sources, so an entry (or pin) that
+// names either source applies, whichever source answered the lookup.
+TEST_F(KeySourceTest, SameKeyInBothSourcesBelongsToBoth) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  StaticKeyDirectory file(Jwks(Jwk("bot-key", pub_)));
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", kDirSource,
+                        StrCat("{\"keys\":[", Jwk("bot-key", pub_), ",",
+                               Jwk("other", pub2_), "]}"),
+                        now_, 3600);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  LocalFirstKeyDirectoryProvider provider(&file, &fetched);
+
+  for (const char* map :
+       {"bot-key@crawler.example=ExampleBot", "bot-key@file=ExampleBot"}) {
+    VerifiedBotRegistry registry;
+    ParseVerifiedBotMap(map, sources, &registry, nullptr);
+    RequestView req;
+    GoogleString si, s;
+    Sign(false, "bot-key", &req, &si, &s);
+    req.directory_host = kDirSource;
+    VerifyResult r = VerifyAndClassify(req, &provider, registry, now_);
+    EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << map << " " << r.reason;
+    EXPECT_EQ("ExampleBot", r.bot_name) << map;
+    EXPECT_EQ(kKeySourceFile, r.key_source);  // the file answered
+  }
+
+  // A different key under that keyid in the directory is not the same key:
+  // only the file's entry applies to the file's key.
+  LRUCache cache2(1 << 16);
+  WarmKeyDirectoryCache(&cache2, "wba", kDirSource, Jwks(Jwk("bot-key", pub2_)),
+                        now_, 3600);
+  CachedKeyDirectoryProvider fetched2(nullptr, &cache2, "wba",
+                                      /*read_through=*/false);
+  LocalFirstKeyDirectoryProvider provider2(&file, &fetched2);
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap("bot-key@crawler.example=ExampleBot", sources, &registry,
+                      nullptr);
+  RequestView req;
+  GoogleString si, s;
+  Sign(false, "bot-key", &req, &si, &s);
+  req.directory_host = kDirSource;
+  VerifyResult r = VerifyAndClassify(req, &provider2, registry, now_);
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+}
+
+// The local key file layered over a fetched directory, end to end: the file's
+// key is the key for a keyid the file names, and a name is applied only to
+// the key its entry is bound to.
+TEST_F(KeySourceTest, FileKeyTakesPrecedenceForItsKid) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  // File: key 1 as "bot-key". Directory: key 2 under the same kid, and under
+  // "dir-only".
+  StaticKeyDirectory file(Jwks(Jwk("bot-key", pub_)));
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", kDirSource,
+                        StrCat("{\"keys\":[", Jwk("bot-key", pub2_), ",",
+                               Jwk("dir-only", pub2_), "]}"),
+                        now_, 3600);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  LocalFirstKeyDirectoryProvider provider(&file, &fetched);
+
+  VerifiedBotRegistry registry;
+  ParseVerifiedBotMap("bot-key@file=ExampleBot,dir-only=DirBot", sources,
+                      &registry, nullptr);
+
+  auto classify = [&](bool second, StringPiece keyid) {
+    RequestView req;
+    GoogleString si, s;
+    Sign(second, keyid, &req, &si, &s);
+    req.directory_host = kDirSource;
+    return VerifyAndClassify(req, &provider, registry, now_);
+  };
+
+  // Signed with the file's key: verified with it and named.
+  VerifyResult r = classify(false, "bot-key");
+  EXPECT_EQ(Verdict::kVerifiedBot, r.verdict) << r.reason;
+  EXPECT_EQ("ExampleBot", r.bot_name);
+  EXPECT_EQ(kKeySourceFile, r.key_source);
+  // The same kid signed with the directory's key: the kid is checked against
+  // the file's key.
+  r = classify(true, "bot-key");
+  EXPECT_EQ(Verdict::kUnknown, r.verdict) << r.reason;
+  EXPECT_EQ("", r.bot_name);
+  // The directory's own kid verifies from the directory; its kid entry names
+  // no source, so it stays a signed agent.
+  r = classify(true, "dir-only");
+  EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << r.reason;
+  EXPECT_EQ(kDirSource, r.key_source);
+  EXPECT_EQ("", r.bot_name);
+}
+
+// A local file holding a single key without a kid answers any keyid, but only
+// after the fetched directory: while the directory's entry is live its key is
+// used, and once that entry has lapsed the file's key verifies the keyid as a
+// signed agent: the name stays bound to the directory's key.
+TEST_F(KeySourceTest, SingleKeyFileAnswersAfterTheDirectory) {
+  const std::vector<GoogleString> sources = {kKeySourceFile, kDirSource};
+  StaticKeyDirectory file(Jwk("", pub2_));  // single JWK, no kid
+  LRUCache cache(1 << 16);
+  WarmKeyDirectoryCache(&cache, "wba", kDirSource, Jwks(Jwk("bot-key", pub_)),
+                        now_, kTtlMinSec);
+  CachedKeyDirectoryProvider fetched(nullptr, &cache, "wba",
+                                     /*read_through=*/false);
+  LocalFirstKeyDirectoryProvider provider(&file, &fetched);
+
+  for (const char* map :
+       {"bot-key@crawler.example=ExampleBot", "bot-key=ExampleBot"}) {
+    VerifiedBotRegistry registry;
+    ParseVerifiedBotMap(map, sources, &registry, nullptr);
+    const bool qualified = strchr(map, '@') != nullptr;
+    auto classify = [&](bool second, int64_t now) {
+      RequestView req;
+      GoogleString si, s;
+      now_ = now;
+      Sign(second, "bot-key", &req, &si, &s);
+      req.directory_host = kDirSource;
+      return VerifyAndClassify(req, &provider, registry, now);
+    };
+    const int64_t live = 1700000000;
+    const int64_t lapsed = live + kTtlMinSec + 1;
+
+    // Live entry: the directory's key is the key for "bot-key".
+    VerifyResult r = classify(false, live);
+    EXPECT_EQ(qualified ? Verdict::kVerifiedBot : Verdict::kSignedAgent,
+              r.verdict)
+        << map << " " << r.reason;
+    EXPECT_EQ(kDirSource, r.key_source);
+    r = classify(true, live);  // signed with the file's key
+    EXPECT_EQ(Verdict::kUnknown, r.verdict) << map << " " << r.reason;
+
+    // Lapsed entry: the file's single key answers, as a signed agent.
+    r = classify(true, lapsed);
+    EXPECT_EQ(Verdict::kSignedAgent, r.verdict) << map << " " << r.reason;
+    EXPECT_EQ(kKeySourceFile, r.key_source);
+    EXPECT_EQ("", r.bot_name);
+    r = classify(false, lapsed);  // the directory's entry has lapsed
+    EXPECT_EQ(Verdict::kUnknown, r.verdict) << map << " " << r.reason;
+    now_ = live;
+  }
 }
 
 // VerdictToken stability (used by the nginx variable surface).

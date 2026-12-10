@@ -7,11 +7,14 @@
 // detection (see ngx_webbotauth_handler.h). This is the FREE verifier -- no
 // 401/402, no enforcement, no RSL-CAP, no metering beyond an opt-in counter.
 //
-// A1 v1 scope: signer keys come from an operator-LOCAL JWKS file
-// (WebBotAuthKeyDirectoryFile) and are resolved SYNCHRONOUSLY in-memory. The
-// network-fetch directory provider is deliberately NOT used here because its
-// async fetch cannot complete inline in an nginx phase handler; automatic
-// network refresh of the directory is a tracked follow-up.
+// Signer keys come from up to two key sources, both resolved SYNCHRONOUSLY on
+// the request path: an operator-LOCAL JWKS file (WebBotAuthKeyDirectoryFile,
+// source name "file") and the cache a background warmer fills from a fetched
+// directory (WebBotAuthKeyDirectoryUrl, source name = WebBotAuthDirectoryHost).
+// The request path never fetches. With both configured the local file takes
+// precedence for every keyid that names one of its keys (see
+// LocalFirstKeyDirectoryProvider), and a verified-bot name is applied only to
+// the key or the source its map entry is bound to (see ClassifyVerified).
 
 #include "ngx_webbotauth_handler.h"
 
@@ -503,25 +506,51 @@ GoogleString JoinRequestHeaderValues(ngx_http_request_t* r, const char* name,
   return joined;
 }
 
-// Parse the operator verified-bot registry: "keyid=name,keyid2=name2".
-void ParseVerifiedBots(StringPiece spec, webbotauth::VerifiedBotRegistry* reg) {
-  StringPieceVector pairs;
-  SplitStringPieceToVector(spec, ",", &pairs, true /* omit_empty */);
-  for (auto pair : pairs) {
-    StringPiece::size_type eq = pair.find('=');
-    if (eq == StringPiece::npos) {
-      continue;
-    }
-    StringPiece keyid = pair.substr(0, eq);
-    StringPiece name = pair.substr(eq + 1);
-    if (!keyid.empty()) {
-      reg->Register(keyid, name);
-    }
+// The names of the key sources one feature is configured with: "file" when
+// its local key file is set, and the directory host when its fetched
+// directory is fully configured (URL + allowlist + host, the same condition
+// that starts the warmer). Operator configuration only.
+std::vector<GoogleString> ConfiguredKeySources(const GoogleString& file,
+                                               const GoogleString& url,
+                                               const GoogleString& allowlist,
+                                               const GoogleString& host) {
+  std::vector<GoogleString> sources;
+  if (!file.empty()) {
+    sources.push_back(webbotauth::kKeySourceFile);
   }
+  if (!url.empty() && !allowlist.empty() && !host.empty()) {
+    sources.push_back(host);
+  }
+  return sources;
+}
+
+std::vector<GoogleString> WebBotAuthKeySources(
+    const NgxRewriteOptions* options) {
+  return ConfiguredKeySources(options->web_bot_auth_key_directory_file(),
+                              options->web_bot_auth_key_directory_url(),
+                              options->web_bot_auth_key_directory_allowlist(),
+                              options->web_bot_auth_directory_host());
+}
+
+std::vector<GoogleString> RslCapKeySources(const NgxRewriteOptions* options) {
+  return ConfiguredKeySources(options->rsl_cap_key_directory_file(),
+                              options->rsl_cap_key_directory_url(),
+                              options->rsl_cap_key_directory_allowlist(),
+                              options->rsl_cap_directory_host());
+}
+
+// Parse the operator verified-bot registry:
+// "keyid=name,keyid2@source=name2" (see ParseVerifiedBotMap).
+void ParseVerifiedBots(const NgxRewriteOptions* options,
+                       webbotauth::VerifiedBotRegistry* reg) {
+  webbotauth::ParseVerifiedBotMap(options->web_bot_auth_verified_bots(),
+                                  WebBotAuthKeySources(options), reg,
+                                  /*diagnostics=*/nullptr);
 }
 
 // Classify the current request. Returns the verdict; sets *bot_name_out and
-// *keyid_out when applicable, and *other_signature_out (may be null) when the
+// *counter_key_out (the string the per-signer counter is keyed on, see
+// ClassifyVerified) when applicable, and *other_signature_out (may be null) when the
 // request carried signature material with NO web-bot-auth-tagged member
 // (classified as if unsigned -- the verdict is kHuman -- but kept visible via
 // the other-signature counter). The common human path (no non-empty
@@ -538,7 +567,7 @@ webbotauth::Verdict ClassifyRequest(ngx_http_request_t* r,
                                     NgxServerContext* server_context,
                                     NgxRewriteOptions* options,
                                     GoogleString* bot_name_out,
-                                    GoogleString* keyid_out,
+                                    GoogleString* counter_key_out,
                                     bool* other_signature_out,
                                     uint64_t* verify_latency_us_out) {
   if (other_signature_out != nullptr) {
@@ -614,24 +643,33 @@ webbotauth::Verdict ClassifyRequest(ngx_http_request_t* r,
                              "user-agent", &req.fields);
   // directory_host is unused by the static provider (single local directory).
 
+  // The registry is parsed against the configured key sources: with more than
+  // one, a name is applied only to the key or the source its entry is bound
+  // to (see ClassifyVerified).
   webbotauth::VerifiedBotRegistry registry;
-  ParseVerifiedBots(options->web_bot_auth_verified_bots(), &registry);
+  ParseVerifiedBots(options, &registry);
 
-  // Operator-local key directory (A1 v1: local file, no fetch), read lazily
-  // on the first actual key lookup only (see LazyFileKeyDirectory).
+  // Operator-local key directory (local file, no fetch), read lazily on the
+  // first actual key lookup only (see LazyFileKeyDirectory).
   LazyFileKeyDirectory local_provider(
       server_context, options->web_bot_auth_key_directory_file());
 
-  // A2 warm-fetch: when the operator has configured a remote key directory (URL
-  // + SSRF allowlist + directory_host all set), resolve keys CACHE-ONLY from the
-  // shared blocking cache the background warmer populates, then fall back to the
-  // local file. The cache-only read never fetches on the event loop. With no
-  // remote directory configured this is byte-identical to A1 v1 (local file).
+  // Warm-fetch: when the operator has configured a remote key directory (URL
+  // + SSRF allowlist + directory_host all set), keys are also resolved
+  // CACHE-ONLY from the shared blocking cache the background warmer
+  // populates. The cache-only read never fetches on the event loop. With both
+  // sources the precedence is: a keyid that names a key in the local file
+  // (by kid or thumbprint), then the fetched directory, then the local file's
+  // single key without a kid (see LocalFirstKeyDirectoryProvider). With no
+  // remote directory configured the provider is just the local file.
   webbotauth::KeyDirectoryProvider* provider = &local_provider;
   webbotauth::CachedKeyDirectoryProvider cache_only(
       nullptr, server_context->metadata_cache(), /*realm=*/"wba",
       /*read_through=*/false);
-  std::unique_ptr<webbotauth::ChainedKeyDirectoryProvider> chained;
+  webbotauth::LocalFirstKeyDirectoryProvider layered(
+      options->web_bot_auth_key_directory_file().empty() ? nullptr
+                                                         : &local_provider,
+      &cache_only);
   if (!options->web_bot_auth_key_directory_url().empty() &&
       !options->web_bot_auth_key_directory_allowlist().empty() &&
       !options->web_bot_auth_directory_host().empty() &&
@@ -639,11 +677,7 @@ webbotauth::Verdict ClassifyRequest(ngx_http_request_t* r,
     // The cache key is (directory_host, keyid); the warmer writes under the same
     // operator-configured host, so the request lookup must use it too.
     req.directory_host = options->web_bot_auth_directory_host();
-    std::vector<webbotauth::KeyDirectoryProvider*> chain;
-    chain.push_back(&cache_only);
-    chain.push_back(&local_provider);
-    chained = std::make_unique<webbotauth::ChainedKeyDirectoryProvider>(chain);
-    provider = chained.get();
+    provider = &layered;
   }
 
   // Use the engine's injectable Timer (unix seconds) rather than time(), so the
@@ -662,8 +696,8 @@ webbotauth::Verdict ClassifyRequest(ngx_http_request_t* r,
             std::chrono::steady_clock::now() - verify_t0)
             .count());
   }
-  if (keyid_out != nullptr) {
-    *keyid_out = result.keyid;
+  if (counter_key_out != nullptr) {
+    *counter_key_out = result.counter_key;
   }
   if (bot_name_out != nullptr) {
     *bot_name_out = result.bot_name;
@@ -748,11 +782,11 @@ ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r) {
 
   // Compute the verdict EXACTLY ONCE per client transaction here.
   GoogleString bot_name;
-  GoogleString keyid;
+  GoogleString counter_key;
   bool other_signature = false;
   uint64_t verify_latency_us = 0;
   webbotauth::Verdict verdict =
-      ClassifyRequest(r, server_context, options, &bot_name, &keyid,
+      ClassifyRequest(r, server_context, options, &bot_name, &counter_key,
                       &other_signature, &verify_latency_us);
 
   // Opt-in counter (experimental): record into the shared
@@ -761,7 +795,9 @@ ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r) {
   // counter MODE (which gates only PUBLICATION at the well-known endpoint).
   // Records ALL verified keyids, including our own probe key -- probe-kid /
   // first-party exclusion is an aggregator-side concern; the engine stays
-  // neutral. g_wba_counter is null when the counter file could not be mapped, in
+  // neutral. The per-signer slot is keyed on the classifier's counter key, not
+  // the bare keyid, so a count is joined to a registry name only for requests
+  // that name was applied to. g_wba_counter is null when the counter file could not be mapped, in
   // which case every Record* call is a no-op.
   if (g_wba_counter != nullptr) {
     const bool verified = verdict == webbotauth::Verdict::kSignedAgent ||
@@ -769,7 +805,8 @@ ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r) {
     if (verified) {
       webbotauth::RecordWebBotAuthSigned(g_wba_counter, true);
       webbotauth::RecordWebBotAuthVerifiedSigner(
-          g_wba_counter, std::string_view(keyid.data(), keyid.size()),
+          g_wba_counter,
+          std::string_view(counter_key.data(), counter_key.size()),
           verify_latency_us);
     } else if (verdict == webbotauth::Verdict::kUnknown) {
       // Signature material was present but fail-closed to unknown (bad key /
@@ -853,24 +890,25 @@ ngx_int_t ps_rsl_cap_preaccess_handler(ngx_http_request_t* r) {
   LazyFileKeyDirectory local_provider(server_context,
                                       options->rsl_cap_key_directory_file());
 
-  // A2 warm-fetch (mirrors A1): prefer cache-only remote keys then the local
-  // file when a remote RSL-CAP issuer directory is configured. The validator
-  // passes rsl_cap_directory_host() to GetKey, the same host the warmer writes
-  // under, so the cache key matches. Default-off => local file only (v1).
+  // Warm-fetch (mirrors Web Bot Auth): when a remote RSL-CAP issuer directory
+  // is configured, keys are also read cache-only from the warmed cache, with
+  // the same precedence: a kid that names a key in the local file, then the
+  // fetched directory, then the local file's single key without a kid. The
+  // validator passes rsl_cap_directory_host() to GetKey, the same host the
+  // warmer writes under, so the cache key matches. Default-off => local file
+  // only.
   webbotauth::KeyDirectoryProvider* provider = &local_provider;
   webbotauth::CachedKeyDirectoryProvider cache_only(
       nullptr, server_context->metadata_cache(), /*realm=*/"rsl",
       /*read_through=*/false);
-  std::unique_ptr<webbotauth::ChainedKeyDirectoryProvider> chained;
+  webbotauth::LocalFirstKeyDirectoryProvider layered(
+      options->rsl_cap_key_directory_file().empty() ? nullptr : &local_provider,
+      &cache_only);
   if (!options->rsl_cap_key_directory_url().empty() &&
       !options->rsl_cap_key_directory_allowlist().empty() &&
       !options->rsl_cap_directory_host().empty() &&
       server_context->metadata_cache() != nullptr) {
-    std::vector<webbotauth::KeyDirectoryProvider*> chain;
-    chain.push_back(&cache_only);
-    chain.push_back(&local_provider);
-    chained = std::make_unique<webbotauth::ChainedKeyDirectoryProvider>(chain);
-    provider = chained.get();
+    provider = &layered;
   }
 
   webbotauth::RslCapValidator validator(provider);
@@ -881,18 +919,28 @@ ngx_int_t ps_rsl_cap_preaccess_handler(ngx_http_request_t* r) {
   // to after child init, and exists before it.
   const int64_t now_unix_sec =
       server_context->factory()->timer()->NowMs() / Timer::kSecondMs;
+  GoogleString key_source;
+  std::vector<GoogleString> key_other_sources;
   webbotauth::RslCapStatus status = validator.Validate(
       auth, options->rsl_cap_requested_license(),
       options->rsl_cap_requested_scope(), options->rsl_cap_directory_host(),
-      now_unix_sec, &token);
+      now_unix_sec, &token, &key_source, &key_other_sources);
 
   // Issuer pin (hardening): when an issuer is configured, an otherwise-authorized
   // token whose iss does not match is rejected as an unknown issuer (401). The
   // core parses iss but leaves it unbound; this binds it at the policy layer.
-  const GoogleString& want_iss = options->rsl_cap_issuer();
-  if (status == webbotauth::RslCapStatus::kAuthorized && !want_iss.empty() &&
-      token.iss != want_iss) {
-    status = webbotauth::RslCapStatus::kUnknownIssuer;
+  // With more than one issuer key source the pin is bound to one of them
+  // ("issuer@source"): the token's key must have come from that source, and a
+  // pin that names none accepts no token (see RslCapIssuerPinAccepts).
+  if (status == webbotauth::RslCapStatus::kAuthorized &&
+      !options->rsl_cap_issuer().empty()) {
+    const std::vector<GoogleString> sources = RslCapKeySources(options);
+    const webbotauth::RslCapIssuerPin pin =
+        webbotauth::ParseRslCapIssuerPin(options->rsl_cap_issuer(), sources);
+    if (!webbotauth::RslCapIssuerPinAccepts(pin, sources.size(), token.iss,
+                                            key_source, &key_other_sources)) {
+      status = webbotauth::RslCapStatus::kUnknownIssuer;
+    }
   }
 
   // The verdict->status mapping is a kernel free function (unit-tested without
@@ -932,10 +980,10 @@ ngx_int_t ps_x_verified_bot_variable(ngx_http_request_t* r,
   // only the preaccess handler counts, so a recompute can never
   // double-count.)
   GoogleString bot_name;
-  GoogleString keyid;
   webbotauth::Verdict verdict = ClassifyRequest(
-      r, server_context, server_context->config(), &bot_name, &keyid,
-      /*other_signature_out=*/nullptr, /*verify_latency_us_out=*/nullptr);
+      r, server_context, server_context->config(), &bot_name,
+      /*counter_key_out=*/nullptr, /*other_signature_out=*/nullptr,
+      /*verify_latency_us_out=*/nullptr);
   SetNgxVarValue(r, v, FormatVerdict(verdict, bot_name));
   return NGX_OK;
 }
@@ -986,6 +1034,125 @@ DaemonHtmlAgentSignature ps_webbotauth_agent_signature(ngx_http_request_t* r) {
     }
   }
   return NgxDaemonHtmlAgentSignature(enabled, verdict, kVerifiedBotSuffix);
+}
+
+namespace {
+
+// A fetched directory whose host is literally "file" has the same source
+// name as the local key file. With both configured, "@file" cannot say which
+// is meant, so nothing written with it applies. Say so at load.
+void WarnIfDirectoryHostIsFile(ngx_log_t* log, const char* host_directive,
+                               const char* file_directive,
+                               const std::vector<GoogleString>& sources) {
+  if (!webbotauth::IsSharedKeySourceName(sources, webbotauth::kKeySourceFile)) {
+    return;
+  }
+  ngx_log_error(NGX_LOG_WARN, log, 0,
+                "pagespeed: %s is \"file\", which is also the key source "
+                "name of %s; text written \"...@file\" then names neither "
+                "and is not applied. Use the directory's host name for %s",
+                host_directive, file_directive, host_directive);
+}
+
+}  // namespace
+
+void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
+                                     ngx_log_t* log) {
+  if (options == nullptr || log == nullptr) {
+    return;
+  }
+  if (options->web_bot_auth()) {
+    const std::vector<GoogleString> sources = WebBotAuthKeySources(options);
+    WarnIfDirectoryHostIsFile(log, "WebBotAuthDirectoryHost",
+                              "WebBotAuthKeyDirectoryFile", sources);
+    webbotauth::VerifiedBotRegistry registry;
+    webbotauth::VerifiedBotMapDiagnostics diag;
+    webbotauth::ParseVerifiedBotMap(options->web_bot_auth_verified_bots(),
+                                    sources, &registry, &diag);
+    for (const GoogleString& entry : diag.malformed) {
+      ngx_log_error(NGX_LOG_WARN, log, 0,
+                    "pagespeed: WebBotAuthVerifiedBots entry \"%s\" is not "
+                    "keyid=name, skipped",
+                    entry.c_str());
+    }
+    for (const GoogleString& entry : diag.needs_source) {
+      ngx_log_error(
+          NGX_LOG_WARN, log, 0,
+          "pagespeed: WebBotAuthVerifiedBots entry \"%s\" is not a key "
+          "thumbprint and names no key source; with both "
+          "WebBotAuthKeyDirectoryFile and WebBotAuthKeyDirectoryUrl "
+          "configured its name is not applied and requests signed with it "
+          "classify as signed-agent. Use the key's JWK thumbprint as the "
+          "key id, or name the source: \"%s@file=...\" or \"%s@%s=...\"",
+          entry.c_str(), entry.c_str(), entry.c_str(),
+          options->web_bot_auth_directory_host().c_str());
+    }
+    for (const GoogleString& entry : diag.shared_source) {
+      ngx_log_error(NGX_LOG_WARN, log, 0,
+                    "pagespeed: WebBotAuthVerifiedBots entry \"%s\" names a "
+                    "key source name that two configured key sources have; "
+                    "skipped",
+                    entry.c_str());
+    }
+    // A notice, not a warning: this is the form the warning above asks for.
+    for (const GoogleString& entry : diag.read_as_qualified) {
+      ngx_log_error(
+          NGX_LOG_NOTICE, log, 0,
+          "pagespeed: WebBotAuthVerifiedBots entry \"%s\" is read as a key "
+          "id and the key source after the last \"@\". If that whole text "
+          "is the key id, name its key source as well: \"%s@file=...\" or "
+          "\"%s@%s=...\"",
+          entry.c_str(), entry.c_str(), entry.c_str(),
+          options->web_bot_auth_directory_host().c_str());
+    }
+    for (const GoogleString& entry : diag.file_suffix_without_file) {
+      ngx_log_error(
+          NGX_LOG_WARN, log, 0,
+          "pagespeed: WebBotAuthVerifiedBots entry \"%s\" ends in "
+          "\"@file\" but no WebBotAuthKeyDirectoryFile is configured; the "
+          "whole text is read as the key id",
+          entry.c_str());
+    }
+  }
+  if (options->rsl_cap_enforcement()) {
+    const std::vector<GoogleString> sources = RslCapKeySources(options);
+    WarnIfDirectoryHostIsFile(log, "RslCapDirectoryHost",
+                              "RslCapKeyDirectoryFile", sources);
+    const webbotauth::RslCapIssuerPin pin =
+        webbotauth::ParseRslCapIssuerPin(options->rsl_cap_issuer(), sources);
+    if (webbotauth::RslCapIssuerPinIsUnbound(pin, sources.size())) {
+      ngx_log_error(
+          NGX_LOG_WARN, log, 0,
+          "pagespeed: RslCapIssuer \"%s\" names no key source; with both "
+          "RslCapKeyDirectoryFile and RslCapKeyDirectoryUrl configured "
+          "every token is answered 401 until the issuer names the source "
+          "its keys come from: \"%s@file\" or \"%s@%s\"",
+          pin.issuer.c_str(), pin.issuer.c_str(), pin.issuer.c_str(),
+          options->rsl_cap_directory_host().c_str());
+    }
+    if (!pin.source.empty() && sources.size() > 1 && !pin.shared_source) {
+      ngx_log_error(
+          NGX_LOG_NOTICE, log, 0,
+          "pagespeed: RslCapIssuer \"%s\" is read as issuer \"%s\" with "
+          "keys from key source \"%s\". If that whole text is the issuer, "
+          "name its key source as well: \"%s@file\" or \"%s@%s\"",
+          pin.spec.c_str(), pin.issuer.c_str(), pin.source.c_str(),
+          pin.spec.c_str(), pin.spec.c_str(),
+          options->rsl_cap_directory_host().c_str());
+    }
+    const GoogleString& issuer = options->rsl_cap_issuer();
+    const GoogleString::size_type at = issuer.rfind('@');
+    if (pin.source.empty() && at != GoogleString::npos &&
+        webbotauth::SameKeySource(StringPiece(issuer).substr(at + 1),
+                                  webbotauth::kKeySourceFile)) {
+      ngx_log_error(
+          NGX_LOG_WARN, log, 0,
+          "pagespeed: RslCapIssuer \"%s\" ends in \"@file\" but no "
+          "RslCapKeyDirectoryFile is configured; the whole text is read as "
+          "the issuer",
+          issuer.c_str());
+    }
+  }
 }
 
 void ps_webbotauth_counter_map(const GoogleString& path) {
@@ -1066,7 +1233,7 @@ bool ps_webbotauth_counter_build_response(ngx_http_request_t* r,
   }
 
   webbotauth::VerifiedBotRegistry registry;
-  ParseVerifiedBots(options->web_bot_auth_verified_bots(), &registry);
+  ParseVerifiedBots(options, &registry);
   RenderCounterDoc(exact, registry, body);
 
   headers->SetStatusAndReason(HttpStatus::kOK);

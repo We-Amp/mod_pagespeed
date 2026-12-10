@@ -14,6 +14,36 @@
 namespace net_instaweb {
 namespace webbotauth {
 
+bool SameKeySource(StringPiece a, StringPiece b) {
+  return StringCaseEqual(a, b);
+}
+
+bool IsSharedKeySourceName(const std::vector<GoogleString>& sources,
+                           StringPiece name) {
+  int count = 0;
+  for (const GoogleString& configured : sources) {
+    if (SameKeySource(name, configured)) ++count;
+  }
+  return count > 1;
+}
+
+bool SplitKeySourceQualifier(StringPiece spec,
+                             const std::vector<GoogleString>& sources,
+                             StringPiece* id, StringPiece* source) {
+  const StringPiece::size_type at = spec.rfind('@');
+  if (at == StringPiece::npos) return false;
+  const StringPiece suffix = spec.substr(at + 1);
+  if (suffix.empty()) return false;
+  for (const GoogleString& configured : sources) {
+    if (SameKeySource(suffix, configured)) {
+      *id = spec.substr(0, at);
+      *source = suffix;
+      return true;
+    }
+  }
+  return false;
+}
+
 namespace {
 
 // Synchronous collector callback. Valid only with a blocking cache
@@ -148,7 +178,9 @@ KeyLookupResult CachedKeyDirectoryProvider::GetKey(StringPiece host,
                                 &expires_at)) {
         if (now_unix_sec < expires_at) {
           if (st == KeyLookupResult::kFound) {
-            return KeyLookupResult::Found(raw);
+            // The cache is keyed on the directory host, so the host names
+            // the source of every key read from it.
+            return KeyLookupResult::Found(raw, host);
           }
           // Negative cache hit still in TTL: fail closed without re-fetching.
           return KeyLookupResult::NotFound();
@@ -174,6 +206,9 @@ KeyLookupResult CachedKeyDirectoryProvider::GetKey(StringPiece host,
 
   // 2b. Read-through: miss / expired -> ask the inner provider.
   KeyLookupResult result = inner_->GetKey(host, keyid, now_unix_sec);
+  if (result.status == KeyLookupResult::kFound && result.source.empty()) {
+    result.source.assign(host.data(), host.size());
+  }
 
   // 3. Store the result (positive and negative) with an encoded expiry.
   if (cache_ != nullptr) {
@@ -217,6 +252,44 @@ KeyLookupResult ChainedKeyDirectoryProvider::GetKey(StringPiece host,
   }
   // No provider had the key. Prefer the more-informative "reachable but absent"
   // (kNotFound) over "all errored" (kError); both fail closed downstream.
+  return any_not_found ? KeyLookupResult::NotFound() : KeyLookupResult::Error();
+}
+
+KeyLookupResult LocalFirstKeyDirectoryProvider::GetKey(StringPiece host,
+                                                       StringPiece keyid,
+                                                       int64_t now_unix_sec) {
+  KeyLookupResult local = KeyLookupResult::Error();
+  if (local_file_ != nullptr) {
+    local = local_file_->GetKey(host, keyid, now_unix_sec);
+  }
+  KeyLookupResult fetched = KeyLookupResult::Error();
+  if (fetched_ != nullptr) {
+    fetched = fetched_->GetKey(host, keyid, now_unix_sec);
+  }
+  const bool local_found = local.status == KeyLookupResult::kFound;
+  const bool fetched_found = fetched.status == KeyLookupResult::kFound;
+  // The same key bytes in both: the key belongs to both sources.
+  const bool same_key =
+      local_found && fetched_found && local.raw_key_32 == fetched.raw_key_32;
+  if (local_found && !local.wildcard) {
+    // 1. The keyid names a key in the local file.
+    if (same_key && !fetched.source.empty()) {
+      local.other_sources.push_back(fetched.source);
+    }
+    return local;
+  }
+  if (fetched_found) {
+    // 2. The fetched directory.
+    if (same_key && !local.source.empty()) {
+      fetched.other_sources.push_back(local.source);
+    }
+    return fetched;
+  }
+  if (local_found) {
+    return local;  // 3. the local file's single key without a kid
+  }
+  const bool any_not_found = local.status == KeyLookupResult::kNotFound ||
+                             fetched.status == KeyLookupResult::kNotFound;
   return any_not_found ? KeyLookupResult::NotFound() : KeyLookupResult::Error();
 }
 

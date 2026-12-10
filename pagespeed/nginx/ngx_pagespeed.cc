@@ -7849,6 +7849,20 @@ ngx_int_t ps_init_module(ngx_cycle_t* cycle) {
       }
     }
 
+    // Web Bot Auth / RSL-CAP: with more than one key source configured for
+    // a server, tell the operator about verified-bot entries and an issuer
+    // pin that are not bound to a key or a source (one warning each).  Runs
+    // for a configuration test too.
+    for (s = 0; s < cmcf->servers.nelts; s++) {
+      ps_srv_conf_t* cfg_s = static_cast<ps_srv_conf_t*>(
+          cscfp[s]->ctx->srv_conf[ngx_pagespeed.ctx_index]);
+      if (cfg_s->server_context == nullptr) {
+        continue;
+      }
+      ps_webbotauth_check_key_sources(cfg_s->server_context->config(),
+                                      cycle->log);
+    }
+
     // Opt-in counter (experimental): map (or create on first run)
     // the shared counter file HERE in the master, before workers fork, so the
     // MAP_SHARED region is inherited by every worker and they all increment the
