@@ -1036,9 +1036,13 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   javascript_reducing_minifications:
     "Minifications that genuinely made a script smaller and will be used. The subset of minified blocks that produced real savings.",
   javascript_total_bytes_saved:
-    "Cumulative bytes removed from scripts that actually shrank. Pair it with the original-bytes counter for the overall script compression ratio.",
+    "Cumulative bytes removed from script files that actually shrank, counted once per file when it is minified. Inline scripts are counted separately. Pair it with the original-bytes counter for the overall script file compression ratio.",
   javascript_total_original_bytes:
-    "Cumulative original size of the scripts that were successfully shrunk, the denominator for the script saving ratio.",
+    "Cumulative original size of the script files that were successfully shrunk, the denominator for the script file saving ratio. Inline scripts are counted separately.",
+  javascript_inline_total_bytes_saved:
+    "Cumulative bytes removed from inline scripts that actually shrank. An inline script is minified each time its page is parsed and rewritten, so this grows with every page view and is not a once-per-resource figure.",
+  javascript_inline_total_original_bytes:
+    "Cumulative original size of the inline scripts that were successfully shrunk, counted each time their page is parsed and rewritten. The denominator for the inline script saving ratio.",
   javascript_served_original_bytes:
     "Uncompressed bytes of the original scripts behind the optimized scripts sent to clients, counted each time one is sent, from the cache as well. HEAD and range requests and 304 responses are not counted.",
   javascript_served_optimized_bytes:

@@ -656,6 +656,7 @@ void JavascriptFilter::RewriteInlineScript(HtmlCharactersNode* body_node) {
   MessageHandler* message_handler = driver()->message_handler();
   JavascriptCodeBlock code_block(*script, config_.get(), driver()->UrlLine(),
                                  message_handler);
+  code_block.set_inline_script(true);
   code_block.Rewrite();
   StringPiece library_url = code_block.ComputeJavascriptLibrary();
   if (!library_url.empty()) {

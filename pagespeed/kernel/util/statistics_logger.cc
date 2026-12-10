@@ -97,6 +97,9 @@ const char* const kOtherLoggedVars[] = {
     "curl_fetch_bytes_count",
     "image_ongoing_rewrites",
     "javascript_total_bytes_saved",
+    // Inline scripts, counted on every page view.
+    "javascript_inline_total_bytes_saved",
+    "javascript_inline_total_original_bytes",
     "css_filter_total_bytes_saved",
     "image_rewrite_total_bytes_saved",
     "image_norewrites_high_resolution",
