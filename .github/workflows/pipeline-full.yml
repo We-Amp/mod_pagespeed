@@ -15,7 +15,8 @@
 # Jobs by class:
 #   hosted         event-guard, changes (the sidecar pair's path filter)
 #   fleet-heavy    vendor, linux-build, linux-asan, linux-tsan, sidecar-pair
-#   fleet-light    apache-sys-tests, nginx-sys-tests
+#   fleet-light    nginx-sys-tests
+#   fleet-light-native  apache-sys-tests (light runners on native Linux)
 #   fleet-windows  windows-build, win-asan
 #   fleet-iis      win-appverif (fleet only)
 #   hosted arm64   linux-arm64-build, linux-arm64-unit-tests,
@@ -808,7 +809,7 @@ jobs:
     name: Apache System Tests
     needs: linux-build
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-light' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-light-native' }}
     timeout-minutes: 90
     env:
       # Names this job's diagnostics tarball (job, run and attempt), so only
