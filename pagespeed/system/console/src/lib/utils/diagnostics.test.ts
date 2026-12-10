@@ -89,7 +89,7 @@ describe("diagnosticsText", () => {
         "Generated: 2026-10-02T10:25:51.000Z",
         "Console: whole server",
         "Build: v1.16.0-86-g0cdb738df",
-        "Web server: Apache",
+        "Web server: Apache (from the Server response header; a proxy in front of the web server sets its own)",
         "Browser: Mozilla/5.0 (X11; Linux x86_64) Test/1.0",
         "Module started: 2026-10-01T08:25:51.000Z (running for 1d 2h 0m)",
         "Optimizer: 2.1.0 (affafd3)",
@@ -582,7 +582,7 @@ describe("collectDiagnostics", () => {
   it("reads each source once and gathers the bundle's inputs", async () => {
     const d = await collectDiagnostics(api(), ctx, () => AT);
     const text = diagnosticsText(d, WHOLE);
-    expect(text).toContain("Web server: nginx\n");
+    expect(text).toContain("Web server: nginx (from the Server response header");
     expect(text).toContain("Browser: UA/1\n");
     expect(text).toContain("Module started: 2026-10-02T10:24:51.000Z (running for 1m 0s)\n");
     expect(text).toContain("Optimizer: 2.1.0 (affafd3)\n");

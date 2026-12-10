@@ -36,6 +36,8 @@
   import FindingsPanel from "$lib/FindingsPanel.svelte";
   import InspectUrlForm from "$lib/InspectUrlForm.svelte";
   import PageHeader from "$lib/PageHeader.svelte";
+  import PublicIntro from "$lib/PublicIntro.svelte";
+  import { introFacts } from "$lib/utils/public-intro";
   import RefreshNotice from "$lib/RefreshNotice.svelte";
   import ScopeChip from "$lib/ScopeChip.svelte";
   import { formatBytes, formatCount, formatDuration, formatPercent, formatSignedBytes } from "$lib/utils/format";
@@ -294,6 +296,14 @@
     }}
   />
   <p class="note scope-line" data-testid="overview-scope">{scopeLine}</p>
+  {#if scope.publicByConfig}
+    <!-- A console public by configuration says what a visitor is looking at. -->
+    <PublicIntro
+      facts={introFacts(scope.configText)}
+      optimizerConfigured={daemonView !== null && daemonView.daemon !== "not-configured"}
+      basePath={api.basePath}
+    />
+  {/if}
   {#if poll.loading}
     <p class="loading">Loading overview...</p>
   {:else}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-import { resolveScope, type ConfigScope } from "$lib/utils/config-scope";
+import { publicByConfiguration, resolveScope, type ConfigScope } from "$lib/utils/config-scope";
 import { configDigest } from "$lib/utils/last-visit";
 
 /**
@@ -17,6 +17,10 @@ export class ConsoleScope {
   config = $state<ConfigScope | null>(null);
   /** A digest of the configuration text from that same read (configDigest); null until it arrives. */
   configDigest = $state<string | null>(null);
+  /** PublicAdminAccess is on: the console is public on purpose (publicByConfiguration). */
+  publicByConfig = $state(false);
+  /** The configuration text in force from that read (effective when the server sends it); null until it arrives. */
+  configText = $state<string | null>(null);
   /**
    * Resolves once a configuration read has answered: the scope and the
    * digest are then the server's, not the admin path's guess. A failed read
@@ -40,12 +44,15 @@ export class ConsoleScope {
     });
   }
 
-  apply(cfg: ConfigScope, configText?: unknown): void {
+  apply(cfg: ConfigScope, configText?: unknown, effectiveText?: unknown): void {
     const r = resolveScope(this.#pathSaysGlobal, cfg, this.#requestHost);
     this.isGlobal = r.isGlobal;
     this.host = r.host;
     this.config = { scope: cfg.scope, host: r.host };
     if (typeof configText === "string") this.configDigest = configDigest(configText);
+    const text = typeof effectiveText === "string" ? effectiveText : configText;
+    this.configText = typeof text === "string" ? text : null;
+    this.publicByConfig = publicByConfiguration(text);
     this.#resolveConfigRead();
   }
 }

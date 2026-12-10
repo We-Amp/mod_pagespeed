@@ -71,3 +71,15 @@ export function resolveScope(
 export function knownPerVhostScope(cfg: ConfigScope | null, isGlobal: boolean): boolean {
   return cfg !== null && !isGlobal;
 }
+
+/**
+ * Whether the configuration says this console is public on purpose
+ * (PublicAdminAccess on): the state the "public by configuration" finding
+ * reports, read from the configuration text, which stays readable after the
+ * module's one log line about it has left the message buffer.
+ */
+export function publicByConfiguration(configText: unknown): boolean {
+  if (typeof configText !== "string") return false;
+  const m = configText.match(/^\s*PublicAdminAccess\b[^\n]*?\s(\S+)\s*$/m);
+  return m !== null && /^(true|on)$/i.test(m[1]);
+}

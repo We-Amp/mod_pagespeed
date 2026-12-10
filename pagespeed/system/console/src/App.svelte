@@ -80,7 +80,7 @@
   // compares with the last visit; no other read is made for it.
   function loadConfig(): void {
     api.getConfig().then(
-      (r) => scope.apply({ scope: r.scope, host: r.host }, r.config),
+      (r) => scope.apply({ scope: r.scope, host: r.host }, r.config, r.effective_config),
       () => {},
     );
   }

@@ -297,3 +297,38 @@ test("the way back from a URL's page returns to the same page of the list and fi
   await expect(page.getByTestId("urls-pager")).toContainText("3–3 of 3");
   await expect(page.getByTestId("urls-table").locator("tbody tr")).toHaveCount(1);
 });
+
+test("the URL list starts with the hosts the optimizer served most", async ({ page }) => {
+  const daemon = F.OPT_STATS_PAGE.body as Record<string, unknown>;
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: F.CONFIG_GLOBAL,
+    "v1/daemon/stats": {
+      status: 200,
+      body: { ...daemon, serve_savings_by_host: { hosts: [{ host: "www.example.test", hits: 280, original_bytes: 10, optimized_bytes: 5 }, { host: "lab.example.test", hits: 2, original_bytes: 10, optimized_bytes: 5 }], limit: 32, other: { hits: 0, original_bytes: 0, optimized_bytes: 0 } } },
+    },
+    "v1/daemon/cache/urls": {
+      status: 200,
+      body: {
+        has_more: false, limit: 50, offset: 0, total: 3,
+        urls: [
+          { url: "/a-fixture", hostname: "lab.example.test", scheme: "https", alternate_count: 3, site: "x" },
+          { url: "/b-fixture", hostname: "lab.example.test", scheme: "https", alternate_count: 3, site: "x" },
+          { url: "/z-page", hostname: "www.example.test", scheme: "https", alternate_count: 1, site: "y" },
+        ],
+      },
+    },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/urls");
+  const first = page.getByTestId("urls-table").locator("tbody tr").first();
+  await expect(first).toContainText("https://www.example.test/z-page");
+  await expect(page.getByTestId("urls-order")).toContainText("Order: most-served hosts first, then by URL.");
+  await expect(page.getByTestId("urls-order-default")).toHaveCount(0);
+  // Another order, then back to the default one.
+  await page.getByRole("button", { name: "URL", exact: true }).click();
+  await expect(page.getByTestId("urls-order")).toContainText("Order: by URL, ascending.");
+  await expect(first).toContainText("https://lab.example.test/a-fixture");
+  await page.getByTestId("urls-order-default").click();
+  await expect(page.getByTestId("urls-order")).toContainText("most-served hosts first");
+  await expect(first).toContainText("https://www.example.test/z-page");
+});

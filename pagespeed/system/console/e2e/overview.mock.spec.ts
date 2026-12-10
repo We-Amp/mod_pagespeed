@@ -917,3 +917,51 @@ test.describe("Inspect a URL", () => {
     await expect(page.getByTestId("inspect-url")).toBeVisible();
   });
 });
+
+test("a console marked public says what it is, links only to pages with data, and can be hidden", async ({ page }) => {
+  const text = "Version: 18: on\n\nOptions\n  PublicAdminAccess (paa)                True\n";
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    config: { status: 200, body: { config: text, effective_config: text, scope: "global", host: "" } },
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  const intro = page.getByTestId("public-intro");
+  await expect(intro).toContainText("This is the mod_pagespeed admin console for this web server. Its operator has marked it as public (PublicAdminAccess).");
+  await expect(intro).toContainText("most reset when the server restarts");
+  // The cache leaf says purging is off (as the Caches page reads it); nothing more is claimed.
+  await expect(intro).toContainText("Cache purging is off.");
+  await expect(intro).not.toContainText("Nothing can be changed");
+  // No statistics log configured: no Graphs link. An optimizer answers: Optimizer status.
+  await expect(intro.getByRole("link", { name: "Savings" })).toHaveAttribute("href", "#/savings");
+  await expect(intro.getByRole("link", { name: "Graphs" })).toHaveCount(0);
+  await expect(intro.getByRole("link", { name: "Optimizer status" })).toHaveAttribute("href", "#/optimizer");
+  await intro.getByTestId("public-intro-hide").click();
+  await expect(page.getByTestId("public-intro")).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("health-summary")).toBeVisible();
+  await expect(page.getByTestId("public-intro")).toHaveCount(0);
+});
+
+test("a public console with purging on says nothing about purging; with a statistics log it offers Graphs; without an optimizer, no Optimizer status", async ({ page }) => {
+  const text = "Options\n  PublicAdminAccess (paa)   True\n  StatisticsLogging (asle)   True\n";
+  await mockAdmin(page, "pagespeed_global_admin", {
+    ...F.allReplies(),
+    cache: F.CACHE_STRUCTURE_PURGE_ON,
+    config: { status: 200, body: { config: text, effective_config: text, scope: "global", host: "" } },
+    "v1/daemon/health": F.NOT_CONFIGURED,
+    "v1/daemon/stats": F.NOT_CONFIGURED,
+  });
+  await openConsole(page, "pagespeed_global_admin", "#/overview");
+  const intro = page.getByTestId("public-intro");
+  await expect(intro.getByRole("link", { name: "Graphs" })).toBeVisible();
+  await expect(intro.getByRole("link", { name: "Savings" })).toBeVisible();
+  await expect(intro).not.toContainText("purging");
+  await expect(intro.getByRole("link", { name: "Optimizer status" })).toHaveCount(0);
+});
+
+test("a private console shows no public intro", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/overview");
+  await expect(page.getByTestId("health-summary")).toBeVisible();
+  await expect(page.getByTestId("public-intro")).toHaveCount(0);
+});
