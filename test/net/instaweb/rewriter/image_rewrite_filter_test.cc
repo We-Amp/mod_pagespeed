@@ -4734,6 +4734,303 @@ TEST_F(ImageRewriteTest, MismatchedHashIsPrivateByDefault) {
   EXPECT_FALSE(response.IsProxyCacheable());
 }
 
+// ---- A matching hash under another extension ----
+//
+// The hash in a rewritten URL names the content, the extension names its
+// format.  A URL whose hash matches an image of another format than its
+// extension names is answered like a URL with a mismatched hash: private,
+// with a short lifetime, and never as the immutable resource.
+
+// `url` with its hash kept and the extension replaced by `ext`.
+GoogleString SameHashUrlWithExtension(StringPiece url, StringPiece ext) {
+  const size_t dot = url.rfind('.');
+  EXPECT_NE(StringPiece::npos, dot);
+  return StrCat(url.substr(0, dot + 1), ext);
+}
+
+void ExpectPublicImmutable(const ResponseHeaders& response) {
+  EXPECT_TRUE(response.IsProxyCacheable());
+  EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "public"));
+  EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+}
+
+void ExpectNotModifiedWithoutCachingHeaders(const ResponseHeaders& response) {
+  EXPECT_EQ(HttpStatus::kNotModified, response.status_code());
+  EXPECT_FALSE(response.Has(HttpAttributes::kCacheControl));
+  EXPECT_FALSE(response.Has(HttpAttributes::kExpires));
+  EXPECT_FALSE(response.Has(HttpAttributes::kEtag));
+}
+
+// A URL whose hash names a WebP image and whose extension names another
+// format, or no format.
+TEST_F(ImageRewriteTest, MatchingHashUnderAnotherExtensionIsNotImmutable) {
+  const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+
+  // A client that accepts WebP gets a ".webp" URL in the page.
+  GoogleString img_src;
+  ResetForWebp();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  RewriteImageFromHtml("img", kContentTypeWebp, &img_src);
+  const GoogleString webp_url =
+      GoogleUrl(html_gurl(), img_src).Spec().as_string();
+
+  GoogleString webp_content, content;
+  ResponseHeaders response;
+  for (const char* ext : {"jpg", "png", "css", "xyz"}) {
+    SCOPED_TRACE(ext);
+    const GoogleString renamed = SameHashUrlWithExtension(webp_url, ext);
+    ASSERT_NE(webp_url, renamed);
+
+    // Rebuilt from an empty cache, the URL the page holds is the immutable
+    // resource.
+    lru_cache()->Clear();
+    EXPECT_TRUE(FetchWebp(webp_url, "webp", &webp_content, &response));
+    EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+    ExpectPublicImmutable(response);
+
+    // The first fetch rebuilds the image from an empty cache, the second is
+    // answered from the result that rebuild stored.
+    lru_cache()->Clear();
+    for (int i = 0; i < 2; ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_TRUE(FetchWebp(renamed, "webp", &content, &response));
+      EXPECT_STREQ(kWebpMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      EXPECT_EQ(webp_content, content);
+      EXPECT_FALSE(
+          response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+      ExpectPrivateWithImplicitLifetime(response);
+    }
+
+    // A conditional request for it is answered without caching headers; one
+    // for the URL the page holds gets those of the full response.
+    RequestHeaders conditional;
+    conditional.Add(HttpAttributes::kIfModifiedSince,
+                    "Fri, 01 Jan 2016 00:00:00 GMT");
+    ResetForWebp();
+    response.Clear();
+    EXPECT_TRUE(FetchResourceUrl(renamed, &conditional, &content, &response));
+    ExpectNotModifiedWithoutCachingHeaders(response);
+
+    RequestHeaders conditional_webp;
+    conditional_webp.Add(HttpAttributes::kIfModifiedSince,
+                         "Fri, 01 Jan 2016 00:00:00 GMT");
+    ResetForWebp();
+    response.Clear();
+    EXPECT_TRUE(
+        FetchResourceUrl(webp_url, &conditional_webp, &content, &response));
+    EXPECT_EQ(HttpStatus::kNotModified, response.status_code());
+    EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+  }
+
+  // A client without WebP support gets a JPEG under the ".jpg" name.  That is
+  // another image than the hash names: private as well.
+  EXPECT_TRUE(FetchWebp(SameHashUrlWithExtension(webp_url, "jpg"), "null",
+                        &content, &response));
+  EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+  ExpectPrivateWithImplicitLifetime(response);
+}
+
+// The hash of a ".jpg" URL under a ".webp" name, where a ".webp" URL is
+// rebuilt for the client that asks and this client gets the same JPEG again.
+TEST_F(ImageRewriteTest, MatchingHashOfJpegUnderWebpNameIsNotImmutable) {
+  const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->set_serve_rewritten_webp_urls_to_any_agent(false);
+
+  // A client without WebP support gets a ".jpg" URL in the page.
+  GoogleString img_src;
+  ResetUserAgent("null");
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  RewriteImageFromHtml("img", kContentTypeJpeg, &img_src);
+  const GoogleString jpg_url =
+      GoogleUrl(html_gurl(), img_src).Spec().as_string();
+  const GoogleString renamed = SameHashUrlWithExtension(jpg_url, "webp");
+  ASSERT_NE(jpg_url, renamed);
+
+  GoogleString jpg_content, content;
+  ResponseHeaders response;
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(jpg_url, "null", &jpg_content, &response));
+  EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+  ExpectPublicImmutable(response);
+
+  // The other spellings of the extension name JPEG as well.
+  for (const char* ext : {"jpeg", "JPG"}) {
+    SCOPED_TRACE(ext);
+    lru_cache()->Clear();
+    EXPECT_TRUE(FetchWebp(SameHashUrlWithExtension(jpg_url, ext), "null",
+                          &content, &response));
+    EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_EQ(jpg_content, content);
+    ExpectPublicImmutable(response);
+  }
+
+  lru_cache()->Clear();
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(FetchWebp(renamed, "null", &content, &response));
+    EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_EQ(jpg_content, content);
+    EXPECT_FALSE(response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+    ExpectPrivateWithImplicitLifetime(response);
+  }
+
+  RequestHeaders conditional;
+  conditional.Add(HttpAttributes::kIfModifiedSince,
+                  "Fri, 01 Jan 2016 00:00:00 GMT");
+  ResetUserAgent("null");
+  response.Clear();
+  EXPECT_TRUE(FetchResourceUrl(renamed, &conditional, &content, &response));
+  ExpectNotModifiedWithoutCachingHeaders(response);
+
+  // The record is there: a conditional request for the URL the page holds
+  // gets the caching headers of the full response.
+  RequestHeaders conditional_jpg;
+  conditional_jpg.Add(HttpAttributes::kIfModifiedSince,
+                      "Fri, 01 Jan 2016 00:00:00 GMT");
+  ResetUserAgent("null");
+  response.Clear();
+  EXPECT_TRUE(FetchResourceUrl(jpg_url, &conditional_jpg, &content, &response));
+  EXPECT_EQ(HttpStatus::kNotModified, response.status_code());
+  EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+}
+
+// The same with publicly_cache_mismatched_hashes_experimental on: answers to
+// mismatched hashes can be public then, this one is not.
+TEST_F(ImageRewriteTest, MatchingHashUnderAnotherExtensionIsPrivateWithOption) {
+  const StringPiece kWebpMimeType = kContentTypeWebp.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->set_publicly_cache_mismatched_hashes_experimental(true);
+
+  GoogleString img_src;
+  ResetForWebp();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  RewriteImageFromHtml("img", kContentTypeWebp, &img_src);
+  const GoogleString webp_url =
+      GoogleUrl(html_gurl(), img_src).Spec().as_string();
+
+  GoogleString webp_content, content;
+  ResponseHeaders response;
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(webp_url, "webp", &webp_content, &response));
+  EXPECT_STREQ(kWebpMimeType, response.Lookup1(HttpAttributes::kContentType));
+  ExpectPublicImmutable(response);
+
+  for (const char* ext : {"jpg", "xyz"}) {
+    SCOPED_TRACE(ext);
+    const GoogleString renamed = SameHashUrlWithExtension(webp_url, ext);
+    lru_cache()->Clear();
+    for (int i = 0; i < 2; ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_TRUE(FetchWebp(renamed, "webp", &content, &response));
+      EXPECT_STREQ(kWebpMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      EXPECT_EQ(webp_content, content);
+      EXPECT_FALSE(
+          response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+      ExpectPrivateWithImplicitLifetime(response);
+    }
+  }
+}
+
+// The hash of an ".avif" URL under a ".jpg" name, asked for by a client that
+// gets the same AVIF image again.
+TEST_F(ImageRewriteTest, MatchingHashOfAvifUnderJpegNameIsNotImmutable) {
+  const StringPiece kAvifMimeType = kContentTypeAvif.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kConvertJpegToWebp);
+  options()->EnableFilter(RewriteOptions::kConvertJpegToAvif);
+
+  // A client that accepts AVIF gets an ".avif" URL in the page.
+  GoogleString img_src;
+  ResetForAvif();
+  AddFileToMockFetcher(kPuzzleUrl, kPuzzleJpgFile, kContentTypeJpeg,
+                       kLongOriginTtlSec);
+  RewriteImageFromHtml("img", kContentTypeAvif, &img_src);
+  const GoogleString avif_url =
+      GoogleUrl(html_gurl(), img_src).Spec().as_string();
+  const GoogleString renamed = SameHashUrlWithExtension(avif_url, "jpg");
+  ASSERT_NE(avif_url, renamed);
+
+  // Rebuilt from an empty cache, the URL the page holds is the immutable
+  // resource: the rebuild gives the image the hash names.
+  GoogleString avif_content, content;
+  ResponseHeaders response;
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchAvif(avif_url, "avif", &avif_content, &response));
+  EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+  ExpectPublicImmutable(response);
+
+  lru_cache()->Clear();
+  for (int i = 0; i < 2; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_TRUE(FetchAvif(renamed, "avif", &content, &response));
+    EXPECT_STREQ(kAvifMimeType, response.Lookup1(HttpAttributes::kContentType));
+    EXPECT_EQ(avif_content, content);
+    EXPECT_FALSE(response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+    ExpectPrivateWithImplicitLifetime(response);
+  }
+
+  RequestHeaders conditional;
+  conditional.Add(HttpAttributes::kIfModifiedSince,
+                  "Fri, 01 Jan 2016 00:00:00 GMT");
+  ResetForAvif();
+  response.Clear();
+  EXPECT_TRUE(FetchResourceUrl(renamed, &conditional, &content, &response));
+  ExpectNotModifiedWithoutCachingHeaders(response);
+}
+
+// An image whose cache lifetime was extended, asked for under the extension
+// of another format: the same bytes, no longer as the immutable resource.
+TEST_F(ImageRewriteTest,
+       CacheExtendedImageUnderAnotherExtensionIsNotImmutable) {
+  const StringPiece kJpegMimeType = kContentTypeJpeg.mime_type();
+
+  UseMd5Hasher();
+  options()->EnableFilter(RewriteOptions::kExtendCacheImages);
+  const GoogleString ce_url =
+      RewriteOneImagePage("photo.jpg", kPuzzleJpgFile, kContentTypeJpeg);
+  ASSERT_NE(GoogleString::npos, ce_url.find(".pagespeed.ce.")) << ce_url;
+  ASSERT_TRUE(StringPiece(ce_url).ends_with(".jpg")) << ce_url;
+
+  GoogleString jpg_content, content;
+  ResponseHeaders response;
+  lru_cache()->Clear();
+  EXPECT_TRUE(FetchWebp(ce_url, "null", &jpg_content, &response));
+  EXPECT_STREQ(kJpegMimeType, response.Lookup1(HttpAttributes::kContentType));
+  ExpectPublicImmutable(response);
+
+  for (const char* ext : {"png", "xyz"}) {
+    SCOPED_TRACE(ext);
+    lru_cache()->Clear();
+    for (int i = 0; i < 2; ++i) {
+      SCOPED_TRACE(i);
+      EXPECT_TRUE(FetchWebp(SameHashUrlWithExtension(ce_url, ext), "null",
+                            &content, &response));
+      EXPECT_STREQ(kJpegMimeType,
+                   response.Lookup1(HttpAttributes::kContentType));
+      EXPECT_EQ(jpg_content, content);
+      EXPECT_FALSE(response.IsProxyCacheable());
+      EXPECT_TRUE(response.HasValue(HttpAttributes::kCacheControl, "private"));
+      EXPECT_FALSE(
+          response.HasValue(HttpAttributes::kCacheControl, "immutable"));
+    }
+  }
+}
+
 // If we drop a rewrite because of load, make sure it returns the original URL.
 // This verifies that Issue 707 is fixed.
 TEST_F(ImageRewriteTest, TooBusyReturnsOriginalResource) {
