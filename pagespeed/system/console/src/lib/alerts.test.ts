@@ -471,7 +471,9 @@ describe("findings from the module's message log", () => {
     const out = new AlertTracker().evaluate(withLog([group(PUBLIC_LINE, { level: "info" })]), T1);
     expect(ids(out)).toEqual(["admin-public"]);
     expect(out[0].severity).toBe("info");
-    expect(out[0].message).toBe("This console is public by configuration.");
+    expect(out[0].message).toBe("PublicAdminAccess is on: the operator declared this console reachable from the network on purpose.");
+    // The message says something the label does not (it repeated the label before).
+    expect(out[0].message).not.toContain(out[0].label);
     // A warning logged before the option was turned on does not raise the exposure finding beside it.
     const both = new AlertTracker().evaluate(withLog([group(ACL), group(PUBLIC_LINE, { level: "info" })]), T1);
     expect(ids(both)).toEqual(["admin-public"]);

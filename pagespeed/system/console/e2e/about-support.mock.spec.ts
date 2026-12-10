@@ -139,7 +139,7 @@ test.describe("About and Support", () => {
     expect(text).toMatch(/^Build: v\S+$/m);
     expect(text).toContain("Console: this host (www.example.test:80)\n");
     expect(text).toMatch(/^Browser: Mozilla\/5\.0 .+$/m);
-    expect(text).toMatch(/^Web server: (not detected|Apache|nginx|IIS)$/m);
+    expect(text).toMatch(/^Web server: (not detected|(Apache|nginx|IIS) \(from the Server response header; a proxy in front of the web server sets its own\))$/m);
     expect(text).toMatch(/^Module started: (unknown|\d{4}-\d\d-\d\dT.+)$/m);
     expect(text).toContain("Optimizer: 2.0.41 (52344ff)\n");
     expect(text).toMatch(/^Optimizer started: /m);
