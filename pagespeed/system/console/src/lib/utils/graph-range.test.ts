@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { hasHistory, historyCadenceText, widerRange } from "./graph-range";
+import { defaultRangeMinutes, hasHistory, heldSpanText, historyCadenceText, nextLogOldest } from "./graph-range";
 import type { GraphsView } from "./graphs-view";
 
 // A real statistics-log cadence: about 600 s between samples (gaps of 476-632 s).
@@ -21,20 +21,6 @@ describe("hasHistory", () => {
   });
 });
 
-describe("widerRange", () => {
-  it("steps through the selectable ranges and stops at the widest", () => {
-    expect(widerRange(5)).toBe(15);
-    expect(widerRange(15)).toBe(30);
-    expect(widerRange(360)).toBe(1440);
-    expect(widerRange(1440)).toBeNull();
-  });
-  it("a 15-minute range holds at most two of the ~10-minute samples, so a viewer who never chose gets a wider one", () => {
-    const inFifteen = timestamps.filter((t) => t >= timestamps[timestamps.length - 1] - 15 * 60_000);
-    expect(inFifteen.length).toBeLessThanOrEqual(2);
-    expect(widerRange(15)).toBe(30);
-  });
-});
-
 describe("historyCadenceText", () => {
   it("states the log cadence from the real gaps", () => {
     expect(historyCadenceText(data(timestamps))).toBe("History every 10 min");
@@ -43,5 +29,66 @@ describe("historyCadenceText", () => {
     expect(historyCadenceText(data([T0]))).toBeNull();
     expect(historyCadenceText({ kind: "empty-range" })).toBeNull();
     expect(historyCadenceText(null)).toBeNull();
+  });
+});
+
+describe("defaultRangeMinutes", () => {
+  const now = timestamps[timestamps.length - 1] + 60_000;
+  it("starts on the narrowest range that holds the whole logged history", () => {
+    // Seven samples about 10 min apart: 59 min old at the oldest.
+    expect(defaultRangeMinutes(data(timestamps), now)).toBe(60);
+    // Nine hours held: the six-hour range would cut it, so a day.
+    expect(defaultRangeMinutes(data([now - 9 * 3_600_000, now - 60_000]), now)).toBe(1440);
+    // Seventy minutes held (a log after it started over): six hours, not fifteen minutes.
+    expect(defaultRangeMinutes(data([now - 70 * 60_000, now - 10 * 60_000]), now)).toBe(360);
+  });
+  it("a log older than the widest range: the widest", () => {
+    expect(defaultRangeMinutes(data([now - 30 * 3_600_000, now - 60_000]), now)).toBe(1440);
+  });
+  it("no history: no default from the log", () => {
+    expect(defaultRangeMinutes(data([T0]), now)).toBeNull();
+    expect(defaultRangeMinutes({ kind: "empty-range" }, now)).toBeNull();
+    expect(defaultRangeMinutes(null, now)).toBeNull();
+  });
+});
+
+describe("heldSpanText", () => {
+  const now = Date.UTC(2026, 11, 10, 10, 23, 0);
+  const tenMin = (n: number, end: number) => Array.from({ length: n }, (_, i) => end - (n - 1 - i) * 600_000);
+  it("says how much a wide range really holds", () => {
+    // Eight samples from 09:13 to 10:23: "Last 24 hours" holds 1 h 10 min.
+    const text = heldSpanText(data(tenMin(8, now)), 1440, now, now - 70 * 60_000);
+    expect(text).toMatch(/^The statistics log holds 1 h 10 min of history \(since \d\d:13:00\), less than this range/);
+  });
+  it("says nothing when the history fills the range to within an interval", () => {
+    expect(heldSpanText(data(tenMin(8, now)), 60, now)).toBeNull();
+    expect(heldSpanText(data(tenMin(7, now - 5 * 60_000)), 60, now)).toBeNull();
+  });
+  it("says nothing without history", () => {
+    expect(heldSpanText(data([now]), 1440, now)).toBeNull();
+    expect(heldSpanText({ kind: "no-log" }, 1440, now)).toBeNull();
+    expect(heldSpanText(null, 1440, now)).toBeNull();
+  });
+});
+
+describe("the held note never claims more than it read", () => {
+  const now = Date.UTC(2026, 11, 10, 10, 23, 0);
+  const tenMin = (n: number, end: number) => Array.from({ length: n }, (_, i) => end - (n - 1 - i) * 600_000);
+  it("a range-limited reply that starts late says only what the range holds", () => {
+    // The log holds a day, the reply was asked for six hours and its first
+    // sample happens to be late: no claim that the log is short.
+    const reply = data(tenMin(8, now));
+    expect(heldSpanText(reply, 360, now, now - 24 * 3_600_000)).toMatch(/^This range has logged samples since \d\d:13:00\.$/);
+    expect(heldSpanText(reply, 360, now, null)).toMatch(/^This range has logged samples since/);
+  });
+  it("tracks the log's oldest sample from the widest read, and a log that started over", () => {
+    const day = data(tenMin(144, now));
+    const oldest = nextLogOldest(null, day, now - 1440 * 60_000, true);
+    expect(oldest).toBe(day.kind === "data" ? day.timestamps[0] : null);
+    // A narrower read later says nothing about the older part.
+    expect(nextLogOldest(oldest, data(tenMin(6, now)), now - 60 * 60_000, false)).toBe(oldest);
+    // A read reaching past the known oldest sample whose first sample is newer: the log started over.
+    const restarted = data(tenMin(3, now));
+    expect(nextLogOldest(oldest, restarted, now - 1440 * 60_000, false)).toBe(now - 20 * 60_000);
   });
 });
