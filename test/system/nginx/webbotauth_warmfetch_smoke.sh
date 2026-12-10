@@ -15,6 +15,17 @@
 #   2. FAIL CLOSED: when the directory URL is NOT on the SSRF allowlist, the
 #      warmer short-circuits, the cache stays empty, and the same valid-signature
 #      request stays "unknown" (fail-closed; never a fetch on the request path).
+#   3. TWO KEY SOURCES: with a local WebBotAuthKeyDirectoryFile AND the fetched
+#      directory, each holding a key under one shared kid:
+#        - a keyid that names a key in the local file is verified with the
+#          file's key;
+#        - a WebBotAuthVerifiedBots name is applied only when its entry is the
+#          key's JWK thumbprint or names the key's source (keyid@file,
+#          keyid@<WebBotAuthDirectoryHost>); a kid-only entry leaves the
+#          request "signed-agent" and is reported once at configuration load;
+#        - an entry that names the other source is not applied;
+#        - each entry read as keyid@source is logged (notice) at
+#          configuration load.
 #
 # The remote directory is a self-signed HTTPS stub on 127.0.0.1; the warmer's
 # curl fetch trusts it via `FetchHttps enable,allow_self_signed` (VERIFYPEER=0,
@@ -61,6 +72,33 @@ echo "ok" > "$BASE/www/wba-probe"
 "$TOOL" --emit=headers --kid="$KID" --method=GET --authority=localhost --path=/wba-probe > "$BASE/valid.txt"
 V_SIGINPUT=$(sed -n 's/^SIGINPUT=//p' "$BASE/valid.txt")
 V_SIG=$(sed -n 's/^SIG=//p' "$BASE/valid.txt")
+# What the stub serves; scenario 3 swaps it for a two-key directory.
+cp "$BASE/jwks.json" "$BASE/dir.json"
+
+# Scenario 3 material: a SECOND keypair (--key=1). The directory publishes it
+# under the same kid as the file's key and under its own kid "dir-key".
+DIR_KID="dir-key"
+DIR_BOT="dirbot"
+TP_BOT="thumbbot"
+"$TOOL" --emit=jwks --key=1 --kid="$KID" > "$BASE/dir_same_kid.json"
+"$TOOL" --emit=jwks --key=1 --kid="$DIR_KID" > "$BASE/dir_own_kid.json"
+# The two-key directory document, and the second key's RFC 7638 thumbprint.
+TP2=$(python3 - "$BASE/dir_same_kid.json" "$BASE/dir_own_kid.json" "$BASE/dir_two.json" <<'PY'
+import base64, hashlib, json, sys
+a = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
+keys = lambda d: d["keys"] if "keys" in d else [d]
+json.dump({"keys": keys(a) + keys(b)}, open(sys.argv[3], "w"))
+x = keys(b)[0]["x"]
+canon = '{"crv":"Ed25519","kty":"OKP","x":"%s"}' % x
+print(base64.urlsafe_b64encode(hashlib.sha256(canon.encode()).digest()).decode().rstrip("="))
+PY
+)
+sign_as() {  # $1 = --key number, $2 = keyid, $3 = output prefix
+  "$TOOL" --emit=headers --key="$1" --kid="$2" --method=GET --authority=localhost --path=/wba-probe > "$BASE/$3.txt"
+}
+sign_as 1 "$KID" same_kid      # the directory's key under the file's kid
+sign_as 1 "$DIR_KID" own_kid   # the directory's key under its own kid
+sign_as 1 "$TP2" thumbprint    # the directory's key, keyid = its thumbprint
 
 # Self-signed TLS cert for the stub with an IP SAN (curl VERIFYHOST=2 checks it).
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
@@ -101,7 +139,7 @@ cleanup() {
 trap cleanup EXIT
 
 start_stub() {
-  python3 "$BASE/stub.py" "$BASE/jwks.json" "$BASE/stub.crt" "$BASE/stub.key" "$STUBPORT" &
+  python3 "$BASE/stub.py" "$BASE/dir.json" "$BASE/stub.crt" "$BASE/stub.key" "$STUBPORT" &
   STUB_PID=$!
   # Wait until the stub answers over TLS.
   for _ in $(seq 1 20); do
@@ -112,10 +150,17 @@ start_stub() {
 }
 
 # Render an nginx config. $1 = allowlist origin (use a wrong origin to force
-# the fail-closed/off-allowlist path). No local key file -> warm-fetch is the
-# ONLY key source.
+# the fail-closed/off-allowlist path). $2 = optional local key file; without
+# it warm-fetch is the ONLY key source. $3 = optional WebBotAuthVerifiedBots
+# value (default "$KID=$BOT").
 render_conf() {
   local allowlist="$1"
+  local keyfile="${2:-}"
+  local bots="${3:-$KID=$BOT}"
+  local keyfile_directive=""
+  if [ -n "$keyfile" ]; then
+    keyfile_directive="pagespeed WebBotAuthKeyDirectoryFile $keyfile;"
+  fi
   rm -rf "$BASE"/{cache,logs,client_body_temp,proxy_temp,fastcgi_temp,uwsgi_temp,scgi_temp}
   mkdir -p "$BASE"/{cache,logs,client_body_temp,proxy_temp,fastcgi_temp,uwsgi_temp,scgi_temp}
   cat > "$BASE/nginx.conf" <<CONF
@@ -140,9 +185,10 @@ http {
 
   pagespeed WebBotAuth on;
   pagespeed WebBotAuthTelemetry on;
-  pagespeed WebBotAuthVerifiedBots "$KID=$BOT";
-  # A2 warm-fetch: remote HTTPS JWKS, NO local file. Refresh floor is 60s; the
-  # initial fetch fires (1 + pid%30)s after worker start.
+  pagespeed WebBotAuthVerifiedBots "$bots";
+  $keyfile_directive
+  # A2 warm-fetch: remote HTTPS JWKS. Refresh floor is 60s; the initial fetch
+  # fires (1 + pid%30)s after worker start.
   pagespeed WebBotAuthDirectoryHost $DIR_HOST;
   pagespeed WebBotAuthKeyDirectoryUrl $STUB_URL;
   pagespeed WebBotAuthKeyDirectoryAllowlist $allowlist;
@@ -177,6 +223,56 @@ verdict() {  # valid-signature probe -> the X-Verified-Bot header value
     -H "Signature-Input: $V_SIGINPUT" -H "Signature: $V_SIG" \
     "http://127.0.0.1:$PORT/wba-probe" \
     | awk -F': ' 'tolower($1)=="x-verified-bot"{print $2}' | tr -d '\r'
+}
+
+verdict_of() {  # $1 = prefix of a sign_as output -> the X-Verified-Bot value
+  local si s
+  si=$(sed -n 's/^SIGINPUT=//p' "$BASE/$1.txt")
+  s=$(sed -n 's/^SIG=//p' "$BASE/$1.txt")
+  curl -fsS -D - -o /dev/null \
+    -H "Host: localhost" -H "User-Agent: TestBot/1.0" \
+    -H "Signature-Input: $si" -H "Signature: $s" \
+    "http://127.0.0.1:$PORT/wba-probe" \
+    | awk -F': ' 'tolower($1)=="x-verified-bot"{print $2}' | tr -d '\r'
+}
+
+# Wait until the fetched directory is warm: the directory's own kid stops
+# classifying as "unknown". Returns non-zero if it never does.
+wait_dir_warm() {
+  local got=""
+  for _ in $(seq 1 "$WARM_TIMEOUT_S"); do
+    got="$(verdict_of own_kid || true)"
+    [ -n "$got" ] && [ "$got" != "unknown" ] && return 0
+    sleep 1
+  done
+  echo "FAIL  the fetched directory never warmed (last='$got')"
+  echo "----- error.log tail -----"; tail -n 30 "$BASE/logs/error.log" 2>/dev/null || true
+  return 1
+}
+
+expect_verdict() {  # $1 = label, $2 = sign_as prefix ("valid" = the file's key), $3 = wanted
+  local got
+  if [ "$2" = "valid" ]; then got="$(verdict || true)"; else got="$(verdict_of "$2" || true)"; fi
+  if [ "$got" = "$3" ]; then
+    echo "PASS  $1 -> '$got'"
+  else
+    echo "FAIL  $1 -> '$got' (want '$3')"
+    fail=1
+  fi
+}
+
+expect_source_warnings() {  # $1 = label, $2 = wanted number of load warnings
+  local n
+  # One warning per entry per configuration load; nginx -t and the start
+  # each load once, so compare distinct entries.
+  n=$({ grep "names no key source" "$BASE/logs/error.log" 2>/dev/null || true; } \
+        | sed -n 's/.*WebBotAuthVerifiedBots entry "\([^"]*\)".*/\1/p' | sort -u | wc -l | tr -d ' ')
+  if [ "$n" = "$2" ]; then
+    echo "PASS  $1: $n verified-bot entries reported at load"
+  else
+    echo "FAIL  $1: $n verified-bot entries reported at load (want $2)"
+    fail=1
+  fi
 }
 
 fail=0
@@ -214,6 +310,63 @@ if [ "$bad" -eq 0 ]; then
   echo "PASS  off-allowlist stayed fail-closed -> '$got'"
 else
   echo "FAIL  off-allowlist resolved a key (should never warm-fetch)"
+  fail=1
+fi
+stop_nginx
+
+expect_log_entries() {  # $1 = label, $2 = message text, $3 = wanted number of distinct entries
+  local n
+  n=$({ grep -F "$2" "$BASE/logs/error.log" 2>/dev/null || true; } \
+        | sed -n 's/.*WebBotAuthVerifiedBots entry "\([^"]*\)".*/\1/p' | sort -u | wc -l | tr -d ' ')
+  if [ "$n" = "$3" ]; then
+    echo "PASS  $1: $n entries logged with '$2'"
+  else
+    echo "FAIL  $1: $n entries logged with '$2' (want $3)"
+    fail=1
+  fi
+}
+
+echo "=== Scenario 3: TWO KEY SOURCES (local file + fetched directory) ==="
+# The directory now publishes the second key under the file's kid and under
+# its own kid; the local file holds the first key under that same kid.
+cp "$BASE/dir_two.json" "$BASE/dir.json"
+
+echo "--- 3a: kid-only entries, and one thumbprint entry ---"
+render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID=$BOT,$DIR_KID=$DIR_BOT,$TP2=$TP_BOT"
+start_nginx
+if wait_dir_warm; then
+  expect_verdict "file key, kid-only entry stays signed-agent" valid "signed-agent"
+  expect_verdict "directory key under its own kid, kid-only entry stays signed-agent" own_kid "signed-agent"
+  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+  expect_verdict "thumbprint entry is applied" thumbprint "$TP_BOT, ed25519-verified"
+  expect_source_warnings "3a" 2
+else
+  fail=1
+fi
+stop_nginx
+
+echo "--- 3b: entries that name their key source ---"
+render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@file=$BOT,$DIR_KID@$DIR_HOST=$DIR_BOT"
+start_nginx
+if wait_dir_warm; then
+  expect_verdict "file key, entry names the file" valid "$BOT, ed25519-verified"
+  expect_verdict "directory key, entry names the directory host" own_kid "$DIR_BOT, ed25519-verified"
+  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+  expect_source_warnings "3b" 0
+  expect_log_entries "3b" "is read as a key id and the key source" 2
+else
+  fail=1
+fi
+stop_nginx
+
+echo "--- 3c: entries that name the other source ---"
+render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@$DIR_HOST=$BOT,$DIR_KID@file=$DIR_BOT"
+start_nginx
+if wait_dir_warm; then
+  expect_verdict "file key, entry names the directory" valid "signed-agent"
+  expect_verdict "directory key, entry names the file" own_kid "signed-agent"
+  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+else
   fail=1
 fi
 stop_nginx

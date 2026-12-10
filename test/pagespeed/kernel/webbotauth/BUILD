@@ -52,6 +52,9 @@ pagespeed_cc_test(
     name = "static_key_directory_test",
     size = "small",
     srcs = ["static_key_directory_test.cc"],
+    # The JSON string-escape vectors shared with the other implementation of
+    # this parser; the two copies are kept byte-identical.
+    data = ["testdata/jwks_vectors.json"],
     shard_count = 1,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",

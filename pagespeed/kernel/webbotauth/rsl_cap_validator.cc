@@ -7,6 +7,7 @@
 #include "pagespeed/kernel/webbotauth/rsl_cap_validator.h"
 
 #include <cstdint>
+#include <vector>
 
 #include "ed25519.h"
 #include "pagespeed/kernel/base/string.h"
@@ -37,15 +38,16 @@ const char RslCapValidator::kSchemePrefix[] = "License ";
 RslCapValidator::RslCapValidator(KeyDirectoryProvider* provider)
     : provider_(provider) {}
 
-RslCapStatus RslCapValidator::Validate(StringPiece auth_header,
-                                       StringPiece requested_license,
-                                       StringPiece requested_scope,
-                                       StringPiece directory_host,
-                                       int64_t now_unix_sec,
-                                       RslCapToken* out_token) const {
+RslCapStatus RslCapValidator::Validate(
+    StringPiece auth_header, StringPiece requested_license,
+    StringPiece requested_scope, StringPiece directory_host,
+    int64_t now_unix_sec, RslCapToken* out_token, GoogleString* key_source_out,
+    std::vector<GoogleString>* key_other_sources_out) const {
   RslCapToken local;
   RslCapToken* token = (out_token != nullptr) ? out_token : &local;
   *token = RslCapToken();
+  if (key_source_out != nullptr) key_source_out->clear();
+  if (key_other_sources_out != nullptr) key_other_sources_out->clear();
 
   // 1. Require the "License " scheme prefix; strip it to get the compact token.
   if (!HasPrefixString(auth_header, kSchemePrefix)) {
@@ -78,6 +80,10 @@ RslCapStatus RslCapValidator::Validate(StringPiece auth_header,
       provider_->GetKey(directory_host, token->kid, now_unix_sec);
   if (key.status != KeyLookupResult::kFound) {
     return RslCapStatus::kUnknownIssuer;
+  }
+  if (key_source_out != nullptr) *key_source_out = key.source;
+  if (key_other_sources_out != nullptr) {
+    *key_other_sources_out = key.other_sources;
   }
   if (key.raw_key_32.size() != kEd25519PublicKeyBytes) {
     return RslCapStatus::kBadSignature;
@@ -115,6 +121,44 @@ RslCapStatus RslCapValidator::Validate(StringPiece auth_header,
     return RslCapStatus::kAuthorized;
   }
   return RslCapStatus::kUnlicensed;
+}
+
+RslCapIssuerPin ParseRslCapIssuerPin(StringPiece spec,
+                                     const std::vector<GoogleString>& sources) {
+  RslCapIssuerPin pin;
+  pin.spec.assign(spec.data(), spec.size());
+  StringPiece issuer, source;
+  if (SplitKeySourceQualifier(spec, sources, &issuer, &source) &&
+      !issuer.empty()) {
+    pin.issuer.assign(issuer.data(), issuer.size());
+    pin.source.assign(source.data(), source.size());
+    pin.shared_source = IsSharedKeySourceName(sources, source);
+  } else {
+    pin.issuer = pin.spec;
+  }
+  return pin;
+}
+
+bool RslCapIssuerPinIsUnbound(const RslCapIssuerPin& pin, size_t source_count) {
+  return !pin.issuer.empty() && pin.source.empty() && source_count > 1;
+}
+
+bool RslCapIssuerPinAccepts(const RslCapIssuerPin& pin, size_t source_count,
+                            StringPiece token_iss, StringPiece key_source,
+                            const std::vector<GoogleString>* other_sources) {
+  if (pin.issuer.empty()) return true;
+  if (pin.shared_source) return false;
+  // One issuer key source: the pin as written is an issuer too.
+  if (source_count == 1 && token_iss == StringPiece(pin.spec)) return true;
+  if (token_iss != StringPiece(pin.issuer)) return false;
+  if (pin.source.empty()) return source_count == 1;
+  if (SameKeySource(pin.source, key_source)) return true;
+  if (other_sources != nullptr) {
+    for (const GoogleString& other : *other_sources) {
+      if (SameKeySource(pin.source, other)) return true;
+    }
+  }
+  return false;
 }
 
 int RslCapStatusToHttpStatus(RslCapStatus status) {

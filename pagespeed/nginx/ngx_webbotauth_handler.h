@@ -33,6 +33,7 @@
 
 namespace net_instaweb {
 
+class NgxRewriteOptions;
 class Statistics;
 class ResponseHeaders;
 
@@ -93,6 +94,16 @@ void ps_webbotauth_init_stats(Statistics* statistics);
 // ngx_http_get_variable_index at postconfiguration) so the preaccess handler
 // can store the computed verdict once. Called from ps_init.
 void ps_webbotauth_set_var_index(ngx_int_t index);
+
+// Configuration-load check, once per server. Logs a warning for every
+// WebBotAuthVerifiedBots entry that is skipped, that cannot apply as written
+// (more than one key source and neither a key thumbprint nor a source), or
+// that ends in "@file" without a key file; the same for RslCapIssuer; and
+// for a directory host literally named "file" next to a key file. Logs a
+// notice for every entry read as "keyid@source" while more than one key
+// source is configured. Called from ps_init_module.
+void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
+                                     ngx_log_t* log);
 
 // Opt-in counter (EXPERIMENTAL, default off).
 //

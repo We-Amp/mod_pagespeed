@@ -176,9 +176,12 @@ VerifyResult VerifyAndClassify(const RequestView& req,
   // 6. Cryptographically valid -> classify signed-agent vs verified-bot.
   VerifyResult r;
   GoogleString bot_name;
-  r.verdict = ClassifyVerified(sig.keyid, registry, &bot_name);
+  r.verdict =
+      ClassifyVerified(sig.keyid, key.source, &key.other_sources,
+                       key.raw_key_32, registry, &bot_name, &r.counter_key);
   r.keyid = sig.keyid;
   r.bot_name = bot_name;
+  r.key_source = key.source;
   r.reason = "verified";
   return r;
 }

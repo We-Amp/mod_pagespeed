@@ -36,10 +36,17 @@ struct DirectoryKey {
 // are not required to carry a `kid`.
 GoogleString Ed25519JwkThumbprint(StringPiece x_member);
 
+// The same thumbprint computed from the raw 32-byte public key, i.e. from the
+// canonical (unpadded base64url) form of `x`. This is the thumbprint of the
+// key itself, independent of how a directory happened to write the member.
+// Empty when `raw_key_32` is not 32 bytes.
+GoogleString Ed25519KeyThumbprint(StringPiece raw_key_32);
+
 // Read every valid OKP/Ed25519 key in `jwks_document` (a `{"keys":[...]}` JWKS
 // or a single JWK), appending each to *out with its thumbprint computed. Keys
-// are kept with or without a `kid`. Malformed entries, other key types, and
-// `x` values that do not decode to 32 bytes are skipped; parsing stops at the
+// are kept with or without a `kid`. Malformed entries, other key types, `x`
+// values that do not decode to 32 bytes, and keys whose decoded `kid` holds a
+// control character (a byte below 0x20, or 0x7F) are skipped; parsing stops at the
 // first structurally malformed array entry, keeping what came before it. If
 // `single_jwk` is non-null it is set to true when the document is a single
 // JWK rather than a JWKS. Never throws. Returns the number of keys appended.
