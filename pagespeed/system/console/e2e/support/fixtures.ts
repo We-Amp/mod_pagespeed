@@ -540,7 +540,8 @@ export function allReplies(): Partial<Record<Leaf, Responder>> {
     message_history: MESSAGES,
     histograms: HISTOGRAMS,
     cache: CACHE_STRUCTURE,
-    graphs: graphsReply(["num_flushes", "css_filter_total_bytes_saved"]),
+    // Every savings family: the default charts treat a family the log lacks as a gap.
+    graphs: graphsReply(["num_flushes", "css_filter_total_bytes_saved", "javascript_total_bytes_saved", "image_rewrite_total_bytes_saved"]),
     "v1/daemon/health": HEALTH_OK,
     "v1/daemon/stats": DAEMON_STATS,
     "v1/daemon/cooldowns": ok({ cooldowns: [] }),

@@ -58,7 +58,11 @@ export function graphsView(body: unknown): GraphsView {
       data: samples(values),
     }));
   }
-  if (timestamps.length === 0 || graphs.every((g) => g.data.length === 0)) return { kind: "empty-range" };
+  // A counter asked for by name that the log does not record comes back as
+  // nulls only: it is absent from the log, not a series of gaps (its chart
+  // is live-only, as for a counter the reply leaves out).
+  graphs = graphs.filter((g) => g.data.some((x) => x !== null));
+  if (timestamps.length === 0 || graphs.length === 0) return { kind: "empty-range" };
   return { kind: "data", timestamps, graphs };
 }
 

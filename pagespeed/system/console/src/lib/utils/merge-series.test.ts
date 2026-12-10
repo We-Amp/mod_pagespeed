@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2026 We-Amp B.V.
 
 import { describe, expect, it } from "vitest";
-import { mergeSeries, sliceSince } from "./merge-series";
+import { mergeSeries, outsideLiveRuns, sliceSince } from "./merge-series";
 
 describe("mergeSeries", () => {
   it("returns the log alone when there is no live data yet", () => {
@@ -77,5 +77,35 @@ describe("sliceSince", () => {
 
   it("reads mismatched lengths to the shorter one", () => {
     expect(sliceSince([60, 120, 180], [1, 2], 120)).toEqual({ timestamps: [120], values: [2] });
+  });
+});
+
+describe("outsideLiveRuns", () => {
+  const every = (from: number, to: number, step: number) => {
+    const out: number[] = [];
+    for (let t = from; t <= to; t += step) out.push(t);
+    return out;
+  };
+  it("drops a log sample only inside a run of live samples", () => {
+    const live = every(1_000, 1_060, 5);
+    const kept = outsideLiveRuns([600, 1_030, 1_200], ["a", "b", "c"], live);
+    expect(kept).toEqual({ timestamps: [600, 1_200], values: ["a", "c"] });
+  });
+  it("a return visit: the log fills the hours between the two visits", () => {
+    // First visit around t=1200 s, back at t=10805 s; the log samples every 600 s.
+    const live = [...every(1_200, 1_260, 5), ...every(10_805, 10_830, 5)];
+    const log = every(1_200, 10_800, 600);
+    const kept = outsideLiveRuns(log, log, live);
+    // Only the 1200 s sample sits inside a run (it ties with a live sample); 1800..10800 stay.
+    expect(kept.timestamps).toEqual(every(1_800, 10_800, 600));
+  });
+  it("a hidden tab: the log fills the break in the live samples", () => {
+    // Polls every 5 s, then nothing for ten minutes (a backgrounded tab), then polls again.
+    const live = [...every(0, 60, 5), ...every(700, 760, 5)];
+    const kept = outsideLiveRuns([30, 300, 600, 720], [1, 2, 3, 4], live);
+    expect(kept.timestamps).toEqual([300, 600]);
+  });
+  it("no live samples: the whole log", () => {
+    expect(outsideLiveRuns([1, 2], [1, 2], [])).toEqual({ timestamps: [1, 2], values: [1, 2] });
   });
 });

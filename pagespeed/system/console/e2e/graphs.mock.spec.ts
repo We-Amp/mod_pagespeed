@@ -66,8 +66,8 @@ test("the live tail merges into the logged series", async ({ page }) => {
 });
 
 test("only samples inside the selected range are drawn", async ({ page }) => {
-  // One logged sample older than the default 15-minute range and one inside
-  // it, both stamped at request time: the out-of-range one must not count.
+  // One logged sample older than a 15-minute range and one inside it, both
+  // stamped at request time: the out-of-range one must not count.
   await mockAdmin(page, "pagespeed_admin", {
     config: F.CONFIG_VHOST,
     stats_json: flushingWithoutGauges(200),
@@ -83,6 +83,7 @@ test("only samples inside the selected range are drawn", async ({ page }) => {
   const chart = page.getByRole("img", { name: /^num_flushes:/ });
   await expect(chart).toBeVisible();
   await page.getByRole("button", { name: "Auto-refresh · 5 s" }).click();
+  await page.getByLabel("Time range").selectOption("15");
   // The text alternative counts the points: one in-range log sample plus the
   // one live sample — the 20-minute-old log sample is not drawn.
   await expect(chart).toHaveAccessibleName(/latest 200, 2 points/);
@@ -461,6 +462,113 @@ test.describe("the default charts", () => {
     // Two logged samples are a rate before the second live poll.
     await expect(page.getByTestId("curated-fetch_failures")).toBeVisible();
     await expect(page.getByTestId("curated-fetch_failures").getByTestId("curated-latest")).toHaveText(/\/s$/);
+  });
+
+  test("the savings history is read by name: no burst where the log meets the live poll", async ({ page }) => {
+    // The shape this guards against: the log's default reply carries the image family
+    // only, while the live sample carries all three. Read by name, the log
+    // has every family, and the seam is the real rate (here zero).
+    const titles: Array<string | null> = [];
+    const logged: Record<string, number[]> = {
+      image_rewrite_total_bytes_saved: [30_000_000, 30_006_000],
+      javascript_total_bytes_saved: [40_000_000, 40_006_000],
+      css_filter_total_bytes_saved: [10_000_000, 10_000_000],
+      ipro_daemon_served: [100, 100],
+      ipro_daemon_fallthrough: [50, 50],
+    };
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      stats_json: {
+        status: 200,
+        body: {
+          variables: {
+            image_rewrite_total_bytes_saved: 30_006_000,
+            javascript_total_bytes_saved: 40_006_000,
+            css_filter_total_bytes_saved: 10_000_000,
+            ipro_daemon_served: 100,
+            ipro_daemon_fallthrough: 50,
+          },
+          timestamp_ms: 1_790_000_000_000,
+          gauges: [],
+        },
+      },
+      graphs: (_n, { url }) => {
+        const asked = url.searchParams.get("var_titles");
+        titles.push(asked);
+        const names = asked === null ? ["image_rewrite_total_bytes_saved", "ipro_daemon_served", "ipro_daemon_fallthrough"] : asked.split(",");
+        const now = Date.now();
+        return {
+          status: 200,
+          body: {
+            timestamps: [now - 20 * 60_000, now - 10 * 60_000],
+            variables: Object.fromEntries(names.filter((n) => n in logged).map((n) => [n, logged[n]])),
+          },
+        };
+      },
+    });
+    await openConsole(page, "pagespeed_admin", "#/graphs");
+    const chart = page.getByTestId("curated-module_saved");
+    await expect(chart).toBeVisible();
+    await page.getByRole("button", { name: "Auto-refresh · 5 s" }).click();
+    // One live sample: "Latest" is the rate from the last logged sample to it.
+    await expect(chart.getByTestId("curated-latest")).toHaveText(/^\d+(\.\d+)? B\/s$/);
+    expect(titles[0]).toContain("javascript_total_bytes_saved");
+    expect(titles[0]).toContain("css_filter_total_bytes_saved");
+    expect(titles[0]).toContain("image_rewrite_total_bytes_saved");
+  });
+
+  test("a first visit starts on the range that holds the logged history, and says how much it holds", async ({ page }) => {
+    const spans: number[] = [];
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      stats_json: (n: number) => moving(n),
+      graphs: (_n, { url }) => {
+        spans.push(Number(url.searchParams.get("end_time")) - Number(url.searchParams.get("start_time")));
+        const now = Date.now();
+        // Eight samples ten minutes apart: 70 minutes of history.
+        const timestamps = Array.from({ length: 8 }, (_, i) => now - (7 - i) * 600_000);
+        return { status: 200, body: { timestamps, variables: { ipro_daemon_served: timestamps.map((_, i) => 10 * i), ipro_daemon_fallthrough: timestamps.map(() => 5) } } };
+      },
+    });
+    await openConsole(page, "pagespeed_admin", "#/graphs");
+    await expect(page.getByLabel("Time range")).toHaveValue("360");
+    await expect(page.getByTestId("graphs-held-span")).toContainText("The statistics log holds 1 h 10 min of history");
+    // The first read asked for the widest range.
+    expect(spans[0]).toBe(1440 * 60_000);
+    // A range the history fills says nothing more.
+    await page.getByLabel("Time range").selectOption("60");
+    await expect(page.getByTestId("graphs-held-span")).toHaveCount(0);
+  });
+
+  test("the served-optimized share names its interval, and an interval without requests says so", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      // Requests stop after the second sample: the newest interval has none.
+      stats_json: (n: number) => moving(Math.min(n, 1)),
+      graphs: { status: 200, body: {} },
+    });
+    await openConsole(page, "pagespeed_admin", "#/graphs");
+    const card = page.getByTestId("curated-hit_rate");
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card.getByText("Last interval")).toBeVisible();
+    await expect(card.getByTestId("curated-latest")).toHaveText("No requests", { timeout: 15_000 });
+  });
+
+  test("a pinned counter the log does not record is live-only, not a line of gaps", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", {
+      ...F.allReplies(),
+      stats_json: (n: number) => moving(n),
+      // Asked by name, the module answers nulls for a counter its log does not record.
+      graphs: (_n, { url }) => {
+        const now = Date.now();
+        const names = (url.searchParams.get("var_titles") ?? "").split(",").filter((x) => x !== "");
+        return { status: 200, body: { timestamps: [now - 120_000, now - 60_000], variables: Object.fromEntries(names.map((x) => [x, [null, null]])) } };
+      },
+    });
+    await openConsole(page, "pagespeed_admin", "#/graphs?counters=num_flushes");
+    const card = page.getByTestId("graph-card-num_flushes");
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card.getByTestId("graph-live-only")).toHaveText("No logged history for this counter.");
   });
 
   test("add a counter pins it next to the curated charts, and the address keeps it", async ({ page }) => {
