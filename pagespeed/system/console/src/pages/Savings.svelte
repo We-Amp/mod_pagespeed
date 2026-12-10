@@ -12,6 +12,8 @@
 </script>
 
 <script lang="ts">
+  import { wholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { openHref } from "$lib/utils/whole-server-reach";
   // Savings: "how much am I saving?" -- first what was delivered (the sizes
   // of optimized responses, counted each time one is sent), then the module's
   // savings at rewrite time and the optimizer's own cache-serve figures, each
@@ -225,7 +227,7 @@
   // totals cover the whole server (its host row says "this host" itself).
   let moduleChip = $derived(scopeChipShown(scope.isGlobal, scope.isGlobal, lensHost !== null));
   let optimizerChip = $derived(scopeChipShown(true, scope.isGlobal, lensHost !== null));
-  let wholeServerHref = $derived(globalConsoleHref(api.basePath, "#/savings"));
+  let wholeServerHref = $derived(openHref(globalConsoleHref(api.basePath, "#/savings"), wholeServerReach.state));
   let split = $derived(
     savingsSplit(daemonView?.daemonStats?.serve_savings, daemonView?.daemonStats?.verdicts),
   );

@@ -133,3 +133,27 @@ test("a new search opens a group the reader had closed", async ({ page }) => {
   await page.getByRole("searchbox", { name: "Search statistics" }).fill("flushes");
   await expect(rewriting).toHaveJSProperty("open", true);
 });
+
+test("a per-host console marks the shared cache families as whole-server, and says why the shared-memory one reads zero", async ({ page }) => {
+  const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    stats_json: {
+      status: 200,
+      body: { ...stats, variables: { ...stats.variables, cyclone_cache_hits: 8_000, file_cache_hits: 200, shm_cache_hits: 0, shm_cache_misses: 0, num_flushes: 22 } },
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await page.getByLabel("Search statistics").fill("cache_");
+  await expect(page.getByTestId("stat-group-whole-server-cyclone")).toContainText("not this host's alone");
+  await expect(page.getByTestId("stat-group-whole-server-file")).toContainText("not this host's alone");
+  await expect(page.getByTestId("stat-group-whole-server-shm")).toContainText("shows zeros here");
+  await expect(page.locator("summary", { hasText: "Cyclone cache" }).getByTestId("scope-chip-server")).toBeVisible();
+});
+
+test("the whole-server console shows no whole-server notes on its cache families", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_global_admin", { config: F.CONFIG_GLOBAL, stats_json: F.STATS_GLOBAL });
+  await openConsole(page, "pagespeed_global_admin", "#/statistics");
+  await page.getByLabel("Search statistics").fill("cache_");
+  await expect(page.locator("[data-testid^=stat-group-whole-server-]")).toHaveCount(0);
+});

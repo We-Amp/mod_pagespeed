@@ -68,6 +68,31 @@ describe("cache summaries", () => {
     expect(parseBackendStats("Origin: https://example.test//a")[0].value).toBe("https://example.test/a");
   });
 
+  it("a section whose counts are per process marks those rows; the whole-cache rows and other sections are not", () => {
+    const raw = [
+      "Shared memory metadata cache 'pagespeed_default_shm' statistics:",
+      "  hits: 867704 (92.81%)",
+      "Cyclone cache '/var/cache/x/cyclone.dat' statistics:",
+      "Scope: hit, read and eviction counts are for this server process since it started; entries, size and write buffer wraps are for the whole cache file",
+      "Current entries: 64740",
+      "RAM cache hits: 0",
+      "Reads served (RAM + disk): 275",
+      "Evictions: 0",
+      "Write buffer wraps: 21",
+    ].join("\n");
+    const keys = parseBackendStats(raw).map((r) => r.key);
+    expect(keys).toContain("hits");
+    expect(keys).toContain("Reads served (RAM + disk) (this process)");
+    expect(keys).toContain("RAM cache hits (this process)");
+    expect(keys).toContain("Evictions (this process)");
+    expect(keys).toContain("Current entries");
+    expect(keys).toContain("Write buffer wraps");
+    // Whole words only, and only what the Scope line names.
+    const more = parseBackendStats(raw + "\nRAM cache bytes: 0\nWorker threads: 4").map((r) => r.key);
+    expect(more).toContain("RAM cache bytes");
+    expect(more).toContain("Worker threads");
+  });
+
   it("'none' and empty summaries have no layers", () => {
     expect(parseCacheSummary("none")).toBeNull();
     expect(parseCacheSummary("   ")).toBeNull();

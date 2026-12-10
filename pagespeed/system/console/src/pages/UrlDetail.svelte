@@ -4,6 +4,8 @@
 -->
 
 <script lang="ts">
+  import { wholeServerReach } from "$lib/whole-server-reach.svelte";
+  import { openHref } from "$lib/utils/whole-server-reach";
   // URL Detail: the answer to "what happened to this URL?" (path + host +
   // scheme), on every console. Hidden route, reached from "Inspect a URL"
   // on Overview and URLs, from the URLs list, a log line and the Cache
@@ -234,7 +236,7 @@
   // The reasons follow whenever the verdict is not "Optimized".
   let reasonsShown = $derived(verdict.word !== "Optimized.");
   // This URL's page on the whole-server console (null when the admin path is renamed).
-  let globalHref = $derived(key === null ? null : globalConsoleHref(api.basePath, detailHref(key)));
+  let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key)), wholeServerReach.state));
 
   function onsort(sortKey: VariantSortState["key"]) {
     sort = nextVariantSortState(sort, sortKey);

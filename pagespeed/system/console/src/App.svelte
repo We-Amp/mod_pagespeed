@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import { checkWholeServerReach } from "$lib/whole-server-reach.svelte";
   import { onMount, tick, untrack, type Component } from "svelte";
   import { AdminApiClient } from "$lib/api/client";
   import { connection, optimizerPresence, type ConnectionView } from "$lib/api/connection";
@@ -31,6 +32,9 @@
 
   const { basePath, isGlobal: pathSaysGlobal } = detectBasePath();
   const api = new AdminApiClient(basePath);
+  // A per-host console asks once whether its whole-server console opens from
+  // here; the links to it are hidden where it refuses visitors.
+  checkWholeServerReach(api.basePath);
   const scope = new ConsoleScope(pathSaysGlobal, window.location.host);
   // The host lens: a shared link's lens= wins over the remembered one. Each
   // console remembers its own (lensStorageKey), and only the whole-server
