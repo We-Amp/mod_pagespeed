@@ -24,24 +24,42 @@ import { num } from "$lib/alerts";
 import { formatBytes, formatPercent } from "./format";
 import { serveSavingsView } from "./serve-savings";
 
+/**
+ * The module's rewrite-time families. `optional`: a family only newer modules
+ * count. Absent, it is not shown, and adds nothing: before it existed its
+ * bytes were inside another family (inline scripts inside JavaScript), so
+ * reading it as zero neither loses nor double-counts them.
+ */
 export const MODULE_SAVINGS_FAMILIES = [
   {
     key: "css",
     label: "CSS",
     savedCounter: "css_filter_total_bytes_saved",
     originalCounter: "css_filter_total_original_bytes",
+    optional: false,
   },
   {
     key: "js",
     label: "JavaScript",
     savedCounter: "javascript_total_bytes_saved",
     originalCounter: "javascript_total_original_bytes",
+    optional: false,
+  },
+  {
+    // Inline scripts, minified again on every page view that carries them.
+    // A module that counts them apart leaves javascript_total_* to script files.
+    key: "js_inline",
+    label: "Inline scripts",
+    savedCounter: "javascript_inline_total_bytes_saved",
+    originalCounter: "javascript_inline_total_original_bytes",
+    optional: true,
   },
   {
     key: "image",
     label: "Images",
     savedCounter: "image_rewrite_total_bytes_saved",
     originalCounter: "image_rewrite_total_original_bytes",
+    optional: false,
   },
 ] as const;
 
@@ -67,8 +85,22 @@ function rawCounter(vars: Record<string, unknown>, name: string): number {
 const clampPercent = (saved: number, original: number): number | null =>
   original > 0 ? Math.min(100, Math.max(0, Math.round((saved / original) * 100))) : null;
 
+/** True when the module counts this family (an optional family may be absent). */
+function familyReported(vars: Record<string, unknown>, f: (typeof MODULE_SAVINGS_FAMILIES)[number]): boolean {
+  return !f.optional || num(vars, f.savedCounter) !== undefined || num(vars, f.originalCounter) !== undefined;
+}
+
+/**
+ * The row whose figure grows with every page view rather than once per
+ * resource: inline scripts where the module counts them apart, otherwise
+ * JavaScript (which then includes them).
+ */
+export function perViewRowKey(rows: readonly ModuleSavingsRow[]): "js" | "js_inline" {
+  return rows.some((r) => r.key === "js_inline") ? "js_inline" : "js";
+}
+
 export function moduleSavingsByType(vars: Record<string, unknown>): ModuleSavingsRow[] {
-  return MODULE_SAVINGS_FAMILIES.map(({ key, label, savedCounter, originalCounter }) => {
+  return MODULE_SAVINGS_FAMILIES.filter((f) => familyReported(vars, f)).map(({ key, label, savedCounter, originalCounter }) => {
     const rawSaved = rawCounter(vars, savedCounter);
     const original = Math.max(0, rawCounter(vars, originalCounter));
     const saved = Math.max(0, rawSaved);
@@ -377,13 +409,14 @@ export function savingsSplit(serveSavings: unknown, verdicts: unknown): SavingsS
   });
 }
 
-/** In-place requests the optimizer had no answer for and had not processed
- * yet (pending or cold), across all types — the classes are a single
- * partition with no type axis. Null without the block (an older
- * optimizer). */
-export function notYetOptimized(daemonStats: unknown): number | null {
+/** In-place requests answered with the original, across all types (the
+ * classes are a single partition with no type axis): `pending`, an entry
+ * waiting to be optimized; `cold`, no entry at all, which is mostly pages and
+ * other types the optimizer never stores, not a backlog. Null without the
+ * block (an older optimizer). */
+export function notYetOptimized(daemonStats: unknown): { pending: number; cold: number } | null {
   const pending = num(daemonStats, "serve_classes.original_pending");
   const cold = num(daemonStats, "serve_classes.original_cold");
   if (pending === undefined && cold === undefined) return null;
-  return nonNegative(pending) + nonNegative(cold);
+  return { pending: nonNegative(pending), cold: nonNegative(cold) };
 }

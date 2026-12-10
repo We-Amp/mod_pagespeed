@@ -127,10 +127,22 @@ export const HTML_CACHE_TEXT = {
   unavailableCount: "Not evaluated (unavailable)",
   wouldStore: "Would store",
   refused: "Refused",
-  reasons: "Refusals by reason",
+  reasons: "Refusals at the store, by reason",
+  lookupReasons: "Refusals at the store or at a lookup, by reason",
+  lookupReasonsNote:
+    "These reasons are counted once when a response is not stored, and again at every cache lookup they block, so they can add up to more than the Refused total above.",
   reason: "Reason",
   count: "Responses",
+  lookupCount: "Responses and lookups",
+  refusedForLookupReasons: "Refused at the store for a reason in the table below",
 } as const;
+
+/**
+ * The request-policy reasons the module counts at the store and again at
+ * every cache lookup (daemon_html_engine.cc, NoteEvaluatedRefused): their
+ * counters do not add up to daemon_html_refused, so they are listed apart.
+ */
+export const LOOKUP_COUNTED_REASONS: ReadonlyArray<string> = ["request_header", "auth", "cookie_request", "path"];
 
 const REFUSED_PREFIX = "daemon_html_refused_";
 const FALLTHROUGH_PREFIX = "daemon_markdown_fallthrough_";
@@ -206,8 +218,12 @@ export interface HtmlCacheView {
   unavailable: number;
   /** Would-store as a share of evaluated, 0 to 100; null with nothing evaluated. */
   wouldStorePercent: number | null;
-  /** Largest first, ties by name; only reasons with a count. */
+  /** Largest first, ties by name; only reasons with a count. Counted at the store only. */
   reasons: HtmlCacheReason[];
+  /** LOOKUP_COUNTED_REASONS with a count: counted at the store and at every lookup they block. */
+  lookupReasons: HtmlCacheReason[];
+  /** The refusals at the store not under a store reason: those for a lookup-counted reason. With the store reasons, adds up to `refused`. */
+  refusedForLookupReasons: number;
   /** The configured mode; inferred from the counters when it could not be read. */
   mode: HtmlCacheMode;
   stored: number;
@@ -437,6 +453,8 @@ export function htmlCacheView(
   else if (mode === "report-only" || servesFromStore(mode)) state = "waiting";
   const storeRefusals: HtmlCacheReason[] = [];
   for (const [name, counter] of ENGINE_REFUSALS) {
+    // Counted at lookups too: listed with the other lookup-counted reasons.
+    if (LOOKUP_COUNTED_REASONS.includes(name)) continue;
     const value = count(stats, counter);
     if (value > 0) storeRefusals.push({ name, count: value });
   }
@@ -456,7 +474,17 @@ export function htmlCacheView(
     unavailable,
     wouldStorePercent: evaluated > 0 ? Math.min(100, Math.round((wouldStore / evaluated) * 100)) : null,
     // The engine's own refusals are their own counters, not report reasons.
-    reasons: withNoLifetimeParts(reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name))),
+    reasons: withNoLifetimeParts(
+      reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name) && !LOOKUP_COUNTED_REASONS.includes(r.name)),
+    ),
+    lookupReasons: reasons.filter((r) => LOOKUP_COUNTED_REASONS.includes(r.name)),
+    refusedForLookupReasons: Math.max(
+      0,
+      refused -
+        withNoLifetimeParts(
+          reasons.filter((r) => !ENGINE_REFUSALS.some(([name]) => name === r.name) && !LOOKUP_COUNTED_REASONS.includes(r.name)),
+        ).reduce((sum, r) => sum + r.count, 0),
+    ),
     mode: effective,
     stored,
     removed: count(stats, "daemon_html_removed"),

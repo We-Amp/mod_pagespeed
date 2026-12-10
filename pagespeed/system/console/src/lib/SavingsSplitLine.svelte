@@ -3,7 +3,7 @@
 <script lang="ts">
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import { formatSignedBytes } from "$lib/utils/format";
-  import { unsplitText, type EncodingSplit } from "$lib/utils/serve-savings";
+  import { UNSPLIT_SHOWN_BYTES, unsplitText, type EncodingSplit } from "$lib/utils/serve-savings";
 
   let { split }: { split: EncodingSplit | null } = $props();
 
@@ -13,10 +13,6 @@
 {#if split !== null && split.available}
   <dl class="split" data-testid="savings-split">
     <div class="split-row">
-      <dt>{SPLIT_TEXT.encodingLabel}</dt>
-      <dd class="num" data-testid="savings-split-encoding">{formatSignedBytes(split.encodingSaved)}</dd>
-    </div>
-    <div class="split-row">
       <dt>{SPLIT_TEXT.rewriteLabel}</dt>
       <dd class="num" data-testid="savings-split-rewrite">
         {formatSignedBytes(split.rewriteSaved)}
@@ -25,7 +21,12 @@
         >{/if}
       </dd>
     </div>
-    {#if split.coverage < 1}
+    <div class="split-row">
+      <dt>{SPLIT_TEXT.encodingLabel}</dt>
+      <dd class="num" data-testid="savings-split-encoding">{formatSignedBytes(split.encodingSaved)}</dd>
+    </div>
+    <!-- A few bytes not attributed are rounding between counters read one at a time: not shown. -->
+    {#if split.coverage < 1 && (Math.abs(split.unsplit) >= UNSPLIT_SHOWN_BYTES || split.unsplitOver > 0)}
       <div class="split-row">
         <dt>{SPLIT_TEXT.unsplitLabel}</dt>
         <dd class="num" data-testid="savings-split-unsplit">{unsplitText(split)}</dd>

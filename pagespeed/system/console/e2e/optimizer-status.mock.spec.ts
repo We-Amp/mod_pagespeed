@@ -169,6 +169,39 @@ test("the HTML cache report reads as one more section of the page", async ({ pag
   for (const p of await sentences.all()) expect(await p.evaluate(size)).toBe(note);
 });
 
+test("the HTML cache report keeps the store reasons under the Refused total and lists lookup-counted ones apart", async ({ page }) => {
+  const stats = F.STATS_VHOST.body as { variables: Record<string, number> };
+  const reportOnly = "Version: 14: on\n\nOptions\n  DaemonHtmlCache (dhc)   report-only\n";
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: { status: 200, body: { config: reportOnly, effective_config: reportOnly } },
+    stats_json: {
+      status: 200,
+      body: {
+        ...stats,
+        variables: {
+          ...stats.variables,
+          daemon_html_evaluated: 5_000,
+          daemon_html_would_store: 1_200,
+          daemon_html_refused: 3_800,
+          daemon_html_refused_cookie_request: 4_500,
+          daemon_html_refused_no_lifetime: 900,
+        },
+      },
+    },
+  });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  const store = page.getByTestId("html-cache-reasons");
+  await expect(store).toContainText("no_lifetime");
+  await expect(store).not.toContainText("cookie_request");
+  const lookup = page.getByTestId("html-cache-lookup-reasons");
+  await expect(lookup).toContainText("cookie_request");
+  await expect(lookup).toContainText("Responses and lookups");
+  await expect(page.getByTestId("html-cache-lookup-note")).toContainText("more than the Refused total");
+  await expect(page.getByTestId("html-cache-refused-lookup-reasons")).toHaveText("Refused at the store for a reason in the table below: 2,900");
+});
+
 test("health answers and statistics do not: each section says what it has", async ({ page }) => {
   await mockAdmin(page, "pagespeed_admin", {
     config: F.CONFIG_VHOST,
