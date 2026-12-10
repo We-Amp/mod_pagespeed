@@ -11,6 +11,7 @@ import {
   moduleSavingsTotal,
   notYetOptimized,
   optimizedCopyHitRate,
+  perViewRowKey,
   savingsSplit,
   servedOptimizedText,
   splitSummaryText,
@@ -472,11 +473,36 @@ describe("savingsSplit summary", () => {
 });
 
 describe("notYetOptimized", () => {
-  it("adds the pending and cold classes", () => {
-    expect(notYetOptimized({ serve_classes: { original_pending: 3, original_cold: 4 } })).toBe(7);
+  it("keeps the pending and cold classes apart: only pending is waiting to be optimized", () => {
+    expect(notYetOptimized({ serve_classes: { original_pending: 40, original_cold: 9_000 } })).toEqual({ pending: 40, cold: 9_000 });
   });
   it("is null without the classes (an older optimizer)", () => {
     expect(notYetOptimized({})).toBeNull();
     expect(notYetOptimized(null)).toBeNull();
+  });
+});
+
+describe("the inline scripts family (newer modules count it apart)", () => {
+  const base = {
+    css_filter_total_bytes_saved: 100,
+    css_filter_total_original_bytes: 400,
+    javascript_total_bytes_saved: 50,
+    javascript_total_original_bytes: 200,
+    image_rewrite_total_bytes_saved: 10,
+    image_rewrite_total_original_bytes: 20,
+  };
+  it("an older module: no inline row, JavaScript carries the per-view growth, nothing lost", () => {
+    const rows = moduleSavingsByType(base);
+    expect(rows.map((r) => r.key)).toEqual(["css", "js", "image"]);
+    expect(perViewRowKey(rows)).toBe("js");
+    expect(moduleSavedRaw(base)).toBe(160);
+  });
+  it("a newer module: inline scripts get their own row and count in the total", () => {
+    const vars = { ...base, javascript_inline_total_bytes_saved: 300, javascript_inline_total_original_bytes: 900 };
+    const rows = moduleSavingsByType(vars);
+    expect(rows.map((r) => r.key)).toEqual(["css", "js", "js_inline", "image"]);
+    expect(rows.find((r) => r.key === "js_inline")).toMatchObject({ label: "Inline scripts", saved: 300, original: 900, percent: 33 });
+    expect(perViewRowKey(rows)).toBe("js_inline");
+    expect(moduleSavedRaw(vars)).toBe(460);
   });
 });

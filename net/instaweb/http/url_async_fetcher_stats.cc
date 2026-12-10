@@ -30,7 +30,8 @@
 
 namespace {
 
-const int kFetchLatencyUsHistogramMaxValue = 500 * 1000;
+// Two-significant-digit buckets up to 10^7 microseconds (10 seconds).
+const int kFetchLatencyUsHistogramMaxPowerOfTen = 7;
 
 const char kFetchLatencyUsHistogram[] = "_fetch_latency_us";
 
@@ -104,8 +105,6 @@ UrlAsyncFetcherStats::UrlAsyncFetcherStats(StringPiece prefix,
       bytes_fetched_(statistics->GetVariable(StrCat(prefix, kBytesFetched))),
       approx_header_bytes_fetched_(
           statistics->GetVariable(StrCat(prefix, kApproxHeaderBytesFetched))) {
-  fetch_latency_us_histogram_->SetMaxValue(kFetchLatencyUsHistogramMaxValue);
-
   DCHECK(!base_fetcher->fetch_with_gzip())
       << "A fetcher wrapped by UrlAsyncFetcherStats should not be handling "
       << "gzip itself, but rather letting UrlAsyncFetcherStats handle it";
@@ -117,7 +116,8 @@ void UrlAsyncFetcherStats::InitStats(StringPiece prefix,
                                      Statistics* statistics) {
   Histogram* fetch_latency_us_histogram =
       statistics->AddHistogram(StrCat(prefix, kFetchLatencyUsHistogram));
-  fetch_latency_us_histogram->SetMaxValue(kFetchLatencyUsHistogramMaxValue);
+  fetch_latency_us_histogram->SetTwoDigitBuckets(
+      kFetchLatencyUsHistogramMaxPowerOfTen);
   statistics->AddVariable(StrCat(prefix, kFetches));
   statistics->AddVariable(StrCat(prefix, kBytesFetched));
   statistics->AddVariable(StrCat(prefix, kApproxHeaderBytesFetched));

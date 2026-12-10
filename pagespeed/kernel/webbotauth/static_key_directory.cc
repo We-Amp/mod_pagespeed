@@ -8,17 +8,27 @@
 namespace net_instaweb {
 namespace webbotauth {
 
+StaticKeyDirectory::StaticKeyDirectory(StringPiece jwks_document)
+    : empty_(jwks_document.empty()) {
+  bool single_jwk = false;
+  ParseEd25519Keys(jwks_document, &keys_, &single_jwk);
+  single_jwk_ = single_jwk;
+}
+
 KeyLookupResult StaticKeyDirectory::GetKey(StringPiece /*host*/,
                                            StringPiece keyid,
                                            int64_t /*now_unix_sec*/) {
-  if (jwks_document_.empty() || keyid.empty()) {
+  if (empty_ || keyid.empty()) {
     return KeyLookupResult::NotFound();
   }
-  GoogleString raw_key_32;
-  if (ExtractEd25519Key(jwks_document_, keyid, &raw_key_32)) {
-    return KeyLookupResult::Found(std::move(raw_key_32));
+  const DirectoryKey* match = FindDirectoryKey(keys_, keyid);
+  // Single-JWK shape: a missing kid is the documented operator convenience.
+  if (match == nullptr && single_jwk_ &&
+      SingleKidlessKeyMatches(keys_, keyid)) {
+    match = &keys_[0];
   }
-  return KeyLookupResult::NotFound();
+  if (match == nullptr) return KeyLookupResult::NotFound();
+  return KeyLookupResult::Found(match->raw_key_32);
 }
 
 }  // namespace webbotauth

@@ -247,7 +247,8 @@
         {#if view.unavailable > 0}<li>{text.unavailableCount}: {formatCount(view.unavailable)}</li>{/if}
       </ul>
       {#if view.reasons.length > 0}
-        <table aria-label={text.reasons}>
+        <table data-testid="html-cache-reasons">
+          <caption>{text.reasons}</caption>
           <thead><tr><th scope="col">{text.reason}</th><th scope="col">{text.count}</th></tr></thead>
           <tbody>
             {#each view.reasons as row (row.name)}
@@ -255,6 +256,21 @@
             {/each}
           </tbody>
         </table>
+      {/if}
+      {#if view.lookupReasons.length > 0}
+        {#if view.refusedForLookupReasons > 0}
+          <p class="note" data-testid="html-cache-refused-lookup-reasons">{text.refusedForLookupReasons}: {formatCount(view.refusedForLookupReasons)}</p>
+        {/if}
+        <table data-testid="html-cache-lookup-reasons">
+          <caption>{text.lookupReasons}</caption>
+          <thead><tr><th scope="col">{text.reason}</th><th scope="col">{text.lookupCount}</th></tr></thead>
+          <tbody>
+            {#each view.lookupReasons as row (row.name)}
+              <tr><td>{row.name}</td><td>{formatCount(row.count)}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+        <p class="note" data-testid="html-cache-lookup-note">{text.lookupReasonsNote}</p>
       {/if}
     {/if}
   </section>

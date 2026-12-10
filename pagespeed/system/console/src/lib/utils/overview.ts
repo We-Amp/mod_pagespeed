@@ -17,7 +17,7 @@ import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$li
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
 import { formatBytes, formatClock, formatCount, formatRelative } from "$lib/utils/format";
 import type { OptimizedCopyHitRate } from "$lib/utils/savings";
-import { serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
+import { leadSavings, serveSavingsView, type ServeSavingsTotal } from "$lib/utils/serve-savings";
 import { deliveredFamily, type DeliveredFigure } from "$lib/utils/delivered";
 import { sinceLabel } from "$lib/utils/since";
 
@@ -210,10 +210,19 @@ export interface ModuleSummary {
   fetchFailures: number | null;
 }
 
-const SAVED = ["css_filter_total_bytes_saved", "javascript_total_bytes_saved", "image_rewrite_total_bytes_saved"];
+// The rewrite-time families, inline scripts included where the module counts
+// them apart (sumOf skips a counter a module does not report), as the
+// Savings total counts them (MODULE_SAVINGS_FAMILIES).
+const SAVED = [
+  "css_filter_total_bytes_saved",
+  "javascript_total_bytes_saved",
+  "javascript_inline_total_bytes_saved",
+  "image_rewrite_total_bytes_saved",
+];
 const ORIGINAL = [
   "css_filter_total_original_bytes",
   "javascript_total_original_bytes",
+  "javascript_inline_total_original_bytes",
   "image_rewrite_total_original_bytes",
 ];
 const ACTIVITY = [
@@ -390,13 +399,18 @@ export interface OptimizerServes {
   responses: number;
   /** Signed: negative when the served responses grew. */
   saved: number;
+  /** Where the optimizer splits its savings: optimization's and compression's parts (see leadSavings). */
+  optimization?: number;
+  compression?: number;
 }
 
 /** The serves of an optimizer statistics answer; null when nothing was served or the block is unusable. */
 export function optimizerServes(stats: DaemonStatsResponse | null): OptimizerServes | null {
   const view = serveSavingsView(stats?.serve_savings);
   if (view === null || view.total === null) return null;
-  return { responses: view.served.reduce((n, row) => n + row.hits, 0), saved: view.total.saved };
+  const lead = leadSavings(view.total);
+  const parts = lead?.kind === "optimization" ? { optimization: lead.optimization, compression: lead.compression } : {};
+  return { responses: view.served.reduce((n, row) => n + row.hits, 0), saved: view.total.saved, ...parts };
 }
 
 export interface VerdictInput {
@@ -421,6 +435,12 @@ export interface VerdictInput {
     stateWord: string;
     serves: OptimizerServes | null;
     startMs: number | null;
+    /**
+     * A per-host console: the optimizer's serves for this site, from its
+     * per-host figures (which do not split compression from optimization).
+     * Null or absent when it reports none for the site.
+     */
+    site?: { host: string; saved: number; hits: number } | null;
   };
 }
 
@@ -512,8 +532,15 @@ export function overviewVerdict(
     const restarted = optimizer.warming && optimizer.ago !== null ? `, restarted ${optimizer.ago}` : "";
     return ` Optimizer (whole server): ${state}${restarted}.`;
   };
+  // A per-host console names what the optimizer's cache saved for this site,
+  // labelled as including compression: its per-host figures are not split.
+  const siteServes = (): string => {
+    const s = input.optimizer.site;
+    if (input.wholeServer || !answers || s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
+    return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
+  };
   const optimizerNote = (): string => {
-    if (!input.wholeServer) return optimizerState();
+    if (!input.wholeServer) return `${siteServes()}${optimizerState()}`;
     if (availability === "unreachable") return " The optimizer is not answering.";
     return "";
   };
@@ -567,8 +594,13 @@ export function overviewVerdict(
   // The optimizer's own count: full answers whose saving it could measure. The
   // module counts more (SERVED_COUNTS_RELATION), so whose count it is is said.
   const responses = serves.responses === 1 ? "1 optimized response" : `${formatCount(serves.responses)} optimized responses`;
-  const served =
-    serves.saved > 0
+  // Optimization leads; compression is named apart, never added in (see leadSavings).
+  const split = serves.optimization !== undefined && serves.compression !== undefined;
+  const served = split
+    ? `The optimizer counted ${responses} served from its cache ${optimizerSince}: ${
+        (serves.optimization ?? 0) > 0 ? formatBytes(serves.optimization ?? 0) : "nothing"
+      } saved by optimization, and ${formatBytes(Math.max(0, serves.compression ?? 0))} by compression.`
+    : serves.saved > 0
       ? `The optimizer counted ${responses} served from its cache, ${formatBytes(serves.saved)} saved ${optimizerSince}.`
       : `The optimizer counted ${responses} served from its cache ${optimizerSince}.`;
   const webServer = module.warming ? ` Web server restarted ${module.ago}; the module's figures are not meaningful yet.` : "";

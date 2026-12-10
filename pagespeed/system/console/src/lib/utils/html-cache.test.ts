@@ -56,9 +56,32 @@ describe("htmlCacheView", () => {
     expect(view.wouldStorePercent).toBe(25);
     expect(view.reasons).toEqual([
       { name: "no_lifetime", count: 4 },
-      { name: "cookie_request", count: 1 },
       { name: "vary", count: 1 },
     ]);
+    // Counted at lookups too: listed apart, never under the store total.
+    expect(view.lookupReasons).toEqual([{ name: "cookie_request", count: 1 }]);
+  });
+
+  it("keeps the store reasons within the Refused total; lookup-counted reasons are listed apart", () => {
+    // cookie_request, counted at every lookup it blocks, can outgrow the
+    // refusals it sits under.
+    const view = htmlCacheView({
+      daemon_html_evaluated: 5_000,
+      daemon_html_would_store: 1_200,
+      daemon_html_refused: 3_800,
+      daemon_html_refused_cookie_request: 4_500,
+      daemon_html_refused_path: 120,
+      daemon_html_refused_auth: 7,
+      daemon_html_refused_request_header: 3,
+      daemon_html_refused_no_lifetime: 900,
+      daemon_html_refused_vary: 40,
+    });
+    expect(view.reasons.reduce((sum, r) => sum + r.count, 0)).toBeLessThanOrEqual(view.refused);
+    // The store table and the line for the lookup-counted reasons add up to Refused.
+    expect(view.reasons.reduce((sum, r) => sum + r.count, 0) + view.refusedForLookupReasons).toBe(view.refused);
+    expect(view.refusedForLookupReasons).toBe(3_800 - 940);
+    expect(view.lookupReasons.map((r) => r.name)).toEqual(["cookie_request", "path", "auth", "request_header"]);
+    expect(view.storeRefusals).toEqual([]);
   });
 
   it("shows the two parts of the no-lifetime refusals in its place", () => {
@@ -178,10 +201,10 @@ describe("serve-variants", () => {
       { name: "absent", count: 2 },
     ]);
     expect(view.storeRefusals).toEqual([
-      { name: "request_header", count: 3 },
       { name: "url_disagree", count: 2 },
       { name: "budget", count: 1 },
     ]);
+    expect(view.lookupReasons).toEqual([{ name: "request_header", count: 3 }]);
     // The engine's refusals are not report reasons.
     expect(view.reasons).toEqual([{ name: "vary", count: 4 }]);
     expect(view.servingBlocked).toBe(false);
@@ -567,13 +590,9 @@ describe("serve-cached-html", () => {
     expect(v.htmlFallthroughs.map((r) => r.name)).toEqual([
       "credentialed", "policy_mismatch", "scope", "capped", "conditional", "legacy_entry", "path",
     ]);
-    expect(v.reasons.map((r) => r.name)).toEqual(["cookie_request", "cookie_echo", "path"]);
-    expect(v.storeRefusals).toEqual(
-      expect.arrayContaining([
-        { name: "auth", count: 4 },
-        { name: "request_header", count: 2 },
-      ]),
-    );
+    expect(v.reasons.map((r) => r.name)).toEqual(["cookie_echo"]);
+    expect(v.lookupReasons.map((r) => r.name)).toEqual(["auth", "cookie_request", "request_header", "path"]);
+    expect(v.storeRefusals).toEqual([]);
   });
 
   it("counts unsafe invalidations and shows a changed body as information, not a warning", () => {

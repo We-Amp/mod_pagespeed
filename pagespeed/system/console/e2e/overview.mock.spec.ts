@@ -965,3 +965,20 @@ test("a private console shows no public intro", async ({ page }) => {
   await expect(page.getByTestId("health-summary")).toBeVisible();
   await expect(page.getByTestId("public-intro")).toHaveCount(0);
 });
+
+test("a per-site console shows what the optimizer's cache saved for its site, labelled as including compression", async ({ page }) => {
+  const daemon = F.OPT_STATS_PAGE.body as Record<string, unknown>;
+  const byHost = daemon.serve_savings_by_host as Record<string, unknown>;
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    "v1/daemon/stats": { status: 200, body: { ...daemon, serve_savings_by_host: { ...byHost, site: "static.example.com" } } },
+  });
+  await openConsole(page, "pagespeed_admin", "#/overview");
+  const site = page.getByTestId("site-optimizer-savings");
+  await expect(site).toContainText("391 KB");
+  await expect(site).toContainText("2 responses for static.example.com, compression included");
+  await expect(page.getByTestId("tile-cache").getByRole("heading")).toHaveText("Saved by the optimizer's cache");
+  await expect(page.getByTestId("health-summary")).toContainText(
+    "The optimizer's cache saved 391 KB more on 2 responses for static.example.com",
+  );
+});
