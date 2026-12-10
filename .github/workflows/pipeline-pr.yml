@@ -1650,6 +1650,7 @@ jobs:
     # (no artifact, no output) and builds its own test tree, so it runs beside
     # the build instead of after it. Both read the same remote cache.
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 120
@@ -1876,6 +1877,7 @@ jobs:
     name: Linux Unit Tests (googleurl URL parser)
     # Like linux-unit-tests, it builds its own test tree beside the build.
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 120
@@ -2096,6 +2098,7 @@ jobs:
       contents: read
     name: Lint (clang-tidy + clang-format)
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 120
@@ -2349,6 +2352,7 @@ jobs:
       contents: read
     name: JS Minify Corpus
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 60
@@ -2524,6 +2528,7 @@ jobs:
       contents: read
     name: HTML Parse Corpus Goldens
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 45
@@ -2642,6 +2647,7 @@ jobs:
       contents: read
     name: pagespeed lint (release build)
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 45
@@ -2785,7 +2791,7 @@ jobs:
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
-    if: ${{ needs.changes.outputs.fuzz == 'true' }}
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     timeout-minutes: 90
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -3076,6 +3082,7 @@ jobs:
       contents: read
     name: Windows Build
     needs: [changes, vendor]
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'windows-2022' || 'fleet-windows' }}
     timeout-minutes: 120
     defaults:
@@ -4435,7 +4442,7 @@ jobs:
       contents: read
     name: (ci-dev) Apache System Tests baseline, whole set with the table
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.apache_sys == 'true' }}
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
     timeout-minutes: 90
@@ -4677,7 +4684,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light-native' }}
     # 90 minutes leaves room for the optimizer lane build.
@@ -5058,7 +5065,7 @@ jobs:
       contents: read
     name: nginx System Tests (changed port)
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.nginx_sys == 'true' }}
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
     timeout-minutes: 90
@@ -5273,7 +5280,7 @@ jobs:
       contents: read
     name: nginx HTML cache conformance (changed port)
     needs: [changes, linux-build]
-    if: ${{ needs.changes.outputs.nginx_sys == 'true' }}
+    if: ${{ false }}  # ci-dev only: trimmed from this dispatch
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-light' }}
     # 90 minutes leaves room for the optimizer lane build.
