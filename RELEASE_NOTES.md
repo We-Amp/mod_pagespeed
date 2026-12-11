@@ -1,3 +1,147 @@
+# mod_pagespeed 2.12.0 Release Notes
+
+**Release date:** 2026-12-11
+
+**Status:** Stable
+
+**Packages:** the same packages, platforms and channels as 2.11.0. The module packages
+for Apache, nginx and IIS, the cPanel package and `pagespeed-optimizer` are 2.12.0, and
+the module is paired with `pagespeed-optimizer` 2.12.0. The container images and the
+application version of the Helm chart (chart version as published with pagespeed-optimizer 2.12.0) ship with the pagespeed-optimizer
+2.12.0 release and are 2.12.0 as well. The prebuilt nginx module archives are built for
+nginx 1.30.9.
+
+## Highlights
+
+- **Security: this release fixes security issues in mod_pagespeed and
+  pagespeed-optimizer, and updates the bundled nginx to 1.30.9.** See Security below.
+  Update recommended.
+- **URLs are parsed by a WHATWG-conformant parser by default.** The optimization and HTTP
+  caches start empty after the upgrade. See Action required when upgrading.
+- **Domain mappings are applied all or nothing.** A refused `MapProxyDomain` no longer
+  leaves part of itself behind. See Action required when upgrading.
+- **HTML cache (experimental, off by default):** a lifetime for AI agents on pages that
+  send no caching header, and no Markdown mode needed on the optimizer worker.
+- **Clearer admin console statistics:** savings lead with optimization, per-host consoles
+  label whole-server counters, histograms report percentiles within their range.
+
+## Security
+
+- **mod_pagespeed: Web Bot Auth verified-bot labelling and RSL-CAP issuer pinning are
+  stricter when more than one key source is configured.** Affected: 2.11.0 and earlier.
+  **Update recommended** for sites that act on the verified-bot label (for example
+  rate-limit exemptions or allow rules) or that enforce RSL-CAP.
+- **mod_pagespeed: fixed issues that could cause shared caches to serve incorrect optimized
+  resources.** Affected: 2.11.0 and earlier. **Update recommended**; sites behind a CDN or
+  other shared cache should purge cached optimized resources after upgrading.
+- **mod_pagespeed: the nginx we bundle is updated to 1.30.9**, which fixes seven security
+  issues in nginx (CVE-2026-132779, CVE-2026-137663, CVE-2026-141128, CVE-2026-141132,
+  CVE-2026-141133, CVE-2026-141135, CVE-2026-141138). This covers the native nginx +
+  optimizer packages and the `nginx-module-pagespeed-nginxorg` packages; the portable
+  `ngx_pagespeed` module tarballs are built against nginx 1.30.9. The per-distribution
+  `nginx-module-pagespeed` packages use the distribution's own nginx; apply your
+  distribution's nginx security updates. **Update recommended.**
+- **mod_pagespeed: the bundled libevent is updated to 2.1.13 and the bundled hiredis to
+  1.3.1.** Both are upstream security releases. libevent 2.1.13 fixes CVE-2026-63379,
+  CVE-2026-63381, CVE-2026-63382, CVE-2026-63383, CVE-2026-63384, CVE-2026-63385,
+  CVE-2026-63387 and CVE-2026-63388; hiredis 1.3.1 includes upstream security fixes.
+  Affected: 2.11.0 and earlier. **Update recommended.**
+- **pagespeed-optimizer: Web Bot Auth verified-bot labelling and RSL-CAP issuer pinning are
+  stricter when more than one key source is configured.** Affected: 2.11.0 and earlier.
+  **Update recommended** for sites that act on the verified-bot label (for example
+  rate-limit exemptions or allow rules) or that enforce RSL-CAP.
+- **pagespeed-optimizer: fixed host-handling issues in the nginx module and the worker.**
+  Affected: 2.11.0 and earlier. **Update recommended.**
+- **pagespeed-optimizer: the nginx bundled in the container images (`pagespeed-nginx` and
+  the combined image) is updated to 1.30.9**, which fixes seven security issues in nginx
+  (CVE-2026-132779, CVE-2026-137663, CVE-2026-141128, CVE-2026-141132, CVE-2026-141133,
+  CVE-2026-141135, CVE-2026-141138). **Update recommended.**
+
+## Action required when upgrading
+
+- **The optimization cache and the HTTP cache start empty.** The new URL parser spells some
+  URLs differently, so entries written by earlier versions are no longer read. Every
+  resource is fetched and optimized again once, the first time it is needed; expect more
+  origin fetches and optimization work for a while. Nothing needs to be done.
+- **Check the log for domain configuration warnings.** A `Domain` entry written in Unicode
+  that cannot be converted to punycode is now ignored with a warning; an `Allow` or
+  `Disallow` pattern with a Unicode host and no punycode form matches only the Unicode
+  spelling (write it as `scheme://host` to match both). A few rare URL spellings, such as
+  `%2E` or `|` inside a path segment, are handled differently.
+- **`MapProxyDomain` with a rewrite domain is applied all or nothing.** Within one
+  configuration scope (server-wide, one virtual host or server block, or one `.htaccess`),
+  `MapProxyDomain` now refuses a mapping whose origin already has a proxy path, or already
+  has a rewrite domain from `MapRewriteDomain`, and logs "conflicting proxies"; the refused
+  proxy path is not mapped at all, so requests to it are no longer proxied. A proxy path in
+  a virtual host for an origin whose proxy path is configured server-wide is not affected. A
+  domain entry with no host (`Domain http://`) is refused. Check the server log for "Cannot
+  map" and "conflicting" messages after upgrading. To serve one origin under two paths, keep
+  one `MapProxyDomain` and send the second path to the first with the web server's own
+  rewrite or alias, or give each proxy path its own origin path where you control the
+  origin.
+- **Web Bot Auth with both a local key file and a fetched directory: qualify
+  `WebBotAuthVerifiedBots` entries.** Write each entry as `keyid@file=name` or
+  `keyid@<WebBotAuthDirectoryHost>=name`, or use the key's JWK thumbprint as the key id.
+  Any other entry is labelled `signed-agent`, not a verified bot, and a warning is logged
+  when the configuration is loaded.
+- **RSL-CAP with both `RslCapKeyDirectoryFile` and `RslCapKeyDirectoryUrl`: qualify
+  `RslCapIssuer`.** Write it as `issuer@file` or `issuer@<RslCapDirectoryHost>`. An
+  unqualified pin accepts no token (`401`), and a warning is logged when the configuration
+  is loaded.
+- **Install the module and `pagespeed-optimizer` 2.12.0 together.**
+- **pagespeed-optimizer nginx module:** server blocks whose names are regular expressions or
+  trailing wildcards need their host names listed with `pagespeed_vouch_hosts` to keep
+  agent optimization and stylesheet inlining and flattening for those hosts; nginx logs a
+  warning at startup for a block whose names are all of that kind.
+- **`DaemonHtmlCacheAgentDefaultMaxAge` covers more pages.** A site that already sets it
+  now also stores pages that send only an `ETag` or `Last-Modified` and no caching header
+  (Express `res.send`, IIS static `.html`). To see which pages this adds first, run the new
+  version in `report-only`, or with the setting at 0, and read
+  `daemon_html_would_store_validators_only`.
+- **The HTML cache can start storing and serving once both this module and
+  `pagespeed-optimizer` 2.12.0 are installed**, for a site set to `serve-variants` or
+  `serve-cached-html` that stayed in `report-only` only because the worker ran with
+  `--agent-optimize` in `--html-mode full`. If you relied on that, set `DaemonHtmlCache
+  report-only` explicitly before upgrading.
+- **JavaScript savings statistics may need a new baseline.** Inline scripts now count in
+  `javascript_inline_total_bytes_saved` / `javascript_inline_total_original_bytes`, so
+  `javascript_total_bytes_saved` and `javascript_total_original_bytes` read lower on sites
+  with inline scripts.
+
+## Added
+
+- **HTML cache: an agents-only lifetime for pages without caching headers.** New
+  `DaemonHtmlCacheAgentDefaultMaxAge` (seconds, default 0, off) and the split counters
+  `daemon_html_refused_no_lifetime_absent` and `daemon_html_refused_no_lifetime_no_cache`.
+- **The HTML cache logs a failed purge-epoch read or write**, naming the site, the volume,
+  the operation and the optimizer library's error.
+
+## Changed
+
+- URLs are parsed with a WHATWG URL Standard parser by default, and internationalized
+  domain names are handled in their punycode form.
+- The HTML cache reads the optimizer worker's statement that it derives Markdown for pages
+  the module stores (C API 1.17), instead of requiring a Markdown `html_mode`.
+- `DaemonHtmlCacheAgentDefaultMaxAge` also stores pages that send only validators.
+- Latency and size histograms use two-significant-digit buckets.
+- Inline scripts count in their own JavaScript savings statistics.
+- `StatisticsLoggingMaxFileSizeKb` defaults to 2048 (was 1024).
+- Admin console: savings lead with "Saved by optimization"; tables and labels fit common
+  widths; a console marked public (`PublicAdminAccess`) introduces itself.
+
+## Fixed
+
+- Domain mappings: a refused mapping leaves nothing behind, and wildcarded sources keep the
+  whole path.
+- Optimized `.avif` and `.webp` image URLs made under the animated conversion filters are
+  rebuilt as they were made, instead of falling back to the original GIF.
+- Histogram medians and percentiles stay within the recorded minimum and maximum.
+- The statistics log keeps its recent history when it reaches its size limit.
+- Web Bot Auth keys published without a `kid` verify, matched by their RFC 7638 JWK
+  thumbprint; `WebBotAuthVerifiedBots` accepts thumbprints as key ids.
+- Admin console: the "Saved at rewrite time" chart no longer shows a false burst, and
+  per-host consoles label whole-server counters.
+
 # mod_pagespeed 2.11.0 Release Notes
 
 **Release date:** 2026-12-05
