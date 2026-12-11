@@ -123,7 +123,7 @@ CPP_DEPS = [
      "holder": "The Envoy Project Authors", "repo": "envoyproxy/envoy", "purl_version": "v1.40.1",
      "source_only": True},
     {"name": "hiredis", "version": {"key": "HIREDIS_COMMIT"}, "license": "BSD-3-Clause",
-     "holder": "Salvatore Sanfilippo and contributors", "repo": "redis/hiredis", "purl_version": "v1.3.0"},
+     "holder": "Salvatore Sanfilippo and contributors", "repo": "redis/hiredis", "purl_version": "v1.3.1"},
     {"name": "jsoncpp", "version": {"key": "JSONCPP_COMMIT"}, "license": "MIT",
      "holder": "Baptiste Lepilleur and contributors", "repo": "open-source-parsers/jsoncpp", "purl_version": None},
     {"name": "libpng", "version": {"key": "LIBPNG_COMMIT"}, "license": "Libpng-2.0",

@@ -79,7 +79,7 @@ deps:
 
   libevent:
     cpe: "cpe:2.3:a:libevent_project:libevent"  # NVD: 5 CVEs
-    release_date: "2020-07-05"                  # release-2.1.12-stable — GitHub release + annotated tag both 2020-07-05
+    release_date: "2026-07-01"                  # release-2.1.13-stable — GitHub release published 2026-07-01
 
   protobuf:
     cpe: "cpe:2.3:a:google:protobuf"          # NVD: 5 CVEs (was previously pulled transitively via gRPC)
@@ -107,7 +107,7 @@ deps:
 
   hiredis:
     cpe: "cpe:2.3:a:redislabs:hiredis"         # NVD: 1 CVE
-    release_date: "2025-04-23"                  # v1.3.0 — GitHub release published 2025-04-23
+    release_date: "2026-08-06"                  # v1.3.1 — GitHub release published 2026-08-06
 
   jsoncpp:
     cpe: "cpe:2.3:a:jsoncpp_project:jsoncpp"   # NVD: CPE exists, 0 CVEs at recent versions

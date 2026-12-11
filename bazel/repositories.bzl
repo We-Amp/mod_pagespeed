@@ -70,8 +70,8 @@ FMT_SHA = "a2f4a8d51178f954e4c339007f77edd76ba0cb2e36f87a48e5a5403d9be5878f"
 SPDLOG_VERSION = "1.17.0"  # mirrored in MODULE.bazel
 SPDLOG_SHA = "d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744"
 
-HIREDIS_COMMIT = "1.3.0"  # Updated Jan 2026 - major version upgrade
-HIREDIS_SHA = "25cee4500f359cf5cad3b51ed62059aadfc0939b05150c1f19c7e2829123631c"
+HIREDIS_COMMIT = "1.3.1"  # Updated Dec 2026 - upstream security release (2026-08-06)
+HIREDIS_SHA = "ecdde75bcbc1918dd43ce9af4843b980cdcac87c2d8ac83c9801759451beb757"
 JSONCPP_COMMIT = "1.9.6"  # Updated Jan 2026
 JSONCPP_SHA = "f93b6dd7ce796b13d02c108bc9f79812245a82e577581c4c9aabe57075c90ea2"
 LIBPNG_COMMIT = "1.6.58"  # Updated May 2026 - 4 point releases of parser hardening
@@ -598,8 +598,8 @@ CYCLONE_COMMIT = "bd2a0d9ed676183212e3d998800fa1429ea4921c"
 
 # Libevent - cross-platform event notification library
 # Used by LibeventDispatcher for standalone event loop (Apache deployments)
-LIBEVENT_VERSION = "2.1.12-stable"
-LIBEVENT_SHA = "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb"
+LIBEVENT_VERSION = "2.1.13-stable"
+LIBEVENT_SHA = "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c"
 
 # libcurl - HTTP client library (built from source)
 LIBCURL_VERSION = "8.22.0"
