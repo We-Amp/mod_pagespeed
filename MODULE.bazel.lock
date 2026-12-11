@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "AUx+tlbGy0n0YAn9bMEWJqonfj0Y5H560IfggAz7J0w=",
+        "bzlTransitiveDigest": "AX2zzapV6L18YfYu6VTC9cPZsr9GGlivZsdgcft6mto=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -841,19 +841,19 @@
           "com_github_libevent_libevent": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "libevent-2.1.12-stable",
-              "url": "https://github.com/libevent/libevent/releases/download/release-2.1.12-stable/libevent-2.1.12-stable.tar.gz",
-              "sha256": "92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb",
+              "strip_prefix": "libevent-2.1.13-stable",
+              "url": "https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz",
+              "sha256": "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c",
               "build_file_content": "\nfilegroup(\n    name = \"all_srcs\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\nfilegroup(\n    name = \"all\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\n"
             }
           },
           "hiredis": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "hiredis-1.3.0",
-              "url": "https://github.com/redis/hiredis/archive/v1.3.0.tar.gz",
+              "strip_prefix": "hiredis-1.3.1",
+              "url": "https://github.com/redis/hiredis/archive/v1.3.1.tar.gz",
               "build_file_content": "\ncc_library(\n    name = \"hiredis\",\n    srcs = [\n        \"async.c\",\n        \"hiredis.c\",\n        \"net.c\",\n        \"read.c\",\n        \"sds.c\",\n        \"alloc.c\",\n        \"sockcompat.c\",\n    ],\n    hdrs = [\n        # adding dict.c here since async.c includes it\n        \"dict.c\",\n        \"async.h\",\n        \"async_private.h\",\n        \"dict.h\",\n        \"hiredis.h\",\n        \"net.h\",\n        \"read.h\",\n        \"sds.h\",\n        \"alloc.h\",\n        \"sdsalloc.h\",\n        \"fmacros.h\",\n        \"sockcompat.h\",\n        \"win32.h\",\n    ],\n    # Our sources include these headers as \"external/hiredis/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/hiredis\",\n    linkopts = select({\n        \"@platforms//os:windows\": [\"ws2_32.lib\"],\n        \"//conditions:default\": [],\n    }),\n    visibility = [\"//visibility:public\"],\n)\n",
-              "sha256": "25cee4500f359cf5cad3b51ed62059aadfc0939b05150c1f19c7e2829123631c"
+              "sha256": "ecdde75bcbc1918dd43ce9af4843b980cdcac87c2d8ac83c9801759451beb757"
             }
           },
           "jsoncpp": {
