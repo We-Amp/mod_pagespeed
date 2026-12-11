@@ -63,7 +63,7 @@ in `MODULE.bazel`.
 The filter links one copy of each library it shares with Envoy: abseil,
 BoringSSL, protobuf, fmt, spdlog and googleurl are single modules in the graph
 (googleurl is our newer snapshot, overridden for Envoy too). Our libevent
-(`com_github_libevent_libevent`, vanilla 2.1.12) is separate from Envoy's
+(`com_github_libevent_libevent`, vanilla 2.1.13) is separate from Envoy's
 `libevent` module; the filter does not link ours (only the Apache dispatcher
 does).
 

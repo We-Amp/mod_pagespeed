@@ -260,8 +260,8 @@ cat > $@ << 'EOF'
 #endif
 
 /* Version info */
-#define EVENT__VERSION "2.1.12-stable"
-#define EVENT__NUMERIC_VERSION 0x02010c00
+#define EVENT__VERSION "2.1.13-stable"
+#define EVENT__NUMERIC_VERSION 0x02010d00
 
 /* Package info */
 #define EVENT__PACKAGE "libevent"
