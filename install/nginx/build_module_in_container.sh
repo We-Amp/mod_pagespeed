@@ -129,9 +129,9 @@ case "${DISTRO}" in
   # focal is the SIDECAR portable path ONLY (not a distro-stock package
   # target). Its nginx is bumped to the 1.30 stable branch for GA (decided
   # 2026-06-03): newer branch, smaller CVE backlog than 1.24.0 (2023).
-  # sha256 captured from nginx.org/download/nginx-1.30.7.tar.gz 2026-11-18, PGP-verified (security bump 1.30.6 -> 1.30.7).
-  focal) DEF_NGINX_VER="1.30.7"
-         DEF_NGINX_SHA256="2565b5c837050e958f70fb0f73c48e2bca4542ad349fd356f46fb0c72610bc6e" ;;
+  # sha256 captured from nginx.org/download/nginx-1.30.9.tar.gz 2026-12-09, PGP-verified (security bump 1.30.7 -> 1.30.9).
+  focal) DEF_NGINX_VER="1.30.9"
+         DEF_NGINX_SHA256="ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039" ;;
   el9)   DEF_NGINX_VER="1.20.1"
          DEF_NGINX_SHA256="e462e11533d5c30baa05df7652160ff5979591d291736cfa5edb9fd2edb48c49" ;;
   # el10 (AlmaLinux/RHEL/Rocky/CloudLinux 10): distro-source mode like

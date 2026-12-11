@@ -157,8 +157,8 @@ EOF
       [ "$arch" = x64 ] || { echo "release_nginx: no nginxorg legs for $arch" >&2; return 1; }
       # NGINXORG_VERSION and NGINXORG_SHA256 build another nginx.org version: a
       # rebuild, or the older build the upgrade test starts from.
-      local ngx="${NGINXORG_VERSION:-1.30.7}"
-      local ngxsha="${NGINXORG_SHA256:-2565b5c837050e958f70fb0f73c48e2bca4542ad349fd356f46fb0c72610bc6e}"
+      local ngx="${NGINXORG_VERSION:-1.30.9}"
+      local ngxsha="${NGINXORG_SHA256:-ac9d2bdee6da1f98e12eedf25775048dab2ca2253a4979f54f0402eaaf414039}"
       if [ -n "${NGINXORG_VERSION:-}" ] && [ -z "${NGINXORG_SHA256:-}" ]; then
         echo "release_nginx: NGINXORG_VERSION needs NGINXORG_SHA256" >&2; return 1
       fi
