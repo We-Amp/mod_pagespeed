@@ -9,6 +9,4 @@
   that gets no punycode form matches only the Unicode spelling of a host, and
   is reported with a warning; write it as `scheme://host` to match both.
   Check the log after upgrading. A few rare URL spellings, for example `%2E` or `|`
-  inside a path segment, are handled differently. Builds from source can
-  select the previous parser with `--//pagespeed/kernel/http:url_backend=gurl`
-  for now; that option will be removed in a later release.
+  inside a path segment, are handled differently.

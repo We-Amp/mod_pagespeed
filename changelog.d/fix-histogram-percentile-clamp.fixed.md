@@ -1,8 +1,7 @@
 - **Histogram medians and percentiles now stay within the recorded minimum
   and maximum.** On the histograms page and in its JSON, the median and the
   90th, 95th and 99th percentile were read off the bucket bounds. A histogram
-  could show a median below its own minimum (for example, values 116 to 184
-  in one 10000-wide bucket gave a median of 92), and tail percentiles far
+  could show a median below its own minimum, and tail percentiles far
   below the real values, because the edge of an empty bucket was returned.
   Each estimate is now taken from the bucket that holds the value, and from
   the part of that bucket between the smallest and largest value recorded,

@@ -1,15 +1,14 @@
 - **`MapProxyDomain` with a rewrite domain is applied all or nothing.** When
   any part of `MapProxyDomain proxy origin rewrite_domain` is refused, for
   example because the origin is not a valid domain, nothing of it is applied.
-  Before, the proxy domain could still be rewritten to, and authorize, the
-  rewrite domain. Check the server log for "Cannot map" and "conflicting"
-  messages after upgrading.
+  Before, parts of a refused mapping could stay in effect. Check the server
+  log for "Cannot map" and "conflicting" messages after upgrading.
 - **A second proxy path for the same origin no longer fetches from it.**
   Within one configuration scope (server-wide, one virtual host or server
   block, or one `.htaccess`), `MapProxyDomain` refuses a mapping whose
   origin already has a proxy path, or already has a rewrite domain from
-  `MapRewriteDomain`, and logs "conflicting proxies". Before, the refused
-  proxy path still fetched from that origin. Now it is not mapped at all, so
+  `MapRewriteDomain`, and logs "conflicting proxies". Before, parts of a
+  refused mapping could stay in effect. Now it is not mapped at all, so
   requests to it are no longer proxied. A proxy path in a virtual host for
   an origin whose proxy path is configured server-wide is not affected. To
   serve one origin under two paths, keep one `MapProxyDomain` and send the
