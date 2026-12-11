@@ -7,5 +7,3 @@
   qualify `RslCapIssuer`.** Write it as `issuer@file` or
   `issuer@<RslCapDirectoryHost>`. An unqualified pin accepts no token
   (`401`), and a warning is logged when the configuration is loaded.
-- **Key directories:** keys whose `kid` contains a control character are
-  skipped.
