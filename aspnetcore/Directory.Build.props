@@ -49,7 +49,9 @@
          README is NU5039. PackThinReadme=false ⇒ no readme (NM-3). -->
     <PackageReadmeFile Condition="'$(PackThinReadme)' != 'false'">README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
-    <PackageReleaseNotes>2.11.0 (engine 2.11.0, bundled nginx 1.30.7): the package follows the mod_pagespeed 2.11.0 release and carries the native pair of that release. Security: the native engine carries the security fixes of mod_pagespeed 2.11.0; update recommended. Fixes and changes in the native engine: see the full notes. Full notes: https://modpagespeed.com/docs/release-notes/
+    <PackageReleaseNotes>2.12.0 (engine 2.12.0, bundled nginx 1.30.9): the package follows the mod_pagespeed 2.12.0 release and carries the native pair of that release. Security: the bundled nginx is updated to 1.30.9 (CVE-2026-132779, CVE-2026-137663, CVE-2026-141128, CVE-2026-141132, CVE-2026-141133, CVE-2026-141135, CVE-2026-141138), and the native engine carries the security fixes of mod_pagespeed 2.12.0; update recommended. Fixes and changes in the native engine: see the full notes. Full notes: https://modpagespeed.com/docs/release-notes/
+
+2.11.0 (engine 2.11.0, bundled nginx 1.30.7): the package follows the mod_pagespeed 2.11.0 release and carries the native pair of that release. Security: the native engine carries the security fixes of mod_pagespeed 2.11.0; update recommended. Fixes and changes in the native engine: see the full notes. Full notes: https://modpagespeed.com/docs/release-notes/
 
 2.10.0 (engine 2.10.0, bundled nginx 1.30.7): the package follows the mod_pagespeed 2.10.0 release and carries the native pair of that release. Security: the native engine carries the security fixes of mod_pagespeed 2.10.0; update recommended. Fixes and changes in the native engine: see the full notes. Full notes: https://modpagespeed.com/docs/release-notes/
 

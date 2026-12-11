@@ -7,6 +7,308 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.12.0] - 2026-12-11
+
+### Security
+
+- **The nginx we bundle is updated to 1.30.9**, which fixes seven security
+  issues in nginx (CVE-2026-132779, CVE-2026-137663, CVE-2026-141128,
+  CVE-2026-141132, CVE-2026-141133, CVE-2026-141135, CVE-2026-141138). This
+  covers the native nginx + optimizer packages and the
+  `nginx-module-pagespeed-nginxorg` packages; the portable `ngx_pagespeed`
+  module tarballs are built against nginx 1.30.9. The per-distribution
+  `nginx-module-pagespeed` packages use the distribution's own nginx; apply
+  your distribution's nginx security updates. **Update recommended.**
+- **mod_pagespeed: fixed issues that could cause shared caches to serve
+  incorrect optimized resources.** Affected: 2.11.0 and earlier. **Update
+  recommended**; sites behind a CDN or other shared cache should purge cached
+  optimized resources after upgrading.
+- **mod_pagespeed: Web Bot Auth verified-bot labelling and RSL-CAP issuer
+  pinning are stricter when more than one key source is configured.**
+  Affected: 2.11.0 and earlier. **Update recommended** for sites that act on
+  the verified-bot label (for example rate-limit exemptions or allow rules) or
+  that enforce RSL-CAP.
+- **The bundled libevent is updated to 2.1.13 and the bundled hiredis to
+  1.3.1.** Both are upstream security releases. libevent 2.1.13 fixes
+  CVE-2026-63379, CVE-2026-63381, CVE-2026-63382, CVE-2026-63383,
+  CVE-2026-63384, CVE-2026-63385, CVE-2026-63387 and CVE-2026-63388; hiredis
+  1.3.1 includes upstream security fixes. Affected: 2.11.0 and earlier.
+  **Update recommended.**
+
+### Added
+
+- **The HTML cache tells pages with no caching header from `no-cache` pages, and
+  can store the first kind for AI agents.** `daemon_html_refused_no_lifetime` is
+  now also counted in two parts: `daemon_html_refused_no_lifetime_absent`
+  (neither the origin nor the server configuration sent a caching header:
+  `Cache-Control` or a targeted one such as `CDN-Cache-Control`,
+  `Edge-Control`, `Expires`, `Pragma`, `Surrogate-Control` or
+  `X-Accel-Expires`, on nginx even one `proxy_hide_header` hides) and
+  `daemon_html_refused_no_lifetime_no_cache` (one was sent, such as `no-cache`
+  or `max-age=0`). The module's own `no-cache` on rewritten HTML counts as no
+  header. The new `DaemonHtmlCacheAgentDefaultMaxAge` (seconds, default 0, off;
+  server or virtual host level only) stores a page of the first kind, requested
+  anonymously, with that lifetime under the `DaemonHtmlCacheMaxAge` cap, and
+  serves it, and its Markdown copy, only under `DaemonHtmlCacheServeScope
+  agents`. Turn it on only if every page without caching headers is the same
+  for every anonymous visitor (no variation by IP address, country, language or
+  server-side test without a `Vary` or a cookie). It never applies to a page
+  with `no-cache`, `private`, `no-store` or `Set-Cookie`, adds no header to any
+  response, and has no effect in `report-only`, under scope `all` or with an
+  optimizer library older than C API 1.15 (the module logs why, once per
+  server or virtual host and worker process). Changing
+  it, or a `DaemonHtmlCacheMaxAge` that caps it, leaves the entries it stored
+  unserved until the pages are stored again.
+  `daemon_html_would_store_agent_default` counts the pages judged storable only
+  through it, not the entries written.
+- **The HTML cache logs a failed purge-epoch read or write.** When the per-site
+  purge-epoch file beside the cache volume cannot be read or written, the
+  server's error log now gets a warning naming the site, the volume, the
+  operation and the optimizer library's error. Each operation logs once until
+  it succeeds again, and reads and writes are limited separately, so a run of
+  failed writes does not hide a failed read.
+  Before, a failed write was visible only in `daemon_html_epoch_write_failed`,
+  and a failed read, which counts every cached page of the site as purged,
+  left no trace.
+
+### Changed
+
+- **URLs are now parsed with a parser that follows the WHATWG URL Standard,
+  by default.** URLs on internationalized domain names are handled in their
+  punycode form, and a configured domain or domain mapping written in Unicode
+  is converted to that form. A `Domain` entry written in Unicode that cannot
+  be converted is now ignored, with a warning in the log ("... cannot be
+  read as an internationalized domain name; it is ignored"); a domain
+  mapping that cannot be converted is still refused ("Cannot map ...: not a
+  valid domain"). An `Allow` or `Disallow` URL pattern with a Unicode host
+  that gets no punycode form matches only the Unicode spelling of a host, and
+  is reported with a warning; write it as `scheme://host` to match both.
+  Check the log after upgrading. A few rare URL spellings, for example `%2E` or `|`
+  inside a path segment, are handled differently.
+- **The HTML cache no longer needs the optimizer worker in a Markdown mode.**
+  With an optimizer that publishes C API 1.17, `DaemonHtmlCache serve-variants`
+  and `serve-cached-html` now read the worker's own statement that it derives
+  the Markdown copies of pages the module stores, which it does with
+  `--agent-optimize` on in every `--html-mode` but `off`, `full` included.
+  Before, the module stayed in `report-only` and logged that the worker's
+  `html_mode` is not a Markdown mode unless the whole worker was switched to
+  `markdown-static` or `markdown-rendered`, which also stopped HTML
+  optimization on the optimizer's own nginx front. With an older optimizer
+  worker or library the module keeps that earlier rule.
+- **`DaemonHtmlCacheAgentDefaultMaxAge` also stores pages that send only
+  validators.** A page whose only caching-related headers are `ETag` and/or
+  `Last-Modified` (no `Cache-Control`, targeted `...Cache-Control`,
+  `Edge-Control`, `Expires`, `Pragma`, `Surrogate-Control` or
+  `X-Accel-Expires`, from the origin or the server configuration) was stored
+  with no lifetime, so the HTML cache never answered from it. With the setting
+  on, such a page, requested anonymously, is now stored with the setting's
+  lifetime for agents, as a page with no caching header is; it keeps its
+  validators, and every other refusal still applies. This includes the static
+  `.html` files IIS serves with an `ETag` and `Last-Modified` by default. The
+  new `daemon_html_would_store_validators_only` (inside
+  `daemon_html_would_store`) counts the pages stored with no lifetime this way
+  when the setting does not apply, for example in `report-only`.
+- **Inline scripts no longer inflate the JavaScript savings statistics.**
+  `javascript_total_bytes_saved` and `javascript_total_original_bytes` are
+  meant to grow once per script, when it is optimized. They also counted every
+  inline `<script>` again on each page view, so on a site with inline scripts
+  they kept growing with traffic and could dwarf the image and CSS figures.
+  Inline scripts are now counted in two statistics of their own,
+  `javascript_inline_total_bytes_saved` and
+  `javascript_inline_total_original_bytes`, which grow per page view. The two
+  original statistics now cover script files only and will read lower than
+  before on such sites; dashboards or alerts built on them may need a new
+  baseline.
+- **The default of `StatisticsLoggingMaxFileSizeKb` is now 2048** (was 1024).
+  With the default sampling interval of ten minutes, a statistics log that has
+  filled up once then always holds more than a day of history, about 33 to 67
+  hours. Each log file, one for the whole server and one per virtual host, can
+  take up to 1 MB more disk space. A configuration that sets the option keeps
+  its own value.
+- **Latency and size histograms resolve small values.** The cache latency
+  and size histograms (`*_hit_latency_us`, `*_insert_latency_us`,
+  `*_insert_size_bytes`, `*_lookup_size_bytes`), the HTML rewrite time
+  histogram and the fetch latency histogram used evenly wide buckets: 2,000 µs
+  wide for cache latencies, 10,000 bytes wide for sizes. Values that are
+  mostly far smaller than one bucket all landed in the first bucket, so the
+  median and percentiles said little: for example, lookups that all take a few
+  tens of microseconds showed a median near the middle of that first bucket.
+  These histograms now use buckets one unit wide below 100 and two significant
+  digits wide above (100 to 110, 1,000 to 1,100, and so on), so an estimate is
+  within a tenth of the values it stands for. Their ranges grow to 10 seconds
+  for latencies and 100 MB for sizes. The bucket bounds in the histograms JSON
+  (`start`, `limit`) change accordingly; the fields themselves do not.
+- **The console's savings headline leads with what optimization saved.**
+  Where the optimizer splits its savings, the Overview tile, the Overview
+  summary sentence and the Savings page lead with "Saved by optimization",
+  and "Saved by mod_pagespeed compression" is its own labelled figure,
+  never added into the headline; the combined figure is a footnote. A
+  per-site console now also shows what the optimizer's cache saved for that
+  site, labelled as including compression. The rewrite-time note no longer
+  says every figure is counted once per resource: inline scripts are
+  minified, and counted, on every page view the module rewrites. The Savings page shows requests
+  waiting to be optimized apart from requests that have nothing stored (typically
+  pages), labels the optimizer's by-type table with its own counters, and
+  hides a "Not yet attributed" remainder under 1 KB. The HTML cache report
+  lists the refusal reasons that are also counted at each cache lookup
+  apart, so no reason can exceed the "Refused" total it sits under. The URLs
+  column "Variants" is now "Stored entries", which is what it counts.
+- **A console its operator marked public (`PublicAdminAccess`) introduces
+  itself.** The Overview opens with a short card that the viewer can hide:
+  it is the mod_pagespeed admin console for this web server, marked public by
+  its operator, with this server's own counters, most of which reset when
+  the server restarts. It notes when cache purging is off, and points to
+  Savings, and to Graphs and Optimizer status only where they have
+  something to show. The "public by
+  configuration" finding no longer repeats its title as its message. The URL
+  list now starts with the hosts the optimizer served most, within each page
+  of the index, names the order in force, and offers a way back to it.
+  Support diagnostics say that the web server named comes from the Server
+  response header, which a proxy in front of the web server replaces with
+  its own.
+- **Console tables and labels read better at common widths.** On Savings,
+  the per-host table takes the full width below 1200 px instead of breaking
+  host names into fragments, and a figure keeps its unit on one line. The
+  optimizer's by-type table no longer breaks "JavaScript", long URLs wrap
+  inside their own column, and the rule pack decision log keeps each
+  decision on one line (a long host or path is shortened, with the full
+  value on focus or as its tooltip). The HTML cache report uses the
+  console's list and table styles, with its settings under their own
+  heading. Histograms show a percentile only as precisely as its bucket
+  allows: the value in a narrow bucket, "under N" or the bucket's range in a
+  wide one, and a dash for a value outside the recorded range; every
+  histogram names its unit, and the table fits a 1440 px window (narrower
+  windows scroll it sideways within its frame). Labels use sentence case,
+  the backend cache statistics write counts with thousands separators, log
+  times say which time zone they are in and show the module's messages to
+  the second, and time bases read "For 6 h 50 min, since the web server
+  restart or reload". The top bar shows the module's full release,
+  pre-release label included. The Overview tile once called "Resource fetch
+  failures" is now "Resources not usable for optimization", which is what
+  its counter holds: failed fetches and answers that could not be cached,
+  remembered ones included, with the two parts shown where the module counts
+  them.
+
+### Fixed
+
+- **A refused domain mapping no longer leaves part of itself behind.**
+  Before, parts of a refused mapping could stay in effect. Source domains of
+  the same directive that were accepted stay mapped, as before.
+- **Wildcarded source domains of `MapRewriteDomain` and `MapOriginDomain`
+  keep the whole path.** A URL matched by a source such as `*.example.com:*`,
+  `http*://example.com` or `[*]` is now mapped to the target with its path
+  intact; before, it could come out with a doubled slash
+  (`http://localhost//a.css`).
+- **Optimized `.avif` and `.webp` image URLs made under the animated
+  conversion filters are rebuilt as they were made.** With
+  `convert_to_avif_animated` (or `convert_to_webp_animated`) on, an optimized
+  `.avif` (or `.webp`) URL for an animated GIF that had to be rebuilt after
+  its cached copy was gone could not be produced again, and the original GIF
+  was served instead until the image was optimized again for a page. The same
+  happened to `.webp` URLs of still graphic PNG and GIF images that
+  `convert_to_webp_animated` had converted to lossless WebP. Such URLs are now
+  rebuilt the way the page rewrite makes them for a client that accepts the
+  format. With an animated conversion filter on, these images are optimized
+  once more after upgrading.
+- **Histogram medians and percentiles now stay within the recorded minimum
+  and maximum.** On the histograms page and in its JSON, the median and the
+  90th, 95th and 99th percentile were read off the bucket bounds. A histogram
+  could show a median below its own minimum, and tail percentiles far
+  below the real values, because the edge of an empty bucket was returned.
+  Each estimate is now taken from the bucket that holds the value, and from
+  the part of that bucket between the smallest and largest value recorded,
+  so it lies between the minimum and the maximum the histogram had when it
+  was computed. A percentile is still an estimate: when nearly all values
+  fall into one wide bucket, it is spread between that bucket's known ends
+  and says little more than the range.
+- **The statistics log keeps its recent history when it reaches its size
+  limit.** With statistics logging on, a log file that passed
+  `StatisticsLoggingMaxFileSizeKb` was deleted and started again from nothing,
+  so the admin console's graphs and its savings history lost everything
+  recorded so far, at a moment that depended on how full the file happened to
+  be. The oldest samples are now dropped instead and the most recent half of
+  the limit stays, so a log that has filled up once always covers between half
+  the limit and the full limit of the latest samples.
+- **The console's "Saved at rewrite time" chart no longer shows a false burst
+  of savings.** The chart's history now asks the statistics log for every
+  savings family by name, and a figure the log lacks at a sample is a gap
+  instead of a zero. A counter the log does not record is drawn from the
+  live figures only, and logged samples fill breaks in the live line (a
+  hidden tab, a return visit). Graphs opens on the narrowest range that
+  holds the whole logged history, up to 24 hours, and a note says how much
+  history the log holds, or since when the range has samples. The Savings
+  chart draws the logged history at once. The "Served optimized" chart's
+  "Last interval" figure reads "No requests" only when neither counter
+  moved, and a dash after a reset or a missing sample.
+- **Web Bot Auth keys published without a `kid` verify**, matched by their
+  RFC 7638 JWK thumbprint; `WebBotAuthVerifiedBots` accepts thumbprints as key
+  ids.
+- **A per-host console no longer presents whole-server cache counters as
+  the host's own.** On Statistics, the file, shared-memory, Cyclone and
+  memcached/Redis cache families carry a "whole server" label and a note
+  that they are shared by every host; the shared-memory family also says
+  that a per-host console shows zeros for it, since it is counted in the
+  whole-server statistics only. On Caches, the Cyclone rows for cache hits
+  and misses, reads served and evictions say they are for the serving
+  process. Where the web server keeps the whole-server console closed to
+  visitors (a 403), the per-host console no longer links to it, and its
+  URLs page no longer offers a filter for a list it cannot show.
+
+### Upgrade Notes
+
+- **`MapProxyDomain` with a rewrite domain is applied all or nothing.** When
+  any part of `MapProxyDomain proxy origin rewrite_domain` is refused, for
+  example because the origin is not a valid domain, nothing of it is applied.
+  Before, parts of a refused mapping could stay in effect. Check the server
+  log for "Cannot map" and "conflicting" messages after upgrading.
+- **A second proxy path for the same origin no longer fetches from it.**
+  Within one configuration scope (server-wide, one virtual host or server
+  block, or one `.htaccess`), `MapProxyDomain` refuses a mapping whose
+  origin already has a proxy path, or already has a rewrite domain from
+  `MapRewriteDomain`, and logs "conflicting proxies". Before, parts of a
+  refused mapping could stay in effect. Now it is not mapped at all, so
+  requests to it are no longer proxied. A proxy path in a virtual host for
+  an origin whose proxy path is configured server-wide is not affected. To
+  serve one origin under two paths, keep one `MapProxyDomain` and send the
+  second path to the first with the web server's own rewrite or alias, or
+  give each proxy path its own origin path where you control the origin.
+- **A domain entry with no host is refused.** `Domain http://` or
+  `Domain http://:8080` (a scheme, and perhaps a port, with no host) is
+  refused with a warning instead of being accepted as an entry that matches
+  nothing.
+- **The optimization cache and the HTTP cache start empty after upgrading to
+  this version.** The new URL parser spells some URLs differently, so entries
+  written by earlier versions are no longer read. Every resource is fetched
+  and optimized again once, the first time it is needed; expect more origin
+  fetches and optimization work for a while after the upgrade. Nothing needs
+  to be done.
+- **The HTML cache can start storing and serving after upgrading both this
+  module and the optimizer.** A site set to `DaemonHtmlCache serve-variants` or
+  `serve-cached-html` that stayed in `report-only` only because the optimizer
+  worker ran with `--agent-optimize` in `--html-mode full` starts storing pages
+  and serving from the HTML cache (the Markdown copies, and with
+  `serve-cached-html` the stored pages too) once this module and an optimizer
+  that publishes C API 1.17 are both installed, with no configuration change.
+  If you relied on that to keep the HTML cache from storing or serving, set
+  `DaemonHtmlCache report-only` explicitly before upgrading.
+- **`DaemonHtmlCacheAgentDefaultMaxAge` covers more pages after upgrading.** A
+  site that already sets it now also stores pages that send an `ETag` or
+  `Last-Modified` and no caching header: HTML from frameworks that send an
+  `ETag` with no `Cache-Control` (Express `res.send`, for example) starts
+  being answered to agents from the cache for the setting's number of
+  seconds. To see which pages this adds before upgrading, run the new version
+  in `report-only`, or with the setting at 0, and read
+  `daemon_html_would_store_validators_only`.
+- **Web Bot Auth with both a local key file and a fetched directory: qualify
+  `WebBotAuthVerifiedBots` entries.** Write each entry as `keyid@file=name`
+  or `keyid@<WebBotAuthDirectoryHost>=name`, or use the key's JWK
+  thumbprint as the key id. Any other entry is labelled `signed-agent`, not
+  a verified bot, and a warning is logged when the configuration is loaded.
+- **RSL-CAP with both `RslCapKeyDirectoryFile` and `RslCapKeyDirectoryUrl`:
+  qualify `RslCapIssuer`.** Write it as `issuer@file` or
+  `issuer@<RslCapDirectoryHost>`. An unqualified pin accepts no token
+  (`401`), and a warning is logged when the configuration is loaded.
+
 ## [2.11.0] - 2026-12-05
 
 ### Security
