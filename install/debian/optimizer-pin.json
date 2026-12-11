@@ -26,7 +26,7 @@
     "the pair speaks one cache format. The pin-pair check in CI asserts that",
     "equality; do not hand-edit this file without re-running it."
   ],
-  "tag": "optimizer-v2.11.0",
-  "optimizer_commit": "34a8142183c95a4b76f8cffde13873af00e456f4",
-  "sha256sums_sha256": "cf6b099a535396127d1ca5f912f8b99b090ed3e2bc80c293eb9c249203202d1f"
+  "tag": "optimizer-v2.12.0",
+  "optimizer_commit": "975757d49c17612ef3c186512075314f3c7f86e7",
+  "sha256sums_sha256": "5b5c03c272bb22792607c7809a3242dc5c7bd998ac6f08d3a2409a8448fd0dcf"
 }
