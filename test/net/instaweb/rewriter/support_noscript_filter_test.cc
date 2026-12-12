@@ -182,12 +182,17 @@ TEST_F(SupportNoscriptFilterTest, TestTemplateBodyAcrossFlush) {
 // Native lazy loading needs no script, so with only lazyload_images enabled
 // the redirect to ?PageSpeed=noscript is not added for a browser that gets
 // native mode, but is for one that gets the script mode.
-class SupportNoscriptLazyloadTest : public SupportNoscriptFilterTest {
+class SupportNoscriptLazyloadTest : public RewriteTestBase {
  protected:
+  // Not derived from SupportNoscriptFilterTest: that fixture enables
+  // delay_images, and a filter cannot be enabled again once disabled, so
+  // lazyload_images has to start out alone.
   void SetUp() override {
-    SupportNoscriptFilterTest::SetUp();
-    options()->DisableFilter(RewriteOptions::kDelayImages);
+    RewriteTestBase::SetUp();
     options()->EnableFilter(RewriteOptions::kLazyloadImages);
+    SetResponseWithDefaultHeaders("http://test.com/1.jpeg", kContentTypeJpeg,
+                                  "bogusimage but it is not parsed",
+                                  100 /* sec */);
   }
 
   // True if the rewritten page carries the noscript redirect.
@@ -205,6 +210,9 @@ class SupportNoscriptLazyloadTest : public SupportNoscriptFilterTest {
 
 TEST_F(SupportNoscriptLazyloadTest, NativeModeAddsNoNoscript) {
   EXPECT_FALSE(HasNoscriptRedirect(kChrome120UserAgent)) << output_buffer_;
+  // Native mode injects no lazy-load script either.
+  EXPECT_EQ(GoogleString::npos, output_buffer_.find("lazyLoad"))
+      << output_buffer_;
 }
 
 TEST_F(SupportNoscriptLazyloadTest, ExplicitNativeModeAddsNoNoscript) {
