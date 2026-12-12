@@ -95,6 +95,21 @@ void FinalizeIisMarkdownAnswer(IHttpContext* http_context,
   DisarmResponseCaches(response);
 }
 
+// Drops the repeats of a token in the response's Vary line.  Touches the
+// response only when there is a repeat.
+void DeduplicateVaryHeader(IHttpContext* http_context) {
+  IHttpResponse* response = http_context->GetResponse();
+  if (response == nullptr) return;
+  USHORT length = 0;
+  PCSTR vary = response->GetHeader(HttpHeaderVary, &length);
+  if (vary == nullptr || length == 0) return;
+  const GoogleString current(vary, length);
+  const GoogleString deduplicated = IisVaryWithoutDuplicates(current);
+  if (deduplicated == current) return;
+  response->SetHeader(HttpHeaderVary, deduplicated.c_str(),
+                      static_cast<USHORT>(deduplicated.size()), TRUE);
+}
+
 }  // namespace
 
 DaemonHtmlHeaderLines IisResponseHeaderLines(const HTTP_RESPONSE& response) {
@@ -133,6 +148,11 @@ REQUEST_NOTIFICATION_STATUS IisFinalViewModule::OnSendResponse(
   if (inner == nullptr) return RQ_NOTIFICATION_CONTINUE;
   // This entry runs for the site: it can send a Markdown answer.
   inner->server_context()->NoteDaemonHtmlFinalViewSeen();
+  // Dynamic compression has run by now and may have appended a token the
+  // module wrote already (Accept-Encoding): one of each goes out.
+  if (pProvider->GetHeadersBeingSent()) {
+    DeduplicateVaryHeader(pHttpContext);
+  }
   // A Markdown answer the main registration kept for this send.
   if (inner->markdown_answer_pending()) {
     if (pProvider->GetHeadersBeingSent()) {
