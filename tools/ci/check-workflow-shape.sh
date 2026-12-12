@@ -2200,6 +2200,79 @@ $(container_name_records "${wf}" | sort -u | awk -F "${TAB}" -v tab="${TAB}" '
 EOT
 done
 
+# --- (full-request) the full tier on request ----------------------------------
+# A workflow that calls the full tier (pipeline-full.yml) has only the
+# triggers in FULL_TRIGGERS, and only full-on-request.yml may listen for the
+# `labeled` activity type. full-on-request.yml, when present, keeps the shape
+# that makes a label safe to act on (docs/ci/pipelines.md, "Full tier on
+# request"):
+#   - its only trigger is pull_request, with `types: [labeled]` and no other
+#     types line, so no push or reopen starts a second full tier;
+#   - no workflow-level concurrency: an unrelated label must not enter the
+#     group and cancel a pending request;
+#   - the job `full` carries the group `full-on-request` with
+#     `cancel-in-progress: false`, an if: that tests the label name, the head
+#     repository and the pull request's author (not the actor) against
+#     Dependabot, and calls pipeline-full.yml;
+#   - no job is named `CI gate`, so a label never reports the required check.
+FULL_TRIGGERS="push pull_request merge_group workflow_dispatch schedule"
+FR_WF="full-on-request.yml"
+fr_err() { err "${wf}: $1 (full-request)"; }
+for wf in ${WORKFLOWS[@]+"${WORKFLOWS[@]}"}; do
+  [ -f "${wf}" ] || continue
+  base="$(basename "${wf}")"
+  fr_body="$(grep -vE '^[[:space:]]*#' "${wf}" || true)"
+  if grep -qE 'uses:[[:space:]]*[^[:space:]]*/\.github/workflows/pipeline-full\.yml@' <<<"${fr_body}"; then
+    for t in $(on_triggers "${wf}"); do
+      case " ${FULL_TRIGGERS} " in
+        *" ${t} "*) ;;
+        *) fr_err "calls pipeline-full.yml on trigger '${t}'; only ${FULL_TRIGGERS} may" ;;
+      esac
+    done
+    if [ "${base}" != "${FR_WF}" ] && grep -qE '^[[:space:]]+types:.*labeled' <<<"${fr_body}"; then
+      fr_err "calls pipeline-full.yml on a labeled event; only ${FR_WF} may"
+    fi
+  fi
+  [ "${base}" = "${FR_WF}" ] || continue
+  if [ "$(on_triggers "${wf}" | tr '\n' ' ')" != "pull_request " ]; then
+    fr_err "the only trigger must be pull_request"
+  fi
+  if [ "$(grep -cE '^[[:space:]]+types:' "${wf}" || true)" != "1" ] || ! grep -qxE '    types: \[labeled\]' "${wf}"; then
+    fr_err "pull_request must carry exactly 'types: [labeled]'"
+  fi
+  if grep -qE '^concurrency:' "${wf}"; then
+    fr_err "no workflow-level concurrency; the group belongs on the full job"
+  fi
+  if grep -qiE '^[[:space:]]+name:[[:space:]]*["'"'"']?CI gate' <<<"${fr_body}"; then
+    fr_err "no job may be named CI gate"
+  fi
+  fblk="$(job_block "${wf}" full | grep -vE '^[[:space:]]*(#|$)' || true)"
+  if [ -z "${fblk}" ]; then
+    fr_err "no job named full"
+    continue
+  fi
+  if ! printf '%s\n' "${fblk}" | awk '
+      /^    concurrency:[ ]*$/ { c = 1; next }
+      c && /^      / { if ($0 == "      group: full-on-request") g = 1; else if ($0 == "      cancel-in-progress: false") k = 1; else x = 1; next }
+      { c = 0 }
+      END { exit !(g && k && !x) }'; then
+    fr_err "the full job must carry concurrency group full-on-request with cancel-in-progress: false, and nothing else"
+  fi
+  for term in "github.event.label.name == 'ci:full-once'" \
+              "github.event.pull_request.head.repo.full_name == github.repository" \
+              "github.event.pull_request.user.login != 'dependabot[bot]'"; do
+    if ! grep -qF "${term} &&" <<<"${fblk}" && ! grep -qxF "      ${term}" <<<"${fblk}"; then
+      fr_err "the full job's if: must carry: ${term}"
+    fi
+  done
+  if grep -qE "\|\||github\.actor" <<<"${fblk}"; then
+    fr_err "the full job's if: may not use || or github.actor"
+  fi
+  if ! grep -qE '^    uses: [^[:space:]]+/\.github/workflows/pipeline-full\.yml@' <<<"${fblk}"; then
+    fr_err "the full job must call pipeline-full.yml"
+  fi
+done
+
 # --- (step-vars) the fuzz lanes' shell parses and reads only defined variables
 # A misspelled or never-defined variable fails a step under `set -u` every
 # night; no YAML or action linter reports it. Checked for the jobs below

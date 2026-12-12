@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+# A caller not on the list of full tier callers.
+name: other
+on:
+  issue_comment:
+permissions: {}
+jobs:
+  full:
+    permissions:
+      contents: read
+    uses: We-Amp/mod_pagespeed/.github/workflows/pipeline-full.yml@master

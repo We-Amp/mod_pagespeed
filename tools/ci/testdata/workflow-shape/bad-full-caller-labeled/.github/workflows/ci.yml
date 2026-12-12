@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+# A second caller that runs the full tier on a label event.
+name: CI
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, labeled]
+permissions: {}
+jobs:
+  full:
+    permissions:
+      contents: read
+    uses: We-Amp/mod_pagespeed/.github/workflows/pipeline-full.yml@master
