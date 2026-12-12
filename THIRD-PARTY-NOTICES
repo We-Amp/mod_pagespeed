@@ -645,11 +645,11 @@ jsoncpp 1.9.6
     Public Domain "license" you can re-license your copy using whatever
     license you like.
 
-libpng 1.6.58
+libpng 1.6.59
   License: Libpng-2.0
   Copyright (c) Glenn Randers-Pehrson et al.
   https://github.com/glennrp/libpng
-  License text (LICENSE at the pinned v1.6.58 tag (the PNG Reference Library license)):
+  License text (LICENSE at the pinned v1.6.59 tag (the PNG Reference Library license)):
 
     COPYRIGHT NOTICE, DISCLAIMER, and LICENSE
     =========================================
@@ -1549,11 +1549,11 @@ apr-util eb1f0c8ebd
   https://github.com/apache/apr-util
   License text: Apache-2.0, shipped verbatim as LICENSE in this package.
 
-curl 8.22.0
+curl 8.24.0
   License: curl
   Copyright (c) Daniel Stenberg and contributors
   https://github.com/curl/curl
-  License text (COPYING at the pinned curl-8_22_0 tag):
+  License text (COPYING at the pinned curl-8_24_0 tag):
 
     COPYRIGHT AND PERMISSION NOTICE
 

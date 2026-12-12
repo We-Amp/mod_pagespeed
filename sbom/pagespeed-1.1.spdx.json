@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-11T13:04:27Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-12T09:51:02Z",
   "creationInfo": {
-    "created": "2026-12-11T13:04:27Z",
+    "created": "2026-12-12T09:51:02Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -241,7 +241,7 @@
     {
       "SPDXID": "SPDXRef-Package-libpng",
       "name": "libpng",
-      "versionInfo": "1.6.58",
+      "versionInfo": "1.6.59",
       "supplier": "Organization: Glenn Randers-Pehrson et al.",
       "downloadLocation": "https://github.com/glennrp/libpng",
       "filesAnalyzed": false,
@@ -252,7 +252,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/glennrp/libpng@v1.6.58"
+          "referenceLocator": "pkg:github/glennrp/libpng@v1.6.59"
         }
       ]
     },
@@ -465,7 +465,7 @@
     {
       "SPDXID": "SPDXRef-Package-curl",
       "name": "curl",
-      "versionInfo": "8.22.0",
+      "versionInfo": "8.24.0",
       "supplier": "Organization: Daniel Stenberg and contributors",
       "downloadLocation": "https://github.com/curl/curl",
       "filesAnalyzed": false,
@@ -476,7 +476,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/curl/curl@curl-8_22_0"
+          "referenceLocator": "pkg:github/curl/curl@curl-8_24_0"
         }
       ]
     },

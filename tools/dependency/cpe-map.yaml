@@ -115,7 +115,7 @@ deps:
 
   libpng:
     cpe: "cpe:2.3:a:libpng:libpng"             # NVD: 57 CVEs
-    release_date: "2026-04-15"                  # v1.6.58 — annotated tag date 2026-04-15 (glennrp/libpng publishes no GitHub Releases; tag is authoritative)
+    release_date: "2026-09-28"                  # v1.6.59 — annotated tag date 2026-09-28 (glennrp/libpng publishes no GitHub Releases; tag is authoritative)
 
   libwebp:
     cpe: "cpe:2.3:a:webmproject:libwebp"       # NVD: 15 CVEs
@@ -181,7 +181,7 @@ deps:
   curl:
     cpe: "cpe:2.3:a:haxx:curl"                 # NVD: 143 CVEs (canonical; curl:curl has only 4)
     osv_feed: "https://curl.se/docs/vuln.json"  # curl's own vulnerability DB (OSV); retires NVD publish-lag findings the pin already fixes
-    release_date: "2026-09-02"                  # curl-8_22_0 — GitHub release published 2026-09-02. (Was 2026-06-24 = curl-8_21_0, before that 2026-04-29 = curl-8_20_0. Same discipline as before: the date tracks the PINNED release so the publish-date filter drops CVEs the pin already fixes. Bumped in the same commit as LIBCURL_VERSION in bazel/repositories.bzl — never move this date without moving the pin.)
+    release_date: "2026-12-09"                  # curl-8_24_0 — GitHub release published 2026-12-09. (Was 2026-09-02 = curl-8_22_0, 2026-06-24 = curl-8_21_0, before that 2026-04-29 = curl-8_20_0. Same discipline as before: the date tracks the PINNED release so the publish-date filter drops CVEs the pin already fixes. Bumped in the same commit as LIBCURL_VERSION in bazel/repositories.bzl — never move this date without moving the pin.)
 
   libmemcached:
     cpe: "cpe:2.3:a:awesome:libmemcached"      # NVD: 1 CVE (the awesomized fork)
