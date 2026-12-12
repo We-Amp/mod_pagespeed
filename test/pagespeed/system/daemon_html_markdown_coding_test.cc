@@ -264,7 +264,7 @@ TEST_F(DaemonHtmlMarkdownCodingTest, BrSelected) {
   EXPECT_EQ(std::vector<GoogleString>({"coded/2"}), CodedFactsCalls());
   ASSERT_EQ(1u, abi_.serve_requests().size());
   EXPECT_EQ(2u, abi_.serve_requests()[0].markdown_encoding);
-  EXPECT_EQ(sizeof(PsHtmlServeVerdict), abi_.serve_requests()[0].verdict_size);
+  EXPECT_EQ(kPsHtmlServeVerdictSize17, abi_.serve_requests()[0].verdict_size);
   EXPECT_NE(0u, abi_.serve_requests()[0].request_flags &
                     kPsHtmlServeRequestIdentityOk);
   EXPECT_EQ(0u, abi_.serve_requests()[0].request_flags &
@@ -535,7 +535,7 @@ TEST_F(DaemonHtmlMarkdownCodingTest, VerdictZeroed) {
   engine->Serve(Request({"br, gzip"}), &port);
   ASSERT_EQ(2u, abi_.serve_requests().size());
   for (const RecordedServeRequest& q : abi_.serve_requests()) {
-    EXPECT_EQ(sizeof(PsHtmlServeVerdict), q.verdict_size);
+    EXPECT_EQ(kPsHtmlServeVerdictSize17, q.verdict_size);
     EXPECT_TRUE(q.verdict_zeroed);
   }
 }

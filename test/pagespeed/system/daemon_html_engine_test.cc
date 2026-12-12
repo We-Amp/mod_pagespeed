@@ -1659,7 +1659,7 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlSendsTheFifteenRequest) {
                     kPsHtmlServeRequestHtmlFallback);
   const RecordedServeRequest& r = abi_.serve_requests()[0];
   EXPECT_EQ(kPsHtmlCacheServeCachedHtml, r.mode);
-  EXPECT_EQ(sizeof(PsHtmlServeRequest), r.struct_size);
+  EXPECT_EQ(kPsHtmlServeRequestSize17, r.struct_size);
   EXPECT_EQ(kPsHtmlServeRequestFreshOnly | kPsHtmlServeRequestConditional |
                 kPsHtmlServeRequestExplicitPublic,
             r.request_flags &
@@ -1671,7 +1671,7 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlSendsTheFifteenRequest) {
   EXPECT_EQ(120u, r.html_max_lifetime_s);
   EXPECT_EQ(0x77u, r.policy_stamp);
   ASSERT_FALSE(abi_.serve_facts().empty());
-  EXPECT_EQ(sizeof(PsHtmlStoredFacts), abi_.serve_facts()[0].struct_size);
+  EXPECT_EQ(kPsHtmlStoredFactsSize17, abi_.serve_facts()[0].struct_size);
 
   // No validator: no conditional bit; fresh-only stays.
   engine->Serve(MarkdownRequest(), &port);
@@ -1766,7 +1766,7 @@ TEST_F(DaemonHtmlEngineTest, ServeVariantsOnAFifteenLibrarySendsModeTwo) {
   ASSERT_EQ(1u, abi_.serve_requests().size());
   const RecordedServeRequest& r = abi_.serve_requests()[0];
   EXPECT_EQ(kPsHtmlCacheServeVariants, r.mode);
-  EXPECT_EQ(sizeof(PsHtmlServeRequest), r.struct_size);
+  EXPECT_EQ(kPsHtmlServeRequestSize17, r.struct_size);
   EXPECT_EQ(0u, r.request_flags & (kPsHtmlServeRequestFreshOnly |
                                    kPsHtmlServeRequestConditional |
                                    kPsHtmlServeRequestExplicitPublic));
@@ -1849,7 +1849,8 @@ TEST_F(DaemonHtmlEngineTest, AnAnalyticsCookieAloneIsAnonymousOnFifteen) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
   ExpectAnalyticsCookieFlag(engine.get(), /*cookie_flag=*/false);
-  EXPECT_EQ(sizeof(PsHtmlServeRequest), abi_.serve_requests()[0].struct_size);
+  EXPECT_EQ(kPsHtmlServeRequestSize17,
+            abi_.serve_requests()[0].struct_size);
   // Once for the serve, once for the capture, each with the Cookie line.
   EXPECT_EQ(2, CallsOf("ps_html_classify_cookies"));
   EXPECT_EQ(2, CallsOf("ps_html_request_guard"));

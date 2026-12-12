@@ -139,6 +139,7 @@ struct HtmlServeInjection {
   // -1 for a worker that states nothing).
   bool has_set_17 = false;
   int module_markdown = -1;
+  bool has_set_18 = false;
   // ps_html_serve_classify: the verdicts of successive calls; once used up,
   // `verdict` answers every further call.
   std::vector<PsHtmlServeVerdict> verdicts;
@@ -275,12 +276,15 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
       r.if_none_match_null = request->if_none_match == nullptr;
       r.request_flags = request->request_flags;
       r.now_seconds = request->now_seconds;
-      if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+      if (request->struct_size >= kPsHtmlServeRequestSize17) {
         r.serve_scope = request->serve_scope;
         r.agent_class = request->agent_class;
         r.html_max_lifetime_s = request->html_max_lifetime_s;
         r.policy_stamp = request->policy_stamp;
         r.markdown_encoding = request->markdown_encoding;
+      }
+      if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+        r.grace_s = request->grace_s;
       }
     }
     if (out != nullptr) {
@@ -454,6 +458,11 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
     return HasHtmlServe17Set() ? GoogleString()
                                : "the fake library reports C API 1.16";
   }
+  // The 1.18 set.
+  bool HasHtmlServe18Set() const override {
+    return HasHtmlServe17Set() && injection_.has_set_18;
+  }
+
   int ReadSharedConfigModuleMarkdown(const char* cache_path) const override {
     Record("ps_read_shared_config_module_markdown", {Str(cache_path)});
     if (!HasHtmlServe17Set()) return -1;

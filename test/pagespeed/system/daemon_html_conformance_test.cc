@@ -249,10 +249,12 @@ bool NamesServeCachedHtmlSettings(const Json::Value& config) {
 //
 // The 1.15 fields are recorded only from a struct of the 1.15 size: a struct
 // of the 1.14 size (what the engine sends a 1.14 library) carries none, and a
-// row's exact expectation for it is exactly the 1.14 fields.
-static_assert(sizeof(PsHtmlServeRequest) == 88,
+// row's exact expectation for it is exactly the 1.14 fields.  The 1.18
+// fields likewise are recorded only from a struct of the 1.18 size, which
+// the engine sends only to a library of minor 18 or later.
+static_assert(sizeof(PsHtmlServeRequest) == 96,
               "record the new PsHtmlServeRequest field, then update this size");
-static_assert(sizeof(PsHtmlStoredFacts) == 104,
+static_assert(sizeof(PsHtmlStoredFacts) == 120,
               "record the new PsHtmlStoredFacts field, then update this size");
 
 // Every library function the runner records.  A row naming any other in
@@ -834,6 +836,11 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     if (stub_ != nullptr) return stub_->HasHtmlServe17Set();
     return HasHtmlServe16Set() && minor_ >= kHtmlServe17SetMinor;
   }
+  // The 1.18 set: the minor alone, over a bound 1.17 set.
+  bool HasHtmlServe18Set() const override {
+    if (stub_ != nullptr) return stub_->HasHtmlServe18Set();
+    return HasHtmlServe17Set() && minor_ >= kHtmlServe18SetMinor;
+  }
   GoogleString HtmlServeSetUnavailableReason() const override {
     if (stub_ != nullptr) return stub_->HtmlServeSetUnavailableReason();
     if (HasHtmlServeSet()) return GoogleString();
@@ -961,6 +968,10 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     // size: a library reads them from no other.  A bit set in a smaller
     // request shows in flags_unknown.
     if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+      c.args["request.grace_s"] = request->grace_s;
+      c.args["request.stale_if_error_s"] = request->stale_if_error_s;
+    }
+    if (request->struct_size >= kPsHtmlServeRequestSize17) {
       c.args["request.serve_scope"] = request->serve_scope;
       c.args["request.agent_class"] = request->agent_class;
       c.args["request.html_max_lifetime_s"] = request->html_max_lifetime_s;
@@ -992,7 +1003,7 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     bit("binding_live", kPsHtmlFactsBindingLive);
     bit("no_transform", kPsHtmlFactsNoTransform);
     bit("withheld", kPsHtmlFactsWithheld);
-    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+    if (facts->struct_size >= kPsHtmlStoredFactsSize17) {
       bit("store_v2", kPsHtmlFactsStoreV2);
       bit("anonymous_recorded", kPsHtmlFactsAnonymousRecorded);
     }
@@ -1004,9 +1015,13 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     c.args["stored.withheld_reason"] = facts->withheld_reason;
     c.args["stored.binding_hash"] = HashName(facts->binding_hash);
     c.args["stored.markdown_hash"] = HashName(facts->markdown_hash);
-    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+    if (facts->struct_size >= kPsHtmlStoredFactsSize17) {
       c.args["stored.entry_policy_stamp"] =
           StampName(facts->entry_policy_stamp);
+    }
+    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+      c.args["stored.stale_flags"] = facts->stale_flags;
+      c.args["stored.origin_swr_s"] = facts->origin_swr_s;
     }
     calls_.push_back(c);
     if (stub_ != nullptr) return stub_->HtmlServeClassify(request, facts, out);
@@ -1026,6 +1041,11 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     verdict.enforce = 1;
     verdict.wants_markdown = v.isNull() || v["wants_markdown"].asBool() ? 1 : 0;
     verdict.age_s = v.isMember("age_s") ? v["age_s"].asUInt() : 0;
+    // 1.18: a stale serve carries its flags and how far past its lifetime
+    // the entry is; copied only into a verdict that reaches them.
+    verdict.serve_flags =
+        v.isMember("serve_flags") ? v["serve_flags"].asUInt() : 0;
+    verdict.stale_s = v.isMember("stale_s") ? v["stale_s"].asUInt() : 0;
     const_cast<ConformanceAbi*>(this)->mutable_injection()->verdict = verdict;
     return InjectedVerdictDaemonAbi::HtmlServeClassify(request, facts, out);
   }
@@ -1183,7 +1203,7 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
       f.flags |= kPsHtmlFactsBindingLive;
     }
     // The 1.15 facts, for a caller whose struct reaches them.
-    if (out_size >= sizeof(PsHtmlStoredFacts)) {
+    if (out_size >= kPsHtmlStoredFactsSize17) {
       if (o != nullptr && (o->flags & kPsFlagHtmlStoreV2) != 0) {
         f.flags |= kPsHtmlFactsStoreV2;
       }
@@ -1193,6 +1213,12 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
       const auto* b = static_cast<const FakeVolumeSidecar*>(block);
       if (b != nullptr && b->format >= 3) {
         f.entry_policy_stamp = b->policy_stamp;
+      }
+      // The 1.18 facts: a format-3 block handed to the _ex form is
+      // evaluated (its Cache-Control parse is the library's concern).
+      if (out_size >= sizeof(PsHtmlStoredFacts) && b != nullptr &&
+          b->format >= 3) {
+        f.stale_flags |= kPsHtmlStaleEvaluated;
       }
     }
     memcpy(out, &f, out_size < sizeof(f) ? out_size : sizeof(f));
