@@ -61,18 +61,28 @@ def _port() -> int:
     return port
 
 
-def _forwarded_get(port: int, host: str, path: str):
-    client = PageSpeedClient(
+_FORWARDED_HEADERS = {
+    "X-Forwarded-Proto": "https",
+    "X-PSA-Blocking-Rewrite": "psatest",
+}
+
+
+def _client(port: int) -> PageSpeedClient:
+    return PageSpeedClient(
         host=os.environ.get("PAGESPEED_HOST", "localhost"), port=port)
-    return client.get(path, headers={
-        "Host": host,
-        "X-Forwarded-Proto": "https",
-        "X-PSA-Blocking-Rewrite": "psatest",
-    })
+
+
+def _forwarded_get(port: int, host: str, path: str):
+    return _client(port).get(
+        path, headers={"Host": host, **_FORWARDED_HEADERS})
 
 
 def _rewritten_stylesheet_url(port: int, host: str) -> str:
-    response = _forwarded_get(port, host, _PAGE)
+    # Polled: a slow worker (for example under Application Verifier) can
+    # answer before the blocking rewrite finishes. A timeout fails the test.
+    response = _client(port).fetch_until_contains(
+        _PAGE, _STYLESHEET_HREF.pattern,
+        headers={"Host": host, **_FORWARDED_HEADERS})
     assert response.status == 200, (
         f"{host}{_PAGE} on port {port}: status {response.status}, expected 200")
     match = _STYLESHEET_HREF.search(response.text)
