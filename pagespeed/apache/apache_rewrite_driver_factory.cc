@@ -50,6 +50,21 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// How long the resource fetcher keeps an idle connection open (see
+// CurlUrlAsyncFetcher::set_idle_connection_timeout_ms()). The module mostly
+// fetches from its own server, and on the prefork MPM each idle connection
+// holds a whole child there until the server's KeepAliveTimeout (5 s stock)
+// runs out, plus up to about 2 s of lingering close; a burst of fetches could
+// tie up a small pool. One second is at or below any KeepAliveTimeout in
+// practical use, so the fetcher normally closes first and the child is freed
+// then, not seconds later. The cost is a new connection for a fetch that
+// follows a second without any.
+const int64 kFetcherIdleConnectionTimeoutMs = 1000;
+
+}  // namespace
+
 class ProcessContext;
 
 ApacheRewriteDriverFactory::ApacheRewriteDriverFactory(
@@ -255,6 +270,7 @@ UrlAsyncFetcher* ApacheRewriteDriverFactory::AllocateFetcher(
   fetcher->SetHttpsOptions(config->https_options());
   fetcher->SetSslCertificatesDir(config->ssl_cert_directory());
   fetcher->SetSslCertificatesFile(config->ssl_cert_file());
+  fetcher->set_idle_connection_timeout_ms(kFetcherIdleConnectionTimeoutMs);
   return fetcher;
 }
 

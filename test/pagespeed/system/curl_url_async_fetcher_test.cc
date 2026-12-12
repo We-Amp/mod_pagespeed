@@ -19,6 +19,7 @@
 
 #include "pagespeed/system/curl_url_async_fetcher.h"
 
+#include <poll.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -1415,6 +1416,181 @@ TEST_F(CurlUrlAsyncFetcherTestFakeWebServer, TestHangingGet) {
   EXPECT_EQ(1, timeouts->Get());
   EXPECT_EQ(282, response_headers(index)->status_code());
   EXPECT_STREQ("This text is less than 500 bytes.\n", contents(index));
+}
+
+// ---- Idle connection cap (set_idle_connection_timeout_ms) ----
+//
+// The fetcher keeps a finished fetch's connection for reuse. With a cap it
+// closes a connection that has been idle that long, so the origin's side is
+// freed (on an Apache prefork origin, a whole child process).
+
+class CurlIdleConnectionTest : public CurlUrlAsyncFetcherTest {
+ protected:
+  // Answers every request on one keep-alive connection, and records when
+  // the client closed it.
+  class KeepAliveServerThread : public PosixTcpServerThread {
+   public:
+    KeepAliveServerThread(ThreadSystem* thread_system, Timer* timer)
+        : PosixTcpServerThread(0, "keepalive_server", thread_system),
+          timer_(timer),
+          mutex_(thread_system->NewMutex()) {}
+    ~KeepAliveServerThread() override { ShutDown(); }
+
+    void HandleClientConnection(int client_fd) override {
+      static const char kResponse[] =
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: text/plain\r\n"
+          "Content-Length: 2\r\n"
+          "\r\n"
+          "ok";
+      GoogleString pending;
+      char buffer[kStackBufferSize];
+      while (true) {
+        struct pollfd pfd;
+        pfd.fd = client_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        // A client that never closes is reported by the tests through
+        // ClosedAtMs(); this bound only keeps ShutDown() from hanging.
+        if (poll(&pfd, 1, kMaxConnectionMs) <= 0) {
+          return;
+        }
+        ssize_t n = read(client_fd, buffer, sizeof(buffer));
+        if (n <= 0) {
+          ScopedMutex lock(mutex_.get());
+          closed_at_ms_ = timer_->NowMonotonicMs();
+          return;
+        }
+        pending.append(buffer, n);
+        size_t end;
+        while ((end = pending.find("\r\n\r\n")) != GoogleString::npos) {
+          pending.erase(0, end + 4);
+          {
+            ScopedMutex lock(mutex_.get());
+            ++requests_;
+          }
+          ssize_t written = write(client_fd, kResponse, strlen(kResponse));
+          (void)written;
+        }
+      }
+    }
+
+    // When the client closed the connection (monotonic ms), or -1.
+    int64 ClosedAtMs() const {
+      ScopedMutex lock(mutex_.get());
+      return closed_at_ms_;
+    }
+
+    int Requests() const {
+      ScopedMutex lock(mutex_.get());
+      return requests_;
+    }
+
+   private:
+    static const int kMaxConnectionMs = 10 * 1000;
+
+    Timer* timer_;
+    std::unique_ptr<AbstractMutex> mutex_;
+    int64 closed_at_ms_ = -1;
+    int requests_ = 0;
+  };
+
+  void SetUp() override {
+    CurlUrlAsyncFetcherTest::SetUp();
+    server_ = std::make_unique<KeepAliveServerThread>(thread_system_.get(),
+                                                      timer_.get());
+    ASSERT_TRUE(server_->Start());
+    int port = server_->GetListeningPort();
+    first_ = AddTestUrl(
+        StrCat("http://127.0.0.1:", IntegerToString(port), "/first"), "ok");
+    second_ = AddTestUrl(
+        StrCat("http://127.0.0.1:", IntegerToString(port), "/second"), "ok");
+  }
+
+  void TearDown() override {
+    // The fetcher goes first: it holds the server's one connection.
+    if (curl_fetcher_ != nullptr) {
+      curl_fetcher_->ShutDown();
+      curl_fetcher_.reset();
+    }
+    server_.reset();
+    CurlUrlAsyncFetcherTest::TearDown();
+  }
+
+  void FetchAndValidate(int index) {
+    StartFetch(index);
+    ASSERT_EQ(1, WaitTillDone(index, index));
+    ValidateFetches(index, index);
+  }
+
+  // Waits up to `budget_ms` for the client to close, and returns when it
+  // did, or -1.
+  int64 WaitForClose(int64 budget_ms) {
+    int64 deadline_ms = timer_->NowMonotonicMs() + budget_ms;
+    while (server_->ClosedAtMs() < 0 &&
+           timer_->NowMonotonicMs() < deadline_ms) {
+      usleep(1000);
+    }
+    return server_->ClosedAtMs();
+  }
+
+  std::unique_ptr<KeepAliveServerThread> server_;
+  int first_ = -1;
+  int second_ = -1;
+};
+
+TEST_F(CurlIdleConnectionTest, IdleConnectionClosedAfterCap) {
+  const int64 kCapMs = 300;
+  curl_fetcher_->set_idle_connection_timeout_ms(kCapMs);
+  FetchAndValidate(first_);
+  int64 done_ms = timer_->NowMonotonicMs();
+
+  int64 closed_ms = WaitForClose(5 * 1000);
+  ASSERT_LE(0, closed_ms) << "the idle connection was never closed";
+  // Not before the cap (with slack for when this thread saw the fetch
+  // finish), and well before libcurl's own two minutes.
+  EXPECT_LE(kCapMs - 100, closed_ms - done_ms);
+  EXPECT_GT(3 * 1000, closed_ms - done_ms);
+  EXPECT_EQ(1, server_->Requests());
+}
+
+TEST_F(CurlIdleConnectionTest, ConnectionReusedWithinCap) {
+  // The server accepts a single connection, so the second fetch only
+  // succeeds on the first one's connection.
+  curl_fetcher_->set_idle_connection_timeout_ms(5 * 1000);
+  FetchAndValidate(first_);
+  FetchAndValidate(second_);
+  EXPECT_EQ(2, server_->Requests());
+  EXPECT_GT(0, server_->ClosedAtMs());
+}
+
+TEST_F(CurlIdleConnectionTest, IdleConnectionKeptWithoutCap) {
+  // The default leaves libcurl's policy alone: the connection outlives a
+  // second of idleness, and is closed when the fetcher goes.
+  EXPECT_EQ(0, curl_fetcher_->idle_connection_timeout_ms());
+  FetchAndValidate(first_);
+  EXPECT_GT(0, WaitForClose(1500));
+
+  curl_fetcher_->ShutDown();
+  curl_fetcher_.reset();
+  EXPECT_LE(0, WaitForClose(5 * 1000));
+}
+
+TEST_F(CurlIdleConnectionTest, FetchesWorkAfterIdleClose) {
+  // After the cap closed the cached connections the fetcher starts afresh:
+  // fetches, and cancelling them, still work.
+  curl_fetcher_->set_idle_connection_timeout_ms(100);
+  FetchAndValidate(first_);
+  ASSERT_LE(0, WaitForClose(5 * 1000));
+
+  EXPECT_TRUE(TestFetch(kModpagespeedSite, kModpagespeedSite));
+  usleep(400 * 1000);
+  EXPECT_TRUE(TestFetch(kGoogleFavicon, kGoogleFavicon));
+
+  StartFetch(kCgiSlowJs);
+  curl_fetcher_->CancelActiveFetches();
+  ASSERT_EQ(1, WaitTillDone(kCgiSlowJs, kCgiSlowJs));
+  EXPECT_FALSE(fetches_[kCgiSlowJs]->success());
 }
 
 // ---- What the fetcher records as the original content length ----
