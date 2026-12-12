@@ -3249,6 +3249,15 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
   facts->scheme = DaemonHtmlKeyedScheme(
       facts->scheme, facts->request_headers,
       server_context->global_options()->respect_x_forwarded_proto());
+  // AgentOptimize for the location this pass runs in (its options were
+  // rebased on the server's when the configuration was read), read here so
+  // the serve point and the store always read the same value.  A visitor's
+  // request cannot set it: it is not a query-scope option.
+  const ps_loc_conf_t* cfg_l = ps_get_loc_config(r);
+  facts->agent_optimize =
+      cfg_l != nullptr && cfg_l->options != nullptr
+          ? cfg_l->options->agent_optimize()
+          : server_context->global_options()->agent_optimize();
   const SystemRewriteOptions* options =
       SystemRewriteOptions::DynamicCast(server_context->global_options());
   if (options != nullptr &&

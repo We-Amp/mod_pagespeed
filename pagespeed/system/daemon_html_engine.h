@@ -28,7 +28,8 @@
 //     sent as stored, never compressed here.
 //
 // WHEN IT ACTS AT ALL.  Only in the serve-variants mode or a later one
-// (serve-cached-html) with AgentOptimize on, on every server only with a
+// (serve-cached-html) with AgentOptimize on (for the server, and for the
+// location or directory that answers the request), on every server only with a
 // library that binds the C API 1.15 set (DaemonAbi::HasHtmlServe15Set,
 // fixed when the library is loaded), and only while these conditions hold,
 // read at creation and on every purge-poll tick (never per request): the
@@ -206,6 +207,15 @@ struct DaemonHtmlRequestFacts {
   int64 capture_start_ms = 0;
   // options->enabled() and options->IsAllowed(url) for this request.
   bool options_enabled_and_allowed = false;
+  // AgentOptimize as the options of the location or directory that answers
+  // the request read it.  The engine serves and stores only when both this
+  // and the server's value (Config::agent_optimize) are on, so `AgentOptimize
+  // off` below the server keeps that path out of the HTML cache: nothing is
+  // stored there and nothing is served there, which matches the HTML there
+  // carrying no Vary: Accept.  Each port fills it from the same options at
+  // the serve point and at the store; a port that does not leaves the
+  // server's value to decide alone.
+  bool agent_optimize = true;
   // The request's agent class (daemon_html_agent_class.h): 0 unknown, 1 a
   // signed agent, 3 a known agent's User-Agent token; 2 is never produced.
   // The port computes it once per client request.  Sent in the
@@ -803,6 +813,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     DaemonHtmlMode mode = DaemonHtmlMode::kOff;
     // DaemonHtmlMaxBytes: the largest body recorded.
     int64 max_bytes = 2 << 20;
+    // AgentOptimize at the server's own scope.  A location or directory
+    // below it narrows it per request (DaemonHtmlRequestFacts::
+    // agent_optimize); it never turns serving on where this is off.
     bool agent_optimize = false;
     // The serve-cached-html settings (FillDaemonHtmlServeSettings).
     // DaemonHtmlCacheServeScope: kPsHtmlServeScopeAgents or ...All.

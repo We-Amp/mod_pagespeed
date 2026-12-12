@@ -259,7 +259,8 @@ void ApacheDaemonHtmlNoteUnsafeRequest(request_rec* r);
 // The engine's view of one request.  `context` is the request's server
 // context, `url` the module's reading of the request URL (the scheme comes
 // from it), `options` the request's options (null leaves
-// options_enabled_and_allowed false and the option context empty).  The
+// options_enabled_and_allowed false, agent_optimize at the server's value
+// and the option context empty).  The
 // path is httpd's normalized, percent-decoded path (the one its access
 // checks ran on) and the raw query; a path ApacheDaemonHtmlKeyablePath
 // refuses leaves url_agreed false.  The method is the client's

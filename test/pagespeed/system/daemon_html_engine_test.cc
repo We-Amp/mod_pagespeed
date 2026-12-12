@@ -913,6 +913,68 @@ TEST_F(DaemonHtmlEngineTest, ACommitDroppedUnrunReleasesItsBudget) {
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
 }
 
+// AgentOptimize off for the request's location or directory, under a server
+// that has it on: the page is reported but never stored, and the Markdown
+// request is never looked up, so the store and the serve gate agree.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOffForThePathStoresAndServesNothing) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->serving());
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.agent_optimize = false;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  EXPECT_TRUE(port.held.empty());
+  EXPECT_EQ(0, budget_.in_use());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_evaluated")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_serve_unavailable")->Get());
+  const DaemonHtmlServeResult result = engine->Serve(facts, &port);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(0, CallsOf("ps_headers_sidecar_read"));
+  EXPECT_EQ(0, CallsOf("ps_html_serve_classify"));
+}
+
+// The same request with AgentOptimize on for its path: stored and looked up.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOnForThePathStoresAndLooksUp) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->serving());
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  ASSERT_TRUE(facts.agent_optimize);  // A port that does not narrow it.
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  EXPECT_EQ(1u, port.held.size());
+  port.held.clear();
+  engine->Serve(facts, &port);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+}
+
+// A path cannot turn serving on where the server has AgentOptimize off.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOnForThePathNeedsTheServersValue) {
+  config_.agent_optimize = false;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.agent_optimize = true;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  std::unique_ptr<DaemonHtmlRecording> rec =
+      engine->StartRecording(facts, &port);
+  if (rec != nullptr) {
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+  }
+  EXPECT_TRUE(port.held.empty());
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+            engine->Serve(facts, &port).kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+}
+
 TEST_F(DaemonHtmlEngineTest, AnAjaxRequestIsNeitherStoredNorServed) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   InlinePort port;

@@ -112,6 +112,9 @@ VHOST_KNOBS = frozenset(
         "default_vhost",
         "in_place",
         "pagespeed_off_location",
+        # AgentOptimize off for one location (Apache <Location>, nginx
+        # location) under a server that has it on.
+        "agent_optimize_off_location",
         "compress_markdown",
         "third_party_filter",
         "merge_slashes",
@@ -295,6 +298,9 @@ EXPECT_KEYS = frozenset(
         "headers_exact",
         "headers_only",
         "headers_absent",
+        # Tokens no Vary line of the response names (compared
+        # case-insensitively; the response may carry no Vary at all).
+        "vary_lacks",
         "stored",
         "stored_lifetime_s",
         "sidecar_absent",
@@ -752,10 +758,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 164
+LIVE_ROWS_THAT_RUN = 165
 LIVE_ROWS_PENDING = 180
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 338
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 339
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -819,13 +825,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 140
+MODE_AUDIT_ROWS = 141
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "09dd75629dad16aaf71d515c2edebc84b93ca3ed5ed3de6ef2e73dddef5a80d4"
+MODE_AUDIT_IDS_SHA256 = "f7c3ca0f9666ba7f96dff53d7c59d6f7cb6ecccd626f86f69acad03bd1885621"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -1114,6 +1120,11 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
             isinstance(t, str) and t for t in contains
         ):
             errors.append(f"{rid}: {where} body_contains is not a list of strings")
+        lacks = expect.get("vary_lacks", [])
+        if not isinstance(lacks, list) or not all(
+            isinstance(t, str) and t and "," not in t for t in lacks
+        ):
+            errors.append(f"{rid}: {where} vary_lacks is not a list of tokens")
         for key, at in [("decoded_equals_step", expect.get("decoded_equals_step"))] + [
                 ("header_equals_step", v) for v in expect.get("header_equals_step", {}).values()]:
             if at is None:
@@ -2012,6 +2023,12 @@ class RowRunner:
         for name in expect.get("headers_absent", []):
             if r.lines(name):
                 fail(f"header {name} present: {r.lines(name)!r}")
+        if expect.get("vary_lacks"):
+            named = {t.strip().lower() for line in r.lines("Vary")
+                     for t in line.split(",") if t.strip()}
+            for token in expect["vary_lacks"]:
+                if token.lower() in named:
+                    fail(f"Vary names {token}: {r.lines('Vary')!r}")
         if "body_ref" in expect:
             want = self.bodies[expect["body_ref"]].encode("utf-8")
             if r.body != want:
