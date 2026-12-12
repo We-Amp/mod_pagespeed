@@ -188,6 +188,8 @@ class NgxFetch : public PoolElement<NgxFetch> {
   static void ConnectionWriteHandler(ngx_event_t* wev);
   // Wait for the response.
   static void ConnectionReadHandler(ngx_event_t* rev);
+  // Adds parsed header bytes; false (logged) once over the limit.
+  bool AcceptHeaderBytes(size_t consumed);
   // Read and parse the first status line.
   static bool HandleStatusLine(ngx_connection_t* c);
   // Read and parse the HTTP headers.
@@ -215,6 +217,8 @@ class NgxFetch : public PoolElement<NgxFetch> {
   ResponseHeadersParser parser_;
   MessageHandler* message_handler_;
   int64 bytes_received_;
+  // Status line and header bytes parsed so far.
+  int64 header_bytes_received_;
   int64 fetch_start_ms_;
   int64 fetch_end_ms_;
   bool done_;

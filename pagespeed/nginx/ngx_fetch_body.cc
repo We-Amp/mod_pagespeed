@@ -19,6 +19,8 @@
 
 #include "pagespeed/nginx/ngx_fetch_body.h"
 
+#include "pagespeed/kernel/http/fetch_limits.h"
+
 namespace net_instaweb {
 
 NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
@@ -28,6 +30,19 @@ NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
   step.accept = available;
   step.complete = false;
   step.overflow = false;
+  step.too_large = false;
+  // An announced length over the limit fails before any byte is kept; a
+  // body without one fails as soon as the bytes read would pass the limit.
+  const uint64 max_body = kMaxFetchResponseBodyBytes;
+  const bool too_large =
+      content_length_known
+          ? static_cast<uint64>(content_length) > max_body
+          : static_cast<uint64>(bytes_received) + available > max_body;
+  if (too_large) {
+    step.accept = 0;
+    step.too_large = true;
+    return step;
+  }
   if (!content_length_known) {
     return step;
   }
@@ -43,6 +58,12 @@ NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
   step.complete =
       bytes_received + static_cast<int64>(step.accept) == content_length;
   return step;
+}
+
+bool NgxFetchAcceptHeaderBytes(size_t consumed, int64* header_bytes_received) {
+  const uint64 total = static_cast<uint64>(*header_bytes_received) + consumed;
+  *header_bytes_received = static_cast<int64>(total);
+  return total <= kMaxFetchResponseHeaderBytes;
 }
 
 bool NgxFetchResponseHasNoBody(int status_code, bool head_request) {

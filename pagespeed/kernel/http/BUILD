@@ -170,6 +170,15 @@ cc_library(
     ],
 )
 
+# Upper bounds on a fetched response, shared by the curl fetcher and the
+# native nginx fetcher. Header-only and dependency-free so the standalone
+# native-fetcher body test can use it.
+cc_library(
+    name = "fetch_limits",
+    hdrs = ["fetch_limits.h"],
+    visibility = ["//visibility:public"],
+)
+
 # The known difference classes between the two URL parsers, decided from
 # the input text (tools/url-corpus/generate.py's rule, in C++).  Tests and
 # fuzzers only.

@@ -611,6 +611,7 @@ cc_library(
         "//net/instaweb:net_instaweb_lib",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
+        "//pagespeed/kernel/http:fetch_limits",
         "//bazel:curl",
     ],
 )
