@@ -1700,6 +1700,7 @@ agent_stat_has() { # NAME
 agent_master_pid() { # the lowest pid whose command name is the web server's
   case "$SERVER" in nginx) _names="nginx" ;; *) _names="apache2 httpd" ;; esac
   # (Globbing is off in this script, so list the directory.)
+  # shellcheck disable=SC2045 # only all-digit names are used
   for _p in $(ls "$PROC_ROOT" 2>/dev/null); do
     case "$_p" in ''|*[!0-9]*) continue ;; esac
     [ -r "$PROC_ROOT/$_p/comm" ] || continue
@@ -1708,6 +1709,18 @@ agent_master_pid() { # the lowest pid whose command name is the web server's
       [ "$_c" = "$_n" ] && echo "$_p"
     done
   done | sort -n | head -n 1
+}
+
+# A gap statistic holds the Unix time (seconds) a virtual host was last seen
+# with that gap: 0 is never, and it counts only while it is at most 600 s old
+# (kDaemonHtmlServeGapFreshS), measured against the statistics page's own
+# timestamp when it has one, else the clock.
+gap_stat_current() { # FILE NAME
+  _gv=$(stat_value "$1" "$2")
+  [ "$_gv" -gt 0 ] || return 1
+  _gn=$(sed -n 's/.*"timestamp_ms": *\([0-9][0-9]*\).*/\1/p' "$1" 2>/dev/null | head -n 1)
+  if [ -n "$_gn" ]; then _gn=$(( _gn / 1000 )); else _gn=$(date +%s); fi
+  [ $(( _gn - _gv )) -le 600 ]
 }
 
 proc_start() { # PID -> start time in clock ticks since boot (stat field 22)
@@ -1730,7 +1743,7 @@ check_agent_chain() {
     done
     return
   fi
-  _doc="$DOCS/html-cache/"
+  _doc="$DOCS/agent-optimize/"
   if [ "$AG_SERVE" = 0 ]; then
     _off="DaemonHtmlCache is not set to a serve mode, so nothing is served from stored pages"
     agent_skip D13 "Optimizer library" serve_mode_off "$_off"
@@ -1757,8 +1770,8 @@ check_agent_chain() {
       fi
     else
       # No statistic (statistics off, or a module older than the statistic):
-      # infer from the optimizer package. 2.11 and later ship C API 1.15 or
-      # later.
+      # infer from the optimizer package. By the release tags, 2.11 ships C API
+      # 1.16 (2.12: 1.17) and every release before 2.11 ships 1.12 or older.
       _pv=$(printf '%s' "$PKG_OPTIMIZER" | sed -n 's/^\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
       _ev="[{\"package\":$(json_str "${PKG_OPTIMIZER:-none}"),\"inferred\":true}]"
       if [ -z "$_pv" ]; then
@@ -1875,8 +1888,8 @@ check_agent_chain() {
         _why="the web server (pid $_mpid) still has an optimizer library mapped that was replaced on disk"
         _ev="[{\"pid\":$_mpid,\"evidence\":\"library_deleted\"}]"
       elif [ -n "$_wpid" ] && [ -n "$_mpid" ] && \
-           { [ "$(stat_value "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_missing)" -gt 0 ] || \
-             [ "$(stat_value "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_below_1_15)" -gt 0 ]; }; then
+           { gap_stat_current "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_missing || \
+             gap_stat_current "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_below_1_15; }; then
         _ws=$(proc_start "$_wpid"); _ms=$(proc_start "$_mpid")
         if [ -n "$_ws" ] && [ -n "$_ms" ] && [ "$_ws" -gt "$_ms" ]; then
           _why="the optimizer (pid $_wpid) was started after the web server (pid $_mpid), which still reports no usable library"

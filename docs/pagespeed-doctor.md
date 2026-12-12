@@ -36,12 +36,12 @@ repeat.
 | D05 | Optimizing | the page has no optimized (`.pagespeed.`) URLs compared with its `?PageSpeed=off` copy. The statistics name the cause when there is one (resources with `Cache-Control: private/no-store`, unauthorized domains, fetch failures); otherwise it is a warning, because optimization is progressive: request the page again and re-run |
 | D11 | Cache directory | a `FileCachePath` (or the optimizer volume directory) is not writable by the web server user, holds root-owned files, or sits on a file system over 90% full |
 | D12 | Optimizer worker | `DaemonSocketPath` is set but the worker is not running, the socket is missing or not writable for the web server user, that user is not in the `pagespeed` group, or the health socket answers `DEGRADED` |
-| D13 | Optimizer library | agent serving is set to a serve mode and the loaded optimizer library is missing or older than C API 1.15 (read from the `daemon_optimizer_api_minor` statistic; without the statistic, inferred from the `pagespeed-optimizer` package version, or a warning when neither is available) |
+| D13 | Optimizer library | agent serving is set to a serve mode and the loaded optimizer library is missing or older than C API 1.15 (read from the `daemon_optimizer_api_minor` statistic; without the statistic, inferred from the `pagespeed-optimizer` package version: 2.11 and later carry C API 1.16 or later, earlier releases 1.12 or older; a warning when neither is available) |
 | D14 | Worker agents | `pagespeed-shared.conf`, which the worker writes next to the `DaemonVolumePath` directory, cannot be read, or the worker runs with agent optimization off |
 | D15 | Worker markdown | the worker does not derive Markdown copies of stored pages (`derives_module_markdown`, or for an older worker an `html_mode` other than `markdown-static` / `markdown-rendered`) |
 | D16 | Module directives | `DaemonHtmlCache` is a serve mode but `AgentOptimize` is not `on`. With `AgentOptimize on` and no serve mode the check passes and says nothing is served (report-only) |
 | D17 | Decision log | `LogDir` is not set, does not exist, or is not writable by the web server user (a warning: serving does not need it) |
-| D18 | Restart order | the optimizer executable or a library mapped by the web server was replaced on disk, or the optimizer was started after the web server while the module still reports no usable library (read from `/proc`; a warning, never a failure) |
+| D18 | Restart order | the optimizer executable or a library mapped by the web server was replaced on disk, or the optimizer was started after the web server while the module reports a library gap seen in the last 10 minutes (the `daemon_html_serve_gap_*` statistics hold the Unix time a gap was last seen) (read from `/proc`; a warning, never a failure) |
 
 D13 to D18 run only when the configuration has `AgentOptimize on` or a
 `DaemonHtmlCache` serve mode (`serve-variants`, `serve-cached-html`);

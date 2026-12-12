@@ -130,7 +130,14 @@ agent_conf() {
     for _l in "$@"; do printf 'pagespeed %s;\n' "$_l"; done; } > "$A/agent.conf"
 }
 agent_shared() { printf '%s\n' "$@" > "$A/vol/pagespeed-shared.conf"; }
-agent_stats() { printf '{"variables": {"daemon_optimizer_api_minor": %s,"daemon_html_serve_gap_library_missing": %s,"daemon_html_serve_gap_library_below_1_15": %s}}\n' "$1" "${2:-0}" "${3:-0}" > "$A/stats.json"; }
+# agent_stats MINOR [AGE_MISSING [AGE_BELOW15]]: the gap statistics hold the
+# time a gap was last seen; an age is seconds before the page's timestamp.
+agent_stats() {
+  _now=1800000000
+  _g() { if [ -n "$1" ]; then echo $(( _now - $1 )); else echo 0; fi; }
+  printf '{"variables": {"daemon_optimizer_api_minor": %s,"daemon_html_serve_gap_library_missing": %s,"daemon_html_serve_gap_library_below_1_15": %s}, "timestamp_ms": %s000}\n' \
+    "$1" "$(_g "${2:-}")" "$(_g "${3:-}")" "$_now" > "$A/stats.json"
+}
 run_agent() { # runs against $A/agent.conf with the stubs
   rm -f "$STUB_MARK"
   OUT=$(PAGESPEED_DOCTOR_STATS_FILE="$A/stats.json" PAGESPEED_DOCTOR_PROC_ROOT="$A/proc" \
@@ -212,9 +219,11 @@ rm -f "$P/4242/exe"
 echo '7f00-7f01 r-xp 0 08:01 9 /usr/lib/libpagespeed_optimizer.so (deleted)' > "$P/100/maps"; run_agent
 check "agent: D18 warns for a deleted library mapped in the web server" "[ \"\$(field D18 '.code')\" = restart_order ]"
 : > "$P/100/maps"
-agent_stats 0 1 0; run_agent
+agent_stats 0 30; run_agent
 check "agent: D18 warns when the worker is newer and the library gap is set" "[ \"\$(field D18 '.code')\" = restart_order ]"
-agent_stats 17 0 0; run_agent
+agent_stats 0 3600; run_agent
+check "agent: D18 ignores a stale library gap (last seen an hour ago)" "[ \"\$(field D18 '.status')\" = pass ]"
+agent_stats 17; run_agent
 check "agent: D18 ignores a newer worker when no library gap is set" "[ \"\$(field D18 '.status')\" = pass ]"
 check "agent: no failure from the chain leaves other checks alone" "[ \"\$(field D12 '.id')\" = D12 ]"
 
