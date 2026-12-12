@@ -143,6 +143,36 @@ GoogleString IisVaryWithAccept(StringPiece existing) {
   return StrCat(existing, ", Accept");
 }
 
+GoogleString IisVaryWithoutDuplicates(StringPiece existing) {
+  StringPieceVector tokens;
+  SplitStringPieceToVector(existing, ",", &tokens, true);
+  StringPieceVector kept;
+  bool repeated = false;
+  for (StringPiece t : tokens) {
+    TrimWhitespace(&t);
+    if (t.empty()) continue;
+    bool seen = false;
+    for (StringPiece k : kept) {
+      if (StringCaseEqual(k, t)) {
+        seen = true;
+        break;
+      }
+    }
+    if (seen) {
+      repeated = true;
+    } else {
+      kept.push_back(t);
+    }
+  }
+  if (!repeated) return existing.as_string();
+  GoogleString out;
+  for (StringPiece k : kept) {
+    if (!out.empty()) out += ", ";
+    k.AppendToString(&out);
+  }
+  return out;
+}
+
 IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
                                           size_t entity_chunks,
                                           const DaemonHtmlHeaderLines& current,

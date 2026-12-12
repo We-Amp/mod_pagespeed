@@ -1,0 +1,1 @@
+- IIS: rewritten HTML that IIS dynamic compression compresses no longer goes out with a repeated `Accept-Encoding` token in `Vary`. This relies on the `PageSpeedFinalView` module entry, which runs after compression.

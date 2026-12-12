@@ -283,6 +283,39 @@ TEST(IisVaryWithAcceptTest, AcceptIsAddedOnceToTheExistingLine) {
             IisVaryWithAccept("Accept-Encoding,Cookie"));
 }
 
+// ---- the repeated Accept-Encoding token dynamic compression leaves behind
+
+TEST(IisVaryWithoutDuplicatesTest, ARepeatedTokenIsDropped) {
+  EXPECT_EQ("Accept-Encoding",
+            IisVaryWithoutDuplicates("Accept-Encoding,Accept-Encoding"));
+  EXPECT_EQ("Accept-Encoding",
+            IisVaryWithoutDuplicates("Accept-Encoding, Accept-Encoding"));
+  EXPECT_EQ("Accept-Encoding",
+            IisVaryWithoutDuplicates(" Accept-Encoding ,\tAccept-Encoding "));
+  EXPECT_EQ("Accept-Encoding",
+            IisVaryWithoutDuplicates("Accept-Encoding,accept-encoding"));
+}
+
+TEST(IisVaryWithoutDuplicatesTest, OrderAndOtherTokensAreKept) {
+  EXPECT_EQ("Accept-Encoding, Accept, Cookie",
+            IisVaryWithoutDuplicates(
+                "Accept-Encoding, Accept, Cookie,ACCEPT-ENCODING, Accept"));
+  EXPECT_EQ("Cookie, Accept-Encoding",
+            IisVaryWithoutDuplicates("Cookie,Accept-Encoding,Cookie,"
+                                     "Accept-Encoding"));
+}
+
+TEST(IisVaryWithoutDuplicatesTest, AValueWithoutARepeatIsUntouched) {
+  EXPECT_EQ("", IisVaryWithoutDuplicates(""));
+  EXPECT_EQ("Accept-Encoding", IisVaryWithoutDuplicates("Accept-Encoding"));
+  EXPECT_EQ("Accept-Encoding,Cookie , Accept",
+            IisVaryWithoutDuplicates("Accept-Encoding,Cookie , Accept"));
+  EXPECT_EQ("*", IisVaryWithoutDuplicates("*"));
+  // Accept-Encoding and Accept are different tokens.
+  EXPECT_EQ("Accept, Accept-Encoding",
+            IisVaryWithoutDuplicates("Accept, Accept-Encoding"));
+}
+
 TEST(IisVaryWithAcceptTest, AnExistingAcceptTokenIsKept) {
   EXPECT_EQ("Accept", IisVaryWithAccept("Accept"));
   EXPECT_EQ("accept, Cookie", IisVaryWithAccept("accept, Cookie"));
