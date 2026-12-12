@@ -66,10 +66,11 @@ jobs:
   # The schedule guard. GitHub's cron is best effort, and an external
   # scheduler also dispatches this workflow every night. A first-attempt
   # scheduled run skips all its work when a real night started in the
-  # previous 20 hours, and cancels itself so that a skipped night reads
-  # `cancelled`. A real night is a run on the default branch that is not
+  # previous 20 hours and ends green, with a job summary that names the run
+  # it deferred to (it used to cancel itself, which made every scheduled
+  # night read `cancelled`). A real night is a run on the default branch that is not
   # cancelled and is either a scheduled run or a full-tier dispatch (titled
-  # `Nightly (full)`); other dispatches and skipped runs never count. A
+  # `Nightly (full)`); other dispatches and a scheduled run that deferred never count. A
   # dispatch and a re-run never skip. The guard runs inside the `nightly`
   # concurrency group, so a late cron run that waited for a running dispatch
   # sees that run. A queued dispatch can be replaced by a newer queued run in
@@ -82,7 +83,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: write
+      actions: read
       contents: read
     outputs:
       skip: ${{ steps.check.outputs.skip }}
@@ -99,37 +100,53 @@ jobs:
         run: |
           set -uo pipefail
           skip=false
+          note=""
           if [ "${EVENT}" = schedule ] && [ "${ATTEMPT}" = 1 ]; then
-            recent="$(gh api "repos/${REPO}/actions/workflows/nightly.yml/runs?per_page=50" 2>/dev/null \
+            # Candidates: runs on the default branch, not cancelled, started
+            # in the last 20 hours, that are scheduled runs or full-tier
+            # dispatches. A scheduled candidate that itself deferred (all
+            # its jobs but the guard skipped) is not a night.
+            cands="$(gh api "repos/${REPO}/actions/workflows/nightly.yml/runs?per_page=50" 2>/dev/null \
               | jq -r --arg run "${RUN_ID}" --arg br "${DEFAULT_BRANCH}" --argjson now "$(date -u +%s)" \
-                  '[.workflow_runs[]
+                  '.workflow_runs[]
                     | select((.id | tostring) != $run and .head_branch == $br and .conclusion != "cancelled"
                              and (.event == "schedule" or ((.display_title // "") | endswith("(full)")))
-                             and ((.created_at | fromdateiso8601) > ($now - 72000)))] | length' 2>/dev/null || true)"
-            case "${recent}" in
-              ''|*[!0-9]*) echo "::notice::the guard could not read the run list; running" ;;
-              0) echo "no real night in the last 20 hours; running" ;;
-              *) skip=true; echo "::notice::${recent} real night(s) started in the last 20 hours; skipping this scheduled run" ;;
-            esac
+                             and ((.created_at | fromdateiso8601) > ($now - 72000)))
+                    | [.id, .event, .head_sha, .html_url] | @tsv' 2>/dev/null)" || cands="ERR"
+            if [ "${cands}" = ERR ]; then
+              echo "::notice::the guard could not read the run list; running"
+            else
+              while IFS=$'\t' read -r id ev sha url; do
+                [ -n "${id}" ] || continue
+                if [ "${ev}" = schedule ]; then
+                  real="$(gh api "repos/${REPO}/actions/runs/${id}/jobs?per_page=100" 2>/dev/null \
+                    | jq -r '[.jobs[] | select(.name != "Schedule guard" and .conclusion != "skipped")] | length' 2>/dev/null || true)"
+                  case "${real}" in ''|*[!0-9]*) real=1 ;; esac
+                  [ "${real}" -gt 0 ] || continue
+                fi
+                skip=true
+                note="deferred to ${ev} night ${url} (commit ${sha:0:12})"
+                break
+              done <<< "${cands}"
+              if [ "${skip}" = true ]; then
+                echo "::notice::skipping this scheduled run: ${note}"
+              else
+                echo "no real night in the last 20 hours; running"
+              fi
+            fi
           fi
           echo "skip=${skip}" >> "${GITHUB_OUTPUT}"
-      # A separate step, so the output is recorded before the run is
-      # cancelled. If the cancel cannot be made to work the step fails, so a
-      # skipped run never ends `success` and counts as a real night.
-      - name: Cancel this skipped run
-        if: steps.check.outputs.skip == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.run_id }}
-        run: |
-          set -uo pipefail
-          for _ in 1 2 3; do
-            if gh run cancel "${RUN_ID}"; then sleep 30; exit 0; fi
-            sleep 5
-          done
-          if gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/force-cancel"; then sleep 30; exit 0; fi
-          echo "::error::could not cancel this skipped run"
-          exit 1
+          # A skipped run ends green with a visible reason. It is not a
+          # night: the guard above ignores a scheduled run whose jobs all
+          # skipped, and readers judge a night by the real run it names.
+          if [ "${skip}" = true ]; then
+            {
+              echo "### Nightly skipped: not a night of its own"
+              echo
+              echo "This scheduled run did nothing on purpose: ${note}."
+              echo "Read last night's result from that run."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
   nightly:
     needs: [guard]
