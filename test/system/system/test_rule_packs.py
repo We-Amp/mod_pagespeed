@@ -937,6 +937,8 @@ class TestDaemonServing:
             before.get("ipro_daemon_served_css", 0)
         )
 
+    # Up to IMAGE_WORKER_DEADLINE_S per client, for four clients.
+    @pytest.mark.timeout(900)
     def test_an_image_variant_names_every_header_it_was_chosen_by(self, pack_site):
         """The image variant is chosen by the format in Accept, the device
         class in User-Agent, the density hint in Sec-CH-DPR and Save-Data, so

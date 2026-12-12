@@ -317,6 +317,9 @@ def _wait_for_pids_to_exit(pids: Set[int], timeout_s: float) -> Set[int]:
 
 
 @pytest.mark.apache_only
+# 25 graceful cycles with the daemon lane on take minutes (about 5 in the
+# slowest runs), so the 120 s default does not fit.
+@pytest.mark.timeout(600)
 @pytest.mark.process_leak
 @pytest.mark.requires_module
 @pytest.mark.slow

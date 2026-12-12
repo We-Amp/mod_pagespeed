@@ -132,6 +132,8 @@ def _pair(provider, row_id: str, user_agent: str, moved: str):
     return p99_on, p99_off, deltas
 
 
+# Two loads of 200 clients, each joined for up to 120 s, plus the settles.
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("case, user_agent, moved", [
     ("agents", GPTBOT, "daemon_html_serve_reads_posted"),
     ("shadow-sample", BROWSER, "daemon_html_shadow_sampled"),

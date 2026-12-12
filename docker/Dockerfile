@@ -147,9 +147,11 @@ RUN set -e; if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
-# Install Python packages for system tests
-RUN pip3 install --no-cache-dir --break-system-packages requests==2.32.4 pytest==8.3.5 2>/dev/null || \
-    pip3 install --no-cache-dir requests==2.32.4 pytest==8.3.5
+# Install Python packages for system tests. pytest-timeout provides the
+# per-test limit that test/system/pytest.ini sets; keep its pin equal to
+# test/system/requirements.txt so CI and local runs apply the same limit.
+RUN pip3 install --no-cache-dir --break-system-packages requests==2.32.4 pytest==8.3.5 pytest-timeout==2.3.1 2>/dev/null || \
+    pip3 install --no-cache-dir requests==2.32.4 pytest==8.3.5 pytest-timeout==2.3.1
 
 # Download and configure nginx source (required for building ngx_pagespeed)
 # The nginx_repository bazel rule looks for source at /usr/local/src/nginx
