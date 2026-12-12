@@ -116,5 +116,107 @@ run nginx "$W/c7b.conf"
 check "nginx apostrophe inside a word: the cache path after it is found" \
   "field D03 '.reason' | grep -q '$W/c7/cacheB'"
 
+# 8. The agent-serving chain (D13-D18). A planted nginx configuration, a
+# pagespeed-shared.conf in the parent directory of DaemonVolumePath, a statistics stub
+# (PAGESPEED_DOCTOR_STATS_FILE) and a fake /proc (PAGESPEED_DOCTOR_PROC_ROOT).
+A="$W/agent"
+mkdir -p "$A/vol/cache" "$A/logs" "$A/proc/self"
+chmod -R 777 "$A"
+# shellcheck disable=SC2329 # called from the eval in check
+gap_fix() { sed -n "s/^# $1|[a-z]*|[^|]*|//p" "$DOCTOR"; }
+# agent_conf [EXTRA...]: a config with the module loaded and the volume set
+agent_conf() {
+  { printf 'load_module modules/ngx_pagespeed_module.so;\npagespeed on;\npagespeed DaemonVolumePath %s/vol/cache;\n' "$A"
+    for _l in "$@"; do printf 'pagespeed %s;\n' "$_l"; done; } > "$A/agent.conf"
+}
+agent_shared() { printf '%s\n' "$@" > "$A/vol/pagespeed-shared.conf"; }
+agent_stats() { printf '{"variables": {"daemon_optimizer_api_minor": %s,"daemon_html_serve_gap_library_missing": %s,"daemon_html_serve_gap_library_below_1_15": %s}}\n' "$1" "${2:-0}" "${3:-0}" > "$A/stats.json"; }
+run_agent() { # runs against $A/agent.conf with the stubs
+  rm -f "$STUB_MARK"
+  OUT=$(PAGESPEED_DOCTOR_STATS_FILE="$A/stats.json" PAGESPEED_DOCTOR_PROC_ROOT="$A/proc" \
+    sh "$DOCTOR" --json --server nginx --config "$A/agent.conf" 2>/dev/null)
+}
+good_shared=(pid=4242 agent_optimize_entitled=true html_mode=full derives_module_markdown=true)
+
+# 8a. Not configured: all six skipped with one code, the verdict unaffected.
+agent_conf; agent_stats 17; agent_shared "${good_shared[@]}"
+run_agent
+check "agent: not configured: D13-D18 all skip agent_serving_not_configured" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '[.checks[] | select(.id | test(\"^D1[3-8]\$\")) | select(.status == \"skip\" and .code == \"agent_serving_not_configured\")] | length')\" = 6 ]"
+
+# 8b. AgentOptimize on, no serve mode: D16 passes with the info line; the
+# serving links are skipped.
+agent_conf "AgentOptimize on"
+run_agent
+check "agent: report-only: D16 passes" "[ \"\$(field D16 '.status')\" = pass ]"
+check "agent: report-only: D13 skipped serve_mode_off" "[ \"\$(field D13 '.code')\" = serve_mode_off ]"
+
+# 8c. The whole chain in order.
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
+run_agent
+check "agent: complete chain: D13-D17 pass" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '[.checks[] | select(.id | test(\"^D1[3-7]\$\")) | .status] | join(\",\")')\" = pass,pass,pass,pass,pass ]"
+check "agent: complete chain: D18 passes with an empty process table" "[ \"\$(field D18 '.status')\" = pass ]"
+
+# 8d. Each link, alone.
+agent_conf "DaemonHtmlCache serve-variants" "LogDir $A/logs"
+run_agent
+check "agent: no AgentOptimize: D16 fails module_agent_optimize_off" "[ \"\$(field D16 '.code')\" = module_agent_optimize_off ]"
+check "agent: no AgentOptimize: the fix is the table's" "[ \"\$(field D16 '.fix.hint')\" = \"\$(gap_fix module_agent_optimize_off)\" ]"
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
+agent_stats 14; run_agent
+check "agent: C API 1.14: D13 fails library_below_1_15" "[ \"\$(field D13 '.code')\" = library_below_1_15 ]"
+check "agent: C API 1.14: the fix is the table's" "[ \"\$(field D13 '.fix.hint')\" = \"\$(gap_fix library_below_1_15)\" ]"
+agent_stats 0; run_agent
+check "agent: no library: D13 fails library_missing" "[ \"\$(field D13 '.code')\" = library_missing ]"
+agent_stats 17
+rm -f "$A/stats.json"; run_agent
+check "agent: no statistics, no package: D13 warns library_unknown" "[ \"\$(field D13 '.code')\" = library_unknown ]"
+agent_stats 17
+
+rm -f "$A/vol/pagespeed-shared.conf"; run_agent
+check "agent: no shared config: D14 fails worker_config_missing" "[ \"\$(field D14 '.code')\" = worker_config_missing ]"
+check "agent: no shared config: D14 fix is the table's" "[ \"\$(field D14 '.fix.hint')\" = \"\$(gap_fix worker_config_missing)\" ]"
+check "agent: no shared config: D15 skipped" "[ \"\$(field D15 '.status')\" = skip ]"
+agent_shared pid=4242 agent_optimize_entitled=false html_mode=full derives_module_markdown=true; run_agent
+check "agent: worker without agent optimization: D14 fails worker_agent_optimize_off" "[ \"\$(field D14 '.code')\" = worker_agent_optimize_off ]"
+agent_shared pid=4242 agent_optimize_entitled=true html_mode=off derives_module_markdown=false; run_agent
+check "agent: worker does not derive copies: D15 fails worker_html_mode" "[ \"\$(field D15 '.code')\" = worker_html_mode ]"
+agent_shared pid=4242 agent_optimize_entitled=true html_mode=markdown-static; run_agent
+check "agent: older worker, markdown-static: D15 passes" "[ \"\$(field D15 '.status')\" = pass ]"
+agent_shared pid=4242 agent_optimize_entitled=true; run_agent
+check "agent: older worker, no html_mode (full): D15 fails" "[ \"\$(field D15 '.code')\" = worker_html_mode ]"
+agent_shared "${good_shared[@]}"
+
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants"; run_agent
+check "agent: no LogDir: D17 warns logdir_unset" "[ \"\$(field D17 '.code')\" = logdir_unset ] && [ \"\$(field D17 '.status')\" = warn ]"
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/missing"; run_agent
+check "agent: LogDir does not exist: D17 warns logdir_not_writable" "[ \"\$(field D17 '.code')\" = logdir_not_writable ]"
+
+# 8e. D18, from a fake /proc: a deleted executable, a deleted library, a
+# worker newer than the web server while the library gap is set.
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
+P="$A/proc"
+mkdir -p "$P/100" "$P/4242"
+echo nginx > "$P/100/comm"
+echo 'pagespeed-worker' > "$P/4242/comm"
+printf '100 (nginx) S 1 100 100 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n' > "$P/100/stat"
+printf '4242 (pagespeed-worker) S 1 4242 4242 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 9000 0 0\n' > "$P/4242/stat"
+: > "$P/100/maps"
+run_agent
+check "agent: D18 passes with nothing replaced" "[ \"\$(field D18 '.status')\" = pass ]"
+ln -s "/usr/bin/pagespeed-worker (deleted)" "$P/4242/exe"; run_agent
+check "agent: D18 warns restart_order for a deleted worker executable" "[ \"\$(field D18 '.code')\" = restart_order ] && [ \"\$(field D18 '.status')\" = warn ]"
+check "agent: D18 fix is the table's" "[ \"\$(field D18 '.fix.hint')\" = \"\$(gap_fix restart_order)\" ]"
+rm -f "$P/4242/exe"
+echo '7f00-7f01 r-xp 0 08:01 9 /usr/lib/libpagespeed_optimizer.so (deleted)' > "$P/100/maps"; run_agent
+check "agent: D18 warns for a deleted library mapped in the web server" "[ \"\$(field D18 '.code')\" = restart_order ]"
+: > "$P/100/maps"
+agent_stats 0 1 0; run_agent
+check "agent: D18 warns when the worker is newer and the library gap is set" "[ \"\$(field D18 '.code')\" = restart_order ]"
+agent_stats 17 0 0; run_agent
+check "agent: D18 ignores a newer worker when no library gap is set" "[ \"\$(field D18 '.status')\" = pass ]"
+check "agent: no failure from the chain leaves other checks alone" "[ \"\$(field D12 '.id')\" = D12 ]"
+
 [ "$fail" = 0 ] && echo "ALL PASS (defects)" || echo "SOME FAILED (defects)"
 exit "$fail"
