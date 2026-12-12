@@ -1642,7 +1642,7 @@ TEST_F(DaemonHtmlBreakerEngineTest, AContentReArmWithoutAPurgeKeepsTheTrip) {
 }
 
 // A re-arm whose epoch write fails logs one warning naming the site and the
-// volume; a later failing write logs again only after a write succeeded.
+// volume; a later failing write logs again only a minute after the line.
 TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
   std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
   MoveInvariant(a.get(), Inv::kServedCredentialedRefused);
@@ -1656,7 +1656,7 @@ TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
         StrCat("DaemonHtmlCache: purge epoch write failed for site ", kSite,
                " beside ", volume_path_,
                " (fake error); further write failures are "
-               "not logged until a write succeeds");
+               "logged at most once a minute");
     int n = 0;
     for (size_t at = out.find(line); at != GoogleString::npos;
          at = out.find(line, at + 1)) {
@@ -1673,8 +1673,9 @@ TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
   EXPECT_EQ(1, failed->Get() - failed_before);
   EXPECT_EQ(1, write_lines());
 
-  // A re-arm that writes the epoch clears the line; the next failing write,
-  // a global purge's on the poll tick, is logged again.
+  // A re-arm that writes the epoch does not lift the limit: the next failing
+  // write, a global purge's on the poll tick, is counted but not logged
+  // within the minute, and logged again once the minute is over.
   abi_.mutable_injection()->epoch_write_rc = kPsOk;
   shown = a->BreakerStatus();
   a->RearmBreaker(shown.record.generation, shown.record.trip_time_s,
@@ -1686,6 +1687,10 @@ TEST_F(DaemonHtmlBreakerEngineTest, AFailedReArmEpochWriteIsLogged) {
   source_.purge_set.UpdateGlobalInvalidationTimestampMs(timer_.NowMs() - 1000);
   a->OnPurgePollTick();
   EXPECT_EQ(2, failed->Get() - failed_before);
+  EXPECT_EQ(1, write_lines());
+  timer_.AdvanceMs(60 * 1000);
+  a->OnPurgePollTick();
+  EXPECT_EQ(3, failed->Get() - failed_before);
   EXPECT_EQ(2, write_lines());
 }
 

@@ -152,6 +152,7 @@ const WOULD_FALLTHROUGH_PREFIX = "daemon_html_would_fallthrough_";
 /** Counters that should stay at zero; each is shown as a warning when it moves. */
 export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_sidecar_unpaired_stale", "Stored copies whose saved headers did not pair with them were found stale."],
+  ["daemon_html_epoch_read_failed", "The purge record could not be read; the site's stored copies are treated as purged until it can."],
   ["daemon_html_epoch_write_failed", "A purge could not be recorded; the site's stored copies are treated as purged until it can."],
   ["daemon_html_purge_remove_failed", "A purged copy could not be removed from the cache."],
   ["daemon_html_refused_url_disagree", "The server and the module disagree about a request's URL, so nothing is stored for it."],

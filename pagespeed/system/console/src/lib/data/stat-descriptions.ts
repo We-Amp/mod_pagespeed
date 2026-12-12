@@ -141,6 +141,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Stored copies removed because the origin now answers with a response the policy refuses. Counted as removed too, unless the copy was already gone.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
+  daemon_html_epoch_read_failed:
+    "The site's purge record could not be read; the site's stored copies are treated as purged until it can. Expected to stay at zero; shown as a warning.",
   daemon_html_epoch_write_failed:
     "A purge could not be recorded on disk; the site's stored copies are then treated as purged. Expected to stay at zero; shown as a warning.",
   daemon_html_purge_remove_failed:

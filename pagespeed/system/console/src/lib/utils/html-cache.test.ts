@@ -246,9 +246,10 @@ describe("serve-variants", () => {
     expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html-v9\n" })).toBeNull();
   });
 
-  it("shows exactly the fourteen warning counters, only when they moved and the cache is on", () => {
+  it("shows exactly the fifteen warning counters, only when they moved and the cache is on", () => {
     expect(HTML_CACHE_WARNINGS.map(([n]) => n)).toEqual([
       "daemon_html_sidecar_unpaired_stale",
+      "daemon_html_epoch_read_failed",
       "daemon_html_epoch_write_failed",
       "daemon_html_purge_remove_failed",
       "daemon_html_refused_url_disagree",
@@ -280,7 +281,7 @@ describe("serve-variants", () => {
   it("describes every counter the module registers for the engine", () => {
     const engine = [
       "stored", "refused_budget", "refused_url_disagree", "refused_request_header", "sidecar_write_failed", "sidecar_unpaired_stale",
-      "purge_race_refused", "removed", "removed_on_refusal", "restore_skipped", "epoch_write_failed",
+      "purge_race_refused", "removed", "removed_on_refusal", "restore_skipped", "epoch_read_failed", "epoch_write_failed",
       "breaker_tripped_hit_path", "breaker_tripped_content", "breaker_rearmed", "breaker_rearm_refused",
       "breaker_file_unreadable", "trip_write_failed",
       "purge_remove_failed", "serve_unavailable", "notify_sent", "notify_limited",

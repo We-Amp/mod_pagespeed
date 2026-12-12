@@ -337,6 +337,9 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_removed",
     "daemon_html_removed_on_refusal",
     "daemon_html_restore_skipped",
+    // A failed read of the site's purge-epoch file: the site's stored copies
+    // count as purged until a read succeeds.
+    "daemon_html_epoch_read_failed",
     "daemon_html_epoch_write_failed",
     "daemon_html_purge_remove_failed",
     "daemon_html_serve_unavailable",
