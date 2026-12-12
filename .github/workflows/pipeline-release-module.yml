@@ -5025,13 +5025,17 @@ jobs:
             fi
           fi
           # The body is this release's section of RELEASE_NOTES.md at the tag
-          # (the same text the website's release notes page carries). When the
-          # section is missing or empty, the generic text below is used instead.
+          # (the same text the website's release notes page carries). A final
+          # release without a section stops here, before anything is created;
+          # a pre-release falls back to the generic text below.
           if python3 -I tooling/tools/ci/release_notes_section.py extract RELEASE_NOTES.md "$VERSION" > section.md; then
             echo "::notice::release body taken from the ${VERSION} section of RELEASE_NOTES.md"
-          else
-            echo "::warning::no RELEASE_NOTES.md section for ${VERSION}; the release body uses the generic text"
+          elif [ "$IS_PRERELEASE" = true ]; then
+            echo "::warning::no RELEASE_NOTES.md section for ${VERSION}; the pre-release body uses the generic text"
             : > section.md
+          else
+            echo "::error::no RELEASE_NOTES.md section for ${VERSION}; a final release needs its section in RELEASE_NOTES.md at the tag"
+            exit 1
           fi
           {
             if [ -s section.md ]; then
