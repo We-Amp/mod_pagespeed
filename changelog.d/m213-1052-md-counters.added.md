@@ -1,4 +1,4 @@
-- **Markdown requests are counted by outcome.** Seven new statistics show what
+- **Markdown requests are counted by outcome.** Six new statistics show what
   happened to each `GET` that prefers Markdown and sends no `If-None-Match` or
   `If-Modified-Since`: `daemon_markdown_unconditional_hit` (the Markdown copy
   was sent), `_miss_no_copy` (the page is stored but has no Markdown copy yet),
