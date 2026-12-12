@@ -12,6 +12,7 @@
 
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_tick_runner.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/system/daemon_health.h"
 #include "pagespeed/kernel/base/basictypes.h"
@@ -110,14 +111,13 @@ namespace net_instaweb {
 		// would answer an agent with the HTML.
 		bool daemon_html_serves_variants() const;
 
-		// The engine's purge-poll and statistics ticks, from the request
-		// path next to FlushCacheIfNecessary, inline (an IIS request
-		// thread may block): at most one purge-poll tick per poll interval
-		// and one statistics tick per kDaemonHtmlStatisticsTickMs.
+		// The engine's purge-poll, statistics and breaker ticks, from the
+		// request path next to FlushCacheIfNecessary: each one that is due
+		// is posted to the tick thread (DaemonHtmlTickRunner), so the
+		// request never waits for the purge-epoch file or the breaker's
+		// record.  At most one purge-poll tick per poll interval and one
+		// statistics tick per DaemonHtmlTickRunner::kStatisticsTickMs.
 		void MaybeTickDaemonHtmlEngine();
-
-
-		static constexpr int64 kDaemonHtmlStatisticsTickMs = 10 * 1000;
 
 		// The capture of an HTML response finished its body, so the engine
 		// will classify it, and store or remove, when IIS releases the
@@ -190,8 +190,9 @@ namespace net_instaweb {
 		std::unique_ptr<DaemonHtmlEngine> daemon_html_engine_;
 		std::atomic<DaemonHtmlEngine*> daemon_html_engine_built_{nullptr};
 		bool daemon_html_observing_ = false;
-		std::atomic<int64> daemon_html_last_poll_tick_ms_{0};
-		std::atomic<int64> daemon_html_last_stats_tick_ms_{0};
+		// Runs the engine's ticks off the request threads; shut down before
+		// the engine goes.
+		DaemonHtmlTickRunner daemon_html_tick_runner_;
 
 		std::atomic<bool> daemon_html_final_view_missing_logged_{false};
 		std::atomic<bool> daemon_html_markdown_not_finalized_{false};

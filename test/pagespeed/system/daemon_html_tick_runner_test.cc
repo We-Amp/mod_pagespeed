@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+
+// The HTML cache engine's ticks on a thread of their own (Apache, IIS): a
+// request posts them and goes on, never waiting for the purge-epoch file.
+
+#include "pagespeed/system/daemon_html_tick_runner.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "net/instaweb/rewriter/public/rewrite_stats.h"
+#include "pagespeed/kernel/base/null_mutex.h"
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/cache/purge_set.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
+#include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_html_engine.h"
+#include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
+#include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/system/fake_daemon_volume.h"
+#include "test/pagespeed/system/injected_verdict_daemon_abi.h"
+
+namespace net_instaweb {
+namespace {
+
+using Tick = DaemonHtmlTickRunner::Tick;
+
+const int64 kNowMs = 1790000000000LL;
+const char kSite[] =
+    "2007f4b98af3e43f6c81272c8606ea77a35978dd7a5c0ee623f15036edac5831";
+// Long enough that a test which waits this long has failed.
+constexpr auto kGiveUp = std::chrono::seconds(30);
+
+// A gate a tick waits at until the test opens it.
+class Gate {
+ public:
+  void Open() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_ = true;
+    cv_.notify_all();
+  }
+  bool WaitOpen() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, kGiveUp, [this] { return open_; });
+  }
+  bool is_open() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return open_;
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool open_ = false;
+};
+
+TEST(DaemonHtmlTickRunnerTest, APostReturnsWhileItsTickIsStillRunning) {
+  DaemonHtmlTickRunner runner;
+  Gate started;
+  Gate release;
+  std::atomic<bool> finished{false};
+  std::thread::id ran_on;
+  ASSERT_TRUE(runner.Post(Tick::kStatistics, [&] {
+    ran_on = std::this_thread::get_id();
+    started.Open();
+    release.WaitOpen();
+    finished = true;
+  }));
+  // Back here while the tick waits: the caller never runs it.
+  ASSERT_TRUE(started.WaitOpen());
+  EXPECT_FALSE(finished.load());
+  EXPECT_NE(std::this_thread::get_id(), ran_on);
+  release.Open();
+  runner.ShutDown();
+  EXPECT_TRUE(finished.load());
+}
+
+TEST(DaemonHtmlTickRunnerTest, ATickIsDroppedWhileOneOfItsKindIsBusy) {
+  DaemonHtmlTickRunner runner;
+  Gate started;
+  Gate release;
+  std::atomic<int> polls{0};
+  std::atomic<int> breakers{0};
+  ASSERT_TRUE(runner.Post(Tick::kPurgePoll, [&] {
+    ++polls;
+    started.Open();
+    release.WaitOpen();
+  }));
+  ASSERT_TRUE(started.WaitOpen());
+  // Running: another purge poll is dropped, a breaker tick queues.
+  EXPECT_FALSE(runner.Post(Tick::kPurgePoll, [&] { ++polls; }));
+  EXPECT_TRUE(runner.Post(Tick::kBreaker, [&] { ++breakers; }));
+  // Queued: another breaker tick is dropped.
+  EXPECT_FALSE(runner.Post(Tick::kBreaker, [&] { ++breakers; }));
+  release.Open();
+  // Once the first is done, a purge poll is taken again.
+  const auto deadline = std::chrono::steady_clock::now() + kGiveUp;
+  bool posted = false;
+  while (!posted && std::chrono::steady_clock::now() < deadline) {
+    posted = runner.Post(Tick::kPurgePoll, [&] { ++polls; });
+    if (!posted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  EXPECT_TRUE(posted);
+  runner.ShutDown();
+  EXPECT_EQ(2, polls.load());
+  EXPECT_EQ(1, breakers.load());
+}
+
+TEST(DaemonHtmlTickRunnerTest, AShutDownDropsQueuedTicksAndWaitsForTheRunning) {
+  DaemonHtmlTickRunner runner;
+  Gate started;
+  Gate release;
+  std::atomic<bool> first_done{false};
+  std::atomic<bool> queued_ran{false};
+  ASSERT_TRUE(runner.Post(Tick::kStatistics, [&] {
+    started.Open();
+    release.WaitOpen();
+    first_done = true;
+  }));
+  ASSERT_TRUE(started.WaitOpen());
+  ASSERT_TRUE(runner.Post(Tick::kBreaker, [&] { queued_ran = true; }));
+  // A tick is running: a bounded shutdown says so and leaves it be.
+  EXPECT_FALSE(runner.ShutDownFor(10));
+  EXPECT_FALSE(first_done.load());
+  // Nothing is taken once shutting down.
+  EXPECT_FALSE(runner.Post(Tick::kPurgePoll, [] {}));
+  release.Open();
+  EXPECT_TRUE(runner.ShutDownFor(30 * 1000));
+  EXPECT_TRUE(first_done.load());
+  EXPECT_FALSE(queued_ran.load());
+}
+
+TEST(DaemonHtmlTickRunnerTest, AShutDownBeforeAnyPostStartsNoThread) {
+  DaemonHtmlTickRunner runner;
+  EXPECT_TRUE(runner.ShutDownFor(0));
+  EXPECT_FALSE(runner.Post(Tick::kPurgePoll, [] {}));
+}
+
+class Source : public DaemonHtmlPurgeSource {
+ public:
+  bool IsUrlValidIgnoringGlobal(const GoogleString& url,
+                                int64 time_ms) const override {
+    return purge_set.IsValidIgnoringGlobal(url, time_ms);
+  }
+  int64 GlobalInvalidationTimestampMs() const override {
+    return purge_set.global_invalidation_timestamp_ms();
+  }
+  bool FlushFileMtimeMs(int64* mtime_ms) const override { return false; }
+  PurgeSet purge_set{1 << 16};
+};
+
+// A purge-epoch file whose lock another process holds: once armed, a read
+// waits until the test releases it.
+class SlowEpochAbi : public InjectedVerdictDaemonAbi {
+ public:
+  explicit SlowEpochAbi(const DaemonAbi* inner)
+      : InjectedVerdictDaemonAbi(inner) {}
+
+  int CacheReadSitePurgeEpoch(void* cache, const char* site,
+                              uint64_t* out_epoch_s) const override {
+    if (armed.load()) {
+      reading.Open();
+      release.WaitOpen();
+      reads_done.fetch_add(1);
+    }
+    return InjectedVerdictDaemonAbi::CacheReadSitePurgeEpoch(cache, site,
+                                                             out_epoch_s);
+  }
+
+  std::atomic<bool> armed{false};
+  mutable Gate reading;
+  mutable Gate release;
+  mutable std::atomic<int> reads_done{0};
+};
+
+class DaemonHtmlTickRunnerEngineTest : public testing::Test {
+ protected:
+  DaemonHtmlTickRunnerEngineTest()
+      : thread_system_(Platform::CreateThreadSystem()),
+        timer_(new NullMutex, kNowMs),
+        stats_(thread_system_.get()),
+        limiter_(1),
+        abi_(&volume_) {
+    RewriteStats::InitStats(&stats_);
+    abi_.mutable_injection()->has_set_15 = true;
+    abi_.mutable_injection()->wants_markdown = 1;
+  }
+
+  std::unique_ptr<DaemonHtmlEngine> NewEngine() {
+    DaemonHtmlEngine::Config config;
+    config.mode = DaemonHtmlMode::kServeVariants;
+    config.agent_optimize = true;
+    config.host_names.primary = "www.example.test";
+    config.site = kSite;
+    config.policy_stamp = 0x5A5A;
+    DaemonHtmlEngine::Deps deps;
+    deps.substrate.abi = &abi_;
+    deps.substrate.cache = &volume_;
+    deps.purge_source = &source_;
+    deps.statistics = &stats_;
+    deps.timer = &timer_;
+    deps.handler = &handler_;
+    deps.limiter = &limiter_;
+    deps.budget = &budget_;
+    return std::make_unique<DaemonHtmlEngine>(config, deps);
+  }
+
+  std::unique_ptr<ThreadSystem> thread_system_;
+  MockTimer timer_;
+  SimpleStats stats_;
+  MockMessageHandler handler_{new NullMutex};
+  DaemonHealNotifyLimiter limiter_;
+  DaemonHtmlByteBudget budget_;
+  Source source_;
+  FakeDaemonVolume volume_;
+  SlowEpochAbi abi_;
+};
+
+// The statistics tick re-reads the site's purge epoch.  With its file's lock
+// held elsewhere the read waits; the request that found the tick due has
+// already gone on.
+TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestNeverWaitsForTheEpochRead) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  DaemonHtmlTickRunner runner;
+  abi_.armed = true;
+  runner.PostDue(engine.get(), kNowMs, /*cache_flush_poll_interval_sec=*/5);
+  // PostDue has returned; the read is in progress on the tick thread, or
+  // about to be, and cannot finish before it is released.
+  ASSERT_TRUE(abi_.reading.WaitOpen());
+  EXPECT_EQ(0, abi_.reads_done.load());
+  // Within the same intervals nothing more is posted, however many
+  // requests come by.
+  runner.PostDue(engine.get(), kNowMs + 1, 5);
+  abi_.release.Open();
+  runner.ShutDown();
+  EXPECT_EQ(1, abi_.reads_done.load());
+}
+
+}  // namespace
+}  // namespace net_instaweb
