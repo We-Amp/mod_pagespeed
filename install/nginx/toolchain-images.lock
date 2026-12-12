@@ -18,6 +18,6 @@
 #     --signer-workflow We-Amp/mod_pagespeed/.github/workflows/toolchain-images.yml \
 #     --source-ref refs/heads/master
 #
-# Current: built by toolchain-images.yml on master a1589125, 2026-11-19.
-focal=ghcr.io/we-amp/mod-pagespeed-toolchain-focal@sha256:76ac0aeaf6d47d86cdb123c7e486438f22481dfeeb0f4fcaffc81d024b27c142
-jammy=ghcr.io/we-amp/mod-pagespeed-toolchain-jammy@sha256:275954ca57a7feb96c0b2c13356889f7322c60e0f745dbbb71da9ddec96174ca
+# Current: built by toolchain-images.yml on master dce9bdaf, 2026-12-04.
+focal=ghcr.io/we-amp/mod-pagespeed-toolchain-focal@sha256:3d8850b6dfcfc453b2b3e71d04b3df29a81cfe9671355d7835f120bf1b137811
+jammy=ghcr.io/we-amp/mod-pagespeed-toolchain-jammy@sha256:5ababe541fe8beec4f232c406f7fa2f1892e4af3dbd0bccfca6faeec62237b99
