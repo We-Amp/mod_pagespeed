@@ -49,8 +49,9 @@
 # Exit codes: 0 all checks passed; 1 a check failed; 2 precondition not met.
 #
 # Run as Administrator on the Hyper-V host. The guest Administrator credential
-# is -Credential, or else the runner environment's CI_IIS_VM_ADMIN_PASSWORD
-# (docs/ci/runner-environment.md); it is never printed. Windows PowerShell 5.1
+# is -Credential, or else the protected file named by CI_IIS_VM_CRED_FILE
+# (tools/ci/Get-IisGuestCredential.ps1, docs/ci/runner-environment.md); it is
+# never printed. Windows PowerShell 5.1
 # compatible; ASCII only.
 
 [CmdletBinding()]
@@ -127,9 +128,9 @@ function Wait-For([scriptblock]$Probe, [string]$What) {
 
 if (-not $VMName) { Say "PRECONDITION | no -VMName and no CI_IIS_VM_NAME"; exit 2 }
 if (-not $Credential) {
-    if (-not $env:CI_IIS_VM_ADMIN_PASSWORD) { Say "PRECONDITION | no -Credential and no CI_IIS_VM_ADMIN_PASSWORD"; exit 2 }
-    $Credential = New-Object System.Management.Automation.PSCredential("Administrator",
-        (ConvertTo-SecureString $env:CI_IIS_VM_ADMIN_PASSWORD -AsPlainText -Force))
+    . (Join-Path $PSScriptRoot '..\..\..\tools\ci\Get-IisGuestCredential.ps1')
+    try { $Credential = Get-IisGuestCredential } catch { Say "PRECONDITION | $($_.Exception.Message)"; exit 2 }
+    if (-not $Credential) { Say "PRECONDITION | no -Credential and no CI_IIS_VM_CRED_FILE"; exit 2 }
 }
 
 $session = New-PSSession -VMName $VMName -Credential $Credential
