@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
@@ -650,6 +650,14 @@ describe("serve-cached-html", () => {
   });
 });
 
+// The module's gap table source. Absent when only the console directory is
+// checked out (a CI job whose sparse checkout predates these files): the two
+// tests that compare against it are skipped then, as the message-template
+// drift test is; test/doctor/serve_gap_tables.py checks the rows as well.
+const SERVE_GAPS_H = new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.h", import.meta.url);
+const SERVE_GAPS_CC = new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.cc", import.meta.url);
+const SERVE_GAPS_PRESENT = existsSync(SERVE_GAPS_H) && existsSync(SERVE_GAPS_CC);
+
 describe("htmlCacheGaps", () => {
   const NOW_MS = 1_800_000_000_000;
   const NOW_S = NOW_MS / 1000;
@@ -692,13 +700,13 @@ describe("htmlCacheGaps", () => {
     expect(gaps.blocking).toEqual([]);
   });
 
-  it("uses the same window as the module", () => {
-    const src = readFileSync(new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.h", import.meta.url), "utf8");
+  it.skipIf(!SERVE_GAPS_PRESENT)("uses the same window as the module (skipped without the module tree)", () => {
+    const src = readFileSync(SERVE_GAPS_H, "utf8");
     expect(src).toContain(`kDaemonHtmlServeGapFreshS = ${SERVE_GAP_FRESH_S};`);
   });
 
-  it("carries exactly the module rows of the C++ table", () => {
-    const src = readFileSync(new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.cc", import.meta.url), "utf8");
+  it.skipIf(!SERVE_GAPS_PRESENT)("carries exactly the module rows of the C++ table (skipped without the module tree)", () => {
+    const src = readFileSync(SERVE_GAPS_CC, "utf8");
     const table = src.slice(src.indexOf("// BEGIN SERVE GAP TABLE"), src.indexOf("// END SERVE GAP TABLE"));
     const rows = [...table.replace(/"\s*\n\s*"/g, "").matchAll(/\{DaemonHtmlServeGap::k\w+,\s*"(\w+)",\s*k(\w+),\s*(true|false)/g)]
       .filter((m) => m[3] === "true")
