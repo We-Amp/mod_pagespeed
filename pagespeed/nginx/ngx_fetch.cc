@@ -298,6 +298,7 @@ NgxFetch::NgxFetch(const GoogleString& url, AsyncFetch* async_fetch,
       parser_(async_fetch->response_headers()),
       message_handler_(message_handler),
       bytes_received_(0),
+      header_bytes_received_(0),
       fetch_start_ms_(0),
       fetch_end_ms_(0),
       done_(false),
@@ -1043,6 +1044,17 @@ void NgxFetch::ConnectionReadHandler(ngx_event_t* rev) {
   }
 }
 
+// Counts parsed status line and header bytes against the same total limit
+// as the default fetcher; false when the headers are over it.
+bool NgxFetch::AcceptHeaderBytes(size_t consumed) {
+  if (NgxFetchAcceptHeaderBytes(consumed, &header_bytes_received_)) {
+    return true;
+  }
+  message_handler()->Message(
+      kWarning, "NgxFetch %p: response headers exceed the size limit", this);
+  return false;
+}
+
 // Parse the status line: "HTTP/1.1 200 OK\r\n"
 bool NgxFetch::HandleStatusLine(ngx_connection_t* c) {
   NgxFetch* fetch = static_cast<NgxFetch*>(c->data);
@@ -1051,8 +1063,12 @@ bool NgxFetch::HandleStatusLine(ngx_connection_t* c) {
 
   // This function only works after Nginx-1.1.4. Before nginx-1.1.4,
   // ngx_http_parse_status_line didn't save http_version.
+  u_char* start = fetch->in_->pos;
   ngx_int_t n =
       ngx_http_parse_status_line(fetch->r_, fetch->in_, fetch->status_);
+  if (!fetch->AcceptHeaderBytes(fetch->in_->pos - start)) {
+    return false;
+  }
   if (n == NGX_ERROR) {  // parse status line error
     fetch->message_handler()->Message(kWarning,
                                       "NgxFetch: failed to parse status line");
@@ -1086,7 +1102,7 @@ bool NgxFetch::HandleHeader(ngx_connection_t* c) {
   ngx_log_error(NGX_LOG_DEBUG, fetch->log_, 0, "NgxFetch %p: Handle headers",
                 fetch);
 
-  if (n > size) {
+  if (n > size || !fetch->AcceptHeaderBytes(n)) {
     return false;
   } else if (fetch->parser_.headers_complete()) {
     // A HEAD response announces the length of a body it does not send, so

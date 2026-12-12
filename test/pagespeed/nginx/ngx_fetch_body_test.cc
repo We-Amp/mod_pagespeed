@@ -144,5 +144,37 @@ TEST(NgxFetchBodyTest, BodiesUnderTheLimitAreNeverTooLarge) {
   EXPECT_FALSE(NgxFetchAcceptBody(false, -1, 1000, 4096).too_large);
 }
 
+constexpr int64 kMaxHeaders = static_cast<int64>(kMaxFetchResponseHeaderBytes);
+
+TEST(NgxFetchBodyTest, HeadersUpToTheLimitAreAccepted) {
+  int64 total = 0;
+  EXPECT_TRUE(NgxFetchAcceptHeaderBytes(17, &total));
+  EXPECT_EQ(17, total);
+  EXPECT_TRUE(NgxFetchAcceptHeaderBytes(kMaxHeaders - 17, &total));
+  EXPECT_EQ(kMaxHeaders, total);
+  // Nothing more parsed keeps the total where it is.
+  EXPECT_TRUE(NgxFetchAcceptHeaderBytes(0, &total));
+}
+
+TEST(NgxFetchBodyTest, HeadersPastTheLimitFail) {
+  int64 total = kMaxHeaders;
+  EXPECT_FALSE(NgxFetchAcceptHeaderBytes(1, &total));
+  total = 0;
+  EXPECT_FALSE(NgxFetchAcceptHeaderBytes(kMaxHeaders + 1, &total));
+}
+
+TEST(NgxFetchBodyTest, HeaderBytesAddUpAcrossReads) {
+  // Many small reads, none large on its own, still reach the limit.
+  int64 total = 0;
+  const size_t kRead = 4096;
+  int64 reads = 0;
+  while (NgxFetchAcceptHeaderBytes(kRead, &total)) {
+    ++reads;
+    ASSERT_LE(reads, kMaxHeaders / static_cast<int64>(kRead));
+  }
+  EXPECT_EQ(kMaxHeaders / static_cast<int64>(kRead), reads);
+  EXPECT_GT(total, kMaxHeaders);
+}
+
 }  // namespace
 }  // namespace net_instaweb
