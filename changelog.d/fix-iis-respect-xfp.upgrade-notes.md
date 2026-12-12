@@ -6,4 +6,8 @@
   treating its pages as https. Without it, the module uses the scheme of the
   connection from the proxy. If the proxy reaches IIS on a port other than the
   default for that connection (80 for http, 443 for https), that port now
-  stays in the URL the module works with, as it does on Apache and nginx.
+  stays in the URL the module works with. Either bind the site to the default
+  port for that connection behind the proxy, or map the public address onto
+  the back-end one, for example
+  `pagespeed MapRewriteDomain https://www.example.com https://www.example.com:8080`,
+  so the URLs the module writes name the public address.
