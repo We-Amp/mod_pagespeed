@@ -59,6 +59,7 @@ tier.
 | `changes` | hosted | | path filters (see below) and the fleet scope (see "CI_SCOPE: the fleet scope of the PR tier") |
 | `guards`, `blocking-dep-scan`, `dep-scan`, `browser-js-tests`, `regen-js-diff`, `console-tests` | hosted | | the hosted checks |
 | `signing-key`, `serf-removed`, `cpp-cve-completeness`, `cpp-cve-snapshot-scan`, `upgrade-rehearsal-plan` | hosted | `changes` | the path-filtered hosted checks |
+| `selinux-policy` | hosted | `changes` | `SELinux policy module loads on EL9` (`tools/ci/check_selinux_policy_loads.sh`): compiles the optimizer daemon's policy module in the dev image with the package build's own recipe (`install/rpm/selinux/build_policy.sh`), installs it into an `almalinux:9` targeted policy store with `semodule -n -i`, and fails when it does not load or its file contexts are missing. Runs when the `selinux` filter fires: `install/rpm/selinux/`, `install/rpm/build.sh`, `docker/`, the check script and this pipeline. The dev image is built cold on the hosted runner |
 | `sidecar-tests` | hosted | `changes` | the xunit suite of the ASP.NET Core sidecar (`aspnetcore/`) under .NET 8 and .NET 10 (path-filtered, see "The sidecar native pair") |
 | `upgrade-rehearsal` | hosted | `upgrade-rehearsal-plan` | previous release to the version under test, per distro, in a booted systemd container (hosted because it needs a privileged container, which a build runner never runs); reads the public release assets only |
 | `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact |
@@ -146,7 +147,7 @@ whole entries oldest first. Either directory may be absent.
 ### Path-filtered hosted guards
 
 The `changes` job diffs a pull request against its base and publishes one
-boolean per filter (`signing_key`, `serf`, `cve`, `upgrade`, `fuzz`, `iis`, `sidecar`, `nginx_sys`, `apache_sys`). The jobs that only
+boolean per filter (`signing_key`, `serf`, `cve`, `upgrade`, `fuzz`, `iis`, `sidecar`, `nginx_sys`, `apache_sys`, `selinux`). The jobs that only
 matter when their inputs change run when their filter is true, and are skipped
 otherwise; outside a pull request every filter is true. The aggregate gate
 treats a skipped job as fine. A build runner job that depends on a filter

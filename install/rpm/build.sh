@@ -62,27 +62,13 @@ stage_install_rpm() {
     # volume and notify socket, so in-place optimization never turns on
     # without it. Compiled here, never committed as a binary; the spec's
     # %post installs it via semodule and its embedded file contexts make the
-    # labels survive restorecon/relabel. The compile needs the SELinux devel
-    # Makefile — selinux-policy-devel (rpm family) / selinux-policy-dev
-    # (deb family); the package builders (the dev CI image for the release
-    # pair build, the EL containers for the Apache legs) do not all carry
-    # it, so install it on demand rather than depending on image content.
-    if [ ! -f /usr/share/selinux/devel/Makefile ]; then
-      echo "SELinux devel Makefile missing — installing the policy-devel package"
-      if command -v apt-get >/dev/null 2>&1; then
-        apt-get install -y selinux-policy-dev >/dev/null
-      elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y --setopt=install_weak_deps=False selinux-policy-devel >/dev/null
-      fi
-    fi
+    # labels survive restorecon/relabel. The recipe, including installing
+    # the SELinux devel package on demand, is install/rpm/selinux/
+    # build_policy.sh, which CI also uses to check that the module loads on
+    # EL9 (tools/ci/check_selinux_policy_loads.sh).
     local SELINUX_BUILD="${TMPFILEDIR}/selinux"
-    install -m 755 -d "${SELINUX_BUILD}"
-    cp "${BUILDDIR}/install/rpm/selinux/pagespeed-optimizer.te" \
-      "${BUILDDIR}/install/rpm/selinux/pagespeed-optimizer.fc" \
-      "${SELINUX_BUILD}/"
-    if ! ( cd "${SELINUX_BUILD}" && \
-           make -s -f /usr/share/selinux/devel/Makefile \
-             pagespeed-optimizer.pp ); then
+    if ! bash "${BUILDDIR}/install/rpm/selinux/build_policy.sh" \
+         "${SELINUX_BUILD}"; then
       echo "error: building the SELinux policy module failed (serving-pair" \
         "builds ship it; the package builder needs selinux-policy-devel" \
         "(rpm) / selinux-policy-dev (deb) and make)" >&2
