@@ -942,6 +942,8 @@ jobs:
             pagespeed/envoy/envoy_rewrite_options.cc
             pagespeed/nginx/ngx_rewrite_options.cc
             pagespeed/system/system_rewrite_options.cc
+            pagespeed/system/daemon_html_serve_gaps.h
+            pagespeed/system/daemon_html_serve_gaps.cc
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
