@@ -42,7 +42,10 @@ import pytest
 from pagespeed_test_framework import VhostClient, require_status_ok
 from pagespeed_test_framework.client import PageSpeedClient
 
+# The module fixture "served" waits up to 30 s for the first cache answer and
+# up to WORKER_DEADLINE_S for the variants; the first test to use it pays that.
 pytestmark = [
+    pytest.mark.timeout(600),
     pytest.mark.nginx_only,
     pytest.mark.requires_fixture("rule_packs", "daemon_arm"),
 ]
