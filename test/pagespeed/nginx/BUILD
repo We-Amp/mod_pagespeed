@@ -48,6 +48,7 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http:fetch_limits",
         "//pagespeed/nginx:ngx_fetch_body",
     ],
 )

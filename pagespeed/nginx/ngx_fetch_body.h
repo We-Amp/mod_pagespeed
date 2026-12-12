@@ -41,11 +41,17 @@ struct NgxFetchBodyStep {
   bool complete;
   // True when more bytes arrived than the response announced.
   bool overflow;
+  // True when the body is over kMaxFetchResponseBodyBytes, announced or
+  // received: nothing is accepted and the fetch must fail.
+  bool too_large;
 };
 
 // Accounts for `available` newly read body bytes, given the bytes already
 // received.  When the content length is unknown, every byte is accepted
-// and the body completes only when the connection closes.
+// and the body completes only when the connection closes.  A body over
+// kMaxFetchResponseBodyBytes (pagespeed/kernel/http/fetch_limits.h),
+// whether announced by its content length or received without one, is
+// flagged too_large instead.
 NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
                                     int64 content_length, int64 bytes_received,
                                     size_t available);
