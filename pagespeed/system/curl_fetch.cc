@@ -143,6 +143,15 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
                      static_cast<long>(timeout_ms));
   }
 
+  // Idle connection cap (see set_idle_connection_timeout_ms()): libcurl
+  // takes whole seconds; round up, so a sub-second cap does not become 0,
+  // which libcurl reads as no limit at all.
+  int64 idle_timeout_ms = fetcher->idle_connection_timeout_ms();
+  if (idle_timeout_ms > 0) {
+    curl_easy_setopt(curl_handle_, CURLOPT_MAXAGE_CONN,
+                     static_cast<long>((idle_timeout_ms + 999) / 1000));
+  }
+
   // Proxy.  Unix-domain socket connections never leave the host and never go
   // through a proxy: suppress it explicitly (not just by omission) so the
   // invariant holds regardless of libcurl version.

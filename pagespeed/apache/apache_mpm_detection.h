@@ -51,6 +51,13 @@ MpmThreadInfo QueryMpmThreadInfo();
 // child process.  Pure; exposed for testing.
 bool IsThreadedFromMpmInfo(const MpmThreadInfo& info);
 
+// True iff the MPM described by info is known to serve each connection with
+// a whole child process (prefork): the query answered and the MPM is not
+// threaded at all.  Unlike !IsThreadedFromMpmInfo(), a worker or event MPM
+// with one thread per child, and an MPM that has not answered, are not
+// prefork.  Pure; exposed for testing.
+bool IsPreforkFromMpmInfo(const MpmThreadInfo& info);
+
 // What ap_mpm_query() told us about how many child processes httpd will run.
 struct MpmProcessInfo {
   // False if ap_mpm_query() could not answer.

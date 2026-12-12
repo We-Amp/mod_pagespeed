@@ -723,10 +723,30 @@ int EpochFailureLines(const GoogleString& logged, const char* operation) {
 GoogleString EpochFailureLine(const char* operation, const char* error) {
   return StrCat("DaemonHtmlCache: purge epoch ", operation, " failed for site ",
                 kSite, " (", error, "); further ", operation,
-                " failures are not logged until a ", operation, " succeeds");
+                " failures are logged at most once a minute");
 }
 
-TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
+TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsCounted) {
+  Variable* failed = stats_.GetVariable("daemon_html_epoch_read_failed");
+  abi_.mutable_injection()->epoch_read_rc = 2;  // PS_ERR_IO
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  // Every read so far failed, and each is counted.
+  const int reads = CallsOf("ps_cache_read_site_purge_epoch");
+  ASSERT_LT(0, reads);
+  EXPECT_EQ(reads, failed->Get());
+  engine->OnStatisticsTick();
+  EXPECT_EQ(reads + 1, CallsOf("ps_cache_read_site_purge_epoch"));
+  EXPECT_EQ(reads + 1, failed->Get());
+
+  // A good read is not counted.
+  abi_.mutable_injection()->epoch_read_rc = kPsOk;
+  engine->OnStatisticsTick();
+  EXPECT_EQ(reads + 2, CallsOf("ps_cache_read_site_purge_epoch"));
+  EXPECT_EQ(reads + 1, failed->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_epoch_write_failed")->Get());
+}
+
+TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerMinute) {
   abi_.mutable_injection()->epoch_read_rc = 2;  // PS_ERR_IO
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   // The constructor reads twice (its own read and the breaker's): one line,
@@ -738,13 +758,19 @@ TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
   engine->OnStatisticsTick();
   EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
 
-  // A good read re-arms the line; the next failure is logged again, with
-  // the library's reason after the class.
+  // A good read in between does not lift the limit: the next failure in the
+  // same minute is counted but not logged.
   abi_.mutable_injection()->epoch_read_rc = kPsOk;
   engine->OnStatisticsTick();
-  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
   abi_.mutable_injection()->epoch_read_rc = 3;  // PS_ERR_CORRUPTED
   volume_.last_error_message = "the purge epoch file is unreadable";
+  timer_.AdvanceMs(60 * 1000 - 1);
+  engine->OnStatisticsTick();
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+
+  // A minute after the line, the next failure is logged again, with the
+  // library's reason after the class.
+  timer_.AdvanceMs(1);
   engine->OnStatisticsTick();
   EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
   EXPECT_EQ(
@@ -752,6 +778,8 @@ TEST_F(DaemonHtmlEngineTest, AFailedEpochReadIsLoggedOncePerRunOfFailures) {
                                                 "fake error: the purge epoch "
                                                 "file is unreadable")))
       << Logged();
+  engine->OnStatisticsTick();
+  EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
 }
 
 TEST_F(DaemonHtmlEngineTest, AFailedEpochWriteIsLoggedAndHidesNoFailedRead) {
@@ -765,20 +793,24 @@ TEST_F(DaemonHtmlEngineTest, AFailedEpochWriteIsLoggedAndHidesNoFailedRead) {
   engine->OnPurgePollTick();
   EXPECT_EQ(3, CallsOf("ps_cache_write_site_purge_epoch"));
   EXPECT_EQ(3, stats_.GetVariable("daemon_html_epoch_write_failed")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_epoch_read_failed")->Get());
   EXPECT_EQ(1, EpochFailureLines(Logged(), "write"));
 
-  // A failing read still gets its own line while writes keep failing.
+  // A failing read still gets its own line while writes keep failing, in
+  // the same minute as the write's line.
   abi_.mutable_injection()->epoch_read_rc = 2;
   engine->OnStatisticsTick();
   EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
   EXPECT_EQ(1, EpochFailureLines(Logged(), "write"));
 
-  // A good write re-arms the write line.
-  abi_.mutable_injection()->epoch_write_rc = kPsOk;
+  // A minute later the write is logged again; that line does not stand in
+  // for the read, which logs again on its own next failure.
+  timer_.AdvanceMs(60 * 1000);
   engine->OnPurgePollTick();
-  source_.purge_set.UpdateGlobalInvalidationTimestampMs(kNowMs - 1000);
-  abi_.mutable_injection()->epoch_write_rc = 2;
-  engine->OnPurgePollTick();
+  EXPECT_EQ(2, EpochFailureLines(Logged(), "write"));
+  EXPECT_EQ(1, EpochFailureLines(Logged(), "read"));
+  engine->OnStatisticsTick();
+  EXPECT_EQ(2, EpochFailureLines(Logged(), "read"));
   EXPECT_EQ(2, EpochFailureLines(Logged(), "write"));
 }
 

@@ -991,6 +991,21 @@ ImageRewriteFilter::ImageRewriteFilter(RewriteDriver* driver)
 
 ImageRewriteFilter::~ImageRewriteFilter() {}
 
+namespace {
+
+// Image rewrites take from under a millisecond (a small PNG) to many seconds
+// (a large animated GIF to AVIF), so their latency histograms use
+// two-significant-digit buckets up to 10^6 ms instead of even buckets that
+// ended at 5 seconds.
+const int kImageLatencyHistogramMaxPowerOfTenMs = 6;
+
+void AddImageLatencyHistogram(Statistics* statistics, const char* name) {
+  statistics->AddHistogram(name)->SetTwoDigitBuckets(
+      kImageLatencyHistogramMaxPowerOfTenMs);
+}
+
+}  // namespace
+
 void ImageRewriteFilter::InitStats(Statistics* statistics) {
 #ifndef NDEBUG
   for (int i = 1; i < kRelatedFiltersSize; ++i) {
@@ -1022,31 +1037,31 @@ void ImageRewriteFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kImagePngLossyFallbackRejectedQuality);
   statistics->AddVariable(kImageRewriteLatencyTotalMs);
   statistics->AddUpDownCounter(kImageOngoingRewrites);
-  statistics->AddHistogram(kImageRewriteLatencyOkMs);
-  statistics->AddHistogram(kImageRewriteLatencyFailedMs);
+  AddImageLatencyHistogram(statistics, kImageRewriteLatencyOkMs);
+  AddImageLatencyHistogram(statistics, kImageRewriteLatencyFailedMs);
 
   statistics->AddVariable(kImageWebpFromGifTimeouts);
   statistics->AddVariable(kImageWebpFromPngTimeouts);
   statistics->AddVariable(kImageWebpFromJpegTimeouts);
   statistics->AddVariable(kImageWebpFromGifAnimatedTimeouts);
 
-  statistics->AddHistogram(kImageWebpFromGifSuccessMs);
-  statistics->AddHistogram(kImageWebpFromPngSuccessMs);
-  statistics->AddHistogram(kImageWebpFromJpegSuccessMs);
-  statistics->AddHistogram(kImageWebpFromGifAnimatedSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromGifSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromPngSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromJpegSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromGifAnimatedSuccessMs);
 
-  statistics->AddHistogram(kImageWebpFromGifFailureMs);
-  statistics->AddHistogram(kImageWebpFromPngFailureMs);
-  statistics->AddHistogram(kImageWebpFromJpegFailureMs);
-  statistics->AddHistogram(kImageWebpFromGifAnimatedFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromGifFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromPngFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromJpegFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpFromGifAnimatedFailureMs);
 
   statistics->AddVariable(kImageWebpWithAlphaTimeouts);
-  statistics->AddHistogram(kImageWebpWithAlphaSuccessMs);
-  statistics->AddHistogram(kImageWebpWithAlphaFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpWithAlphaSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpWithAlphaFailureMs);
 
   statistics->AddVariable(kImageWebpOpaqueTimeouts);
-  statistics->AddHistogram(kImageWebpOpaqueSuccessMs);
-  statistics->AddHistogram(kImageWebpOpaqueFailureMs);
+  AddImageLatencyHistogram(statistics, kImageWebpOpaqueSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageWebpOpaqueFailureMs);
 
   statistics->AddVariable(kImageAvifRewrites);
 
@@ -1060,15 +1075,15 @@ void ImageRewriteFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kImageAvifFromGifAnimatedOverruns);
   statistics->AddVariable(kImageAvifFromAvifOverruns);
 
-  statistics->AddHistogram(kImageAvifFromPngSuccessMs);
-  statistics->AddHistogram(kImageAvifFromJpegSuccessMs);
-  statistics->AddHistogram(kImageAvifFromGifAnimatedSuccessMs);
-  statistics->AddHistogram(kImageAvifFromAvifSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromPngSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromJpegSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromGifAnimatedSuccessMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromAvifSuccessMs);
 
-  statistics->AddHistogram(kImageAvifFromPngFailureMs);
-  statistics->AddHistogram(kImageAvifFromJpegFailureMs);
-  statistics->AddHistogram(kImageAvifFromGifAnimatedFailureMs);
-  statistics->AddHistogram(kImageAvifFromAvifFailureMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromPngFailureMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromJpegFailureMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromGifAnimatedFailureMs);
+  AddImageLatencyHistogram(statistics, kImageAvifFromAvifFailureMs);
 }
 
 void ImageRewriteFilter::Initialize() {

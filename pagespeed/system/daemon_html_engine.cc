@@ -1275,6 +1275,7 @@ struct DaemonHtmlEngine::Counters {
         removed(s->GetVariable("daemon_html_removed")),
         removed_on_refusal(s->GetVariable("daemon_html_removed_on_refusal")),
         restore_skipped(s->GetVariable("daemon_html_restore_skipped")),
+        epoch_read_failed(s->GetVariable("daemon_html_epoch_read_failed")),
         epoch_write_failed(s->GetVariable("daemon_html_epoch_write_failed")),
         purge_remove_failed(s->GetVariable("daemon_html_purge_remove_failed")),
         serve_unavailable(s->GetVariable("daemon_html_serve_unavailable")),
@@ -1387,6 +1388,7 @@ struct DaemonHtmlEngine::Counters {
   Variable* removed;
   Variable* removed_on_refusal;
   Variable* restore_skipped;
+  Variable* epoch_read_failed;
   Variable* epoch_write_failed;
   Variable* purge_remove_failed;
   Variable* serve_unavailable;
@@ -2334,21 +2336,31 @@ bool DaemonHtmlEngine::ReadSiteEpoch() {
   const int rc =
       abi->CacheReadSitePurgeEpoch(cache, config_.site.c_str(), &epoch_s);
   if (rc != kPsOk) {
-    NoteEpochFailure(&epoch_read_failure_logged_, "read", config_.site,
+    counters_->epoch_read_failed->Add(1);
+    NoteEpochFailure(&epoch_read_failure_logged_ms_, "read", config_.site,
                      DescribeEpochError(abi, rc));
-  } else {
-    epoch_read_failure_logged_.store(false, std::memory_order_relaxed);
   }
   oracle_.SetSiteEpoch(rc == kPsOk, rc == kPsOk ? epoch_s : 0);
   return rc == kPsOk;
 }
 
-void DaemonHtmlEngine::NoteEpochFailure(std::atomic<bool>* logged,
+void DaemonHtmlEngine::NoteEpochFailure(std::atomic<int64>* logged_ms,
                                         const char* operation,
                                         const GoogleString& site,
                                         const GoogleString& error) {
-  if (logged->exchange(true, std::memory_order_relaxed)) return;
   if (deps_.handler == nullptr) return;
+  // At most one line per operation per interval: of the threads that fail
+  // at once, only the one that moves the time forward logs.  Without a
+  // timer, only the first failure is logged.
+  const int64 now_ms = deps_.timer != nullptr ? deps_.timer->NowMs() : 0;
+  int64 last_ms = logged_ms->load(std::memory_order_relaxed);
+  do {
+    if (last_ms != kEpochFailureNeverLogged &&
+        now_ms - last_ms < kEpochFailureLogIntervalMs) {
+      return;
+    }
+  } while (!logged_ms->compare_exchange_weak(last_ms, now_ms,
+                                             std::memory_order_relaxed));
   // The file is beside the volume: <volume path>.purge-epoch.<site>.
   const GoogleString& volume = deps_.substrate.cache_path;
   const GoogleString beside =
@@ -2356,29 +2368,22 @@ void DaemonHtmlEngine::NoteEpochFailure(std::atomic<bool>* logged,
   deps_.handler->Message(
       kWarning,
       "DaemonHtmlCache: purge epoch %s failed for site %s%s (%s); further %s "
-      "failures are not logged until a %s succeeds",
-      operation, site.c_str(), beside.c_str(), error.c_str(), operation,
-      operation);
+      "failures are logged at most once a minute",
+      operation, site.c_str(), beside.c_str(), error.c_str(), operation);
 }
 
 void DaemonHtmlEngine::WriteEpoch(void* cache, uint64 epoch_s, bool* all_ok) {
   const DaemonAbi* abi = deps_.substrate.abi;
-  // One write flag covers every site on the cache path: the line names the
-  // first site that failed, and the flag clears only when all succeed.
-  bool ok = true;
+  // One write limit covers every site on the cache path: the line names the
+  // first site that failed in the interval.
   for (const GoogleString& site : config_.epoch_sites) {
     const int rc = abi->CacheWriteSitePurgeEpoch(cache, site.c_str(), epoch_s);
     if (rc != kPsOk) {
-      ok = false;
+      *all_ok = false;
       counters_->epoch_write_failed->Add(1);
-      NoteEpochFailure(&epoch_write_failure_logged_, "write", site,
+      NoteEpochFailure(&epoch_write_failure_logged_ms_, "write", site,
                        DescribeEpochError(abi, rc));
     }
-  }
-  if (ok) {
-    epoch_write_failure_logged_.store(false, std::memory_order_relaxed);
-  } else {
-    *all_ok = false;
   }
 }
 
@@ -2615,11 +2620,10 @@ bool DaemonHtmlEngine::PurgeSiteForRearm() {
       abi->CacheWriteSitePurgeEpoch(cache, config_.site.c_str(), now_s);
   if (rc != kPsOk) {
     counters_->epoch_write_failed->Add(1);
-    NoteEpochFailure(&epoch_write_failure_logged_, "write", config_.site,
+    NoteEpochFailure(&epoch_write_failure_logged_ms_, "write", config_.site,
                      DescribeEpochError(abi, rc));
     return false;
   }
-  epoch_write_failure_logged_.store(false, std::memory_order_relaxed);
   // Fenced here at once; every other process re-reads the epoch before it
   // leaves report-only (OnBreakerTick).
   oracle_.RaiseSiteEpoch(now_s);

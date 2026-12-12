@@ -50,6 +50,27 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// How long the resource fetcher keeps an idle connection open on the prefork
+// MPM (see CurlUrlAsyncFetcher::set_idle_connection_timeout_ms()). The module
+// mostly fetches from its own server, and under prefork each idle connection
+// holds a whole child there until the server's KeepAliveTimeout (5 s stock)
+// runs out, plus up to about 2 s of lingering close; a burst of fetches could
+// tie up a small pool. One second is at or below any KeepAliveTimeout in
+// practical use, so the fetcher normally closes first and the child is freed
+// then, not seconds later.
+//
+// The cost: a fetch that follows a quiet second opens a new connection, and
+// because the fetcher closes idle connections by replacing its libcurl multi
+// handle, that handle's DNS cache and TLS session cache go too, so the fetch
+// may also repeat a DNS lookup and do a full TLS handshake. The worker and
+// event MPMs keep idle connections cheaply (a thread, or none), gain nothing
+// from the cap and would pay that cost, so they keep libcurl's default.
+const int64 kFetcherIdleConnectionTimeoutMs = 1000;
+
+}  // namespace
+
 class ProcessContext;
 
 ApacheRewriteDriverFactory::ApacheRewriteDriverFactory(
@@ -255,6 +276,9 @@ UrlAsyncFetcher* ApacheRewriteDriverFactory::AllocateFetcher(
   fetcher->SetHttpsOptions(config->https_options());
   fetcher->SetSslCertificatesDir(config->ssl_cert_directory());
   fetcher->SetSslCertificatesFile(config->ssl_cert_file());
+  if (IsPreforkFromMpmInfo(QueryMpmThreadInfo())) {
+    fetcher->set_idle_connection_timeout_ms(kFetcherIdleConnectionTimeoutMs);
+  }
   return fetcher;
 }
 

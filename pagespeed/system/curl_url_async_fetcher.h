@@ -147,6 +147,25 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
 
   int64 timeout_ms() override { return fetch_timeout_; }
 
+  // Caps how long a connection may sit idle in the fetcher's connection cache
+  // before the fetcher closes it. 0 (the default) keeps libcurl's own policy,
+  // which reuses a connection that has been idle for up to about two minutes.
+  //
+  // With a cap, an idle connection is closed once no fetch has finished and
+  // none is in flight or queued for `ms`; while fetches keep running, libcurl
+  // drops connections idle for longer than the cap (rounded up to whole
+  // seconds) about once a second, when it next sets up a fetch. Closing an
+  // idle connection costs only a new connection for the next fetch, and frees
+  // the origin's side of it: on an Apache prefork origin that is a whole
+  // child process, held until its KeepAliveTimeout runs out otherwise.
+  // Set it before the first fetch.
+  void set_idle_connection_timeout_ms(int64 ms) {
+    idle_connection_timeout_ms_ = ms > 0 ? ms : 0;
+  }
+  int64 idle_connection_timeout_ms() const {
+    return idle_connection_timeout_ms_;
+  }
+
   ThreadSystem* thread_system() { return thread_system_; }
 
   void set_list_outstanding_urls_on_error(bool x) {
@@ -202,6 +221,14 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   // cancelled. Returns how many there were. Poll thread only.
   int AbortActiveFetches();
 
+  // With an idle cap set, closes every cached connection once the fetcher
+  // has been quiet for the cap: nothing in flight or queued, and no fetch
+  // finished within it. Poll thread only.
+  void MaybeCloseIdleConnections();
+
+  // Written by the poll thread (and, after it is joined, by the destructor);
+  // CancelActiveFetches() reads it under mutex_ to wake that thread, so the
+  // poll thread replaces it only under mutex_.
   CURLM* multi_handle_;
   CurlFetchPool active_fetches_;
   CurlFetchPool pending_fetches_;
@@ -221,6 +248,15 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   Statistics* statistics_;
   Timer* timer_;
   int64 fetch_timeout_;
+
+  // See set_idle_connection_timeout_ms(). Atomic because it is read on the
+  // poll thread and by InitCurl() on the threads that start fetches.
+  std::atomic<int64> idle_connection_timeout_ms_{0};
+  // Poll thread only: whether a fetch has finished since the cached
+  // connections were last closed, and when the last one finished
+  // (monotonic).
+  bool connections_may_be_idle_ = false;
+  int64 last_fetch_done_ms_ = 0;
 
   // SSL/TLS configuration
   GoogleString ssl_certificates_dir_;
