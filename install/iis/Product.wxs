@@ -113,6 +113,38 @@
     <SetProperty Id="WWWROOTDIR" Value="[IISWWWROOT]"
                  Before="CostFinalize" Sequence="both" />
 
+    <!-- Configuration left behind by IISpeed. The module reads
+         pagespeed.config before iiswebspeed.config in every location, and the
+         %ProgramData%\We-Amp\PageSpeed\ base before the legacy
+         %ProgramData%\We-Amp\IISWebSpeed\ one, so seeding the default
+         pagespeed.config files on such a server would hide the IISpeed
+         settings. When one is found the matching default is not installed.
+         IISPEEDSERVERCONFIG: a server-level IISpeed file, in the legacy
+         directory under either name or as iiswebspeed.config in the
+         canonical one. IISPEEDSITECONFIG: an iiswebspeed.config in the
+         default web root (the directory IIS records in PathWWWRoot). -->
+    <Property Id="IISPEEDSERVERCONFIG">
+      <DirectorySearch Id="IISpeedServerDirSearch"
+                       Path="[CommonAppDataFolder]We-Amp\IISWebSpeed" Depth="0">
+        <FileSearch Id="IISpeedServerConfigSearch" Name="iiswebspeed.config" />
+      </DirectorySearch>
+      <DirectorySearch Id="IISpeedServerDirSearch2"
+                       Path="[CommonAppDataFolder]We-Amp\IISWebSpeed" Depth="0">
+        <FileSearch Id="IISpeedServerPagespeedConfigSearch" Name="pagespeed.config" />
+      </DirectorySearch>
+      <DirectorySearch Id="CanonicalServerDirSearch"
+                       Path="[CommonAppDataFolder]We-Amp\PageSpeed" Depth="0">
+        <FileSearch Id="CanonicalServerIISpeedConfigSearch" Name="iiswebspeed.config" />
+      </DirectorySearch>
+    </Property>
+    <Property Id="IISPEEDSITECONFIG">
+      <RegistrySearch Id="IISpeedSiteConfigRootSearch" Root="HKLM"
+                      Key="SOFTWARE\Microsoft\InetStp"
+                      Name="PathWWWRoot" Type="directory">
+        <FileSearch Id="IISpeedSiteConfigSearch" Name="iiswebspeed.config" />
+      </RegistrySearch>
+    </Property>
+
     <!-- The version and build revision of the installed product, which
          InstalledVersionValue writes, read before an upgrade removes it.
          Windows Installer cannot compare the fourth field, so the package
@@ -341,11 +373,13 @@
          directory. The legacy C:\ProgramData\We-Amp\IISWebSpeed\ path
          (tier 2 of that same chain) is no longer created by fresh installs;
          iis_config_util.cpp keeps a runtime fallback on it for
-         upgrade-from-IISpeed and upgrade-from-1.1-pre-this-change customers
-         whose config survives via NeverOverwrite. -->
+         upgrade-from-IISpeed and upgrade-from-1.1-pre-this-change customers.
+         Not installed when IISPEEDSERVERCONFIG finds an IISpeed server-level
+         file: this file would otherwise take precedence over it. -->
     <Component Id="PagespeedConfig" Directory="PAGESPEEDDATA"
                Guid="A1B2C3D4-1001-4000-8000-000000000004"
-               NeverOverwrite="yes" Permanent="yes">
+               NeverOverwrite="yes" Permanent="yes"
+               Condition="NOT IISPEEDSERVERCONFIG">
       <File Id="pagespeed.config"
             Source="$(var.SrcDir)\install\iis\pagespeed.config"
             KeyPath="yes" />
@@ -360,17 +394,20 @@
          path — a bare install would otherwise be a no-op module) and so
          operators have a per-site file to edit. Its content layers LAST over
          the machine-global base, so any directive here wins for this site.
-         NeverOverwrite preserves existing IISpeed configs (and admin edits) on
-         upgrade; Permanent keeps admin edits through uninstall/reinstall.
-         Conditional on IISWWWROOT in case the registry lookup and the
-         fallback both leave the property empty on exotic setups.
+         NeverOverwrite preserves admin edits on upgrade; Permanent keeps them
+         through uninstall/reinstall. Conditional on IISWWWROOT in case the
+         registry lookup and the fallback both leave the property empty on
+         exotic setups, and not installed on a server that IISpeed configured
+         (IISPEEDSITECONFIG / IISPEEDSERVERCONFIG): it would hide the web
+         root's iiswebspeed.config and override the server-level IISpeed
+         settings for this site.
          Non-serving of this web-root config file is asserted by the
          requestFiltering deny in web.config.sample (do not rely on the IIS
          *.config default alone). -->
     <Component Id="SitePagespeedConfig" Directory="WWWROOTDIR"
                Guid="A1B2C3D4-1001-4000-8000-000000000005"
                NeverOverwrite="yes" Permanent="yes"
-               Condition="IISWWWROOT">
+               Condition="IISWWWROOT AND NOT IISPEEDSITECONFIG AND NOT IISPEEDSERVERCONFIG">
       <File Id="site_pagespeed.config"
             Name="pagespeed.config"
             Source="$(var.SrcDir)\install\iis\pagespeed.config"
