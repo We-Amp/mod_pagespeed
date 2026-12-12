@@ -171,6 +171,7 @@ cc_library(
         "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_source",
+        "//pagespeed/system:daemon_html_tick_runner",
         "//pagespeed/system:daemon_record_arm",
         "//pagespeed/system:daemon_serve_arm",
         "//pagespeed/system:curl_fetcher",

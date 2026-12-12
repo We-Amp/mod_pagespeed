@@ -869,7 +869,8 @@ void DaemonHtmlBreaker::OnTick(const std::function<bool()>& refresh_fence) {
   }
 }
 
-bool DaemonHtmlBreaker::PeekRaise() {
+bool DaemonHtmlBreaker::PeekRaise(bool* needs_tick) {
+  if (needs_tick != nullptr) *needs_tick = false;
   DaemonHtmlTripRecord record;
   const DaemonHtmlTripRead read = deps_.store->TryRead(&record);
   DaemonHtmlBreakerState raise = DaemonHtmlBreakerState::kArmed;
@@ -898,8 +899,10 @@ bool DaemonHtmlBreaker::PeekRaise() {
   // a file removed) since this process last read: adopting it needs the
   // purge epoch read again first, which is the tick's.  Until then this
   // read tells nothing, so the request is not answered from the cache.
-  return read == DaemonHtmlTripRead::kUnreadable ||
-         record.generation == adopted_.generation;
+  const bool told = read == DaemonHtmlTripRead::kUnreadable ||
+                    record.generation == adopted_.generation;
+  if (needs_tick != nullptr) *needs_tick = !told;
+  return told;
 }
 
 DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(

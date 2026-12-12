@@ -62,7 +62,8 @@ ApacheServerContext::ApacheServerContext(ApacheRewriteDriverFactory* factory,
       apache_factory_(factory),
       server_rec_(server),
       version_(version.data(), version.size()),
-      daemon_html_in_flight_(std::make_unique<ApacheDaemonHtmlInFlight>()) {
+      daemon_html_in_flight_(std::make_unique<ApacheDaemonHtmlInFlight>()),
+      daemon_html_tick_runner_(std::make_unique<DaemonHtmlTickRunner>()) {
   // We may need the message handler for error messages very early, before
   // we get to InitServerContext in ChildInit().
   set_message_handler(apache_factory_->message_handler());
@@ -90,11 +91,18 @@ ApacheServerContext::~ApacheServerContext() {
     // exit, not destroyed under it: the engine, the in-flight count, the
     // purge source the engine reads, and the daemon adapter whose handle
     // the engine's volume source hands out.
+    // The tick thread first: its queued ticks are dropped, and a running
+    // one is waited for within the same bound.
     static constexpr int64 kInFlightWaitMs = 5000;
-    if (daemon_html_in_flight_->WaitIdleFor(kInFlightWaitMs)) {
+    if (daemon_html_tick_runner_->ShutDownFor(kInFlightWaitMs) &&
+        daemon_html_in_flight_->WaitIdleFor(kInFlightWaitMs)) {
       daemon_html_engine_.reset();
     } else {
-      // Left to the process exit on purpose.
+      // Left to the process exit on purpose, with the tick thread that may
+      // still be in a tick of this engine.
+      DaemonHtmlTickRunner* const tick_runner =
+          daemon_html_tick_runner_.release();
+      static_cast<void>(tick_runner);
       DaemonHtmlEngine* const engine = daemon_html_engine_.release();
       ApacheDaemonHtmlInFlight* const in_flight =
           daemon_html_in_flight_.release();
@@ -231,8 +239,9 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     deps.handler = message_handler();
     deps.limiter = ProcessDaemonHealNotifyLimiter();
     deps.budget = ProcessDaemonHtmlByteBudget();
-    // An Apache request thread may block: the ticks' and the admin path's
-    // volume I/O runs inline.
+    // The admin path's volume I/O runs inline on its request thread; the
+    // ticks, which run on the tick thread (TickDaemonHtmlEngine), run their
+    // I/O inline there.
     deps.runner = nullptr;
     deps.log_dir = config->log_dir();
     if (deps.log_dir.empty()) {
@@ -241,6 +250,12 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     }
     daemon_html_engine_ = std::make_unique<DaemonHtmlEngine>(
         std::move(engine_config), std::move(deps));
+    // The ticks run on their own thread (TickDaemonHtmlEngine); before a
+    // serve decision the engine reads the breaker's record without waiting
+    // when the last read is a tick old, so no request is decided on a state
+    // older than one tick.
+    daemon_html_engine_->set_breaker_peek_before_serve(
+        config->cache_flush_poll_interval_sec());
     // Test equipment for the live circuit-breaker rows, from httpd's
     // environment, once per process (DaemonHtmlEngine::
     // SetPlantedForbiddenLineFileForTesting).
@@ -262,32 +277,14 @@ void ApacheServerContext::TickDaemonHtmlEngine() {
       !config->agent_optimize()) {
     return;
   }
-  const int64 now_s = timer()->NowMs() / Timer::kSecondMs;
-  // The serving conditions and the global purge, at the purge-poll
-  // interval; the site's epoch and the unpaired keys every ten seconds.
-  // One request in each process runs a tick; the others go on.
-  const int64 poll_s =
-      std::max<int64>(1, config->cache_flush_poll_interval_sec());
-  int64 last = daemon_html_poll_tick_s_.load(std::memory_order_relaxed);
-  if (now_s - last >= poll_s &&
-      daemon_html_poll_tick_s_.compare_exchange_strong(last, now_s)) {
-    DaemonHtmlEngine* engine = daemon_html_engine();
-    if (engine != nullptr) engine->OnPurgePollTick();
-  }
-  static constexpr int64 kStatisticsTickSeconds = 10;
-  last = daemon_html_stats_tick_s_.load(std::memory_order_relaxed);
-  if (now_s - last >= kStatisticsTickSeconds &&
-      daemon_html_stats_tick_s_.compare_exchange_strong(last, now_s)) {
-    DaemonHtmlEngine* engine = daemon_html_engine();
-    if (engine != nullptr) engine->OnStatisticsTick();
-  }
-  // The circuit breaker's record, at most every 5 s whatever the purge-poll
-  // setting; inline, before this request's serve decision.
   DaemonHtmlEngine* engine = daemon_html_engine();
-  if (engine != nullptr &&
-      engine->BreakerTickDue(config->cache_flush_poll_interval_sec())) {
-    engine->OnBreakerTick();
-  }
+  if (engine == nullptr) return;
+  // The serving conditions and the global purge at the purge-poll interval,
+  // the site's epoch and the unpaired keys every ten seconds, and the
+  // circuit breaker's record at most every 5 s: posted to the tick thread,
+  // so this request never waits for the purge-epoch file or the record.
+  daemon_html_tick_runner_->PostDue(engine, timer()->NowMs(),
+                                    config->cache_flush_poll_interval_sec());
 }
 
 ApacheConfig* ApacheServerContext::global_config() {

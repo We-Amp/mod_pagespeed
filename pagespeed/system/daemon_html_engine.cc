@@ -2584,7 +2584,8 @@ void DaemonHtmlEngine::set_breaker_peek_before_serve(
       BreakerTickIntervalMs(cache_flush_poll_interval_sec));
 }
 
-bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
+bool DaemonHtmlEngine::RefreshBreakerBeforeServe(bool* needs_tick) {
+  if (needs_tick != nullptr) *needs_tick = false;
   const int64 interval_ms = breaker_peek_interval_ms_.load();
   if (interval_ms <= 0 || deps_.timer == nullptr ||
       config_.mode < DaemonHtmlMode::kServeVariants) {
@@ -2594,7 +2595,7 @@ bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
   if (now_ms - breaker_fresh_ms_.load() < interval_ms) return true;
   // Raise-only and never waiting; lowering, writes and the epoch read stay
   // with the tick on the blocking runner.
-  if (!breaker_->PeekRaise()) return false;
+  if (!breaker_->PeekRaise(needs_tick)) return false;
   breaker_fresh_ms_.store(now_ms);
   return true;
 }
