@@ -96,9 +96,9 @@ bool SupportNoscriptFilter::IsAnyFilterRequiringScriptExecutionEnabled() const {
       case RewriteOptions::kLazyloadImages:
         // Native lazy loading (loading="lazy") needs no script, so it does
         // not need the noscript fallback; only the script mode does.
-        filter_enabled = request_properties->SupportsImageInlining() &&
-                         !LazyloadImagesFilter::ShouldApplyNativeMode(
-                             rewrite_driver_);
+        filter_enabled =
+            request_properties->SupportsImageInlining() &&
+            !LazyloadImagesFilter::ShouldApplyNativeMode(rewrite_driver_);
         break;
       case RewriteOptions::kLocalStorageCache:
       case RewriteOptions::kMobilize:

@@ -216,7 +216,8 @@ TEST_F(SupportNoscriptLazyloadTest, NativeModeAddsNoNoscript) {
 }
 
 TEST_F(SupportNoscriptLazyloadTest, ExplicitNativeModeAddsNoNoscript) {
-  options()->set_lazyload_images_mode(RewriteOptions::kLazyloadImagesModeNative);
+  options()->set_lazyload_images_mode(
+      RewriteOptions::kLazyloadImagesModeNative);
   EXPECT_FALSE(HasNoscriptRedirect(kChromeUserAgent)) << output_buffer_;
 }
 
