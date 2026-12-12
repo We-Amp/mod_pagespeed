@@ -57,6 +57,13 @@ bool IisHtmlCachePathIsCanonical(StringPiece target);
 // already (or the value is "*").
 GoogleString IisVaryWithAccept(StringPiece existing);
 
+// `existing` without the repeats of a Vary token (compared without case,
+// after trimming white space), keeping the first of each in its order.  A
+// value with no repeat is returned as it came; one with a repeat is
+// rejoined with ", ".  Dynamic compression appends Accept-Encoding after
+// the module has written it.
+GoogleString IisVaryWithoutDuplicates(StringPiece existing);
+
 // The first AJAX marker (DaemonHtmlAjaxMarker) of a request, or empty.
 // `header` gives the value IIS holds for a request header name (one value
 // per name, repeated lines joined with commas) and returns false when the
