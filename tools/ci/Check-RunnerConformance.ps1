@@ -125,7 +125,7 @@ if ($picked.Count -eq 0) {
     Fail 'no bash.exe for Bazel (BAZEL_SH, CI_WIN_TOOLS_DIR or MSYS2 usr\bin)'
 }
 foreach ($b in $picked) {
-    $src = if ($env:BAZEL_SH -and ($b -eq $env:BAZEL_SH)) { 'BAZEL_SH' } elseif ($b -eq $msysBash) { 'the MSYS2 default' } else { 'a bash.exe in CI_WIN_TOOLS_DIR' }
+    $src = if ($env:BAZEL_SH -and ($b -eq $env:BAZEL_SH)) { 'BAZEL_SH' } elseif ($b -eq $msysBash) { 'the MSYS2 default' } elseif ($b -eq $gitBash) { "the Git for Windows fallback" } else { 'a bash.exe in CI_WIN_TOOLS_DIR' }
     $hint = if ($b -match '\\Git\\') { " It looks like Git for Windows' bash." } else { '' }
     $gperf = Join-Path (Split-Path -Parent $b) 'gperf.exe'
     if (-not (Test-Path -LiteralPath $gperf -PathType Leaf)) {
@@ -201,6 +201,15 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 if (Test-Path -LiteralPath $vswhere) {
     $vsDir = @(& $vswhere -products * -latest -property installationPath 2>$null) | Select-Object -First 1
     if ($vsDir -and (Test-Path -LiteralPath (Join-Path $vsDir 'VC\Auxiliary\Build\vcvars64.bat'))) { $vsOk = $true }
+}
+if (-not $vsOk) {
+    # The jobs also probe the usual installation directories.
+    foreach ($d in @((Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\Community'),
+                     (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\BuildTools'),
+                     (Join-Path $env:ProgramFiles 'Microsoft Visual Studio\2022\BuildTools'),
+                     (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\2022\Community'))) {
+        if (Test-Path -LiteralPath (Join-Path $d 'VC\Auxiliary\Build\vcvars64.bat')) { $vsOk = $true; break }
+    }
 }
 if (-not $vsOk) {
     if ($Class -eq 'build') { Fail 'no Visual Studio 2022 with vcvars64.bat found (vswhere)' }
