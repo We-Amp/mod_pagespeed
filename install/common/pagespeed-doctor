@@ -1749,8 +1749,6 @@ check_agent_chain() {
     agent_skip D13 "Optimizer library" serve_mode_off "$_off"
     agent_skip D14 "Worker agents" serve_mode_off "$_off"
     agent_skip D15 "Worker markdown" serve_mode_off "$_off"
-    agent_skip D17 "Decision log" serve_mode_off "$_off"
-    agent_skip D18 "Restart order" serve_mode_off "$_off"
   fi
   agent_stats
 
@@ -1833,12 +1831,22 @@ check_agent_chain() {
   _t0=$(now_ms)
   _title="Module directives"
   _ev="[{\"AgentOptimize\":$([ "$AG_OPT_ON" = 1 ] && echo '"on"' || echo '"off"'),\"DaemonHtmlCache\":$(json_str "${AG_MODE:-off}")}]"
-  if [ "$AG_SERVE" = 1 ] && [ "$AG_OPT_ON" = 0 ]; then
+  _split=0
+  # AgentOptimize on in one virtual host and the serve mode in another: the
+  # configuration has both, but the module still reports the gap.
+  if [ "$AG_SERVE" = 1 ] && [ "$AG_OPT_ON" = 1 ] && [ -n "$AG_STATS_FILE" ] && \
+     gap_stat_current "$AG_STATS_FILE" daemon_html_serve_gap_module_agent_optimize_off; then _split=1; fi
+  if [ "$AG_SERVE" = 1 ] && { [ "$AG_OPT_ON" = 0 ] || [ "$_split" = 1 ]; }; then
     add_check D16 "$_title" fail module_agent_optimize_off S16 "DaemonHtmlCache is $(sanitize "$AG_MODE"), but $(gap_text module_agent_optimize_off what)" "$(gap_text module_agent_optimize_off fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
   elif [ "$AG_SERVE" = 0 ]; then
     add_check D16 "$_title" pass "" S16 "AgentOptimize on; $(gap_text module_report_only what) or off, so nothing is served (module_report_only). $(gap_text module_report_only fix)" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
   else
     add_check D16 "$_title" pass "" S16 "AgentOptimize on and DaemonHtmlCache $(sanitize "$AG_MODE")" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+  fi
+
+  if [ "$AG_SERVE" = 0 ]; then
+    agent_skip D17 "Decision log" serve_mode_off "$_off"
+    agent_skip D18 "Restart order" serve_mode_off "$_off"
   fi
 
   # D17: the decision log. Serving does not need it.
@@ -1879,12 +1887,18 @@ check_agent_chain() {
       _wpid=""
       [ -n "$AG_SCONF" ] && [ -r "$AG_SCONF" ] && _wpid=$(sconf_value pid)
       case "$_wpid" in ''|*[!0-9]*) _wpid="" ;; esac
+      # The pid in a file can be stale or reused (in a container the worker
+      # may be pid 1 of another namespace): trust it only when that process
+      # is an optimizer (pagespeed-optimizer, pagespeed-worker).
+      if [ -n "$_wpid" ]; then
+        case "$(cat "$PROC_ROOT/$_wpid/comm" 2>/dev/null)" in pagespeed-*) ;; *) _wpid="" ;; esac
+      fi
       _mpid=$(agent_master_pid)
       _why=""; _ev="[]"
       if [ -n "$_wpid" ] && readlink "$PROC_ROOT/$_wpid/exe" 2>/dev/null | grep -q ' (deleted)$'; then
         _why="the optimizer (pid $_wpid) still runs an executable that was replaced on disk"
         _ev="[{\"pid\":$_wpid,\"evidence\":\"exe_deleted\"}]"
-      elif [ -n "$_mpid" ] && grep -E 'pagespeed.* \(deleted\)$' "$PROC_ROOT/$_mpid/maps" >/dev/null 2>&1; then
+      elif [ -n "$_mpid" ] && grep -E '/libpagespeed\.so \(deleted\)$' "$PROC_ROOT/$_mpid/maps" >/dev/null 2>&1; then
         _why="the web server (pid $_mpid) still has an optimizer library mapped that was replaced on disk"
         _ev="[{\"pid\":$_mpid,\"evidence\":\"library_deleted\"}]"
       elif [ -n "$_wpid" ] && [ -n "$_mpid" ] && \

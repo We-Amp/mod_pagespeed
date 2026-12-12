@@ -158,6 +158,9 @@ run_agent
 check "agent: report-only: D16 passes" "[ \"\$(field D16 '.status')\" = pass ]"
 check "agent: report-only: D13 skipped serve_mode_off" "[ \"\$(field D13 '.code')\" = serve_mode_off ]"
 
+check "agent: report-only: checks come out in order D13..D18" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '[.checks[] | select(.id | test(\"^D1[3-8]\$\")) | .id] | join(\",\")')\" = D13,D14,D15,D16,D17,D18 ]"
+
 # 8c. The whole chain in order.
 agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
 run_agent
@@ -200,6 +203,15 @@ check "agent: no LogDir: D17 warns logdir_unset" "[ \"\$(field D17 '.code')\" = 
 agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/missing"; run_agent
 check "agent: LogDir does not exist: D17 warns logdir_not_writable" "[ \"\$(field D17 '.code')\" = logdir_not_writable ]"
 
+# 8d2. AgentOptimize in one virtual host, the serve mode in another: the
+# configuration has both, the module's gap statistic says otherwise.
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
+printf '%s\n' '{"variables": {"daemon_optimizer_api_minor": 17,"daemon_html_serve_gap_module_agent_optimize_off": 1799999990}, "timestamp_ms": 1800000000000}' > "$A/stats.json"; run_agent
+check "agent: split virtual hosts: D16 fails module_agent_optimize_off" "[ \"\$(field D16 '.code')\" = module_agent_optimize_off ]"
+printf '%s\n' '{"variables": {"daemon_optimizer_api_minor": 17,"daemon_html_serve_gap_module_agent_optimize_off": 1799990000}, "timestamp_ms": 1800000000000}' > "$A/stats.json"; run_agent
+check "agent: split virtual hosts: a stale gap statistic leaves D16 passing" "[ \"\$(field D16 '.status')\" = pass ]"
+agent_stats 17
+
 # 8e. D18, from a fake /proc: a deleted executable, a deleted library, a
 # worker newer than the web server while the library gap is set.
 agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
@@ -216,11 +228,17 @@ ln -s "/usr/bin/pagespeed-worker (deleted)" "$P/4242/exe"; run_agent
 check "agent: D18 warns restart_order for a deleted worker executable" "[ \"\$(field D18 '.code')\" = restart_order ] && [ \"\$(field D18 '.status')\" = warn ]"
 check "agent: D18 fix is the table's" "[ \"\$(field D18 '.fix.hint')\" = \"\$(gap_fix restart_order)\" ]"
 rm -f "$P/4242/exe"
-echo '7f00-7f01 r-xp 0 08:01 9 /usr/lib/libpagespeed_optimizer.so (deleted)' > "$P/100/maps"; run_agent
+echo '7f00-7f01 r-xp 0 08:01 9 /usr/lib/libpagespeed.so (deleted)' > "$P/100/maps"; run_agent
 check "agent: D18 warns for a deleted library mapped in the web server" "[ \"\$(field D18 '.code')\" = restart_order ]"
+echo '7f00-7f01 r-xp 0 08:01 9 /usr/lib/nginx/modules/ngx_pagespeed_module.so (deleted)' > "$P/100/maps"; run_agent
+check "agent: D18 ignores a replaced module .so" "[ \"\$(field D18 '.status')\" = pass ]"
 : > "$P/100/maps"
 agent_stats 0 30; run_agent
 check "agent: D18 warns when the worker is newer and the library gap is set" "[ \"\$(field D18 '.code')\" = restart_order ]"
+# A pid that is not an optimizer (reused, or a container's pid 1) is not trusted.
+echo systemd > "$P/4242/comm"; ln -s "/usr/bin/pagespeed-worker (deleted)" "$P/4242/exe"; run_agent
+check "agent: D18 ignores a pid whose process is not an optimizer" "[ \"\$(field D18 '.status')\" = pass ]"
+rm -f "$P/4242/exe"; echo pagespeed-worker > "$P/4242/comm"
 agent_stats 0 3600; run_agent
 check "agent: D18 ignores a stale library gap (last seen an hour ago)" "[ \"\$(field D18 '.status')\" = pass ]"
 agent_stats 17; run_agent
