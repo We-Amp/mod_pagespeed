@@ -301,6 +301,7 @@ const char RewriteOptions::kDaemonHtmlCacheAgentDefaultMaxAge[] =
     "DaemonHtmlCacheAgentDefaultMaxAge";
 const char RewriteOptions::kDaemonHtmlCacheCredentialed[] =
     "DaemonHtmlCacheCredentialed";
+const char RewriteOptions::kDaemonHtmlCacheGrace[] = "DaemonHtmlCacheGrace";
 const char RewriteOptions::kDaemonHtmlCacheIgnoreCookie[] =
     "DaemonHtmlCacheIgnoreCookie";
 const char RewriteOptions::kDaemonHtmlCacheIgnoreCookies[] =
@@ -1519,12 +1520,13 @@ void RewriteOptions::AddProperties() {
   AddBaseProperty(int64{3600}, &RewriteOptions::daemon_html_cache_max_age_,
                   "dhcma", kDaemonHtmlCacheMaxAge, kServerScope,
                   "The longest a page stored by DaemonHtmlCache "
-                  "serve-cached-html (experimental) is served, in seconds, 0 "
-                  "to 86400 "
+                  "serve-cached-html (experimental) is served, fresh or "
+                  "within DaemonHtmlCacheGrace, in seconds, 0 to 86400 "
                   "(default 3600; 0 means no cap). It only shortens the "
-                  "lifetime the origin gives a page, never extends it. "
-                  "Applies to the stored-page answer, which Apache and "
-                  "nginx give.",
+                  "lifetime the origin gives a page, never extends it, and "
+                  "bounds a grace answer of the stored page and of its "
+                  "Markdown copy alike. Applies to the stored-page answer, "
+                  "which Apache and nginx give.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
@@ -1541,9 +1543,28 @@ void RewriteOptions::AddProperties() {
                   "for a request without credentials or a blocking cookie. "
                   "Such a page is answered only to agents under "
                   "DaemonHtmlCacheServeScope agents, never under all, and "
-                  "never past DaemonHtmlCacheMaxAge. Every other refusal "
+                  "never past DaemonHtmlCacheMaxAge, grace included. Every "
+                  "other refusal "
                   "still applies. Safe only when such pages are the same "
                   "for every anonymous visitor. Needs optimizer C API 1.15.",
+                  true);
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
+  AddBaseProperty(kDaemonHtmlCacheGraceAuto,
+                  &RewriteOptions::daemon_html_cache_grace_, "dhcg",
+                  kDaemonHtmlCacheGrace, kServerScope,
+                  "How long, in seconds, 0 to 86400, a page stored by "
+                  "DaemonHtmlCache (experimental) may still be answered "
+                  "past its lifetime while a later request refreshes it "
+                  "from the origin. Never past DaemonHtmlCacheMaxAge, never "
+                  "for a page whose origin says must-revalidate, "
+                  "proxy-revalidate or no-cache, never past the origin's own "
+                  "stale-while-revalidate, and never for a request that "
+                  "sends max-age or min-fresh. Default: 3600 under "
+                  "DaemonHtmlCacheServeScope agents, 0 under all, and 0 for "
+                  "pages stored under DaemonHtmlCacheAgentDefaultMaxAge. 0 "
+                  "turns it off. Needs optimizer C API 1.18; with an older "
+                  "library only fresh pages are answered.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
@@ -3071,6 +3092,18 @@ RewriteOptions::OptionSettingResult RewriteOptions::SetOptionFromNameInternal(
           return kOptionValueInvalid;
         }
         set_option(seconds, &daemon_html_cache_agent_default_max_age_);
+        return kOptionOk;
+      } else if (option == &daemon_html_cache_grace_) {
+        // Auto (-1) is the default only: a line names a number of seconds.
+        int64 seconds = 0;
+        if (!StringToInt64(value, &seconds) || seconds < 0 ||
+            seconds > kDaemonHtmlCacheMaxAgeLimitS) {
+          StrAppend(error_detail, kDaemonHtmlCacheGrace,
+                    " takes a number of seconds from 0 to ",
+                    Integer64ToString(kDaemonHtmlCacheMaxAgeLimitS));
+          return kOptionValueInvalid;
+        }
+        set_option(seconds, &daemon_html_cache_grace_);
         return kOptionOk;
       } else if (option == &daemon_html_cache_ignore_cookie_) {
         if (!IsValidDaemonHtmlCacheIgnoreCookie(value)) {

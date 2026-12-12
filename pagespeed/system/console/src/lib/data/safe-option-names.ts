@@ -55,6 +55,7 @@ export const SAFE_OPTION_NAMES: ReadonlySet<string> = new Set([
   "DaemonHtmlCache",
   "DaemonHtmlCacheAgentDefaultMaxAge",
   "DaemonHtmlCacheCredentialed",
+  "DaemonHtmlCacheGrace",
   "DaemonHtmlCacheIgnoreCookie",
   "DaemonHtmlCacheIgnoreCookies",
   "DaemonHtmlCacheMaxAge",

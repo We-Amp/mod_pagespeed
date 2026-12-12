@@ -1260,6 +1260,9 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheServeSettingsParse) {
   EXPECT_EQ(3600, options_.daemon_html_cache_max_age_s());
   // Shipped off.
   EXPECT_EQ(0, options_.daemon_html_cache_agent_default_max_age_s());
+  // Auto: resolved per scope and entry by the engine.
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheGraceAuto,
+            options_.daemon_html_cache_grace_s());
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheCredentialedAnonymousOnly,
             options_.daemon_html_cache_credentialed());
   EXPECT_TRUE(options_.daemon_html_cache_ignore_cookies());
@@ -1321,6 +1324,17 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheServeSettingsParse) {
   }
   EXPECT_EQ(300, options_.daemon_html_cache_agent_default_max_age_s());
 
+  // DaemonHtmlCacheGrace: seconds; auto (-1) is the default only.
+  EXPECT_EQ(kOk, set("DaemonHtmlCacheGrace", "0"));
+  EXPECT_EQ(0, options_.daemon_html_cache_grace_s());
+  EXPECT_EQ(kOk, set("DaemonHtmlCacheGrace", "86400"));
+  EXPECT_EQ(86400, options_.daemon_html_cache_grace_s());
+  EXPECT_EQ(kOk, set("DaemonHtmlCacheGrace", "600"));
+  for (const char* bad : {"86401", "-1", "auto", "60s", "", "1e3"}) {
+    EXPECT_EQ(kInvalid, set("DaemonHtmlCacheGrace", bad)) << bad;
+  }
+  EXPECT_EQ(600, options_.daemon_html_cache_grace_s());
+
   EXPECT_EQ(kOk, set("DaemonHtmlCacheCredentialed", "explicit-public"));
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheCredentialedExplicitPublic,
             options_.daemon_html_cache_credentialed());
@@ -1364,6 +1378,11 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheServeSettingsParse) {
                 "DaemonHtmlCacheAgentDefaultMaxAge", "10",
                 RewriteOptions::kDirectoryScope, &msg, &handler));
   EXPECT_EQ(300, options_.daemon_html_cache_agent_default_max_age_s());
+  EXPECT_NE(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromNameWithScope(
+                "DaemonHtmlCacheGrace", "10", RewriteOptions::kDirectoryScope,
+                &msg, &handler));
+  EXPECT_EQ(600, options_.daemon_html_cache_grace_s());
 
   // They change what is served from the HTML cache, never what the rewriter
   // produces: nothing they change re-keys cached work.
@@ -1393,12 +1412,16 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheLaterReleaseSettingsMerge) {
   ASSERT_EQ(RewriteOptions::kOptionOk,
             vhost.ParseAndSetOptionFromName1("DaemonHtmlCacheServeScope", "all",
                                              &msg, &handler));
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            vhost.ParseAndSetOptionFromName1("DaemonHtmlCacheGrace", "0", &msg,
+                                             &handler));
   RewriteOptions merged(&thread_system_);
   merged.Merge(global);
   merged.Merge(vhost);
   EXPECT_EQ("vhost_b", merged.daemon_html_cache_ignore_cookie());
   EXPECT_EQ(120, merged.daemon_html_cache_max_age_s());
   EXPECT_EQ(300, merged.daemon_html_cache_agent_default_max_age_s());
+  EXPECT_EQ(0, merged.daemon_html_cache_grace_s());
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheServeScopeAll,
             merged.daemon_html_cache_serve_scope());
 }
@@ -1956,6 +1979,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kDaemonHtmlCache,
       RewriteOptions::kDaemonHtmlCacheAgentDefaultMaxAge,
       RewriteOptions::kDaemonHtmlCacheCredentialed,
+      RewriteOptions::kDaemonHtmlCacheGrace,
       RewriteOptions::kDaemonHtmlCacheIgnoreCookie,
       RewriteOptions::kDaemonHtmlCacheIgnoreCookies,
       RewriteOptions::kDaemonHtmlCacheMaxAge,
