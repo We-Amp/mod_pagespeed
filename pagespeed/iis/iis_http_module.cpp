@@ -1163,6 +1163,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		if (options != nullptr) {
 			facts->options_enabled_and_allowed =
 				options->enabled() && options->IsAllowed(inner->gurl()->Spec());
+			// The value for this request's path: read from the same options at
+			// the serve point and at the store.
+			facts->agent_optimize = options->agent_optimize();
 			if (OptionContext::Compute(*options, &facts->option_context,
 				&facts->option_signature) != OptionContextStatus::kOk) {
 				facts->option_context.clear();

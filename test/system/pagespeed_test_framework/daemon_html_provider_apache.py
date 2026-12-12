@@ -76,6 +76,7 @@ PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 KNOBS = frozenset([
     "header_add", "header_always", "header_early", "expires", "auth",
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
+    "agent_optimize_off_location",
     "compress_markdown", "third_party_filter", "poll_interval_s",
     "chained_module_origin", "front_controller",
     # Serving cached HTML.
@@ -554,6 +555,10 @@ class ApacheProvider(conf.Provider):
         off = knobs.get("pagespeed_off_location")
         if off:
             v += [f"  <Location {off}>", "    ModPagespeed off", "  </Location>"]
+        agent_off = knobs.get("agent_optimize_off_location")
+        if agent_off:
+            v += [f"  <Location {agent_off}>",
+                  "    ModPagespeedAgentOptimize off", "  </Location>"]
         compress = knobs.get("compress_markdown")
         if compress:
             if isinstance(compress, dict) and compress.get("ignores_no_compress"):

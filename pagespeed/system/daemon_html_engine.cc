@@ -2692,10 +2692,14 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
   // report-only (nothing stored), a hit-path trip as serve-variants.  Below
   // C API 1.15 every serving configuration runs report-only.
   const bool below15 = Serve15SetMissing();
+  // AgentOptimize as the server sets it and as the request's own location
+  // or directory reads it: the serve gate (PrepareServe) reads the same
+  // two, so a page is never stored where its copies are not served.
+  const bool agent_optimize = config_.agent_optimize && facts.agent_optimize;
   const bool serve_mode = effective_mode() >= DaemonHtmlMode::kServeVariants &&
-                          config_.agent_optimize && !below15;
+                          agent_optimize && !below15;
   bool may_store = false;
-  if (below15 && config_.agent_optimize) {
+  if (below15 && agent_optimize) {
     NoteServe15SetMissing();
   } else if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
              UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
@@ -3699,8 +3703,12 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   // mode is read once, with the breaker's cap: a content trip serves
   // nothing, a hit-path trip only the Markdown copies.
   const DaemonHtmlMode mode = effective_mode();
+  // AgentOptimize off for the request's location or directory serves
+  // nothing there, as it is off for the whole server (StartRecording stores
+  // nothing there either).
   if (mode < DaemonHtmlMode::kServeVariants || !config_.agent_optimize ||
-      !IsSiteId(config_.site) || facts.site != config_.site) {
+      !facts.agent_optimize || !IsSiteId(config_.site) ||
+      facts.site != config_.site) {
     return pending;
   }
   // Below C API 1.15 every serving configuration runs report-only: nothing
