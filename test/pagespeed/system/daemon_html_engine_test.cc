@@ -1544,6 +1544,46 @@ TEST_F(DaemonHtmlEngineTest, APathWithoutALeadingSlashNamesNoEntry) {
   EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
 }
 
+// The unsafe-method fence outlives any servable answer: it is kept twice
+// the cap plus the longest grace window (an entry is servable until its age
+// reaches the cap, grace included); without the 1.18 set, the cap alone.
+TEST_F(DaemonHtmlEngineTest, TheUnsafeFenceIsKeptForTheCapPlusGrace) {
+  struct Case {
+    const char* what;
+    bool set_18;
+    int64 grace_s;
+    int64 retention_s;
+  };
+  const Case kCases[] = {
+      {"explicit grace", true, 3600, 2 * (600 + 3600)},
+      {"auto grace, scope all", true, -1, 2 * 600},
+      {"no 1.18 set", false, 3600, 2 * 600},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.what);
+    abi_.mutable_injection()->has_set_16 = true;
+    abi_.mutable_injection()->has_set_17 = true;
+    abi_.mutable_injection()->has_set_18 = c.set_18;
+    config_.serve_scope = kPsHtmlServeScopeAll;
+    config_.max_age_s = 600;
+    config_.grace_s = c.grace_s;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    const int64 start_ms = timer_.NowMs();
+    engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/page",
+                                             start_ms);
+    const uint32 stored_s = static_cast<uint32>(start_ms / 1000 - 1);
+    timer_.AdvanceMs(c.retention_s * 1000 - 1);
+    // Another fence's eviction pass leaves this one while it lasts.
+    engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/q",
+                                             timer_.NowMs());
+    EXPECT_TRUE(engine->oracle()->UnsafeFenced(
+        "https://www.example.test/page", stored_s));
+    timer_.AdvanceMs(1);
+    EXPECT_FALSE(engine->oracle()->UnsafeFenced(
+        "https://www.example.test/page", stored_s));
+  }
+}
+
 // A URL purge is fenced even while no volume handle can be had.
 TEST_F(DaemonHtmlEngineTest, AUrlPurgeWithoutAHandleIsStillFenced) {
   DaemonHtmlEngine::Deps deps;
@@ -2828,6 +2868,46 @@ TEST_F(DaemonHtmlNoLifetimeTest, OnlyAnAgentsLookupSendsTheAgentDefaultStamp) {
     engine->Serve(MarkdownRequest(), &port);
     ASSERT_EQ(1u, abi_.serve_requests().size()) << c.what;
     EXPECT_EQ(c.sent, abi_.serve_requests()[0].policy_stamp) << c.what;
+  }
+}
+
+// Auto grace gives an agent-default entry none (its lifetime is this
+// module's guess), counted as an agent_default veto; an ordinary entry gets
+// the auto window, and an explicit setting applies to both.
+TEST_F(DaemonHtmlNoLifetimeTest, AutoGraceIsZeroForAnAgentDefaultEntry) {
+  const uint64 kOwn = 0x5A5A;
+  const uint64 kAgent300 = DaemonHtmlAgentDefaultStamp(kOwn, 300);
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  abi_.mutable_injection()->facts.flags =
+      kPsHtmlFactsPresent | kPsHtmlFactsStoreV2 | kPsHtmlFactsAnonymousRecorded;
+  struct Case {
+    const char* what;
+    int64 grace_s;
+    uint64 entry_stamp;
+    uint32_t sent;
+    int64 vetoed;
+  };
+  const Case kCases[] = {
+      {"auto, agent-default entry", -1, kAgent300, 0, 1},
+      {"auto, ordinary entry", -1, kOwn, 3600, 0},
+      {"explicit, agent-default entry", 120, kAgent300, 120, 0},
+  };
+  for (const Case& c : kCases) {
+    ConfigureAgentDefault(300);
+    config_.grace_s = c.grace_s;
+    abi_.mutable_injection()->facts.entry_policy_stamp = c.entry_stamp;
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    const int64 vetoed_before = Count("daemon_html_grace_vetoed_agent_default");
+    engine->Serve(MarkdownRequest(), &port);
+    ASSERT_EQ(1u, abi_.serve_requests().size()) << c.what;
+    EXPECT_EQ(c.sent, abi_.serve_requests()[0].grace_s) << c.what;
+    EXPECT_EQ(vetoed_before + c.vetoed,
+              Count("daemon_html_grace_vetoed_agent_default"))
+        << c.what;
   }
 }
 
