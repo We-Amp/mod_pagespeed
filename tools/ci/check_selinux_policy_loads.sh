@@ -96,5 +96,5 @@ docker run --rm --user 0 -v "${WORK}:/w:ro" "${TARGET_IMAGE}" bash -c '
 case "${rc}" in
   0) echo "PASS: the policy module built in ${BUILDER_IMAGE} loads on ${TARGET_IMAGE}" ;;
   3) echo "::error::could not install the SELinux tools in ${TARGET_IMAGE}" >&2; exit 1 ;;
-  *) echo "::error::the policy module built in ${BUILDER_IMAGE} does not load on ${TARGET_IMAGE}; EL9 hosts would install the package without it" >&2; exit 1 ;;
+  *) echo "::error::the policy module built in ${BUILDER_IMAGE} does not load on ${TARGET_IMAGE}; hosts of that release would install the package without it" >&2; exit 1 ;;
 esac
