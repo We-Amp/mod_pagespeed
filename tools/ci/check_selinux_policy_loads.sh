@@ -59,13 +59,10 @@ fi
 # Up to six tries per image (two rounds of the helper's three), backing off
 # 20 s and 40 s inside a round and 60 s between the rounds.
 export DOCKER_PULL_RETRY_SLEEP_UNIT="${DOCKER_PULL_RETRY_SLEEP_UNIT:-20}"
-pull() {
-  docker_pull_retry "$1" && return 0
-  sleep 60
-  docker_pull_retry "$1"
-}
-pull "${BUILDER_IMAGE}"
-pull "${TARGET_IMAGE}"
+# The builder is usually the locally built dev image, which the helper
+# finds in the local store without contacting a registry.
+docker_pull_retry "${BUILDER_IMAGE}" || { sleep 60; docker_pull_retry "${BUILDER_IMAGE}"; }
+docker_pull_retry "${TARGET_IMAGE}" || { sleep 60; docker_pull_retry "${TARGET_IMAGE}"; }
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selinux-policy-check.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
