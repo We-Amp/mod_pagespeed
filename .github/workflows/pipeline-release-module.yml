@@ -3899,6 +3899,7 @@ jobs:
             /net/instaweb/public/VERSION
             /pagespeed/tools/cli/pagespeed-lint.schema.json
             /tools/ci/release_version.sh
+            /test/system/iis/test_msi_iisspeed_config_detection.ps1
           sparse-checkout-cone-mode: false
 
       - name: Stamp the module version
@@ -4003,6 +4004,17 @@ jobs:
           Get-ChildItem msi-out | Format-Table Name, Length
           $msiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $found[0].FullName).Hash.ToLower()
           Add-Content -Path $env:GITHUB_OUTPUT -Value "msi_sha256=$msiHash" -Encoding ascii
+
+      # The installer leaves an IISpeed configuration in charge: it seeds no
+      # default pagespeed.config where that would hide one. Runs the package's
+      # own searches and component conditions in a client-side session; no
+      # install.
+      - name: Check the IISpeed configuration detection
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = @(Get-ChildItem msi-out -Filter *.msi)[0].FullName
+          .\test\system\iis\test_msi_iisspeed_config_detection.ps1 -MsiPath $msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload the older installer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
