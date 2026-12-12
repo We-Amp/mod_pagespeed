@@ -113,7 +113,24 @@ PROCESS_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-process-scope-options$/,/^# END
 SERVER_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-server-scope-options$/,/^# END doctor-server-scope-options$/p' "$0" 2>/dev/null | sed -n 's/^#: //p') || SERVER_SCOPE_OPTIONS=""
 
 # Options whose value may be printed. Everything else shows as ***.
-VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting"
+VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting AgentOptimize DaemonHtmlCache"
+
+# The agent-serving gaps D13-D18 name, one `code|severity|what|fix` line per
+# row. A copy of kDaemonHtmlServeGapTable in
+# pagespeed/system/daemon_html_serve_gaps.cc; test/doctor/serve_gap_tables.py
+# fails CI when the two drift. Keep the lines as they are.
+# BEGIN SERVE GAP TABLE
+# library_missing|blocking|no optimizer library is loaded|Install pagespeed-optimizer, set DaemonSocketPath, then restart the web server.
+# library_below_1_15|blocking|the optimizer library is older than C API 1.15|Upgrade pagespeed-optimizer to C API 1.15 or later, restart it, then restart (not reload) the web server.
+# module_agent_optimize_off|blocking|AgentOptimize is off|Add AgentOptimize on next to DaemonHtmlCache, at server or virtual-host level.
+# module_report_only|info|DaemonHtmlCache is report-only|To serve agents, set DaemonHtmlCache serve-variants after reading the report-only counters.
+# worker_config_missing|blocking|the optimizer's pagespeed-shared.conf cannot be read|Start the optimizer on the volume named by DaemonVolumePath.
+# worker_agent_optimize_off|blocking|the optimizer runs with agent optimization off|Start the optimizer with --agent-optimize (Docker: PAGESPEED_AGENT_OPTIMIZE=true) and restart it.
+# worker_html_mode|blocking|the optimizer does not derive Markdown copies of stored pages|Upgrade pagespeed-optimizer (C API 1.17 derives them in html_mode full), or set html_mode to markdown-static on the optimizer.
+# logdir_unset|advisory|LogDir is not set, so the decision log is off|Set LogDir to a directory the web server user can write, for the decision log.
+# restart_order|advisory|the web server still uses an optimizer library that was replaced|Restart pagespeed-optimizer, then restart (not reload) the web server.
+# END SERVE GAP TABLE
+SERVE_GAPS=$(sed -n '/^# BEGIN SERVE GAP TABLE$/,/^# END SERVE GAP TABLE$/p' "$0" 2>/dev/null | sed -n 's/^# \([a-z_0-9]*|.*\)$/\1/p') || SERVE_GAPS=""
 
 # ---------------------------------------------------------------------------
 # Arguments.
@@ -1643,6 +1660,241 @@ check_d12() {
 }
 
 # ---------------------------------------------------------------------------
+# D13-D18: the agent-serving chain. Serving Markdown copies to agents needs
+# every link below; each check names its own, with the fix from the shared
+# gap table (SERVE_GAPS). All six are skipped unless the configuration sets
+# AgentOptimize on or a DaemonHtmlCache serve mode, so nothing changes for
+# anyone else.
+
+# Where /proc is read for D18 (tests point it at a fake tree).
+PROC_ROOT="${PAGESPEED_DOCTOR_PROC_ROOT:-/proc}"
+
+gap_text() { # CODE FIELD (what | fix)
+  case "$2" in what) _f=3 ;; fix) _f=4 ;; *) _f=1 ;; esac
+  printf '%s\n' "$SERVE_GAPS" | awk -F '|' -v c="$1" -v f="$_f" '$1 == c { print $f; exit }'
+}
+
+# A value of the shared configuration the worker writes (the last line wins).
+sconf_value() { # KEY
+  sed -n "s/^$1=//p" "$AG_SCONF" 2>/dev/null | tail -n 1 | tr -d '\r'
+}
+
+agent_stats() { # sets AG_STATS_FILE; empty when no statistics could be read
+  AG_STATS_FILE=""
+  if [ -n "${PAGESPEED_DOCTOR_STATS_FILE:-}" ]; then
+    # Test hook: use this file as the statistics page.
+    [ -r "$PAGESPEED_DOCTOR_STATS_FILE" ] && AG_STATS_FILE="$PAGESPEED_DOCTOR_STATS_FILE"
+  elif [ -s "$STATS" ] && grep -q '"variables"' "$STATS" 2>/dev/null; then
+    AG_STATS_FILE="$STATS"
+  elif [ "$TARGET_LOCAL" = 1 ]; then
+    progress "reading the statistics"
+    _p=$(fetch_stats "$TMP/stats-agent.json")
+    [ -n "$_p" ] && AG_STATS_FILE="$TMP/stats-agent.json"
+  fi
+}
+
+agent_stat_has() { # NAME
+  [ -n "$AG_STATS_FILE" ] && grep -q "\"$1\": *[0-9]" "$AG_STATS_FILE" 2>/dev/null
+}
+
+agent_master_pid() { # the lowest pid whose command name is the web server's
+  case "$SERVER" in nginx) _names="nginx" ;; *) _names="apache2 httpd" ;; esac
+  # (Globbing is off in this script, so list the directory.)
+  for _p in $(ls "$PROC_ROOT" 2>/dev/null); do
+    case "$_p" in ''|*[!0-9]*) continue ;; esac
+    [ -r "$PROC_ROOT/$_p/comm" ] || continue
+    _c=$(cat "$PROC_ROOT/$_p/comm" 2>/dev/null)
+    for _n in $_names; do
+      [ "$_c" = "$_n" ] && echo "$_p"
+    done
+  done | sort -n | head -n 1
+}
+
+proc_start() { # PID -> start time in clock ticks since boot (stat field 22)
+  sed -n 's/^.*) //p' "$PROC_ROOT/$1/stat" 2>/dev/null | awk '{ print $20 }'
+}
+
+agent_skip() { # ID TITLE CODE MESSAGE
+  add_check "$1" "$2" skip "$3" "S${1#D}" "skipped: $4" "" "" false "" "" "[]" "" 0
+}
+
+check_agent_chain() {
+  AG_OPT_ON=0; AG_SERVE=0
+  corpus_values AgentOptimize | grep -qix on && AG_OPT_ON=1
+  AG_MODE=$(corpus_values DaemonHtmlCache | tr '[:upper:]' '[:lower:]' | grep -E '^(report-only|serve-)' | tail -n 1)
+  case "$AG_MODE" in serve-*) AG_SERVE=1 ;; esac
+  if [ "$AG_OPT_ON" = 0 ] && [ "$AG_SERVE" = 0 ]; then
+    for _t in D13:Optimizer_library D14:Worker_agents D15:Worker_markdown D16:Module_directives D17:Decision_log D18:Restart_order; do
+      agent_skip "${_t%%:*}" "$(echo "${_t#*:}" | tr '_' ' ')" agent_serving_not_configured \
+        "agent serving is not configured (no AgentOptimize on and no DaemonHtmlCache serve mode)"
+    done
+    return
+  fi
+  _doc="$DOCS/html-cache/"
+  if [ "$AG_SERVE" = 0 ]; then
+    _off="DaemonHtmlCache is not set to a serve mode, so nothing is served from stored pages"
+    agent_skip D13 "Optimizer library" serve_mode_off "$_off"
+    agent_skip D14 "Worker agents" serve_mode_off "$_off"
+    agent_skip D15 "Worker markdown" serve_mode_off "$_off"
+    agent_skip D17 "Decision log" serve_mode_off "$_off"
+    agent_skip D18 "Restart order" serve_mode_off "$_off"
+  fi
+  agent_stats
+
+  # D13: the optimizer library's C API.
+  if [ "$AG_SERVE" = 1 ]; then
+    _t0=$(now_ms)
+    _title="Optimizer library"
+    if agent_stat_has daemon_optimizer_api_minor; then
+      _m=$(stat_value "$AG_STATS_FILE" daemon_optimizer_api_minor)
+      _ev="[{\"stat\":\"daemon_optimizer_api_minor\",\"value\":$_m}]"
+      if [ "$_m" -eq 0 ]; then
+        add_check D13 "$_title" fail library_missing S13 "$(gap_text library_missing what)" "$(gap_text library_missing fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      elif [ "$_m" -lt 15 ]; then
+        add_check D13 "$_title" fail library_below_1_15 S13 "$(gap_text library_below_1_15 what): C API 1.$_m" "$(gap_text library_below_1_15 fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      else
+        add_check D13 "$_title" pass "" S13 "optimizer library C API 1.$_m" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      fi
+    else
+      # No statistic (statistics off, or a module older than the statistic):
+      # infer from the optimizer package. 2.11 and later ship C API 1.15 or
+      # later.
+      _pv=$(printf '%s' "$PKG_OPTIMIZER" | sed -n 's/^\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')
+      _ev="[{\"package\":$(json_str "${PKG_OPTIMIZER:-none}"),\"inferred\":true}]"
+      if [ -z "$_pv" ]; then
+        add_check D13 "$_title" warn library_unknown S13 "cannot tell the optimizer library's C API: no daemon_optimizer_api_minor statistic and no pagespeed-optimizer package" \
+          "Enable the statistics page (see StatisticsPath), then run the doctor again." "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      elif [ "${_pv% *}" -gt 2 ] || { [ "${_pv% *}" -eq 2 ] && [ "${_pv#* }" -ge 11 ]; }; then
+        add_check D13 "$_title" pass "" S13 "pagespeed-optimizer $PKG_OPTIMIZER (C API 1.15 or later, inferred from the package version)" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      else
+        add_check D13 "$_title" fail library_below_1_15 S13 "$(gap_text library_below_1_15 what) (inferred from pagespeed-optimizer $PKG_OPTIMIZER)" "$(gap_text library_below_1_15 fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      fi
+    fi
+  fi
+
+  # D14, D15: what the worker publishes in pagespeed-shared.conf, in the
+  # parent directory of the volume directory.
+  AG_SCONF=""
+  _vol=$(corpus_values DaemonVolumePath | head -n 1)
+  if [ -n "$_vol" ]; then
+    _vol=${_vol%/}
+    AG_SCONF="$(dirname -- "$_vol")/pagespeed-shared.conf"
+  fi
+  if [ "$AG_SERVE" = 1 ]; then
+    _t0=$(now_ms)
+    _title="Worker agents"
+    if [ -z "$AG_SCONF" ] || [ ! -r "$AG_SCONF" ]; then
+      _ev="[{\"path\":$(json_str "${AG_SCONF:-DaemonVolumePath not set}")}]"
+      add_check D14 "$_title" fail worker_config_missing S14 "$(gap_text worker_config_missing what)" "$(gap_text worker_config_missing fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      agent_skip D15 "Worker markdown" worker_config_missing "depends on D14: $(gap_text worker_config_missing what)"
+    else
+      _ev="[{\"path\":$(json_str "$AG_SCONF")}]"
+      case "$(sconf_value agent_optimize_entitled)" in
+        true|1) add_check D14 "$_title" pass "" S14 "the optimizer runs with agent optimization on" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 )) ;;
+        *) add_check D14 "$_title" fail worker_agent_optimize_off S14 "$(gap_text worker_agent_optimize_off what)" "$(gap_text worker_agent_optimize_off fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 )) ;;
+      esac
+      _t0=$(now_ms)
+      _title="Worker markdown"
+      _dm=$(sconf_value derives_module_markdown)
+      _hm=$(sconf_value html_mode)
+      if [ -z "$_hm" ]; then
+        # An absent html_mode is full, unless the older disable_html says off.
+        case "$(sconf_value disable_html)" in true|1) _hm=off ;; *) _hm=full ;; esac
+      fi
+      _ev="[{\"path\":$(json_str "$AG_SCONF"),\"derives_module_markdown\":$(json_str "${_dm:-absent}"),\"html_mode\":$(json_str "$_hm")}]"
+      _derives=0
+      case "$_dm" in
+        true|1) _derives=1 ;;
+        false|0) _derives=0 ;;
+        *) case "$_hm" in markdown-static|markdown-rendered) _derives=1 ;; esac ;;
+      esac
+      if [ "$_derives" = 1 ]; then
+        add_check D15 "$_title" pass "" S15 "the optimizer derives Markdown copies of stored pages (html_mode $(sanitize "$_hm"))" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      else
+        add_check D15 "$_title" fail worker_html_mode S15 "$(gap_text worker_html_mode what) (html_mode $(sanitize "$_hm"))" "$(gap_text worker_html_mode fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      fi
+    fi
+  fi
+
+  # D16: the module's own directives.
+  _t0=$(now_ms)
+  _title="Module directives"
+  _ev="[{\"AgentOptimize\":$([ "$AG_OPT_ON" = 1 ] && echo '"on"' || echo '"off"'),\"DaemonHtmlCache\":$(json_str "${AG_MODE:-off}")}]"
+  if [ "$AG_SERVE" = 1 ] && [ "$AG_OPT_ON" = 0 ]; then
+    add_check D16 "$_title" fail module_agent_optimize_off S16 "DaemonHtmlCache is $(sanitize "$AG_MODE"), but $(gap_text module_agent_optimize_off what)" "$(gap_text module_agent_optimize_off fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+  elif [ "$AG_SERVE" = 0 ]; then
+    add_check D16 "$_title" pass "" S16 "AgentOptimize on; $(gap_text module_report_only what) or off, so nothing is served (module_report_only). $(gap_text module_report_only fix)" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+  else
+    add_check D16 "$_title" pass "" S16 "AgentOptimize on and DaemonHtmlCache $(sanitize "$AG_MODE")" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+  fi
+
+  # D17: the decision log. Serving does not need it.
+  if [ "$AG_SERVE" = 1 ]; then
+    _t0=$(now_ms)
+    _title="Decision log"
+    _ld=$(corpus_values LogDir | head -n 1)
+    if [ -z "$_ld" ]; then
+      add_check D17 "$_title" warn logdir_unset S17 "$(gap_text logdir_unset what)" "$(gap_text logdir_unset fix)" "" false "$_doc" "" "[]" "" $(( $(now_ms) - _t0 ))
+    else
+      _ev="[{\"path\":$(json_str "$_ld")}]"
+      _u=$(web_user)
+      _w=2
+      if [ -d "$_ld" ]; then
+        if [ -n "$_u" ]; then as_user_test "$_u" -w "$_ld"; _w=$?
+        elif [ -w "$_ld" ]; then _w=0; else _w=1; fi
+      fi
+      if [ ! -d "$_ld" ]; then
+        add_check D17 "$_title" warn logdir_not_writable S17 "LogDir $(sanitize "$_ld") does not exist, so the decision log is off" \
+          "Create the directory and make it writable for the web server user, or correct LogDir." "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      elif [ "$_w" = 1 ]; then
+        add_check D17 "$_title" warn logdir_not_writable S17 "${_u:-the web server user} cannot write to LogDir $(sanitize "$_ld"), so the decision log is off" \
+          "Make LogDir writable for the web server user." "ls -ld $(shquote "$_ld")" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      else
+        add_check D17 "$_title" pass "" S17 "LogDir $(sanitize "$_ld") is set" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      fi
+    fi
+  fi
+
+  # D18: the optimizer restarted, the web server not. Evidence from /proc;
+  # it can only warn.
+  if [ "$AG_SERVE" = 1 ]; then
+    _t0=$(now_ms)
+    _title="Restart order"
+    if [ ! -d "$PROC_ROOT/self" ] && [ ! -d "$PROC_ROOT/1" ]; then
+      agent_skip D18 "$_title" proc_unavailable "no process table at $PROC_ROOT"
+    else
+      _wpid=""
+      [ -n "$AG_SCONF" ] && [ -r "$AG_SCONF" ] && _wpid=$(sconf_value pid)
+      case "$_wpid" in ''|*[!0-9]*) _wpid="" ;; esac
+      _mpid=$(agent_master_pid)
+      _why=""; _ev="[]"
+      if [ -n "$_wpid" ] && readlink "$PROC_ROOT/$_wpid/exe" 2>/dev/null | grep -q ' (deleted)$'; then
+        _why="the optimizer (pid $_wpid) still runs an executable that was replaced on disk"
+        _ev="[{\"pid\":$_wpid,\"evidence\":\"exe_deleted\"}]"
+      elif [ -n "$_mpid" ] && grep -E 'pagespeed.* \(deleted\)$' "$PROC_ROOT/$_mpid/maps" >/dev/null 2>&1; then
+        _why="the web server (pid $_mpid) still has an optimizer library mapped that was replaced on disk"
+        _ev="[{\"pid\":$_mpid,\"evidence\":\"library_deleted\"}]"
+      elif [ -n "$_wpid" ] && [ -n "$_mpid" ] && \
+           { [ "$(stat_value "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_missing)" -gt 0 ] || \
+             [ "$(stat_value "${AG_STATS_FILE:-/dev/null}" daemon_html_serve_gap_library_below_1_15)" -gt 0 ]; }; then
+        _ws=$(proc_start "$_wpid"); _ms=$(proc_start "$_mpid")
+        if [ -n "$_ws" ] && [ -n "$_ms" ] && [ "$_ws" -gt "$_ms" ]; then
+          _why="the optimizer (pid $_wpid) was started after the web server (pid $_mpid), which still reports no usable library"
+          _ev="[{\"worker_pid\":$_wpid,\"master_pid\":$_mpid,\"evidence\":\"worker_newer\"}]"
+        fi
+      fi
+      if [ -n "$_why" ]; then
+        add_check D18 "$_title" warn restart_order S18 "$_why" "$(gap_text restart_order fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+      elif [ -z "$_mpid" ]; then
+        add_check D18 "$_title" pass "" S18 "no sign of a replaced optimizer (the web server process was not found, so its libraries were not checked)" "" "" false "" "" "[]" "" $(( $(now_ms) - _t0 ))
+      else
+        add_check D18 "$_title" pass "" S18 "no sign of a replaced optimizer" "" "" false "" "" "[]" "" $(( $(now_ms) - _t0 ))
+      fi
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
 # Run.
 
 # Read the configuration files first (nothing is run): the config test is
@@ -1670,6 +1922,7 @@ check_d04
 check_d05
 check_d11
 check_d12
+check_agent_chain
 
 # ---------------------------------------------------------------------------
 # Report.
@@ -1763,6 +2016,8 @@ while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_
     pass) _c=$C_PASS; _s="PASS" ;; warn) _c=$C_WARN; _s="WARN" ;;
     fail) _c=$C_FAIL; _s="FAIL" ;; *) _c=$C_SKIP; _s="SKIP" ;;
   esac
+  # D13-D18 apply only to agent serving: say nothing when it is not configured.
+  [ "$c_code" = agent_serving_not_configured ] && continue
   printf '  %s%s%s  %s %-17s %s\n' "$_c" "$_s" "$C_OFF" "$c_id" "$c_title" "$c_msg"
   if [ "$c_status" = warn ] || [ "$c_status" = fail ]; then
     [ -n "$c_hint" ] && printf '        fix: %s\n' "$c_hint"
