@@ -443,7 +443,9 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   // The grace decision of the client request this pass belongs to, kept
   // across its internal redirects (nginx: the client-request slot; Apache:
   // a note on the client request).  A port without such state answers
-  // kUndecided and drops the setting: each pass then decides on its own.
+  // kUndecided and drops the setting: each pass then decides on its own,
+  // so a pass after a leaked one could be served stale.  No port is: IIS
+  // serves only Markdown, which never leaks, and Apache and nginx keep it.
   virtual DaemonHtmlGraceDecision GraceDecision() const {
     return DaemonHtmlGraceDecision::kUndecided;
   }

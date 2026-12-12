@@ -7441,7 +7441,6 @@ ngx_int_t ps_etag_filter_init(ngx_conf_t* cf) {
   return NGX_OK;
 }
 
-// Called before configuration.
 // $pagespeed_html_cache: how the HTML cache answered the client request
 // (fresh, grace or refresh), for a log_format; not found when it did not.
 ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
@@ -7461,6 +7460,7 @@ ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
   return NGX_OK;
 }
 
+// Called before configuration.
 ngx_int_t ps_pre_init(ngx_conf_t* cf) {
   // Directories queued by an earlier configuration (one that failed before
   // ps_init_module ran) do not belong to this one.

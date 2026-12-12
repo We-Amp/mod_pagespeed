@@ -563,7 +563,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
 | `daemon_html_served_stale_grace_html`, `daemon_html_served_stale_grace_markdown` | Pages and Markdown copies answered inside the grace window (parts of `daemon_html_served_html` and `daemon_markdown_served`). |
 | `daemon_html_grace_refresh` | Requests sent to the origin to refresh a page the grace window would have answered. |
-| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`, `no-cache`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `unparsed` (a page stored before the grace window; it gets grace once stored again). |
+| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`; a `no-cache` page on the HTML path is not counted here, it falls through as `needs_validation`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `unparsed` (a page stored before the grace window; it gets grace once stored again). |
 | `daemon_html_removed_stale_refused`, `daemon_html_removed_stale_status` | Pages past their lifetime removed on a revoking answer: a `200` the store refused, or another final status. |
 
 ## IIS

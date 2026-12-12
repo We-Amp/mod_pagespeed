@@ -452,7 +452,8 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
 };
 
 const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
-    // The origin said must-revalidate, proxy-revalidate or no-cache.
+    // The origin said must-revalidate or proxy-revalidate (a no-cache page
+    // on the HTML path falls through as needs_validation instead).
     "no_stale",
     // The origin sent s-maxage without stale-while-revalidate.
     "s_maxage",

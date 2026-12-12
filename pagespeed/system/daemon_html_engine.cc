@@ -4583,12 +4583,13 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       coded_body && !not_modified && port->CodedAnswerReplacedByPlain();
   const int sent_coding = replaced ? kPsMarkdownEncodingIdentity : coding;
   if (replaced) counters_->coded_fallback->Add(1);
-  if (stale_markdown) counters_->served_stale_grace_markdown->Add(1);
   port->NoteHtmlCacheAnswer(stale_markdown ? "grace" : "fresh");
   if (not_modified) {
     counters_->markdown_not_modified->Add(1);
   } else {
     counters_->markdown_served->Add(1);
+    // Part of daemon_markdown_served, so never a 304.
+    if (stale_markdown) counters_->served_stale_grace_markdown->Add(1);
     if (facts.front_controller_hop || facts.target_rewritten) {
       counters_->markdown_internal_served->Add(1);
     }
