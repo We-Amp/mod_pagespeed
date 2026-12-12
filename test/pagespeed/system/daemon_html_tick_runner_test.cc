@@ -110,6 +110,11 @@ TEST(DaemonHtmlTickRunnerTest, ATickIsDroppedWhileOneOfItsKindIsBusy) {
     if (!posted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   EXPECT_TRUE(posted);
+  // A shutdown drops queued ticks: let both run first.
+  while ((polls.load() < 2 || breakers.load() < 1) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
   runner.ShutDown();
   EXPECT_EQ(2, polls.load());
   EXPECT_EQ(1, breakers.load());
