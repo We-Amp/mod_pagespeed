@@ -203,7 +203,8 @@ class RewriteQueryTest : public RewriteTestBase {
     ConstStringStarVector cookies;
     if (!response_headers.Lookup(HttpAttributes::kSetCookie, &cookies) ||
         cookies.size() != 1) {
-      ADD_FAILURE() << "expected one Set-Cookie: " << response_headers.ToString();
+      ADD_FAILURE() << "expected one Set-Cookie: "
+                    << response_headers.ToString();
       return "";
     }
     StringPiece cookie(*cookies[0]);
@@ -1793,8 +1794,8 @@ TEST_F(RewriteQueryTest, StickyOptionCookieKeepsEncodedValue) {
   allow_options_to_be_set_by_cookies_ = true;
 
   // The request itself applies both filters.
-  const RewriteOptions* options = ParseAndScan(
-      kHtmlUrl, "PageSpeedFilters=rewrite_css%2Ccombine_css", "");
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "PageSpeedFilters=rewrite_css%2Ccombine_css", "");
   ASSERT_TRUE(options != nullptr);
   EXPECT_TRUE(options->Enabled(RewriteOptions::kRewriteCss));
   EXPECT_TRUE(options->Enabled(RewriteOptions::kCombineCss));
@@ -1827,8 +1828,8 @@ TEST_F(RewriteQueryTest, StickyOptionCookieKeepsLiteralValue) {
   RequestHeaders request_headers;
   GoogleString out_query, out_req, out_resp;
   const RewriteOptions* options =
-      ParseAndScan(kHtmlUrl, "", cookie, &request_headers, nullptr,
-                   &out_query, &out_req, &out_resp);
+      ParseAndScan(kHtmlUrl, "", cookie, &request_headers, nullptr, &out_query,
+                   &out_req, &out_resp);
   ASSERT_TRUE(options != nullptr);
   EXPECT_TRUE(options->Enabled(RewriteOptions::kRewriteCss));
   EXPECT_TRUE(options->Enabled(RewriteOptions::kCombineCss));
@@ -1848,10 +1849,9 @@ TEST_F(RewriteQueryTest, StickyOptionCookieTamperedValueIsIgnored) {
     RequestHeaders request_headers;
     GoogleString out_query, out_req, out_resp;
     // A query option keeps the scan from returning null options.
-    const RewriteOptions* options =
-        ParseAndScan(kHtmlUrl, "PageSpeedFilters=remove_quotes", cookie,
-                     &request_headers, nullptr, &out_query, &out_req,
-                     &out_resp);
+    const RewriteOptions* options = ParseAndScan(
+        kHtmlUrl, "PageSpeedFilters=remove_quotes", cookie, &request_headers,
+        nullptr, &out_query, &out_req, &out_resp);
     ASSERT_TRUE(options != nullptr);
     EXPECT_FALSE(options->Enabled(RewriteOptions::kRewriteCss));
     EXPECT_FALSE(options->Enabled(RewriteOptions::kCombineCss));
