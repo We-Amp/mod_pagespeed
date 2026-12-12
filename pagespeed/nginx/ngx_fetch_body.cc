@@ -60,6 +60,12 @@ NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
   return step;
 }
 
+bool NgxFetchAcceptHeaderBytes(size_t consumed, int64* header_bytes_received) {
+  const uint64 total = static_cast<uint64>(*header_bytes_received) + consumed;
+  *header_bytes_received = static_cast<int64>(total);
+  return total <= kMaxFetchResponseHeaderBytes;
+}
+
 bool NgxFetchResponseHasNoBody(int status_code, bool head_request) {
   return head_request || status_code == 304 || status_code == 204;
 }
