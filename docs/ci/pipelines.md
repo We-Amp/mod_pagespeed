@@ -60,6 +60,7 @@ without a push, add `ci:full-once` instead (see "Full tier on request").
 |---|---|---|---|
 | `changes` | hosted | | path filters (see below) and the fleet scope (see "CI_SCOPE: the fleet scope of the PR tier") |
 | `guards`, `blocking-dep-scan`, `dep-scan`, `browser-js-tests`, `regen-js-diff`, `console-tests` | hosted | | the hosted checks |
+| `full-request` | hosted, merge groups only | | `Full tier requested and green`: every pull request of the group that carries `ci:full-once` has a green `Full tier result` on its current head (see "Full tier on request"); fails closed, and fails `CI gate` |
 | `signing-key`, `serf-removed`, `cpp-cve-completeness`, `cpp-cve-snapshot-scan`, `upgrade-rehearsal-plan` | hosted | `changes` | the path-filtered hosted checks |
 | `sidecar-tests` | hosted | `changes` | the xunit suite of the ASP.NET Core sidecar (`aspnetcore/`) under .NET 8 and .NET 10 (path-filtered, see "The sidecar native pair") |
 | `upgrade-rehearsal` | hosted | `upgrade-rehearsal-plan` | previous release to the version under test, per distro, in a booted systemd container (hosted because it needs a privileged container, which a build runner never runs); reads the public release assets only |
@@ -1237,7 +1238,9 @@ The full tier's jobs are named `full / <job name>` (for example
 tier" for `FULL_TIER_TRIGGER`), a dispatch with `full: true`, a labelled
 pull request or the nightly, so none of them is a required check, and
 neither is `Full tier scope`, which runs on a push only; `CI gate` covers
-them whenever they run.
+them whenever they run. `Full tier result` (from `full-on-request.yml`) is
+not a required check either: the merge group's `pr / Full tier requested
+and green` reads it for a labelled pull request, and `CI gate` needs `pr`.
 
 `ci.yml` runs in the concurrency group `ci-<ref>-run` for every event except
 `workflow_dispatch`, which runs in `ci-<ref>-dispatch`. A candidate dispatch
