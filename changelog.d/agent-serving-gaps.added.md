@@ -7,9 +7,10 @@
   `AgentOptimize on` logged nothing at all. Now the module logs one line per
   missing piece, `DaemonHtmlCache: agent serving is off: <what>; fix: <fix>`,
   when the state changes rather than for each request. Each piece also has a
-  statistic, `daemon_html_serve_gap_<code>`, counting the virtual hosts that
-  have it now (once per server process), and the admin console's HTML
-  cache panel lists them under "Serving is off because". The new statistic
+  statistic, `daemon_html_serve_gap_<code>`, holding the time a virtual host
+  was last seen with it (current while at most 10 minutes old), and the
+  admin console's HTML cache panel lists them under "Serving is off
+  because". The new statistic
   `daemon_optimizer_api_minor` gives the loaded optimizer library's C API
   minor version. Report-only with `AgentOptimize on` is logged as information,
   not a warning. Neither directive turns the other on: set both
