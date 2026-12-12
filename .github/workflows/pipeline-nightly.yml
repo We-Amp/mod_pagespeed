@@ -3589,7 +3589,7 @@ jobs:
         if: runner.environment != 'github-hosted'
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis-build
           exit $LASTEXITCODE
 
       - name: Restore vendored dependencies (cache channel)
@@ -3914,7 +3914,7 @@ jobs:
         if: runner.environment != 'github-hosted'
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis-build
           exit $LASTEXITCODE
 
       - name: Restore vendored dependencies (cache channel)

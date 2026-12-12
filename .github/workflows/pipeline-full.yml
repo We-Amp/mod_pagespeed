@@ -1567,7 +1567,7 @@ jobs:
         if: runner.environment != 'github-hosted'
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis-run
           exit $LASTEXITCODE
 
       - name: Resolve the runner environment

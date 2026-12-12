@@ -224,23 +224,29 @@ runner (or take it out of its class, see "Draining a runner") and run the
 failed jobs again. The checks are local, read no network and take well under
 five seconds; no variable value or tool location is printed.
 
-| Class | Script | Checks |
-|---|---|---|
-| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar`; `zstd` when `CI_VENDOR_DIR` or a hub target is set; `ssh` and `rsync` when a hub target is set; `CI_SLOT_CPUS` and `CI_SLOT_MEM_GB` positive integers when set; free space on the workspace file system; with `--docker` the container daemon answers; with `--bazel` one of `bazel`, `bazelisk`, `npm`; `light-native` is not a WSL guest |
-| `fleet-windows`, and `fleet-iis` jobs that build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | `bazelisk` or `bazel` on `PATH` after `CI_WIN_TOOLS_DIR`; Bazel's bash is MSYS2's (see below); `CI_SLOT_CPUS` when set; free space on the workspace drive and the `CI_WIN_BAZEL_OUTPUT_ROOT` drive; `clang-cl` from LLVM 19 that starts; NASM 2.16.03; Visual Studio 2022 with `vcvars64.bat` |
-| `fleet-iis` (IIS system tests) | `tools/ci/Check-RunnerConformance.ps1 -Class iis` | the same first four; `python` that is not the WindowsApps stub; `git`; Visual Studio only as a warning |
+A check fails only where a step of the same job (or a script it runs)
+would fail on the same condition anyway; everything else is a warning
+(`::warning` annotation and a `WARN:` summary line, the job goes on).
+
+| Class | Script | Fails on | Warns on |
+|---|---|---|---|
+| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar` missing; `zstd` missing when `CI_VENDOR_DIR` or a hub target is set; `ssh` or `rsync` missing when a hub target is set; `CI_SLOT_CPUS` or `CI_SLOT_MEM_GB` set but not a positive integer; with `--docker` no answer from the container daemon within 10 s; with `--bazel` none of `bazel`, `bazelisk`, `npm` | free space on the workspace file system below the floor; a `light-native` runner in a WSL guest |
+| `fleet-windows` build and unit-test jobs, full-tier ASan build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | no `bazelisk` or `bazel` after `CI_WIN_TOOLS_DIR`; Bazel's bash is not MSYS2's (see below); no `clang-cl`; no NASM 2.16.03; no Visual Studio 2022 with `vcvars64.bat` | `clang-cl` not LLVM 19 or not starting; `CI_SLOT_CPUS` invalid; free space on the workspace or `CI_WIN_BAZEL_OUTPUT_ROOT` drive below the floor |
+| `fleet-iis`, IIS system tests | `-Class iis` | no Bazel launcher, or the optimizer pin build's bash is not MSYS2's (see below); no usable `python`; no `git` | no Visual Studio; `CI_SLOT_CPUS`; free space |
+| `fleet-iis`, jobs that only run a downloaded module | `-Class iis-run` | no usable `python` | `CI_SLOT_CPUS`; free space |
+| `fleet-iis`, nightly jobs that build the module in a bash step | `-Class iis-build` | no NASM 2.16.03 | no Bazel launcher (the job falls back to npm); the bash pick has no `gperf.exe` (these jobs leave the pick to Bazel); `clang-cl` missing, not LLVM 19 or not starting; no Visual Studio; `CI_SLOT_CPUS`; free space |
 
 Bazel's bash on Windows: the build jobs take `BAZEL_SH`, then a `bash.exe` in
-`CI_WIN_TOOLS_DIR`, then MSYS2's, then Git for Windows' bash; the optimizer
-pin build of the IIS jobs takes `BAZEL_SH`, then MSYS2's, and puts that bash's
-directory on the build `PATH`. The genrules run `gperf`, which only MSYS2
-provides, so the gate requires `gperf.exe` next to whichever bash those orders
-pick. A runner whose `BAZEL_SH` names Git for Windows' bash, or whose
+`CI_WIN_TOOLS_DIR`, then MSYS2's, then Git for Windows' bash (class `build`);
+the optimizer pin build of the IIS system tests takes `BAZEL_SH`, then MSYS2's,
+and puts that bash's directory on the build `PATH` (class `iis`). The genrules
+run `gperf`, which only MSYS2 provides, so the gate requires `gperf.exe` next
+to the bash that class's order picks. A runner whose `BAZEL_SH` names Git for Windows' bash, or whose
 `CI_WIN_TOOLS_DIR` lists Git's `usr\bin` before MSYS2's, fails the gate.
 
 | Variable | Meaning | Without it |
 |---|---|---|
-| `CI_MIN_FREE_GB` | free-space floor in GiB for the gate (positive integer) | 10 |
+| `CI_MIN_FREE_GB` | free-space floor in GiB below which the gate warns (positive integer) | 10 |
 
 The self-test of the Linux script is `tools/ci/test_check_runner_conformance.sh`
 (hosted, in `ci.yml`). To check a runner by hand, run the script for its

@@ -60,14 +60,20 @@ run_case() {
   local out rc
   out="$(env -i PATH="${dirs}:${base}" HOME="${tmp}" GITHUB_WORKSPACE="${tmp}" \
     GITHUB_STEP_SUMMARY="${summary}" RUNNER_NAME=fake-01 \
-    CONFORMANCE_OSRELEASE_FILE="${tmp}/native" CONFORMANCE_DOCKER_TRIES=1 \
+    CONFORMANCE_OSRELEASE_FILE="${tmp}/native" \
     ${envs[@]+"${envs[@]}"} /bin/bash "${script}" "$@" 2>&1)"
   rc=$?
   local ok=true
   [ "${rc}" -eq "${want_rc}" ] || ok=false
   if [ "${want_pat}" != "-" ]; then
     grep -q -- "${want_pat}" <<< "${out}" || ok=false
-    grep -q -- "INFRA: runner nonconformant" "${summary}" || ok=false
+    if [ "${want_rc}" -eq 0 ]; then
+      # A warning: annotated and summarized, never an error.
+      grep -q -- "::warning title=Runner conformance::" <<< "${out}" || ok=false
+      grep -q -- "WARN: runner conformance" "${summary}" || ok=false
+    else
+      grep -q -- "INFRA: runner nonconformant" "${summary}" || ok=false
+    fi
   fi
   if [ "${want_rc}" -eq 0 ] && grep -q "::error" <<< "${out}"; then ok=false; fi
   if [ "${ok}" = true ]; then
@@ -100,9 +106,9 @@ mkbin "${nossh}" bash git tar zstd
 run_case hub-needs-ssh 1 "'ssh' is not on PATH" "${nossh}" -- CI_HUB_ADDR=x -- --class heavy
 
 run_case bad-slot 1 "CI_SLOT_CPUS is set but is not a positive integer" "${good}" -- CI_SLOT_CPUS=four -- --class light
-run_case disk-floor 1 "below the floor of 999999 GiB" "${good}" -- CI_MIN_FREE_GB=999999 -- --class heavy
+run_case disk-floor-warns 0 "below the floor of 999999 GiB" "${good}" -- CI_MIN_FREE_GB=999999 -- --class heavy
 
-run_case native-on-wsl 1 "runs in a WSL guest" "${good}" -- CONFORMANCE_OSRELEASE_FILE="${tmp}/wsl" -- --class light-native
+run_case native-on-wsl-warns 0 "runs in a WSL guest" "${good}" -- CONFORMANCE_OSRELEASE_FILE="${tmp}/wsl" -- --class light-native
 run_case light-on-wsl-ok 0 - "${good}" -- CONFORMANCE_OSRELEASE_FILE="${tmp}/wsl" -- --class light
 
 nobazel="${tmp}/nobazel"
@@ -111,13 +117,21 @@ run_case no-bazel 1 "none of bazel, bazelisk or npm" "${nobazel}" -- -- --class 
 run_case bazel-not-asked 0 - "${nobazel}" -- -- --class heavy
 
 run_case no-docker 1 "'docker' is not on PATH" "${nobazel}" -- -- --class heavy --docker
-run_case docker-down 1 "the docker daemon does not answer" "${tmp}/deaddocker:${nobazel}" -- -- --class light --docker
+run_case docker-down 1 "the docker daemon does not answer within 10 s" "${tmp}/deaddocker:${nobazel}" -- -- --class light --docker
 
 # Every failure is reported, not only the first.
 out="$(env -i PATH="${nobazel}:${base}" HOME="${tmp}" GITHUB_WORKSPACE="${tmp}" \
   CONFORMANCE_OSRELEASE_FILE="${tmp}/wsl" CI_SLOT_MEM_GB=0 /bin/bash "${script}" --class light-native --docker --bazel 2>&1)"
-n="$(printf '%s\n' "${out}" | grep -c '::error')"
-if [ "${n}" -eq 4 ]; then pass=$((pass + 1)); else failed=$((failed + 1)); echo "FAIL all-reported: ${n} errors, want 4"; printf '%s\n' "${out}"; fi
+n="$(grep -c '::error' <<< "${out}")"
+w="$(grep -c '::warning' <<< "${out}")"
+if [ "${n}" -eq 3 ] && [ "${w}" -eq 1 ]; then pass=$((pass + 1)); else failed=$((failed + 1)); echo "FAIL all-reported: ${n} errors (want 3), ${w} warnings (want 1)"; printf '%s\n' "${out}"; fi
+
+# Warnings alone never fail the step.
+out="$(env -i PATH="${good}:${base}" HOME="${tmp}" GITHUB_WORKSPACE="${tmp}" CI_MIN_FREE_GB=999999 \
+  CONFORMANCE_OSRELEASE_FILE="${tmp}/wsl" /bin/bash "${script}" --class light-native --docker 2>&1)"
+rc=$?
+w="$(grep -c '::warning' <<< "${out}")"
+if [ "${rc}" -eq 0 ] && [ "${w}" -eq 2 ] && grep -q '2 warnings' <<< "${out}"; then pass=$((pass + 1)); else failed=$((failed + 1)); echo "FAIL warnings-only: rc=${rc}, ${w} warnings"; printf '%s\n' "${out}"; fi
 
 # Bad usage is exit 2, not a nonconformant runner.
 env -i PATH="${good}:${base}" /bin/bash "${script}" --class windows > /dev/null 2>&1

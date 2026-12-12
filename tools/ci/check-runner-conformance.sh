@@ -15,26 +15,31 @@
 #   --bazel   the job runs Bazel on the host: bazel, bazelisk or npm (which
 #             installs bazelisk) must be on PATH
 #
-# Checks, each derived from what the jobs require:
+# Failures: only what a job step or script would fail on anyway:
 #   * bash, git and tar on PATH (every job);
 #   * zstd when the vendor tarball channel is configured (CI_VENDOR_DIR or a
 #     hub ssh target), ssh and rsync when a hub ssh target is configured;
 #   * CI_SLOT_CPUS and CI_SLOT_MEM_GB, when set, are positive integers
 #     (tools/ci/slot-budget.sh fails the job later otherwise);
-#   * free space on the workspace file system at least CI_MIN_FREE_GB
+#   * --bazel: the host-side "Ensure bazel" step needs bazel or npm;
+#   * --docker: the daemon answers one `docker info` within 10 s, as
+#     tools/ci/docker-preflight.sh in the optimizer expects.
+# Warnings only (a contract without a job line that enforces it):
+#   * free space on the workspace file system below CI_MIN_FREE_GB
 #     (default 10) GiB;
-#   * light-native: the host is not a WSL guest (the Apache system tests time
+#   * light-native: the host is a WSL guest (the Apache system tests time
 #     out there, docs/ci/pipelines.md).
 # The checks are local and bounded: no network, under a second on a healthy
-# runner. A daemon that does not answer is probed three times (about 10 s).
+# runner (up to 10 s when the daemon does not answer).
 #
 # Every failure prints one line
 #   ::error title=Runner nonconformant::INFRA: runner nonconformant: <what> ...
-# and one line in the job summary; exit 1 after all checks ran. No variable
-# value is printed. On a hosted runner the script does nothing.
+# and every warning one ::warning line; each also goes to the job summary.
+# Exit 1 after all checks ran when any check failed; warnings alone exit 0.
+# No variable value is printed. On a hosted runner the script does nothing.
 #
 # Test hooks: CONFORMANCE_OSRELEASE_FILE (default
-# /proc/sys/kernel/osrelease), CONFORMANCE_DOCKER_TRIES (default 3).
+# /proc/sys/kernel/osrelease), CONFORMANCE_DOCKER_TIMEOUT (default 10).
 # Self-test: tools/ci/test_check_runner_conformance.sh.
 
 set -uo pipefail
@@ -64,6 +69,7 @@ fi
 
 runner="${RUNNER_NAME:-unknown}"
 failures=0
+warnings=0
 checks=0
 
 fail() {
@@ -71,6 +77,14 @@ fail() {
   echo "::error title=Runner nonconformant::INFRA: runner nonconformant: $* (runner ${runner}, class ${class}). Not a failure of the change; see docs/ci/runner-environment.md."
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- INFRA: runner nonconformant: $* (runner \`${runner}\`, class \`${class}\`)" >> "${GITHUB_STEP_SUMMARY}" 2> /dev/null || true
+  fi
+}
+
+warn() {
+  warnings=$((warnings + 1))
+  echo "::warning title=Runner conformance::runner conformance: $* (runner ${runner}, class ${class}). See docs/ci/runner-environment.md."
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "- WARN: runner conformance: $* (runner \`${runner}\`, class \`${class}\`)" >> "${GITHUB_STEP_SUMMARY}" 2> /dev/null || true
   fi
 }
 
@@ -114,10 +128,10 @@ avail_kb="$(df -Pk "${where}" 2> /dev/null | awk 'NR==2 {print $4}')"
 if [[ "${avail_kb}" =~ ^[0-9]+$ ]]; then
   avail_gb=$((avail_kb / 1024 / 1024))
   if [ "${avail_gb}" -lt "${floor}" ]; then
-    fail "only ${avail_gb} GiB free on the workspace file system, below the floor of ${floor} GiB"
+    warn "only ${avail_gb} GiB free on the workspace file system, below the floor of ${floor} GiB"
   fi
 else
-  fail "cannot read the free space of the workspace file system"
+  warn "cannot read the free space of the workspace file system"
 fi
 
 # light-native: never a WSL guest.
@@ -125,7 +139,7 @@ if [ "${class}" = "light-native" ]; then
   checks=$((checks + 1))
   osrel_file="${CONFORMANCE_OSRELEASE_FILE:-/proc/sys/kernel/osrelease}"
   if grep -qiE 'microsoft|wsl' "${osrel_file}" 2> /dev/null; then
-    fail "a fleet-light-native runner runs in a WSL guest; that class is for native Linux hosts only"
+    warn "a fleet-light-native runner runs in a WSL guest; that class is for native Linux hosts only"
   fi
 fi
 
@@ -142,14 +156,10 @@ if [ "${want_docker}" = true ]; then
   if ! command -v docker > /dev/null 2>&1; then
     fail "'docker' is not on PATH (the job runs containers)"
   else
-    tries="${CONFORMANCE_DOCKER_TRIES:-3}"
-    is_pos_int "${tries}" || tries=3
-    ok=false
-    for ((i = 1; i <= tries; i++)); do
-      if timeout 3 docker info --format '{{.ServerVersion}}' > /dev/null 2>&1; then ok=true; break; fi
-      [ "${i}" -lt "${tries}" ] && sleep 2
-    done
-    [ "${ok}" = true ] || fail "the docker daemon does not answer (${tries} probes)"
+    secs="${CONFORMANCE_DOCKER_TIMEOUT:-10}"
+    is_pos_int "${secs}" || secs=10
+    timeout "${secs}" docker info --format '{{.ServerVersion}}' > /dev/null 2>&1 \
+      || fail "the docker daemon does not answer within ${secs} s"
   fi
 fi
 
@@ -157,4 +167,4 @@ if [ "${failures}" -gt 0 ]; then
   echo "runner conformance: ${failures} of ${checks} checks failed on runner ${runner} (class ${class})"
   exit 1
 fi
-echo "runner conformance ok: ${checks} checks, class ${class}"
+echo "runner conformance ok: ${checks} checks, ${warnings} warnings, class ${class}"
