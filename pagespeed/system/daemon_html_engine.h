@@ -944,7 +944,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // A server that reads off its event thread (nginx) could not queue a
   // pending serve's reads: the request goes to the origin as a fall-through
   // with reason serve_queue_full (daemon_html_fallthrough_serve_queue_full),
-  // and the pending serve is dropped unread.
+  // and the pending serve is dropped unread.  A Markdown request among them
+  // is counted in daemon_markdown_unconditional_excluded when unconditional.
   void NoteServeQueueFull(PendingServe pending);
   // Runs on the reading thread at the start of every serve's volume reads
   // (PendingServe::Read, and an inline read in FinishServe), for a port that

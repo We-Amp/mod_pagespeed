@@ -322,6 +322,17 @@ TEST_F(DaemonMarkdownUnconditionalTest, AnHtmlRequestCountsInNone) {
   EXPECT_EQ(kNone, Counted());
 }
 
+// A port that could not queue the serve's reads: excluded, counted once.
+TEST_F(DaemonMarkdownUnconditionalTest, AFullServeQueueIsExcluded) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RecordingPort port;
+  DaemonHtmlPendingServe pending = engine->PrepareServe(Request(), &port);
+  ASSERT_TRUE(pending.needs_read());
+  engine->NoteServeQueueFull(std::move(pending));
+  EXPECT_EQ(kExcluded, Counted());
+  EXPECT_EQ(1, Counter("daemon_html_fallthrough_serve_queue_full"));
+}
+
 // A reason name with no row is counted, never dropped, and logged once.
 TEST_F(DaemonMarkdownUnconditionalTest, AReasonWithNoRowIsUnmapped) {
   std::vector<const char*>& names = abi_.mutable_injection()->reason_names;

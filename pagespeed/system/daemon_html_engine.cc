@@ -3895,6 +3895,12 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
 void DaemonHtmlEngine::NoteServeQueueFull(PendingServe pending) {
   if (pending.state_ == nullptr) return;
   CountHtmlFallThrough("serve_queue_full");
+  // A Markdown request is in the unconditional counters' population too
+  // (excluded), though not under daemon_markdown_fallthrough_<reason>.
+  if (pending.state_->kind == DaemonHtmlPendingServe::State::kMarkdown) {
+    CountUnconditional(pending.state_->facts, "serve_queue_full",
+                       DaemonMarkdownBucketFacts());
+  }
 }
 
 DaemonHtmlServeResult DaemonHtmlEngine::FinishServe(PendingServe pending) {

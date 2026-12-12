@@ -503,6 +503,16 @@ the buckets add up to all of them. `HEAD` and conditional requests are in none.
 This is not a count of first fetches: an agent that sends no validator is
 counted again on each request.
 
+Some exits are outside the buckets, and so outside their total: a request
+stopped by the mode or serving gates (the configuration does not serve, the
+library or worker does not allow serving, a host that is not configured), an
+internal request, the circuit breaker read again just before the answer is
+sent, the check that refuses a serve the credentialed policy forbids, and a
+server with no cache volume. None of them reaches `daemon_markdown_served` or
+a `daemon_markdown_fallthrough_<reason>` counter either, and none is counted
+in `miss_no_page`. A request whose reads a server could not queue (nginx,
+`daemon_html_fallthrough_serve_queue_full`) is counted in `excluded`.
+
 | Bucket | Reasons |
 |---|---|
 | `hit` | The Markdown copy was sent. |
