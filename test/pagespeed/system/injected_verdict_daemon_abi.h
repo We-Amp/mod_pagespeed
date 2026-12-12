@@ -72,6 +72,8 @@ struct RecordedServeRequest {
   uint64_t policy_stamp = 0;
   // The 1.16 coding word, recorded from a request of the 1.15 size.
   uint32_t markdown_encoding = 0;
+  // 1.18, recorded only from a request of the full size.
+  uint32_t grace_s = 0;
   // The verdict's struct_size as the engine stamped it, and whether every
   // byte of the buffer past it was zero when the call came in (a stale
   // verdict must be zeroed before each call).
