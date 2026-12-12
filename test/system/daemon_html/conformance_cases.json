@@ -20433,7 +20433,7 @@
       "id": "live-gate-agent-optimize-off-location",
       "runners": ["live"],
       "why": "serve: no copy where AgentOptimize is off for the location",
-      "ports": ["apache", "nginx"],
+      "ports": ["nginx"],
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
@@ -20465,6 +20465,46 @@
             "request": {"method": "GET", "path": "/nomd/page", "headers": [["Accept", "text/markdown"]]},
             "pre": [{"wait_markdown": {"timeout_s": 5, "expect_ready": false}}],
             "expect": {"status": 200, "content_type": "text/html", "stored": false, "vary_lacks": ["Accept"]}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-gate-agent-optimize-off-location-apache",
+      "runners": ["live"],
+      "why": "serve: no copy where AgentOptimize is off for the location (the Apache lane runs CoreFilters, whose image rewriting names Accept in Vary on every page, so Vary is not asserted here)",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_optimize_off_location": "/nomd/"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 5, "expect_ready": false}}],
+            "expect": {"status": 200, "content_type": "text/html", "stored": false}
           }
         ]
       }
