@@ -114,7 +114,7 @@ struct HtmlServeInjection {
       "scope", "capped", "conditional", "credentialed", "legacy_entry",
       "policy_mismatch", "request_header", "path",
       // 1.16
-      "no_acceptable_encoding"};
+      "no_acceptable_encoding", "stale_grace", "stale_if_error"};
 
   // The 1.16 set.  Off by default, like the 1.15 one.
   bool has_set_16 = false;

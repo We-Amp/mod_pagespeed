@@ -338,6 +338,45 @@ TEST(DaemonHtmlAjaxMarkerTest, NamesTheMarkersTheServerPortsTreatAsAjax) {
   EXPECT_EQ(nullptr, DaemonHtmlAjaxMarker("Accept", "XMLHttpRequest"));
 }
 
+// The grace window's refresh tokens: one per stored entry per window, keyed
+// on the entry's identity and the second it was stored (a re-store starts a
+// new window at once), bounded by forgetting the oldest key.
+TEST(DaemonHtmlGraceLeakTest, OneTokenPerEntryPerWindow) {
+  DaemonHtmlGraceLeak leak;
+  const int64 now = 1790000000;
+  EXPECT_TRUE(leak.TryTake("https://a.test/p", 100, now));
+  EXPECT_FALSE(leak.TryTake("https://a.test/p", 100, now));
+  EXPECT_FALSE(leak.TryTake("https://a.test/p", 100,
+                            now + DaemonHtmlGraceLeak::kWindowS - 1));
+  // Another entry, or the same URL stored again, has its own token.
+  EXPECT_TRUE(leak.TryTake("https://a.test/q", 100, now));
+  EXPECT_TRUE(leak.TryTake("https://a.test/p", 101, now));
+  // The window over, one more request refreshes.
+  EXPECT_TRUE(leak.TryTake("https://a.test/p", 100,
+                           now + DaemonHtmlGraceLeak::kWindowS));
+  EXPECT_FALSE(leak.TryTake("https://a.test/p", 100,
+                            now + DaemonHtmlGraceLeak::kWindowS));
+  // A clock that went back never hands out a second token in the window.
+  EXPECT_TRUE(leak.TryTake("https://a.test/p", 100, now - 100));
+  EXPECT_EQ(3u, leak.size());
+}
+
+TEST(DaemonHtmlGraceLeakTest, BoundedOldestFirst) {
+  DaemonHtmlGraceLeak leak(/*capacity=*/2);
+  EXPECT_TRUE(leak.TryTake("a", 1, 10));
+  EXPECT_TRUE(leak.TryTake("b", 1, 10));
+  EXPECT_TRUE(leak.TryTake("c", 1, 10));
+  EXPECT_EQ(2u, leak.size());
+  // "a" was forgotten: its next request takes a token again.
+  EXPECT_TRUE(leak.TryTake("a", 1, 11));
+  EXPECT_FALSE(leak.TryTake("c", 1, 11));
+  // No room to keep a token: the request goes to the origin, as it would
+  // without grace.
+  DaemonHtmlGraceLeak none(/*capacity=*/0);
+  EXPECT_TRUE(none.TryTake("a", 1, 10));
+  EXPECT_TRUE(none.TryTake("a", 1, 10));
+}
+
 class InlinePort : public DaemonHtmlPort {
  public:
   bool ClearAndEmitAllowlisted(const DaemonHtmlServeResult&, bool) override {

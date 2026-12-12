@@ -1270,7 +1270,9 @@ bool DaemonHtmlGraceLeak::TryTake(const GoogleString& identity,
     it->second = now_s;
     return true;
   }
-  if (capacity_ == 0) return false;
+  // No room to keep the token: the request goes to the origin, as it
+  // would without grace.
+  if (capacity_ == 0) return true;
   while (taken_.size() >= capacity_ && !order_.empty()) {
     taken_.erase(order_.front());
     order_.pop_front();

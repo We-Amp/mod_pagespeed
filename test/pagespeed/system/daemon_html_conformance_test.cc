@@ -118,7 +118,11 @@ const char* const kServeReasons[] = {
     "cors", "no_transform", "withheld", "skew",
     // 1.15
     "scope", "capped", "conditional", "credentialed", "legacy_entry",
-    "policy_mismatch", "request_header", "path"};
+    "policy_mismatch", "request_header", "path",
+    // 1.16
+    "no_acceptable_encoding",
+    // 1.18
+    "stale_grace", "stale_if_error"};
 
 template <size_t N>
 int IndexOf(const char* const (&names)[N], const GoogleString& name) {
@@ -235,8 +239,9 @@ const char kDefaultPolicyStamp[] = "5a17c0de00000001";
 // on a 1.15 library, the one every server needs to serve from the cache; a
 // row about an earlier library states its minor.
 bool NamesServeCachedHtmlSettings(const Json::Value& config) {
-  for (const char* key : {"serve_scope", "max_age_s", "credentialed",
-                          "ignore_cookies", "ignore_cookie", "policy_stamp"}) {
+  for (const char* key :
+       {"serve_scope", "max_age_s", "credentialed", "ignore_cookies",
+        "ignore_cookie", "policy_stamp", "grace_s"}) {
     if (config.isMember(key)) return true;
   }
   return config.get("mode", "").asString() == "serve-cached-html";
@@ -330,6 +335,8 @@ const std::map<GoogleString, std::set<GoogleString>>& RecordedArgs() {
         "request.conditional",
         "request.explicit_public",
         "request.flags_unknown",
+        "request.grace_s",
+        "request.stale_if_error_s",
         "stored.struct_size",
         "stored.present",
         "stored.needs_validation",
@@ -353,7 +360,9 @@ const std::map<GoogleString, std::set<GoogleString>>& RecordedArgs() {
         "stored.withheld_reason",
         "stored.binding_hash",
         "stored.markdown_hash",
-        "stored.entry_policy_stamp"}},
+        "stored.entry_policy_stamp",
+        "stored.stale_flags",
+        "stored.origin_swr_s"}},
       {"ps_html_store_classify",
        {"view", "mode", "method", "url_path", "status", "request.authorization",
         "request.authenticated_user", "request.cookie", "request.no_store",
@@ -718,8 +727,20 @@ class FakePort : public DaemonHtmlPort {
     calls.push_back("RunBlocking");
     commit.Run();
   }
+  // The grace decision of the client request: kept from the step before
+  // for a step that is a later pass of the same client request
+  // (same_client_request), as a port keeps it across internal redirects.
+  DaemonHtmlGraceDecision GraceDecision() const override { return grace; }
+  void SetGraceDecision(DaemonHtmlGraceDecision decision) override {
+    grace = decision;
+  }
+  void NoteHtmlCacheAnswer(const char* answer) override {
+    html_cache_answer = answer == nullptr ? "" : answer;
+  }
 
   std::vector<GoogleString> calls;
+  DaemonHtmlGraceDecision grace = DaemonHtmlGraceDecision::kUndecided;
+  GoogleString html_cache_answer;
   DaemonHtmlServeResult emitted;
   bool emitted_head = false;
   bool emit_ok = true;
@@ -2129,6 +2150,7 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
                                 : kPsHtmlServeScopeAgents;
     }
     if (c.isMember("max_age_s")) config_.max_age_s = c["max_age_s"].asUInt();
+    if (c.isMember("grace_s")) config_.grace_s = c["grace_s"].asInt64();
     if (c.isMember("credentialed")) {
       config_.credentialed = c["credentialed"].asString() == "explicit-public"
                                  ? kPsHtmlCredentialedExplicitPublic
@@ -2499,7 +2521,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     std::map<GoogleString, int64> counters_before =
         Counters(step["expect"]["counters"]);
     const size_t decision_lines_before = abi_->decision_lines().size();
+    const DaemonHtmlGraceDecision kept_grace = port_.grace;
     port_ = FakePort();
+    if (step.get("same_client_request", false).asBool()) {
+      port_.grace = kept_grace;
+    }
     port_.serves_as_origin = step.get("port_serves_as_origin", true).asBool();
     purge_set_added_.clear();
     admin_ok_ = true;
@@ -3278,7 +3304,8 @@ class RunnerShape {
     Keys("config", e["config"],
          {"mode", "agent_optimize", "max_bytes", "host_names", "budget_bytes",
           "sites", "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-          "ignore_cookie", "policy_stamp", "planted_forbidden_line"});
+          "ignore_cookie", "policy_stamp", "planted_forbidden_line",
+          "grace_s"});
     Value("config planted_forbidden_line",
           e["config"]["planted_forbidden_line"], {"present", "absent"});
     Value("config mode", e["config"]["mode"],
@@ -3343,7 +3370,8 @@ class RunnerShape {
          {"view", "action", "reason", "lifetime_s", "flags", "cc_flags",
           "detail"}},
         {"ps_html_serve_classify",
-         {"action", "reason", "wants_markdown", "age_s"}},
+         {"action", "reason", "wants_markdown", "age_s", "serve_flags",
+          "stale_s"}},
         {"ps_html_store_write_params", {"rc", "inserted_at_s"}},
         {"ps_html_markdown_etag", {"etag"}},
         {"ps_if_none_match_matches_weak", {"match"}},
@@ -3390,7 +3418,7 @@ class RunnerShape {
     const GoogleString kind = step["kind"].asString();
     Keys("step", step,
          {"kind", "pre", "request", "response", "during", "expect", "repeat",
-          "count", "port_serves_as_origin"});
+          "count", "port_serves_as_origin", "same_client_request"});
     Value(
         "step kind", step["kind"],
         {"capture", "serve", "poll_tick", "stats_tick", "admin_purge", "unsafe",
