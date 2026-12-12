@@ -937,7 +937,8 @@ class TestDaemonServing:
             before.get("ipro_daemon_served_css", 0)
         )
 
-    # Up to IMAGE_WORKER_DEADLINE_S per client, for four clients.
+    # One shared IMAGE_WORKER_DEADLINE_S for all four clients to settle, then
+    # a few quick requests per client.
     @pytest.mark.timeout(900)
     def test_an_image_variant_names_every_header_it_was_chosen_by(self, pack_site):
         """The image variant is chosen by the format in Accept, the device
@@ -956,22 +957,26 @@ class TestDaemonServing:
             "dpr": {"Accept": accept, "User-Agent": DESKTOP_UA, "Sec-CH-DPR": "2"},
         }
         # Settle first: every client class has to be answered with ITS OWN
-        # variant before any of them is revalidated. While the worker is
-        # still producing the others, a client is answered with a stand-in,
-        # another class's variant (capped lifetime, same validator as that
-        # class's). It carries Age and Vary too, so "Age and Vary present"
-        # does not mean the client's own variant exists, and a conditional
-        # request made against the stand-in's ETag meets the client's own
-        # variant, with a different ETag, and gets a 200 instead of a 304.
-        # Distinct validators across the classes is the sign that each has
-        # its own (the same settle rule as the nginx variants suite).
+        # variant (an optimizer-made one, ETag "ps-...") before any of them
+        # is revalidated. "Age and Vary present" is not that: the durable
+        # original also carries both, with the origin's own validator. A
+        # class that took it as settled was then revalidated while the
+        # optimizer's variant landed, and the answer was a stand-in (another
+        # class's variant, capped lifetime) with a different validator: a
+        # 200 where a 304 was expected. Distinct "ps-" validators across the
+        # classes mean each has its own, as in the nginx variants suite.
         settled = {}
         deadline = time.time() + IMAGE_WORKER_DEADLINE_S
         while True:
             for name, headers in clients.items():
                 response = site.get(DAEMON_IMAGE_PATH, headers=headers)
                 require_status_ok(response, f"{DAEMON_HOST}{DAEMON_IMAGE_PATH}")
-                if response.header("Age") and response.header("Vary"):
+                if (
+                    response.status == 200
+                    and response.header("Age")
+                    and response.header("Vary")
+                    and "ps-" in response.header("ETag")
+                ):
                     settled[name] = response
                 else:
                     settled.pop(name, None)
