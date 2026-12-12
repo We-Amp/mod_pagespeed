@@ -366,6 +366,18 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Answers (Markdown or a stored page) the credential policy forbids, refused at the last step. Expected to stay at zero; shown as a warning.",
   daemon_markdown_fallthrough_other:
     "Markdown requests that fell through because the optimizer library could not classify the request, the answer could not be sent, or for a reason this module has no counter for.",
+  daemon_markdown_unconditional_hit:
+    "Unconditional Markdown requests (GET, preferring Markdown, with no If-None-Match or If-Modified-Since) answered with the Markdown copy. Repeats count each time.",
+  daemon_markdown_unconditional_miss_no_copy:
+    "Unconditional Markdown requests for a fresh, servable stored page that had no Markdown copy yet; they got the HTML page.",
+  daemon_markdown_unconditional_miss_no_page:
+    "Unconditional Markdown requests with no servable stored page: none stored, purged, unpaired headers, or recorded for a request with credentials.",
+  daemon_markdown_unconditional_miss_stale_page:
+    "Unconditional Markdown requests whose stored page was past its lifetime. A page that must always be validated, or a request that sent Cache-Control, counts as excluded instead.",
+  daemon_markdown_unconditional_excluded:
+    "Unconditional Markdown requests that the request itself (cookies, credentials, Cache-Control, range, origin) or the configuration ruled out of a Markdown answer.",
+  daemon_markdown_unconditional_unmapped:
+    "Unconditional Markdown requests that ended with a reason this module has no bucket for. Must stay at zero; the first of each reason is logged.",
 
   ipro_daemon_served:
     "In-place requests answered with an optimized variant from the optimizer's shared cache, including not-modified revalidations. This is the hit count for optimizer output.",
