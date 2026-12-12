@@ -1316,6 +1316,14 @@ class NginxProvider(conf.Provider):
             {proxy}
         }}""")
             applied.add("pagespeed_off_location")
+        agent_off = vhost.get("agent_optimize_off_location")
+        if agent_off:
+            locations.append(f"""
+        location {agent_off} {{
+            pagespeed AgentOptimize off;
+            {proxy}
+        }}""")
+            applied.add("agent_optimize_off_location")
         body = "\n        ".join(lines)
         front = ""
         tls_listen = f"listen 127.0.0.1:{p['tls']} ssl{default};"

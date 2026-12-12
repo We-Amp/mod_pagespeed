@@ -575,6 +575,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
     facts->options_enabled_and_allowed = options->enabled() &&
                                          url.IsWebValid() &&
                                          options->IsAllowed(url.Spec());
+    // The <Location>, <Directory> or .htaccess value: read from the same
+    // per-directory options at the serve point and at the store.
+    facts->agent_optimize = options->agent_optimize();
     if (OptionContext::Compute(*options, &facts->option_context,
                                &facts->option_signature) !=
         OptionContextStatus::kOk) {

@@ -123,10 +123,11 @@ Do the steps in this order.
 3. Set `report-only` first, with `AgentOptimize on`, and let traffic run:
 
    Apache. Set both directives in the `VirtualHost` (or at server level, which
-   virtual hosts inherit). Inside `<Location>`, `<Directory>` or `.htaccess`,
-   `AgentOptimize` does not turn serving on, and `AgentOptimize off` there does
-   not stop it. To keep a path out, turn PageSpeed off there
-   (`ModPagespeed off`) or use `ModPagespeedDisallow`:
+   virtual hosts inherit). `AgentOptimize on` inside `<Location>`,
+   `<Directory>` or `.htaccess` does not turn serving on where the virtual
+   host has it off. To keep a path out, set `ModPagespeedAgentOptimize off`
+   for it (see "Keep a path out" below), turn PageSpeed off there
+   (`ModPagespeed off`), or use `ModPagespeedDisallow`:
 
    ```apache
    ModPagespeedAgentOptimize on
@@ -138,6 +139,30 @@ Do the steps in this order.
    ```nginx
    pagespeed AgentOptimize on;
    pagespeed DaemonHtmlCache report-only;
+   ```
+
+   Keep a path out. With `AgentOptimize on` for the virtual host or `server`
+   block, `AgentOptimize off` for a path keeps it out of the HTML cache: its
+   pages are not stored, no Markdown copy is served for it, and its HTML does
+   not carry `Vary: Accept`. The setting of the location or directory that
+   answers the request decides (after an internal redirect, the one the
+   request ends in). Pages stored for the path before the change are no longer
+   served there. If the path is switched back on, pages stored earlier are
+   served again until they expire or are purged. Its pages are still judged
+   and counted as in `report-only` while it is off.
+   `AgentOptimize on` for a path does not turn serving on where the virtual
+   host or `server` block has it off.
+
+   ```apache
+   <Location /account/>
+     ModPagespeedAgentOptimize off
+   </Location>
+   ```
+
+   ```nginx
+   location /account/ {
+       pagespeed AgentOptimize off;
+   }
    ```
 
    In `report-only` nothing a client receives changes. Each HTML response is
@@ -318,8 +343,8 @@ The Markdown copy is served only for a `GET` or `HEAD` request that prefers it
 (`text/markdown` listed with a q-value at least that of `text/html`). A request
 with cookies, `Authorization`, `Range`, `If-Range` or `Origin` gets the HTML
 page. Access, authentication and authorization run before any Markdown answer.
-A location where PageSpeed is off never serves Markdown, and Markdown is served
-with in-place optimization off.
+A location where PageSpeed is off, or where `AgentOptimize` is off, never serves
+Markdown, and Markdown is served with in-place optimization off.
 
 ### The Markdown response
 
