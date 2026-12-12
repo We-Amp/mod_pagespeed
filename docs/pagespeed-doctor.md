@@ -36,6 +36,23 @@ repeat.
 | D05 | Optimizing | the page has no optimized (`.pagespeed.`) URLs compared with its `?PageSpeed=off` copy. The statistics name the cause when there is one (resources with `Cache-Control: private/no-store`, unauthorized domains, fetch failures); otherwise it is a warning, because optimization is progressive: request the page again and re-run |
 | D11 | Cache directory | a `FileCachePath` (or the optimizer volume directory) is not writable by the web server user, holds root-owned files, or sits on a file system over 90% full |
 | D12 | Optimizer worker | `DaemonSocketPath` is set but the worker is not running, the socket is missing or not writable for the web server user, that user is not in the `pagespeed` group, or the health socket answers `DEGRADED` |
+| D13 | Optimizer library | agent serving is set to a serve mode and the loaded optimizer library is missing or older than C API 1.15 (read from the `daemon_optimizer_api_minor` statistic; without the statistic, inferred from the `pagespeed-optimizer` package version, or a warning when neither is available) |
+| D14 | Worker agents | `pagespeed-shared.conf`, which the worker writes next to the `DaemonVolumePath` directory, cannot be read, or the worker runs with agent optimization off |
+| D15 | Worker markdown | the worker does not derive Markdown copies of stored pages (`derives_module_markdown`, or for an older worker an `html_mode` other than `markdown-static` / `markdown-rendered`) |
+| D16 | Module directives | `DaemonHtmlCache` is a serve mode but `AgentOptimize` is not `on`. With `AgentOptimize on` and no serve mode the check passes and says nothing is served (report-only) |
+| D17 | Decision log | `LogDir` is not set, does not exist, or is not writable by the web server user (a warning: serving does not need it) |
+| D18 | Restart order | the optimizer executable or a library mapped by the web server was replaced on disk, or the optimizer was started after the web server while the module still reports no usable library (read from `/proc`; a warning, never a failure) |
+
+D13 to D18 run only when the configuration has `AgentOptimize on` or a
+`DaemonHtmlCache` serve mode (`serve-variants`, `serve-cached-html`);
+otherwise they are skipped with the code `agent_serving_not_configured` (and
+not printed in the text report). With `AgentOptimize on` but no serve mode,
+D13 to D15, D17 and D18 are skipped with `serve_mode_off`. The fix lines for
+the gaps are the ones the module logs and the admin console shows. The
+doctor reads the directives from the configuration files without regard to
+block, so an `AgentOptimize on` set only in some virtual host counts as on.
+The doctor has no IIS version: on IIS, read the admin console's HTML cache
+panel and the Windows event log, which carry the same lines.
 
 ## Options
 
@@ -66,7 +83,9 @@ least `working_with_warnings` (exit 1), and the summary ends with
 
 `--json` prints a document with `"schema": "pagespeed-doctor/1"`. Check ids,
 their order and the `code` values are stable within a schema version, so
-scripts and coding agents should branch on `code`, not on `message`.
+scripts and coding agents should branch on `code`, not on `message`. New
+checks are appended with new ids and codes without a schema bump, so a
+consumer must ignore check ids and codes it does not know.
 
 ```json
 {
@@ -108,7 +127,13 @@ Codes: `module_not_loaded`, `module_loaded_twice`, `module_file_missing`,
 `configtest_unshielded`, `cache_path_relative` (D11);
 `worker_not_running`, `worker_unreachable`, `user_not_in_group`,
 `worker_socket_denied`, `worker_health_missing`, `worker_degraded`,
-`worker_unhealthy`, `worker_health_unknown` (D12).
+`worker_unhealthy`, `worker_health_unknown` (D12);
+`library_missing`, `library_below_1_15`, `library_unknown` (D13);
+`worker_config_missing`, `worker_agent_optimize_off` (D14);
+`worker_html_mode` (D15); `module_agent_optimize_off` (D16);
+`logdir_unset`, `logdir_not_writable` (D17); `restart_order` (D18). On a
+skipped D13 to D18: `agent_serving_not_configured`, `serve_mode_off`,
+`worker_config_missing`, `proc_unavailable`.
 
 ## What it does and does not do
 
