@@ -11081,7 +11081,7 @@
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
               "log_lines": 1,
-              "log_contains": "serving is unavailable"
+              "log_contains": "agent serving is off: the optimizer library is older than C API 1.15"
             }
           },
           {
@@ -11446,7 +11446,7 @@
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
               "log_lines": 1,
-              "log_contains": "states it does not derive Markdown copies"
+              "log_contains": "does not derive Markdown copies of stored pages"
             }
           },
           {

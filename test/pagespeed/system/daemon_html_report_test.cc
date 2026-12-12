@@ -154,6 +154,9 @@ class DaemonHtmlReportTest : public ::testing::Test {
   }
 
   int64_t Count(const char* name) { return stats_.GetVariable(name)->Get(); }
+  int64_t Gauge(const char* name) {
+    return stats_.GetUpDownCounter(name)->Get();
+  }
 
   std::vector<std::string> LogLines() {
     DaemonHtmlDecisionLog::WaitForWritesForTesting();
@@ -641,15 +644,67 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
   EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
             engine->Serve(markdown, nullptr).kind);
 
+  // Without AgentOptimize, serve-variants names that missing piece, with
+  // its fix, once, when the engine is built.
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+
   // Off builds nothing; an empty LogDir warns once.
   EXPECT_EQ(nullptr, NewDaemonHtmlEngineForPort(
                          RewriteOptions::kDaemonHtmlCacheOff, 5 << 20, "",
                          abi_.get(), &stats_, &timer_, &handler_));
-  EXPECT_EQ(0, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
   EXPECT_NE(nullptr, NewDaemonHtmlEngineForPort(
                          RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20,
                          "", abi_.get(), &stats_, &timer_, &handler_));
-  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2, handler_.MessagesOfType(kWarning));
+}
+
+// A port that runs a serving configuration report-only names each missing
+// piece once, when it builds the engine, with its fix; with AgentOptimize on
+// and a capable library there is nothing to name.  Report-only with
+// AgentOptimize on is the operator's choice: an info line, no warning.
+TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
+  const int warnings = handler_.MessagesOfType(kWarning);
+  std::unique_ptr<DaemonHtmlEngine> without = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
+      abi_.get(), &stats_, &timer_, &handler_, /*agent_optimize=*/false);
+  ASSERT_NE(nullptr, without);
+  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+            without->serve_gaps());
+  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+
+  std::unique_ptr<DaemonHtmlEngine> with = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
+      abi_.get(), &stats_, &timer_, &handler_, /*agent_optimize=*/true);
+  ASSERT_NE(nullptr, with);
+  EXPECT_EQ(0u, with->serve_gaps());
+  EXPECT_FALSE(with->serving());
+  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(0, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+
+  const int infos = handler_.MessagesOfType(kInfo);
+  std::unique_ptr<DaemonHtmlEngine> report_only = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20, dir_.string(),
+      abi_.get(), &stats_, &timer_, &handler_, /*agent_optimize=*/true);
+  ASSERT_NE(nullptr, report_only);
+  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleReportOnly),
+            report_only->serve_gaps());
+  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
+  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_report_only"));
+
+  // No library at all: both pieces are named.
+  std::unique_ptr<DaemonHtmlEngine> no_library = NewDaemonHtmlEngineForPort(
+      RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
+      nullptr, &stats_, &timer_, &handler_, /*agent_optimize=*/false);
+  ASSERT_NE(nullptr, no_library);
+  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryMissing) |
+                DaemonHtmlServeGapBit(
+                    DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+            no_library->serve_gaps());
+  EXPECT_EQ(warnings + 3, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(0, Gauge("daemon_optimizer_api_minor"));
 }
 
 // Report-only, set explicitly, builds no engine without a library that

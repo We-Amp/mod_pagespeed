@@ -166,7 +166,8 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
       // Nothing to serve: report-only, exactly as before.
       daemon_html_engine_ = NewDaemonHtmlEngineForPort(
           config->daemon_html_cache(), config->daemon_html_max_bytes(),
-          config->log_dir(), abi, statistics(), timer(), message_handler());
+          config->log_dir(), abi, statistics(), timer(), message_handler(),
+          config->agent_optimize());
       return;
     }
     DaemonHtmlEngine::Config engine_config;

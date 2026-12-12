@@ -94,6 +94,7 @@
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
+#include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/serve_host_names.h"
 
 namespace net_instaweb {
@@ -802,6 +803,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
 
   struct Config {
     DaemonHtmlMode mode = DaemonHtmlMode::kOff;
+    // Set only by a port that runs a serving configuration report-only
+    // (NewDaemonHtmlEngineForPort): the DaemonHtmlCache mode and
+    // AgentOptimize as configured.  They never change what is stored or
+    // served; they only let the engine name what is missing
+    // (daemon_html_serve_gaps.h).
+    DaemonHtmlMode configured_mode = DaemonHtmlMode::kOff;
+    bool configured_agent_optimize = false;
     // DaemonHtmlMaxBytes: the largest body recorded.
     int64 max_bytes = 2 << 20;
     bool agent_optimize = false;
@@ -880,7 +888,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
 
   // Reads the four serving conditions, the site's purge epoch and the purge
   // state, and writes the epoch when that state is newer than what this
-  // process wrote.  Logs nothing: the first HTML response or tick does.
+  // process wrote.  Logs only what the configuration itself leaves missing
+  // (NoteConfiguredGaps); the first HTML response or tick logs the rest.
   DaemonHtmlEngine(Config config, Deps deps);
   ~DaemonHtmlEngine() override;
 
@@ -1033,6 +1042,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Whether the engine stores and serves now: never below C API 1.15
   // (Serve15SetMissing), as read with the serving conditions.
   bool serving() const;
+  // What keeps agent serving off, as read with the serving conditions
+  // (daemon_html_serve_gaps.h): one bit per missing piece, each also a
+  // daemon_html_serve_gap_<code> statistic.
+  DaemonHtmlServeGaps serve_gaps() const;
   // The mode the engine runs: the configured one, except that
   // serve-cached-html reads as serve-variants while the library lacks the
   // 1.15 set (DaemonAbi::HasHtmlServe15Set), read with the other serving
@@ -1123,8 +1136,20 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // The volume handle for one operation (Substrate::cache_source).
   void* Cache() const;
 
-  // The serving conditions.
+  // The serving conditions: every missing piece is collected
+  // (EvaluateDaemonHtmlServe), and, when `log_change`, a change of state
+  // logs one line per piece, never one per request.
   void ReadConditions(bool log_change);
+  // The library and worker gaps a line names now: all but the missing 1.15
+  // set of a serving configuration, which NoteServe15Unavailable names.
+  DaemonHtmlServeGaps LoggedRuntimeGaps(DaemonHtmlServeGaps gaps) const;
+  void LogRuntimeGaps(DaemonHtmlServeGaps gaps, bool policy_unstamped) const;
+  // Once, when the engine is built: the gaps of the configuration itself
+  // (AgentOptimize off with a serve mode; report-only with AgentOptimize
+  // on, at info level), and, for a port that runs a serving configuration
+  // report-only, the library's.
+  void NoteConfiguredGaps();
+  void SetServeGapStatistics(DaemonHtmlServeGaps gaps);
   // Logs the not-serving reason once per state.  `no_cache_reason`, when
   // set, is the reason to log while the serving conditions hold but no
   // volume handle is to be had; without one, nothing is logged while the
@@ -1285,9 +1310,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool set_bound_ = false;
   // Serve15SetMissing, as read with the conditions.
   bool serve15_missing_ = false;
-  bool worker_markdown_ = false;
-  bool worker_agent_entitled_ = false;
-  GoogleString unavailable_reason_;
+  // EvaluateDaemonHtmlServe's verdict and what it found missing.
+  bool serving_ = false;
+  DaemonHtmlServeGaps gaps_ = 0;
+  bool policy_unstamped_ = false;
   bool unavailable_logged_ = false;
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
@@ -1389,11 +1415,13 @@ bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
 // and nothing is written to the volume.  An empty `log_dir` leaves the
 // counters and logs one warning.  `abi` may be null for a serving mode (no
 // optimizer library: every HTML response counts as daemon_html_unavailable).
+// `agent_optimize` is the configuration's AgentOptimize: with `mode`, it
+// names what keeps agent serving off, logged once when the engine is built.
 // All pointers must outlive the engine.
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
-    Timer* timer, MessageHandler* handler);
+    Timer* timer, MessageHandler* handler, bool agent_optimize = false);
 
 }  // namespace net_instaweb
 
