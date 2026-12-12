@@ -649,7 +649,8 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
   // own).
   const int lib = abi_->HasHtmlServe15Set() ? 0 : 1;
   EXPECT_EQ(1 + lib, handler_.MessagesOfType(kWarning));
-  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+  EXPECT_EQ(timer_.NowMs() / 1000,
+            Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   // Off builds nothing; an empty LogDir warns once.
   EXPECT_EQ(nullptr, NewDaemonHtmlEngineForPort(
@@ -690,8 +691,8 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
   EXPECT_EQ(lib, with->serve_gaps());
   EXPECT_FALSE(with->serving());
   EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
-  // `without` still has it: the gauge counts the engines that do.
-  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+  // Stamped by `without`; `with` does not clear it.
+  EXPECT_EQ(timer_.NowMs() / 1000, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   const int infos = handler_.MessagesOfType(kInfo);
   std::unique_ptr<DaemonHtmlEngine> report_only = NewDaemonHtmlEngineForPort(
@@ -702,7 +703,7 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
             report_only->serve_gaps());
   EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
-  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_report_only"));
+  EXPECT_EQ(timer_.NowMs() / 1000, Gauge("daemon_html_serve_gap_module_report_only"));
 
   // No library at all: both pieces are named.
   std::unique_ptr<DaemonHtmlEngine> no_library = NewDaemonHtmlEngineForPort(

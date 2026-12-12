@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -563,6 +565,7 @@ class DaemonHtmlEngineTest : public testing::Test {
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = with_abi ? &abi_ : nullptr;
     deps.substrate.cache = with_cache ? &volume_ : nullptr;
+    deps.substrate.cache_path = cache_path_;
     deps.purge_source = &source_;
     deps.statistics = &stats_;
     deps.timer = &timer_;
@@ -579,6 +582,11 @@ class DaemonHtmlEngineTest : public testing::Test {
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
   bool apply_stamp_ = true;
+  GoogleString cache_path_;
+  int64 Gauge(const char* code) {
+    return stats_.GetUpDownCounter(StrCat("daemon_html_serve_gap_", code))
+        ->Get();
+  }
 
   DaemonHtmlRequestFacts MarkdownRequest() {
     DaemonHtmlRequestFacts f;
@@ -912,7 +920,7 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
           for (const bool stamped : {false, true}) {
             for (const int stated : {-1, 0, 1}) {
               for (const bool markdown_mode : {false, true}) {
-                for (const int entitled : {-1, 0, 1}) {
+                for (const int entitled : {-1, 0, 1, 2}) {
                   SCOPED_TRACE(testing::Message()
                                << "set14=" << set14 << " set15=" << set15
                                << " serve=" << serve << " agent=" << agent
@@ -933,6 +941,7 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
                   config_.agent_optimize = agent;
                   config_.policy_stamp = stamped ? 0x5A5A : 0;
                   apply_stamp_ = false;
+                  timer_.AdvanceMs(1000);
                   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
                   DaemonHtmlServeInputs in;
                   in.library = true;
@@ -944,20 +953,22 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
                   in.worker_stated_markdown = set14 && set15 ? stated : -1;
                   in.worker_html_mode_markdown = markdown_mode;
                   in.worker_entitled = entitled;
+                  // No volume path here: the library's -1 is all there is.
+                  in.worker_config_present = entitled >= 0;
                   in.log_dir_set = false;
                   const DaemonHtmlServeState want =
                       EvaluateDaemonHtmlServe(in);
                   EXPECT_EQ(want.serving, engine->serving());
                   EXPECT_EQ(want.gaps, engine->serve_gaps());
+                  // Each gap the engine has is stamped now; no other is.
                   for (const DaemonHtmlServeGapRow& row :
                        kDaemonHtmlServeGapTable) {
                     if (!row.module) continue;
                     EXPECT_EQ(
                         (want.gaps & DaemonHtmlServeGapBit(row.gap)) != 0,
-                        stats_
-                            .GetUpDownCounter(
-                                StrCat("daemon_html_serve_gap_", row.code))
-                            ->Get())
+                        stats_.GetUpDownCounter(
+                                  StrCat("daemon_html_serve_gap_", row.code))
+                                ->Get() == timer_.NowMs() / 1000)
                         << row.code;
                   }
                   ++rows;
@@ -969,7 +980,7 @@ TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
       }
     }
   }
-  EXPECT_EQ(2 * 2 * 2 * 2 * 2 * 3 * 2 * 3, rows);
+  EXPECT_EQ(2 * 2 * 2 * 2 * 2 * 3 * 2 * 4, rows);
 }
 
 // A change of state logs one line per missing piece, each with its fix,
@@ -997,12 +1008,9 @@ TEST_F(DaemonHtmlEngineTest, EachMissingPieceIsLoggedOncePerState) {
             logged.find("agent serving is off: the optimizer does not derive "
                         "Markdown copies of stored pages; fix: "))
       << logged;
-  EXPECT_EQ(1, stats_
-                   .GetUpDownCounter(
-                       "daemon_html_serve_gap_worker_agent_optimize_off")
-                   ->Get());
-  EXPECT_EQ(1, stats_.GetUpDownCounter("daemon_html_serve_gap_worker_html_mode")
-                   ->Get());
+  const int64 seen_s = timer_.NowMs() / 1000;
+  EXPECT_EQ(seen_s, Gauge("worker_agent_optimize_off"));
+  EXPECT_EQ(seen_s, Gauge("worker_html_mode"));
   // The same state: nothing more, from a tick or from requests.
   engine->OnPurgePollTick();
   InlinePort port;
@@ -1016,19 +1024,19 @@ TEST_F(DaemonHtmlEngineTest, EachMissingPieceIsLoggedOncePerState) {
   // One piece fixed: the state changed, so the piece still missing is
   // named again, alone.
   abi_.mutable_injection()->agent_entitled = 1;
+  timer_.AdvanceMs(5000);
   engine->OnPurgePollTick();
   EXPECT_EQ(before + 3, handler_.MessagesOfType(kWarning));
-  EXPECT_EQ(0, stats_
-                   .GetUpDownCounter(
-                       "daemon_html_serve_gap_worker_agent_optimize_off")
-                   ->Get());
-  // Both fixed: serving, and the gauges are back at 0.
+  // The fixed piece is no longer stamped; the missing one is.
+  EXPECT_EQ(seen_s, Gauge("worker_agent_optimize_off"));
+  EXPECT_EQ(seen_s + 5, Gauge("worker_html_mode"));
+  // Both fixed: serving, and neither is stamped again.
   abi_.mutable_injection()->html_mode = kPsHtmlModeMarkdownStatic;
+  timer_.AdvanceMs(5000);
   engine->OnPurgePollTick();
   EXPECT_TRUE(engine->serving());
   EXPECT_EQ(before + 3, handler_.MessagesOfType(kWarning));
-  EXPECT_EQ(0, stats_.GetUpDownCounter("daemon_html_serve_gap_worker_html_mode")
-                   ->Get());
+  EXPECT_EQ(seen_s + 5, Gauge("worker_html_mode"));
 }
 
 // The configuration's own gaps are named when the engine is built, once:
@@ -1056,64 +1064,91 @@ TEST_F(DaemonHtmlEngineTest, TheConfigurationsOwnGapsAreNamedAtBuild) {
   config_.agent_optimize = true;
   config_.mode = DaemonHtmlMode::kReportOnly;
   const int infos = handler_.MessagesOfType(kInfo);
+  const int64 first_s = timer_.NowMs() / 1000;
+  EXPECT_EQ(first_s, Gauge("module_agent_optimize_off"));
+  EXPECT_EQ(0, Gauge("module_report_only"));
+  timer_.AdvanceMs(1000);
   engine = NewEngine();
   EXPECT_FALSE(engine->serving());
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
-  EXPECT_EQ(1, stats_.GetUpDownCounter("daemon_html_serve_gap_module_report_only")
-                   ->Get());
-  EXPECT_EQ(0, stats_
-                   .GetUpDownCounter(
-                       "daemon_html_serve_gap_module_agent_optimize_off")
-                   ->Get());
+  EXPECT_EQ(first_s + 1, Gauge("module_report_only"));
+  EXPECT_EQ(first_s, Gauge("module_agent_optimize_off"));
 }
 
-// Each gap gauge counts the engines (virtual hosts) that have the gap now:
-// an engine moves it only when its own gaps change, and takes its count
-// with it when it is destroyed, as on a configuration reload.
-TEST_F(DaemonHtmlEngineTest, TheGapGaugesCountTheEnginesWithTheGap) {
-  auto gauge = [this](const char* code) {
-    return stats_.GetUpDownCounter(StrCat("daemon_html_serve_gap_", code))
-        ->Get();
+// Each gap gauge holds the time a virtual host was last seen with the gap,
+// in any process.  Only an engine that has the gap writes it; traffic
+// re-stamps it at most every 30 seconds, also on an engine that never ticks;
+// a fixed gap is no longer stamped and ages out; destroying an engine writes
+// nothing, so no count can be left behind by a process that goes away.
+TEST_F(DaemonHtmlEngineTest, TheGapGaugesStampTheLastTimeAGapWasSeen) {
+  // One HTML response through the engine.
+  auto Touch = [this](DaemonHtmlEngine* engine) {
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), nullptr);
+    if (rec != nullptr) rec->Finish(/*aborted=*/true);
   };
-  abi_.mutable_injection()->agent_entitled = 0;
-  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
-  std::unique_ptr<DaemonHtmlEngine> b = NewEngine();
-  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
-  // Ticks in the same state count nothing again.
-  a->OnPurgePollTick();
-  b->OnPurgePollTick();
-  a->OnPurgePollTick();
-  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
-  // Fixed: each engine takes its count away when it sees that.
-  abi_.mutable_injection()->agent_entitled = 1;
-  a->OnPurgePollTick();
-  EXPECT_EQ(1, gauge("worker_agent_optimize_off"));
-  b->OnPurgePollTick();
-  EXPECT_EQ(0, gauge("worker_agent_optimize_off"));
-  // Broken again, then one engine goes (a reload): its count goes with it.
-  abi_.mutable_injection()->agent_entitled = 0;
-  a->OnPurgePollTick();
-  b->OnPurgePollTick();
-  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
-  a.reset();
-  EXPECT_EQ(1, gauge("worker_agent_optimize_off"));
-  b.reset();
-  EXPECT_EQ(0, gauge("worker_agent_optimize_off"));
-  // Two virtual hosts that differ: each counts only its own gap.
-  abi_.mutable_injection()->agent_entitled = 1;
+  const int64 start_s = timer_.NowMs() / 1000;
   config_.agent_optimize = false;
   std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
   config_.agent_optimize = true;
   std::unique_ptr<DaemonHtmlEngine> on = NewEngine();
   EXPECT_TRUE(on->serving());
-  EXPECT_EQ(1, gauge("module_agent_optimize_off"));
+  EXPECT_EQ(start_s, Gauge("module_agent_optimize_off"));
+  // The vhost without the gap never clears it.
+  timer_.AdvanceMs(60 * 1000);
   on->OnPurgePollTick();
-  off->OnPurgePollTick();
-  on->OnPurgePollTick();
-  EXPECT_EQ(1, gauge("module_agent_optimize_off"));
+  Touch(on.get());
+  EXPECT_EQ(start_s, Gauge("module_agent_optimize_off"));
+  // Traffic on the vhost with it re-stamps it, at most every 30 s.
+  Touch(off.get());
+  EXPECT_EQ(start_s + 60, Gauge("module_agent_optimize_off"));
+  timer_.AdvanceMs(10 * 1000);
+  Touch(off.get());
+  EXPECT_EQ(start_s + 60, Gauge("module_agent_optimize_off"));
+  timer_.AdvanceMs(25 * 1000);
+  off->OnStatisticsTick();
+  EXPECT_EQ(start_s + 95, Gauge("module_agent_optimize_off"));
+  // Destroying the engine (a reload, a recycled process) writes nothing.
   off.reset();
-  EXPECT_EQ(0, gauge("module_agent_optimize_off"));
+  EXPECT_EQ(start_s + 95, Gauge("module_agent_optimize_off"));
+  // A reader counts the gap as current only while the stamp is fresh.
+  EXPECT_EQ(600, kDaemonHtmlServeGapFreshS);
+}
+
+// The real library answers 0, not -1, when pagespeed-shared.conf is missing
+// (it reads a missing file as an empty configuration), so the module looks
+// at the file itself, beside the volume, where the library reads it.
+TEST_F(DaemonHtmlEngineTest, AMissingSharedConfigIsNamedAsSuch) {
+  const std::filesystem::path dir =
+      std::filesystem::path(GTestTempDir()) / "shared-config-check";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "volume");
+  cache_path_ = (dir / "volume").string();
+  abi_.mutable_injection()->agent_entitled = 0;  // what the library answers
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_NE(
+      0u, engine->serve_gaps() &
+              DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing));
+  EXPECT_EQ(0u, engine->serve_gaps() &
+                    DaemonHtmlServeGapBit(
+                        DaemonHtmlServeGap::kWorkerAgentOptimizeOff));
+  // The optimizer starts, without agent optimization: now that is named.
+  std::ofstream(dir / "pagespeed-shared.conf") << "version=1\n";
+  engine->OnPurgePollTick();
+  EXPECT_EQ(
+      0u, engine->serve_gaps() &
+              DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing));
+  EXPECT_NE(0u, engine->serve_gaps() &
+                    DaemonHtmlServeGapBit(
+                        DaemonHtmlServeGap::kWorkerAgentOptimizeOff));
+  // And with it on, serving; the file is not looked at then.
+  abi_.mutable_injection()->agent_entitled = 1;
+  std::filesystem::remove(dir / "pagespeed-shared.conf");
+  engine->OnPurgePollTick();
+  EXPECT_TRUE(engine->serving());
+  std::filesystem::remove_all(dir);
 }
 
 // A port engine for a correct serving configuration on a 1.15 library

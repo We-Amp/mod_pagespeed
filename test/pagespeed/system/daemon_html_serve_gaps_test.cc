@@ -100,43 +100,48 @@ std::string RowName(const testing::TestParamInfo<int>& info) {
 class DaemonHtmlServeTruthTable : public testing::TestWithParam<int> {};
 
 // Each module row against every worker state: stated -1/0/1, html_mode
-// markdown-* or not, entitled -1/0/1.
+// markdown-* or not, entitled -1/0/1/2 (only 1 is "on"), and
+// pagespeed-shared.conf there or not.
 TEST_P(DaemonHtmlServeTruthTable, ServeDecisionIsUnchanged) {
   DaemonHtmlServeInputs in = ModuleInputs(GetParam());
   if (!Reachable(in)) GTEST_SKIP() << "a port never raises the configuration";
   for (int stated : {-1, 0, 1}) {
     for (bool html_mode_markdown : {false, true}) {
-      for (int entitled : {-1, 0, 1}) {
-        in.worker_stated_markdown = stated;
-        in.worker_html_mode_markdown = html_mode_markdown;
-        in.worker_entitled = entitled;
-        SCOPED_TRACE(testing::Message()
-                     << "stated=" << stated << " html_mode_markdown="
-                     << html_mode_markdown << " entitled=" << entitled);
-        bool old_reads = false;
-        const bool old_serving = OldServing(in, &old_reads);
-        const DaemonHtmlServeState state = EvaluateDaemonHtmlServe(in);
-        // The invariant: the same decision, from the same reads.
-        EXPECT_EQ(old_serving, state.serving);
-        EXPECT_EQ(old_reads, DaemonHtmlServeReadsWorker(in));
-        // And the table states it: a configuration that serves serves
-        // exactly when nothing blocking is missing.
-        if (in.serve_mode && in.agent_optimize &&
-            in.configured_serve_mode == in.serve_mode &&
-            in.configured_agent_optimize == in.agent_optimize) {
-          EXPECT_EQ(state.serving,
-                    (state.gaps & DaemonHtmlServeBlockingGaps()) == 0 &&
-                        !state.policy_unstamped);
-        }
-        // Not serving always has a reason.
-        if (!state.serving && in.configured_serve_mode) {
-          EXPECT_TRUE((state.gaps & DaemonHtmlServeBlockingGaps()) != 0 ||
-                      state.policy_unstamped || !in.serve_mode ||
-                      !in.agent_optimize);
-        }
-        // Serving never comes with a blocking gap.
-        if (state.serving) {
-          EXPECT_EQ(0u, state.gaps & DaemonHtmlServeBlockingGaps());
+      for (int entitled : {-1, 0, 1, 2}) {
+        for (bool config_present : {false, true}) {
+          in.worker_stated_markdown = stated;
+          in.worker_html_mode_markdown = html_mode_markdown;
+          in.worker_entitled = entitled;
+          in.worker_config_present = config_present;
+          SCOPED_TRACE(testing::Message()
+                       << "stated=" << stated << " html_mode_markdown="
+                       << html_mode_markdown << " entitled=" << entitled
+                       << " config_present=" << config_present);
+          bool old_reads = false;
+          const bool old_serving = OldServing(in, &old_reads);
+          const DaemonHtmlServeState state = EvaluateDaemonHtmlServe(in);
+          // The invariant: the same decision, from the same reads.
+          EXPECT_EQ(old_serving, state.serving);
+          EXPECT_EQ(old_reads, DaemonHtmlServeReadsWorker(in));
+          // And the table states it: a configuration that serves serves
+          // exactly when nothing blocking is missing.
+          if (in.serve_mode && in.agent_optimize &&
+              in.configured_serve_mode == in.serve_mode &&
+              in.configured_agent_optimize == in.agent_optimize) {
+            EXPECT_EQ(state.serving,
+                      (state.gaps & DaemonHtmlServeBlockingGaps()) == 0 &&
+                          !state.policy_unstamped);
+          }
+          // Not serving always has a reason.
+          if (!state.serving && in.configured_serve_mode) {
+            EXPECT_TRUE((state.gaps & DaemonHtmlServeBlockingGaps()) != 0 ||
+                        state.policy_unstamped || !in.serve_mode ||
+                        !in.agent_optimize);
+          }
+          // Serving never comes with a blocking gap.
+          if (state.serving) {
+            EXPECT_EQ(0u, state.gaps & DaemonHtmlServeBlockingGaps());
+          }
         }
       }
     }
@@ -155,6 +160,7 @@ DaemonHtmlServeInputs AllInPlace() {
   in.policy_stamped = true;
   in.worker_stated_markdown = 1;
   in.worker_entitled = 1;
+  in.worker_config_present = true;
   in.log_dir_set = true;
   return in;
 }
@@ -191,14 +197,20 @@ TEST(DaemonHtmlServeGapsTest, EachMissingPieceAlone) {
          in->serve_mode = in->configured_serve_mode = false;
        },
        Bit(DaemonHtmlServeGap::kModuleReportOnly), false},
+      // The library answers 0 for a missing file; the file is looked at.
       {"no shared config",
        [](DaemonHtmlServeInputs* in) {
-         in->worker_entitled = -1;
+         in->worker_entitled = 0;
+         in->worker_config_present = false;
          in->worker_stated_markdown = -1;
        },
        Bit(DaemonHtmlServeGap::kWorkerConfigMissing), false},
       {"worker agent-optimize off",
        [](DaemonHtmlServeInputs* in) { in->worker_entitled = 0; },
+       Bit(DaemonHtmlServeGap::kWorkerAgentOptimizeOff), false},
+      // Only 1 is "on", as before.
+      {"worker answers 2",
+       [](DaemonHtmlServeInputs* in) { in->worker_entitled = 2; },
        Bit(DaemonHtmlServeGap::kWorkerAgentOptimizeOff), false},
       {"worker states no copies",
        [](DaemonHtmlServeInputs* in) { in->worker_stated_markdown = 0; },

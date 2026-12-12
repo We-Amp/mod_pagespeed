@@ -1374,7 +1374,8 @@ struct DaemonHtmlEngine::Counters {
       would_fallthrough[*reason] =
           s->GetVariable(StrCat("daemon_html_would_fallthrough_", *reason));
     }
-    // Each counts the engines that have the gap (SetServeGapStatistics).
+    // Each the time a virtual host was last seen with the gap
+    // (SetServeGapStatistics).
     for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
       serve_gap[static_cast<size_t>(row.gap)] =
           row.module
@@ -1753,13 +1754,8 @@ void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
                          why);
 }
 
-DaemonHtmlEngine::~DaemonHtmlEngine() {
-  // This engine no longer counts in the gap gauges (a configuration reload
-  // builds new engines and destroys these).
-  std::lock_guard<std::mutex> lock(gap_stats_mutex_);
-  CountServeGapChanges(counted_gaps_, 0);
-  counted_gaps_ = 0;
-}
+// Writes nothing: on IIS the statistics may be gone before the engines are.
+DaemonHtmlEngine::~DaemonHtmlEngine() = default;
 
 void* DaemonHtmlEngine::Cache() const {
   if (deps_.substrate.cache_source) return deps_.substrate.cache_source();
@@ -1856,6 +1852,23 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
                                      mode == kPsHtmlModeMarkdownRendered;
     }
     in.worker_entitled = abi->ReadSharedConfigAgentEntitled(path);
+    // The library reads a missing file as agent optimization off, so the
+    // file itself is looked at (where the library looks: beside the
+    // volume), and only when the answer is not "on".  Without a volume path
+    // the library's -1 is all there is.
+    if (in.worker_entitled == 1) {
+      in.worker_config_present = true;
+    } else if (deps_.substrate.cache_path.empty()) {
+      in.worker_config_present = in.worker_entitled >= 0;
+    } else {
+      std::error_code ec;
+      in.worker_config_present =
+          in.worker_entitled >= 0 &&
+          std::filesystem::exists(
+              std::filesystem::path(deps_.substrate.cache_path).parent_path() /
+                  "pagespeed-shared.conf",
+              ec);
+    }
     codings = abi->HasHtmlServe16Set()
                   ? abi->ReadSharedConfigMarkdownCodings(path)
                   : -1;
@@ -1981,26 +1994,36 @@ void DaemonHtmlEngine::NoteConfiguredGaps() {
 }
 
 void DaemonHtmlEngine::SetServeGapStatistics(DaemonHtmlServeGaps gaps) {
-  // Each gauge counts the engines (one per virtual host and server process)
-  // that have the gap now: this engine adds 1 when it finds a gap and
-  // removes it when the gap goes or the engine does (~DaemonHtmlEngine).
-  {
-    std::lock_guard<std::mutex> lock(gap_stats_mutex_);
-    CountServeGapChanges(counted_gaps_, gaps);
-    counted_gaps_ = gaps;
+  // Each gauge holds the time (Unix seconds) a virtual host was last seen
+  // with the gap, in any server process.  Only an engine that has a gap
+  // writes it, with the time now, so writers never disagree, nothing has to
+  // be taken back when a gap goes or an engine is destroyed, and a gap that
+  // was fixed stops being refreshed and ages out (kDaemonHtmlServeGapFreshS
+  // in the readers).  0: not seen since the statistics were created.
+  if (deps_.timer != nullptr) {
+    const int64 now_ms = deps_.timer->NowMs();
+    gap_stamped_ms_.store(now_ms, std::memory_order_relaxed);
+    const int64 now_s = now_ms / Timer::kSecondMs;
+    for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+      UpDownCounter* stat = counters_->serve_gap[static_cast<size_t>(row.gap)];
+      if (stat != nullptr && (gaps & DaemonHtmlServeGapBit(row.gap)) != 0) {
+        stat->Set(now_s);
+      }
+    }
   }
   const DaemonAbi* abi = deps_.substrate.abi;
   counters_->optimizer_api_minor->Set(abi == nullptr ? 0 : abi->VersionMinor());
 }
 
-void DaemonHtmlEngine::CountServeGapChanges(DaemonHtmlServeGaps from,
-                                            DaemonHtmlServeGaps to) {
-  for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
-    UpDownCounter* stat = counters_->serve_gap[static_cast<size_t>(row.gap)];
-    const DaemonHtmlServeGaps bit = DaemonHtmlServeGapBit(row.gap);
-    if (stat == nullptr || (from & bit) == (to & bit)) continue;
-    stat->Add((to & bit) != 0 ? 1 : -1);
+void DaemonHtmlEngine::RefreshServeGapStamps() {
+  if (deps_.timer == nullptr) return;
+  const int64 now_ms = deps_.timer->NowMs();
+  int64 last = gap_stamped_ms_.load(std::memory_order_relaxed);
+  if (now_ms - last < kServeGapRestampMs ||
+      !gap_stamped_ms_.compare_exchange_strong(last, now_ms)) {
+    return;
   }
+  SetServeGapStatistics(serve_gaps());
 }
 
 void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {
@@ -2537,6 +2560,7 @@ void DaemonHtmlEngine::OnPurgePollTick() {
 }
 
 void DaemonHtmlEngine::OnStatisticsTick() {
+  RefreshServeGapStamps();
   ObservePurgeState();
   ReadSiteEpoch();
   std::map<GoogleString, Unpaired> watched;
@@ -2784,6 +2808,9 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     const DaemonHtmlRequestFacts& facts, DaemonHtmlPort* port,
     bool* unavailable) {
   if (unavailable != nullptr) *unavailable = false;
+  // Keeps the gap gauges current while traffic flows, on every engine,
+  // also those that never tick (report-only).
+  RefreshServeGapStamps();
   if (config_.mode == DaemonHtmlMode::kOff) return nullptr;
   if (facts.served_from_cache) {
     // The cache answered this request: recording it would store the page

@@ -108,10 +108,13 @@ DaemonHtmlServeState EvaluateDaemonHtmlServe(const DaemonHtmlServeInputs& in) {
     const bool markdown = in.worker_stated_markdown >= 0
                               ? in.worker_stated_markdown == 1
                               : in.worker_html_mode_markdown;
-    if (in.worker_entitled < 0) {
+    // Only agent optimization reported on (1) serves, as before.  When it is
+    // not, a missing pagespeed-shared.conf is the reason to name: the
+    // optimizer has not started on this volume.
+    if (in.worker_entitled != 1 && !in.worker_config_present) {
       add(DaemonHtmlServeGap::kWorkerConfigMissing);
     } else {
-      if (in.worker_entitled == 0) {
+      if (in.worker_entitled != 1) {
         add(DaemonHtmlServeGap::kWorkerAgentOptimizeOff);
       }
       if (!markdown) add(DaemonHtmlServeGap::kWorkerHtmlMode);

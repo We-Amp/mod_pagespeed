@@ -22,7 +22,12 @@ namespace net_instaweb {
 // test/doctor/serve_gap_tables.py fails CI when a copy drifts from
 // kDaemonHtmlServeGapTable.  Every module row has a gauge,
 // daemon_html_serve_gap_<code> (RewriteStats::kDaemonHtmlServeGapCodes): the
-// number of engines (one per virtual host and server process) with the gap.
+// time (Unix seconds) a virtual host was last seen with the gap, 0 for never.
+// A reader counts a gap as current while that time is at most
+// kDaemonHtmlServeGapFreshS old: the module re-stamps a gap at least every
+// 30 seconds while it has traffic or ticks, and a fixed gap stops being
+// re-stamped.
+inline constexpr int kDaemonHtmlServeGapFreshS = 600;
 enum class DaemonHtmlServeGap {
   kLibraryMissing,
   kLibraryBelow15,
@@ -96,10 +101,13 @@ struct DaemonHtmlServeInputs {
   // The worker, from pagespeed-shared.conf: ReadSharedConfigModuleMarkdown
   // (1, 0, or -1 for no statement), whether ReadSharedConfigHtmlMode is
   // markdown-static or markdown-rendered, and ReadSharedConfigAgentEntitled
-  // (1, 0, or -1 when the file cannot be read).
+  // (1 when on; anything else means off or unknown).  The library answers 0,
+  // not -1, when the file is missing, so whether the file is there is read
+  // apart: worker_config_present.
   int worker_stated_markdown = -1;
   bool worker_html_mode_markdown = false;
   int worker_entitled = -1;
+  bool worker_config_present = false;
   bool log_dir_set = false;
 };
 
