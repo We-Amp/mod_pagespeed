@@ -557,8 +557,12 @@ class ApacheProvider(conf.Provider):
             v += [f"  <Location {off}>", "    ModPagespeed off", "  </Location>"]
         agent_off = knobs.get("agent_optimize_off_location")
         if agent_off:
+            # PassThrough there too: the vhost's CoreFilters image rewriting
+            # names Accept in the HTML Vary on its own, which would hide
+            # whether the location still advertises Accept for Markdown.
             v += [f"  <Location {agent_off}>",
-                  "    ModPagespeedAgentOptimize off", "  </Location>"]
+                  "    ModPagespeedAgentOptimize off",
+                  "    ModPagespeedRewriteLevel PassThrough", "  </Location>"]
         compress = knobs.get("compress_markdown")
         if compress:
             if isinstance(compress, dict) and compress.get("ignores_no_compress"):
