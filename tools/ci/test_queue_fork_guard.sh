@@ -237,9 +237,21 @@ run_case five-entries-ok 0 "PR #555"
 HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-559-abc"
 make_repo "a (#550)" "a (#551)" "b (#552)" "c (#553)" "d (#554)" "e (#555)" "f (#556)" "g (#557)" "h (#558)" "i (#559)"
 run_case ten-entries-ok 0 "PR #559"
-HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-560-abc"
-make_repo "a (#550)" "a (#551)" "b (#552)" "c (#553)" "d (#554)" "e (#555)" "f (#556)" "g (#557)" "h (#558)" "i (#559)" "j (#560)"
-run_case eleven-entries-refused 1 "more than 10"
+# Stacked queue depth must not trip the guard: the range holds every entry
+# ahead in the queue plus this one.
+stacked_args() { local i; ARGS=(); for ((i = 1; i <= $1; i++)); do ARGS+=("s${i} (#$((600 + i)))"); done; }
+stacked_args 12
+HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-612-abc"
+make_repo "${ARGS[@]}"
+run_case twelve-stacked-entries-ok 0 "PR #612"
+stacked_args 100
+HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-700-abc"
+make_repo "${ARGS[@]}"
+run_case hundred-stacked-entries-ok 0 "PR #700"
+stacked_args 101
+HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-701-abc"
+make_repo "${ARGS[@]}"
+run_case hundred-and-one-entries-refused 1 "more than 100"
 HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-553-abc"
 make_repo "a (#551)" "b (#552)" "c (#553)"
 git -C "${REPO}" commit -q --allow-empty -m "unrelated main"
