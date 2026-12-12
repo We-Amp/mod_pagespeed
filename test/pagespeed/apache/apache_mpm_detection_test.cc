@@ -86,6 +86,16 @@ TEST(ApacheMpmDetectionTest, DynamicallyThreadedMpm) {
   EXPECT_TRUE(IsThreadedFromMpmInfo(MakeInfo(true, AP_MPMQ_DYNAMIC, 25)));
 }
 
+// Only an MPM that answered and is not threaded at all counts as prefork,
+// which is where the resource fetcher's idle connection cap is applied.
+TEST(ApacheMpmDetectionTest, PreforkDetection) {
+  EXPECT_TRUE(IsPreforkFromMpmInfo(MakeInfo(true, AP_MPMQ_NOT_SUPPORTED, 1)));
+  EXPECT_FALSE(IsPreforkFromMpmInfo(MakeInfo(true, AP_MPMQ_STATIC, 25)));
+  EXPECT_FALSE(IsPreforkFromMpmInfo(MakeInfo(true, AP_MPMQ_STATIC, 1)));
+  EXPECT_FALSE(IsPreforkFromMpmInfo(MakeInfo(true, AP_MPMQ_DYNAMIC, 25)));
+  EXPECT_FALSE(IsPreforkFromMpmInfo(MakeInfo(false, AP_MPMQ_NOT_SUPPORTED, 1)));
+}
+
 // ---------------------------------------------------------------------------
 // The process-concurrency divisor Apache supplies.
 //
