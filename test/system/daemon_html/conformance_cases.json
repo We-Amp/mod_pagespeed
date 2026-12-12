@@ -70310,6 +70310,434 @@
           }
         ]
       }
+    },
+    {
+      "id": "live-grace-stale-serve-on-the-wire",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: past its lifetime, one agent request refreshes (here the origin fails, so the page is kept); the next agent request in that process is answered stale with its true Age, the stored Cache-Control byte for byte and no stale-* or Warning",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 503
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 503,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1,
+                  "value": "max-age=2, stale-while-revalidate=600, stale-if-error=600"
+                }
+              },
+              "headers_absent": [
+                "Warning"
+              ],
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-fc-apache-hop-refreshes-once",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "apache"
+      ],
+      "why": "grace window: past its lifetime, a front-controller page is refreshed by one request that takes one token through the hop, and is stored again; the next request is a fresh hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "htaccess-short",
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_internal_stored": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "rewriter_visible": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-fc-nginx-hop-refreshes-once",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "grace window: past its lifetime, a front-controller page is refreshed by one request that takes one token through the hop, and is stored again; the next request is a fresh hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress-short",
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_internal_stored": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "rewriter_visible": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-human-under-agents-restores",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: under the agents scope a browser's request for a stale page goes to the origin and stores the page again, taking no token; the next agent request is a fresh hit",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }

@@ -162,6 +162,7 @@ const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
 const StringSet kModesM2 = {"serve-cached-html"};
 const StringSet kVhostKnobsM2 = {"max_age_s",
+                                 "grace_s",
                                  "ignore_cookies",
                                  "expires_by_type",
                                  "deflate",

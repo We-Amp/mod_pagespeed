@@ -136,10 +136,11 @@ VHOST_KNOBS = frozenset(
         # block and its variants, over fastcgi_pass to the FastCGI responder
         # (each provider names its shapes).
         "front_controller",
-        # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge
-        # and DaemonHtmlCacheIgnoreCookies.
+        # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge,
+        # DaemonHtmlCacheGrace and DaemonHtmlCacheIgnoreCookies.
         "serve_scope",
         "max_age_s",
+        "grace_s",
         "ignore_cookies",
         # DaemonHtmlCacheAgentDefaultMaxAge and DaemonHtmlMaxBytes (both at
         # the row's server or virtual host).
@@ -753,9 +754,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 164
-LIVE_ROWS_PENDING = 180
+LIVE_ROWS_PENDING = 184
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 338
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 342
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
