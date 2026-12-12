@@ -331,11 +331,15 @@ RewriteQuery::Status RewriteQuery::Scan(
   // * We then escape this sanitized value since that's the process that we
   //   went through above: if this escaped value equals the cookie value then
   //   the cookie value seems authentic -and- the unescaped value must also be
-  //   sanitized, meaning it's safe to pass to our value parsing logic. If the
+  //   sanitized. If the
   //   escaped value does -not- equal the cookie value, it means the cookie has
   //   characters that we cannot have put there, and we assume that someone has
   //   manually set it in an attempt to circumvent our precautions, so we
   //   ignore the cookie completely.
+  // * The unescaped value is the query parameter's escaped value, so it is
+  //   unescaped once more, exactly as a query parameter value is, before it
+  //   is passed to our value parsing logic. It is remembered (for clearing
+  //   the cookie later) in its escaped form, as query parameters are.
   //
   // Whether a cookie or a request header supplied an option.
   bool from_request_headers = false;
@@ -349,8 +353,15 @@ RewriteQuery::Status RewriteQuery::Scan(
       StringPiece sanitized = SanitizeValueAsQP(unescaped, &gurl);
       GoogleString escaped = GoogleUrl::EscapeQueryParam(sanitized);
       if (unescaped == sanitized && escaped == cookie_value) {
+        // `unescaped` is the value as the query string carried it, still
+        // percent-encoded. Decode it the way the query-parameter loop below
+        // decodes a query value, so that a value sent as e.g.
+        // "rewrite_css%2Ccombine_css" means the same thing from the cookie as
+        // it did from the query string.
+        GoogleString value = GoogleUrl::UnescapeQueryParam(unescaped);
+        GlobalReplaceSubstring(" ", "+", &value);
         RequestContextPtr null_request_context;
-        if (ScanNameValue(cookie_name, unescaped, request_access,
+        if (ScanNameValue(cookie_name, value, request_access,
                           null_request_context, request_properties.get(),
                           options_.get(), handler) == kSuccess) {
           pagespeed_option_cookies_.AddEscaped(cookie_name, unescaped);
