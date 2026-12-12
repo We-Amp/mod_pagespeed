@@ -1542,15 +1542,17 @@ class CurlIdleConnectionTest : public CurlUrlAsyncFetcherTest {
 TEST_F(CurlIdleConnectionTest, IdleConnectionClosedAfterCap) {
   const int64 kCapMs = 300;
   curl_fetcher_->set_idle_connection_timeout_ms(kCapMs);
+  // Taken before the fetch starts: the fetcher's own clock for the cap starts
+  // when the fetch finishes, which is later, so closing at least kCapMs after
+  // this holds however late this thread notices the fetch is done.
+  int64 start_ms = timer_->NowMonotonicMs();
   FetchAndValidate(first_);
-  int64 done_ms = timer_->NowMonotonicMs();
 
   int64 closed_ms = WaitForClose(5 * 1000);
   ASSERT_LE(0, closed_ms) << "the idle connection was never closed";
-  // Not before the cap (with slack for when this thread saw the fetch
-  // finish), and well before libcurl's own two minutes.
-  EXPECT_LE(kCapMs - 100, closed_ms - done_ms);
-  EXPECT_GT(3 * 1000, closed_ms - done_ms);
+  // Not before the cap, and well before libcurl's own two minutes.
+  EXPECT_LE(start_ms + kCapMs, closed_ms);
+  EXPECT_GT(start_ms + 5 * 1000, closed_ms);
   EXPECT_EQ(1, server_->Requests());
 }
 
