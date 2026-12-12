@@ -217,6 +217,8 @@ jobs:
         run: tools/ci/test_sweep_queued_runs.sh
       - name: Merge-queue fork guard
         run: tools/ci/test_queue_fork_guard.sh
+      - name: Merge-queue full tier on request check
+        run: tools/ci/test_full_request_check.sh
       - name: PR tier fleet scope
         run: tools/ci/test_pr_tier_scope.sh
       - name: Docs lane classifier
