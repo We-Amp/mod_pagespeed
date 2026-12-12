@@ -22,15 +22,16 @@
 #   * CI_SLOT_CPUS and CI_SLOT_MEM_GB, when set, are positive integers
 #     (tools/ci/slot-budget.sh fails the job later otherwise);
 #   * --bazel: the host-side "Ensure bazel" step needs bazel or npm;
-#   * --docker: the daemon answers one `docker info` within 10 s, as
-#     tools/ci/docker-preflight.sh in the optimizer expects.
+#   * --docker: the daemon answers `docker info` within 60 s (attempts about
+#     2 s apart, each limited to 10 s), as long as the jobs' own daemon
+#     waits tolerate; `docker` missing from PATH fails at once.
 # Warnings only (a contract without a job line that enforces it):
 #   * free space on the workspace file system below CI_MIN_FREE_GB
 #     (default 10) GiB;
 #   * light-native: the host is a WSL guest (the Apache system tests time
 #     out there, docs/ci/pipelines.md).
 # The checks are local and bounded: no network, under a second on a healthy
-# runner (up to 10 s when the daemon does not answer).
+# runner (up to about 60 s when the daemon does not answer).
 #
 # Every failure prints one line
 #   ::error title=Runner nonconformant::INFRA: runner nonconformant: <what> ...
@@ -38,28 +39,59 @@
 # Exit 1 after all checks ran when any check failed; warnings alone exit 0.
 # No variable value is printed. On a hosted runner the script does nothing.
 #
+# Mode: RUNNER_CONFORMANCE (the workflows pass the repository variable of
+# that name), matched case-insensitively after trimming:
+#   enforce  (also unset or empty) as above;
+#   warn     a check that would fail prints
+#            ::warning title=Runner nonconformant (not enforced)::INFRA: ...
+#            and the same summary line; the script always exits 0;
+#   off      one line, exit 0, before any check.
+# Any other value means enforce, with one warning naming the accepted values.
+#
 # Test hooks: CONFORMANCE_OSRELEASE_FILE (default
-# /proc/sys/kernel/osrelease), CONFORMANCE_DOCKER_TIMEOUT (default 10).
+# /proc/sys/kernel/osrelease), CONFORMANCE_DOCKER_BUDGET (seconds, default
+# 60), CONFORMANCE_DOCKER_GAP (seconds between attempts, default 2).
 # Self-test: tools/ci/test_check_runner_conformance.sh.
 
 set -uo pipefail
+
+# Pure shell (no external tool), so a broken PATH cannot change the mode.
+mode="${RUNNER_CONFORMANCE:-}"
+mode="${mode#"${mode%%[![:space:]]*}"}"
+mode="${mode%"${mode##*[![:space:]]}"}"
+mode_note=""
+case "${mode}" in
+  '' | [Ee][Nn][Ff][Oo][Rr][Cc][Ee]) mode=enforce ;;
+  [Ww][Aa][Rr][Nn]) mode=warn ;;
+  [Oo][Ff][Ff]) mode=off ;;
+  *) mode=enforce; mode_note=unknown ;;
+esac
+if [ "${mode}" = off ]; then
+  echo "runner conformance: off (RUNNER_CONFORMANCE), nothing checked"
+  exit 0
+fi
+# Exit with status $1, except in warn mode, which never fails the step.
+finish() {
+  if [ "${mode}" = warn ]; then exit 0; fi
+  exit "$1"
+}
 
 class=""
 want_docker=false
 want_bazel=false
 while [ $# -gt 0 ]; do
   case "$1" in
-    --class) class="${2:-}"; shift 2 || { echo "--class needs a value" >&2; exit 2; } ;;
+    --class) class="${2:-}"; shift 2 || { echo "--class needs a value" >&2; finish 2; } ;;
     --class=*) class="${1#--class=}"; shift ;;
     --docker) want_docker=true; shift ;;
     --bazel) want_bazel=true; shift ;;
-    -h | --help) sed -n '5,37p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "unknown argument: $1" >&2; exit 2 ;;
+    -h | --help) sed -n '5,/^# Self-test/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; finish 2 ;;
   esac
 done
 case "${class}" in
   heavy | light | light-native) ;;
-  *) echo "usage: $0 --class heavy|light|light-native [--docker] [--bazel]" >&2; exit 2 ;;
+  *) echo "usage: $0 --class heavy|light|light-native [--docker] [--bazel]" >&2; finish 2 ;;
 esac
 
 if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
@@ -74,7 +106,11 @@ checks=0
 
 fail() {
   failures=$((failures + 1))
-  echo "::error title=Runner nonconformant::INFRA: runner nonconformant: $* (runner ${runner}, class ${class}). Not a failure of the change; see docs/ci/runner-environment.md."
+  if [ "${mode}" = warn ]; then
+    echo "::warning title=Runner nonconformant (not enforced)::INFRA: runner nonconformant: $* (runner ${runner}, class ${class}). Not a failure of the change; see docs/ci/runner-environment.md."
+  else
+    echo "::error title=Runner nonconformant::INFRA: runner nonconformant: $* (runner ${runner}, class ${class}). Not a failure of the change; see docs/ci/runner-environment.md."
+  fi
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "- INFRA: runner nonconformant: $* (runner \`${runner}\`, class \`${class}\`)" >> "${GITHUB_STEP_SUMMARY}" 2> /dev/null || true
   fi
@@ -87,6 +123,10 @@ warn() {
     echo "- WARN: runner conformance: $* (runner \`${runner}\`, class \`${class}\`)" >> "${GITHUB_STEP_SUMMARY}" 2> /dev/null || true
   fi
 }
+
+if [ "${mode_note}" = unknown ]; then
+  warn "RUNNER_CONFORMANCE has an unknown value; accepted: enforce, warn, off. Enforcing"
+fi
 
 need_tool() { # <tool> <why>
   checks=$((checks + 1))
@@ -156,14 +196,32 @@ if [ "${want_docker}" = true ]; then
   if ! command -v docker > /dev/null 2>&1; then
     fail "'docker' is not on PATH (the job runs containers)"
   else
-    secs="${CONFORMANCE_DOCKER_TIMEOUT:-10}"
-    is_pos_int "${secs}" || secs=10
-    timeout "${secs}" docker info --format '{{.ServerVersion}}' > /dev/null 2>&1 \
-      || fail "the docker daemon does not answer within ${secs} s"
+    budget="${CONFORMANCE_DOCKER_BUDGET:-60}"
+    is_pos_int "${budget}" || budget=60
+    gap="${CONFORMANCE_DOCKER_GAP:-2}"
+    [[ "${gap}" =~ ^[0-9]{1,2}$ ]] || gap=2
+    start="${SECONDS}"
+    attempts=0
+    ok=false
+    while :; do
+      attempts=$((attempts + 1))
+      if timeout 10 docker info --format '{{.ServerVersion}}' > /dev/null 2>&1; then ok=true; break; fi
+      [ $((SECONDS - start + gap)) -lt "${budget}" ] || break
+      sleep "${gap}"
+    done
+    if [ "${ok}" = true ]; then
+      [ "${attempts}" -gt 1 ] && echo "runner conformance: docker daemon answered on attempt ${attempts}"
+    else
+      fail "the docker daemon did not answer within ${budget} s (${attempts} attempts)"
+    fi
   fi
 fi
 
 if [ "${failures}" -gt 0 ]; then
+  if [ "${mode}" = warn ]; then
+    echo "runner conformance: ${failures} of ${checks} checks would fail (not enforced) on runner ${runner} (class ${class})"
+    exit 0
+  fi
   echo "runner conformance: ${failures} of ${checks} checks failed on runner ${runner} (class ${class})"
   exit 1
 fi

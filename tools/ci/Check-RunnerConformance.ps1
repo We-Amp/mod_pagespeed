@@ -57,16 +57,48 @@
     printed. On a hosted runner it does nothing. Local, no network, well
     under five seconds on a healthy runner.
 
+    Mode: RUNNER_CONFORMANCE (the workflows pass the repository variable of
+    that name), matched case-insensitively after trimming:
+      enforce  (also unset or empty) as above;
+      warn     a check that would fail prints
+               ::warning title=Runner nonconformant (not enforced)::INFRA: ...
+               and the same summary line; the script always exits 0, an
+               unexpected error or a bad argument included;
+      off      one line, exit 0, before any check.
+    Any other value means enforce, with one warning naming the accepted
+    values.
+
 .PARAMETER Class
     build, iis, iis-run or iis-build, as above.
 #>
 param(
-    [Parameter(Mandatory = $true)]
-    [ValidateSet('build', 'iis', 'iis-run', 'iis-build')]
-    [string]$Class
+    [string]$Class,
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$Rest
 )
 
 $ErrorActionPreference = 'Continue'
+
+# Mode first, so warn can cover everything after it.
+$mode = "$env:RUNNER_CONFORMANCE".Trim().ToLowerInvariant()
+$modeUnknown = $false
+if ($mode -eq '' -or $mode -eq 'enforce') { $mode = 'enforce' }
+elseif ($mode -ne 'warn' -and $mode -ne 'off') { $mode = 'enforce'; $modeUnknown = $true }
+if ($mode -eq 'off') {
+    Write-Host 'runner conformance: off (RUNNER_CONFORMANCE), nothing checked'
+    exit 0
+}
+# Exit with $Code, except in warn mode, which never fails the step.
+function Finish([int]$Code) { if ($mode -eq 'warn') { exit 0 } else { exit $Code } }
+trap {
+    Write-Host "::warning title=Runner conformance::runner conformance: the script stopped on an unexpected error"
+    Finish 1
+}
+
+if ((@('build', 'iis', 'iis-run', 'iis-build') -notcontains $Class) -or $Rest) {
+    Write-Host "usage: Check-RunnerConformance.ps1 -Class build|iis|iis-run|iis-build"
+    Finish 2
+}
 
 if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
     Write-Host 'runner conformance: hosted runner, nothing to check'
@@ -86,7 +118,8 @@ function Add-Summary([string]$Line) {
 
 function Fail([string]$What) {
     $script:failures++
-    Write-Host "::error title=Runner nonconformant::INFRA: runner nonconformant: $What (runner $runner, class $Class). Not a failure of the change; see docs/ci/runner-environment.md."
+    $title = if ($mode -eq 'warn') { '::warning title=Runner nonconformant (not enforced)::' } else { '::error title=Runner nonconformant::' }
+    Write-Host "${title}INFRA: runner nonconformant: $What (runner $runner, class $Class). Not a failure of the change; see docs/ci/runner-environment.md."
     Add-Summary "- INFRA: runner nonconformant: $What (runner ``$runner``, class ``$Class``)"
 }
 
@@ -100,6 +133,8 @@ function Warn([string]$What) {
 function Report([bool]$Hard, [string]$What) { if ($Hard) { Fail $What } else { Warn $What } }
 
 function Test-PosInt([string]$Value) { return ($Value -match '^[1-9][0-9]{0,5}$') }
+
+if ($modeUnknown) { Warn 'RUNNER_CONFORMANCE has an unknown value; accepted: enforce, warn, off. Enforcing' }
 
 # Resolve PATH the way the jobs do.
 $toolDirs = @()
@@ -253,6 +288,10 @@ if ($isBuild -or $isIis -or $isIisBuild) {
 }
 
 if ($script:failures -gt 0) {
+    if ($mode -eq 'warn') {
+        Write-Host "runner conformance: $($script:failures) of $($script:checks) checks would fail (not enforced), $($script:warnings) warnings, on runner $runner (class $Class)"
+        exit 0
+    }
     Write-Host "runner conformance: $($script:failures) of $($script:checks) checks failed, $($script:warnings) warnings, on runner $runner (class $Class)"
     exit 1
 }

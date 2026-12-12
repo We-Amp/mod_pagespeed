@@ -219,6 +219,22 @@ the job summary, in this form:
 
     INFRA: runner nonconformant: <what> (runner <name>, class <class>)
 
+The step reads the repository variable `RUNNER_CONFORMANCE` (passed as
+`env: RUNNER_CONFORMANCE: ${{ vars.RUNNER_CONFORMANCE }}`), matched without
+regard to case or surrounding spaces:
+
+| Value | Effect |
+|---|---|
+| unset, empty or `enforce` | as described here: a failed check fails the step |
+| `warn` | a check that would fail is reported as a warning titled `Runner nonconformant (not enforced)`, with the same `INFRA:` text and summary line; the step never fails |
+| `off` | the step prints one line and checks nothing |
+| anything else | `enforce`, plus a warning that names the accepted values |
+
+A new or changed gate lands with the variable set to `warn`. Once every
+runner of each class has run the step without a would-fail line, the
+variable is deleted, which means `enforce`. `warn` is also the quick way back
+if a check turns out to be wrong for a whole class.
+
 That failure belongs to the host, not to the change under test: repair the
 runner (or take it out of its class, see "Draining a runner") and run the
 failed jobs again. The checks are local, read no network and take well under
@@ -230,7 +246,7 @@ would fail on the same condition anyway; everything else is a warning
 
 | Class | Script | Fails on | Warns on |
 |---|---|---|---|
-| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar` missing; `zstd` missing when `CI_VENDOR_DIR` or a hub target is set; `ssh` or `rsync` missing when a hub target is set; `CI_SLOT_CPUS` or `CI_SLOT_MEM_GB` set but not a positive integer; with `--docker` no answer from the container daemon within 10 s; with `--bazel` none of `bazel`, `bazelisk`, `npm` | free space on the workspace file system below the floor; a `light-native` runner in a WSL guest |
+| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar` missing; `zstd` missing when `CI_VENDOR_DIR` or a hub target is set; `ssh` or `rsync` missing when a hub target is set; `CI_SLOT_CPUS` or `CI_SLOT_MEM_GB` set but not a positive integer; with `--docker` no answer from the container daemon within 60 s (attempts about 2 s apart, each limited to 10 s); with `--bazel` none of `bazel`, `bazelisk`, `npm` | free space on the workspace file system below the floor; a `light-native` runner in a WSL guest |
 | `fleet-windows` build and unit-test jobs, full-tier ASan build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | no `bazelisk` or `bazel` after `CI_WIN_TOOLS_DIR`; Bazel's bash is not MSYS2's (see below); no `clang-cl`; no NASM 2.16.03; no Visual Studio 2022 with `vcvars64.bat` | `clang-cl` not LLVM 19 or not starting; `CI_SLOT_CPUS` invalid; free space on the workspace or `CI_WIN_BAZEL_OUTPUT_ROOT` drive below the floor |
 | `fleet-iis`, IIS system tests | `-Class iis` | no Bazel launcher, or the optimizer pin build's bash is not MSYS2's (see below); no usable `python`; no `git` | no Visual Studio; `CI_SLOT_CPUS`; free space |
 | `fleet-iis`, jobs that only run a downloaded module | `-Class iis-run` | no usable `python` | `CI_SLOT_CPUS`; free space |
