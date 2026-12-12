@@ -163,8 +163,8 @@ TEST(NgxFetchBodyTest, HeadersPastTheLimitFail) {
   EXPECT_FALSE(NgxFetchAcceptHeaderBytes(kMaxHeaders + 1, &total));
 }
 
-TEST(NgxFetchBodyTest, HeaderBytesAddUpAcrossReads) {
-  // Many small reads, none large on its own, still reach the limit.
+TEST(NgxFetchBodyTest, HeaderBytesCountTowardTheSameLimit) {
+  // Header bytes from several reads count toward the same limit.
   int64 total = 0;
   const size_t kRead = 4096;
   int64 reads = 0;
