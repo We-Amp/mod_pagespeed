@@ -8,6 +8,9 @@
   default for that connection (80 for http, 443 for https), that port now
   stays in the URL the module works with. Either bind the site to the default
   port for that connection behind the proxy, or map the public address onto
-  the back-end one, for example
-  `pagespeed MapRewriteDomain https://www.example.com https://www.example.com:8080`,
-  so the URLs the module writes name the public address.
+  the back-end one and fetch the back-end address from the server itself,
+  for example for a site on port 8080:
+  `pagespeed MapRewriteDomain https://www.example.com https://www.example.com:8080`
+  and
+  `pagespeed MapOriginDomain http://localhost:8080 https://www.example.com:8080`.
+  Rewritten resource URLs then name the public address.

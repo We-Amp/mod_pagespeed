@@ -99,6 +99,11 @@ KNOWN_LANE_FIXTURES = frozenset({
     # enabled, reached by name on PAGESPEED_MODE_VHOSTS_PORT
     # (system/test_pagespeed_modes.py)
     "mode_vhosts",
+    # xfp-map.example.com and xfp-plain.example.com (IIS full-site lane),
+    # bound by name on PAGESPEED_XFP_VHOSTS_PORT with RespectXForwardedProto
+    # on; xfp-map also maps its public https address onto the back-end one
+    # (iis/test_iis_forwarded_proto_port.py)
+    "xfp_vhosts",
     # local stand-ins for selfsigned.modpagespeed.com, www.gstatic.com and
     # (https) www.modpagespeed.com
     "external_origin",
