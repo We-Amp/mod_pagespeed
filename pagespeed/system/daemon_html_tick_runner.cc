@@ -83,9 +83,14 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
   // read is a tick old, before any tick is posted: the serve decision then
   // finds it fresh, and the two never contend for it.  A raise applies at
   // once.  A re-arm (a record of a newer generation) only a breaker tick can
-  // adopt, as it reads the purge epoch first: that one tick runs here, on
-  // the request, so the request is decided on the re-armed state as before.
-  // It is the only tick a request ever waits for, once per re-arm.
+  // adopt, as it reads the purge epoch first: the first request in this
+  // process that finds it runs that tick here, so it is decided on the
+  // re-armed state as before.  Requests that find it meanwhile wait for that
+  // tick (or for a breaker tick the tick thread is running) on
+  // breaker_mutex_.  The tick can wait for the record and the purge-epoch
+  // file; while the epoch cannot be read, the re-arm is not adopted and the
+  // check repeats at most once per breaker tick interval (5 s at most).
+  // These are the only ticks a request ever waits for.
   bool needs_tick = false;
   if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
     std::lock_guard<std::mutex> lock(breaker_mutex_);
