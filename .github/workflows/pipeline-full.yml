@@ -1204,7 +1204,14 @@ jobs:
           $root = "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)"
           # Forward slashes for every Bazel path (a Windows Bazel requirement).
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
-          $common = @('--config=windows', '--config=clang-cl', '--jobs=HOST_CPUS*.75', '--nostamp',
+          # Per-slot budget (CI_SLOT_CPUS); HOST_CPUS*.75 when unset.
+          $jobs = 'HOST_CPUS*.75'
+          if ($env:CI_SLOT_CPUS) {
+            if (($env:CI_SLOT_CPUS -notmatch '^[1-9][0-9]{0,3}$') -or ([int]$env:CI_SLOT_CPUS -gt 1024)) { Write-Host "::error::CI_SLOT_CPUS='$($env:CI_SLOT_CPUS)' is not a positive integer"; exit 1 }
+            $jobs = $env:CI_SLOT_CPUS
+          }
+          Write-Host "effective bazel --jobs=$jobs"
+          $common = @('--config=windows', '--config=clang-cl', "--jobs=$jobs", '--nostamp',
                       '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
@@ -1426,7 +1433,14 @@ jobs:
           $bazel = $env:BAZEL_CMD
           $root = "--output_user_root=$($env:WIN_BAZEL_OUTPUT_ROOT)"
           $diskCache = $env:WIN_CACHE_DIR -replace '\\', '/'
-          $common = @('--config=windows', '--config=clang-cl', '--config=win-asan', '--jobs=HOST_CPUS*.75', '--nostamp',
+          # Per-slot budget (CI_SLOT_CPUS); HOST_CPUS*.75 when unset.
+          $jobs = 'HOST_CPUS*.75'
+          if ($env:CI_SLOT_CPUS) {
+            if (($env:CI_SLOT_CPUS -notmatch '^[1-9][0-9]{0,3}$') -or ([int]$env:CI_SLOT_CPUS -gt 1024)) { Write-Host "::error::CI_SLOT_CPUS='$($env:CI_SLOT_CPUS)' is not a positive integer"; exit 1 }
+            $jobs = $env:CI_SLOT_CPUS
+          }
+          Write-Host "effective bazel --jobs=$jobs"
+          $common = @('--config=windows', '--config=clang-cl', '--config=win-asan', "--jobs=$jobs", '--nostamp',
                       '--workspace_status_command=cmd /c echo.', "--disk_cache=$diskCache")
           if ($env:CI_WIN_CACHE_MAX_SIZE) { $common += "--experimental_disk_cache_gc_max_size=$($env:CI_WIN_CACHE_MAX_SIZE)" }
           if (Test-Path -LiteralPath 'vendor') { $common += '--config=vendored' }
