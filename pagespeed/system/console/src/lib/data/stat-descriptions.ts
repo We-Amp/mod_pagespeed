@@ -179,7 +179,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_grace_vetoed_agent_default:
     "Lookups of a page past its lifetime that got no grace window because the page was stored under DaemonHtmlCacheAgentDefaultMaxAge, which gets no automatic grace.",
   daemon_html_grace_vetoed_unparsed:
-    "Lookups of a page past its lifetime that got no grace window because the stored page predates the grace window and has to be stored again first.",
+    "Lookups of a page past its lifetime that got no grace window because its stored header block predates C API 1.15 (no policy stamp); it gets grace once stored again.",
   daemon_html_serve_unavailable:
     "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.15, not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:
