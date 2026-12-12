@@ -134,13 +134,28 @@ seconds**:
 
 ### How it refreshes
 
-The daily `nvd-scan` job (08:00 UTC + manual dispatch) hits NVD live with
-`--refresh`, rebuilds the snapshot with `--build-snapshot`, and proposes it to
-`master` as a PR from `bot/nvd-snapshot-refresh` (force-pushed by each run, one
-commit on top of master; opened with a user token, so the per-PR jobs run on
-it). Because the output is deterministic, an unchanged payload proposes nothing.
-It also files/closes the findings issue and uploads the report. The committed
-snapshot is as fresh as the last merged refresh PR.
+The weekly `nvd-snapshot-refresh.yml` workflow (Monday 06:23 UTC + manual
+dispatch) hits NVD live with `--refresh`, rebuilds the snapshot with
+`--build-snapshot`, and proposes it to `master` from `bot/nvd-snapshot-refresh`
+(force-pushed by each run, one commit on top of master). It opens the pull
+request, or updates the open one; when the workflow token may not open pull
+requests it files one issue with the link that opens it. The workflow token
+does not start the pull request checks: close and reopen the pull request to
+run them. The committed snapshot is as fresh as the last merged refresh.
+
+The nightly `nvd-scan` job also rebuilds the snapshot, as a report and an
+artifact only. A night where NVD is unreachable is skipped with a warning, but
+fails once the committed snapshot is past the warning age.
+
+**Snapshot age.** `cve_scan.py --snapshot` reads the snapshot's `generated`
+stamp: older than `SNAPSHOT_WARN_AGE_DAYS` (14) it warns, older than
+`SNAPSHOT_MAX_AGE_DAYS` (30), or with no readable stamp, it exits 2 without
+scanning. An old mirror misses every CVE published after it was built, so it
+must not pass the gate silently.
+
+**Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:
+a larger snapshot goes to a release asset, or is compressed and filtered
+further, instead of into git.
 
 **Stale suppressions on a refresh.** New NVD data can make a `cve-ignore.yaml`
 entry stale (NVD re-maps, rejects or rescores the CVE). The refresh job runs
@@ -168,8 +183,8 @@ equal what a (slow) live scan would have produced from the same snapshot date.
 | File | Role | When it runs |
 |---|---|---|
 | `cpe-map.yaml` | curated `name → {cpe, release_date, justification?}` | committed; reviewed like code |
-| `cve_scan.py` | NVD matcher (fetch + cache + snapshot + date-filter + report) | per-PR (snapshot), **daily** (live refresh) |
-| `nvd-snapshot.json` | committed compact NVD mirror (per-CPE minimal CVE records) | **committed**; refreshed daily, scanned per-PR |
+| `cve_scan.py` | NVD matcher (fetch + cache + snapshot + date-filter + report) | per-PR (snapshot), nightly (live report), weekly (snapshot refresh PR) |
+| `nvd-snapshot.json` | committed compact NVD mirror (per-CPE minimal CVE records) | **committed**; refreshed weekly by a reviewed PR, scanned per-PR |
 | `cve-ignore.yaml` | VEX-style suppression list (justification mandatory, optional `fixed_in`) | read by `cve_scan.py` |
 | `validate-deps.py` | completeness / anti-drift gate, `fixed_in` consistency, staleness of every ignore entry | **every PR/push** (fast, offline) |
 | `../../test/tools/dependency/cve_scan_test.py` | unit tests (version order, OSV rule, fallback, `fixed_in`, stale entries) | **every PR/push** touching this surface |

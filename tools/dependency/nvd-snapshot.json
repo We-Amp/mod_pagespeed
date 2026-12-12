@@ -11381,7 +11381,7 @@
    }
   ]
  },
- "generated": "2026-11-06T18:12:29Z",
+ "generated": "2026-12-12T04:50:22Z",
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
    {
@@ -14937,6 +14937,371 @@
    },
    {
     "aliases": [
+     "CVE-2026-111480"
+    ],
+    "id": "CURL-CVE-2026-111480",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.7.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111481"
+    ],
+    "id": "CURL-CVE-2026-111481",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.7.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111482"
+    ],
+    "id": "CURL-CVE-2026-111482",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "7.69.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111483"
+    ],
+    "id": "CURL-CVE-2026-111483",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.23.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111484"
+    ],
+    "id": "CURL-CVE-2026-111484",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111878"
+    ],
+    "id": "CURL-CVE-2026-111878",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.14.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111950"
+    ],
+    "id": "CURL-CVE-2026-111950",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.12.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111951"
+    ],
+    "id": "CURL-CVE-2026-111951",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "7.61.1"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111952"
+    ],
+    "id": "CURL-CVE-2026-111952",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.14.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111953"
+    ],
+    "id": "CURL-CVE-2026-111953",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.18.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-111954"
+    ],
+    "id": "CURL-CVE-2026-111954",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.7.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
      "CVE-2026-11352"
     ],
     "id": "CURL-CVE-2026-11352",
@@ -14954,6 +15319,62 @@
        },
        {
         "fixed": "8.21.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-115528"
+    ],
+    "id": "CURL-CVE-2026-115528",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "7.21.5"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-115529"
+    ],
+    "id": "CURL-CVE-2026-115529",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.23.0"
+       },
+       {
+        "fixed": "8.24.0"
        }
       ],
       "type": "SEMVER"
@@ -15084,6 +15505,210 @@
        },
        {
         "fixed": "8.21.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-124332"
+    ],
+    "id": "CURL-CVE-2026-124332",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "7.62.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-124333"
+    ],
+    "id": "CURL-CVE-2026-124333",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.13.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-124334"
+    ],
+    "id": "CURL-CVE-2026-124334",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "7.16.1"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-124335"
+    ],
+    "id": "CURL-CVE-2026-124335",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.13.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-125700"
+    ],
+    "id": "CURL-CVE-2026-125700",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.3.0"
+       },
+       {
+        "fixed": "8.14.4"
+       },
+       {
+        "introduced": "8.15.0"
+       },
+       {
+        "fixed": "8.16.3"
+       },
+       {
+        "introduced": "8.17.0"
+       },
+       {
+        "fixed": "8.20.3"
+       },
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
+       }
+      ],
+      "type": "SEMVER"
+     }
+    ]
+   },
+   {
+    "aliases": [
+     "CVE-2026-125701"
+    ],
+    "id": "CURL-CVE-2026-125701",
+    "ranges": [
+     {
+      "events": [
+       {
+        "introduced": "8.21.0"
+       },
+       {
+        "fixed": "8.24.0"
        }
       ],
       "type": "SEMVER"

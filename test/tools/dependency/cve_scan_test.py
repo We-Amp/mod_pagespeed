@@ -39,6 +39,8 @@ _spec = importlib.util.spec_from_file_location(
 validate_deps = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(validate_deps)
 
+import check_snapshot_refresh  # noqa: E402
+
 V = cve_scan.parse_version
 
 
@@ -352,6 +354,206 @@ class SnapshotTest(unittest.TestCase):
             json.dump({"schema": 99, "cpes": {}}, f)
         with self.assertRaises(RuntimeError):
             cve_scan.load_snapshot_doc(self.path)
+
+
+class SnapshotAgeTest(unittest.TestCase):
+    """The --snapshot scan warns on an old mirror and refuses an expired one."""
+
+    NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+
+    def stamp(self, days):
+        t = self.NOW.timestamp() - days * 86400
+        return datetime.fromtimestamp(t, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+
+    def status(self, generated):
+        return cve_scan.check_snapshot_age(generated, now=self.NOW)[0]
+
+    def check_both(self, days):
+        return cve_scan.check_snapshot_age(self.stamp(days), now=self.NOW)
+
+    def test_thresholds_are_ordered(self):
+        self.assertLess(cve_scan.SNAPSHOT_WARN_AGE_DAYS,
+                        cve_scan.SNAPSHOT_MAX_AGE_DAYS)
+
+    def test_fresh_is_ok(self):
+        self.assertEqual(self.check_both(0), ("ok", ""))
+        self.assertEqual(
+            self.status(self.stamp(cve_scan.SNAPSHOT_WARN_AGE_DAYS)), "ok")
+
+    def test_past_warn_age_warns(self):
+        status, msg = self.check_both(cve_scan.SNAPSHOT_WARN_AGE_DAYS + 1)
+        self.assertEqual(status, "warn")
+        self.assertIn("days ago", msg)
+        self.assertIn("--build-snapshot", msg)
+        self.assertEqual(
+            self.status(self.stamp(cve_scan.SNAPSHOT_MAX_AGE_DAYS)), "warn")
+
+    def test_past_max_age_expires(self):
+        status, msg = self.check_both(cve_scan.SNAPSHOT_MAX_AGE_DAYS + 0.01)
+        self.assertEqual(status, "expired")
+        self.assertIn("maximum age", msg)
+        self.assertEqual(self.status("2026-11-06T18:12:29Z"), "expired")
+
+    def test_future_stamp_expires(self):
+        skew = cve_scan.SNAPSHOT_FUTURE_SKEW_DAYS
+        self.assertEqual(self.status(self.stamp(-(skew + 0.01))), "expired")
+        self.assertEqual(self.status(self.stamp(-400)), "expired")
+        status, msg = self.check_both(-(skew + 1))
+        self.assertIn("in the future", msg)
+        # Within the clock skew allowance it is still fresh.
+        self.assertEqual(self.status(self.stamp(-(skew / 2))), "ok")
+
+    def test_message_points_to_refresh_pr_and_manual_command(self):
+        for days in (cve_scan.SNAPSHOT_WARN_AGE_DAYS + 1,
+                     cve_scan.SNAPSHOT_MAX_AGE_DAYS + 1):
+            msg = self.check_both(days)[1]
+            self.assertIn("bot/nvd-snapshot-refresh", msg)
+            self.assertIn("Refresh the NVD snapshot", msg)
+            self.assertIn("--build-snapshot tools/dependency/nvd-snapshot.json",
+                          msg)
+            self.assertLess(msg.index("bot/nvd-snapshot-refresh"),
+                            msg.index("--refresh"))
+
+    def test_missing_or_malformed_stamp_expires(self):
+        for bad in (None, "", "2026-11-06", "yesterday", 20261106):
+            self.assertEqual(self.status(bad), "expired", bad)
+
+    def run_main(self, generated):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        snap = os.path.join(tmp.name, "snap.json")
+        doc = {"schema": 2, "cpes": {}}
+        if generated is not None:
+            doc["generated"] = generated
+        with open(snap, "w") as f:
+            json.dump(doc, f)
+        argv = ["cve_scan.py", "--snapshot", snap,
+                "--json", os.path.join(tmp.name, "r.json")]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+                mock.patch.object(cve_scan, "scan", return_value=([], None)), \
+                mock.patch.object(cve_scan, "print_table", return_value=0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cve_scan.main()
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_main_fresh_snapshot_runs_quietly(self):
+        rc, out, err = self.run_main(
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("WARNING", err)
+        self.assertNotIn("::warning::", out)
+
+    def test_main_old_snapshot_warns_and_runs(self):
+        t = datetime.now(timezone.utc).timestamp() - (
+            cve_scan.SNAPSHOT_WARN_AGE_DAYS + 2) * 86400
+        rc, out, err = self.run_main(datetime.fromtimestamp(
+            t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(rc, 0)
+        self.assertIn("WARNING:", err)
+        self.assertIn("::warning::", out)
+
+    def test_main_expired_snapshot_fails(self):
+        rc, out, err = self.run_main("2020-01-01T00:00:00Z")
+        self.assertEqual(rc, 2)
+        self.assertIn("ERROR:", err)
+        self.assertIn("::error::", out)
+
+    def test_main_unstamped_snapshot_fails(self):
+        rc, _, err = self.run_main(None)
+        self.assertEqual(rc, 2)
+        self.assertIn("no readable 'generated' stamp", err)
+
+
+class SnapshotRefreshCheckTest(unittest.TestCase):
+    """A rebuilt snapshot may not lose anything the committed one has."""
+
+    NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    CURL = "cpe:2.3:a:haxx:curl"
+    ZLIB = "cpe:2.3:a:zlib:zlib"
+
+    def doc(self, curl=("CVE-1", "CVE-2"), zlib=("CVE-3",),
+            feed=("A", "B"), generated="2026-12-12T06:00:00Z"):
+        d = {"schema": 2, "generated": generated,
+             "cpes": {self.CURL: [nvd(c) for c in curl],
+                      self.ZLIB: [nvd(c) for c in zlib]},
+             "osv_feeds": {FEED_URL: [{"id": i, "aliases": [], "ranges": []}
+                                      for i in feed]}}
+        return d
+
+    def problems(self, new, cur=None):
+        return check_snapshot_refresh.check(new, cur or self.doc(),
+                                            now=self.NOW)
+
+    def test_identical_and_grown_accepted(self):
+        self.assertEqual(self.problems(self.doc()), [])
+        self.assertEqual(self.problems(self.doc(
+            curl=("CVE-1", "CVE-2", "CVE-9"), feed=("A", "B", "C"))), [])
+
+    def test_emptied_vuln_list_rejected(self):
+        p = self.problems(self.doc(curl=()))
+        self.assertTrue(any("CVE-1" in x and "CVE-2" in x for x in p), p)
+
+    def test_shrunk_or_swapped_vuln_list_rejected(self):
+        self.assertTrue(self.problems(self.doc(curl=("CVE-1",))))
+        # Same count, one id replaced: still a loss.
+        self.assertTrue(self.problems(self.doc(curl=("CVE-1", "CVE-8"))))
+
+    def test_dropped_cpe_rejected(self):
+        new = self.doc()
+        del new["cpes"][self.ZLIB]
+        self.assertIn(f"{self.ZLIB}: CPE dropped", self.problems(new))
+
+    def test_feed_shrink_or_drop_rejected(self):
+        self.assertTrue(self.problems(self.doc(feed=("A",))))
+        self.assertTrue(self.problems(self.doc(feed=("A", "C"))))
+        new = self.doc()
+        del new["osv_feeds"]
+        self.assertTrue(self.problems(new))
+
+    def test_entry_without_id_rejected(self):
+        new = self.doc()
+        new["cpes"][self.CURL].append({"cve": {"published": "x"}})
+        self.assertTrue(any("without a CVE id" in x
+                            for x in self.problems(new)))
+        new = self.doc()
+        new["osv_feeds"][FEED_URL].append({"aliases": []})
+        self.assertTrue(any("without an id" in x for x in self.problems(new)))
+
+    def test_stale_future_or_bad_stamp_rejected(self):
+        for g in ("2026-12-01T00:00:00Z", "2026-12-14T00:00:00Z", "", None):
+            self.assertTrue(self.problems(self.doc(generated=g)), g)
+
+    def test_bad_schema_or_no_cpes_rejected(self):
+        new = self.doc()
+        new["schema"] = 99
+        self.assertTrue(self.problems(new))
+        new = self.doc()
+        new["cpes"] = {}
+        self.assertTrue(self.problems(new))
+
+    def test_main_file_checks(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cur = os.path.join(tmp.name, "cur.json")
+        new = os.path.join(tmp.name, "new.json")
+        with open(cur, "w") as f:
+            json.dump(self.doc(), f)
+        fresh = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(new, "w") as f:
+            json.dump(self.doc(generated=fresh), f)
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        with quiet, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check_snapshot_refresh.main([new, cur]), 0)
+            self.assertEqual(
+                check_snapshot_refresh.main([new, cur, "--max-bytes", "10"]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [os.path.join(tmp.name, "missing.json"), cur]), 1)
+            link = os.path.join(tmp.name, "link.json")
+            os.symlink(new, link)
+            self.assertEqual(check_snapshot_refresh.main([link, cur]), 1)
 
 
 class IgnoreYamlTest(unittest.TestCase):
