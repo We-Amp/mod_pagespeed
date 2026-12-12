@@ -246,14 +246,14 @@ class SlowEpochAbi : public InjectedVerdictDaemonAbi {
   mutable std::atomic<int> reads_done{0};
 };
 
-// The breaker's record, kept in memory, whose no-wait read can be made to
-// find the lock held or the file unreadable.
+// The breaker's record, kept in memory and shared by the engines of one
+// test as the record file is by a server's processes, whose no-wait read
+// can be made to find the lock held or the file unreadable.
 class PeekFaultStore : public DaemonHtmlTripStore {
  public:
-  PeekFaultStore(std::atomic<bool>* busy, std::atomic<bool>* unreadable)
-      : inner_(NewDaemonHtmlTripMemoryStore()),
-        busy_(busy),
-        unreadable_(unreadable) {}
+  PeekFaultStore(std::shared_ptr<DaemonHtmlTripStore> inner,
+                 std::atomic<bool>* busy, std::atomic<bool>* unreadable)
+      : inner_(std::move(inner)), busy_(busy), unreadable_(unreadable) {}
   DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
                           bool wait_for_empty) override {
     return inner_->Read(record, wait_for_empty);
@@ -271,7 +271,7 @@ class PeekFaultStore : public DaemonHtmlTripStore {
   }
 
  private:
-  std::unique_ptr<DaemonHtmlTripStore> inner_;
+  std::shared_ptr<DaemonHtmlTripStore> inner_;
   std::atomic<bool>* busy_;
   std::atomic<bool>* unreadable_;
 };
@@ -334,7 +334,7 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
     deps.budget = &budget_;
     deps.trip_store_factory = [this](const GoogleString&) {
       return std::unique_ptr<DaemonHtmlTripStore>(
-          new PeekFaultStore(&record_busy_, &record_unreadable_));
+          new PeekFaultStore(record_, &record_busy_, &record_unreadable_));
     };
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
@@ -348,6 +348,7 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
   Source source_;
   FakeDaemonVolume volume_;
   SlowEpochAbi abi_;
+  std::shared_ptr<DaemonHtmlTripStore> record_{NewDaemonHtmlTripMemoryStore()};
   std::atomic<bool> record_busy_{false};
   std::atomic<bool> record_unreadable_{false};
 };
@@ -409,6 +410,58 @@ TEST_F(DaemonHtmlTickRunnerEngineTest, ThePeekDecidesWhileTheTicksAreStuck) {
   result = engine->Serve(MarkdownRequest(), &port);
   EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
   EXPECT_EQ(1u, abi_.serve_requests().size());
+}
+
+// Another process re-arms the breaker.  Only a breaker tick can adopt the
+// re-arm (it reads the purge epoch first), so the first request here after
+// it runs that tick itself, before its serve decision, and is answered from
+// the cache again at once rather than at a later request.
+TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestAdoptsAReArmBeforeItIsDecided) {
+  std::unique_ptr<DaemonHtmlEngine> here = NewEngine();
+  std::unique_ptr<DaemonHtmlEngine> there = NewEngine();
+  here->set_breaker_peek_before_serve(/*cache_flush_poll_interval_sec=*/5);
+  InlinePort port;
+  here->Serve(MarkdownRequest(), &port);
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+  // Only the synchronous part of the request's tick point runs: nothing is
+  // posted to a tick thread, so nothing else touches the engines.
+  DaemonHtmlTickRunner runner;
+  runner.ShutDown();
+
+  // A content trip in the record, adopted by the other process.
+  const int64 trip_time_s = kNowMs / Timer::kSecondMs;
+  ASSERT_TRUE(record_->Update(
+      DaemonHtmlTripUpdate::kTrip,
+      [trip_time_s](DaemonHtmlTripRead, const DaemonHtmlTripRecord& current,
+                    DaemonHtmlTripRecord* next) {
+        *next = current;
+        next->state = DaemonHtmlBreakerState::kContent;
+        next->counter = DaemonHtmlInvariant::kHitForbiddenHeader;
+        next->trip_time_s = trip_time_s;
+        return true;
+      }));
+  there->OnBreakerTick();
+  timer_.AdvanceMs(6 * Timer::kSecondMs);
+  runner.PostDue(here.get(), timer_.NowMs(), 5);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+            here->Serve(MarkdownRequest(), &port).kind);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+
+  // The other process re-arms it.
+  DaemonHtmlRearmOutcome outcome = DaemonHtmlRearmOutcome::kFailed;
+  there->RearmBreaker(0, trip_time_s,
+                      [&outcome](const DaemonHtmlRearmResult& result) {
+                        outcome = result.outcome;
+                      });
+  ASSERT_EQ(DaemonHtmlRearmOutcome::kRearmed, outcome);
+  timer_.AdvanceMs(6 * Timer::kSecondMs);
+  // The peek alone cannot adopt it: the serve decision learns nothing.
+  here->Serve(MarkdownRequest(), &port);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+  // The request's tick point adopts it, and the request is served.
+  runner.PostDue(here.get(), timer_.NowMs(), 5);
+  here->Serve(MarkdownRequest(), &port);
+  EXPECT_EQ(2u, abi_.serve_requests().size());
 }
 
 }  // namespace

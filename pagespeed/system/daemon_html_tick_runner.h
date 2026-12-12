@@ -31,7 +31,9 @@ class DaemonHtmlEngine;
 // Ticks run one at a time, in the order they were posted.  While a tick of
 // one kind is queued or running, another of that kind is dropped (the next
 // interval posts it again), so a slow disk never piles ticks up.  Nothing
-// posted here ever runs on the posting thread.
+// posted here ever runs on the posting thread.  One exception, in PostDue:
+// a re-arm of the circuit breaker is adopted by the first request that
+// finds it, on that request (see there).
 class DaemonHtmlTickRunner {
  public:
   enum class Tick { kPurgePoll = 0, kStatistics = 1, kBreaker = 2 };
@@ -53,9 +55,10 @@ class DaemonHtmlTickRunner {
   // BreakerTickDue says).  First, on the calling thread, reads the
   // breaker's record without waiting when the last read is a tick old
   // (DaemonHtmlEngine::RefreshBreakerBeforeServe), so the request's serve
-  // decision finds it fresh.  The engine must have the peek turned on
-  // (set_breaker_peek_before_serve) and must outlive this runner's
-  // shutdown.
+  // decision finds it fresh; a re-arm found that way is adopted here, by
+  // one breaker tick on the calling thread.  The engine must have the peek
+  // turned on (set_breaker_peek_before_serve) and must outlive this
+  // runner's shutdown.
   void PostDue(DaemonHtmlEngine* engine, int64 now_ms,
                int64 cache_flush_poll_interval_sec);
 
@@ -97,6 +100,10 @@ class DaemonHtmlTickRunner {
   // stops later posts and ticks.
   std::atomic<bool> stopping_{false};
   std::thread thread_;
+
+  // Held around every breaker tick, on the tick thread or on a request
+  // adopting a re-arm (PostDue).
+  std::mutex breaker_mutex_;
 
   // When each tick was last posted, or 0.
   std::atomic<int64> last_poll_ms_{0};

@@ -310,8 +310,10 @@ class DaemonHtmlBreaker {
   // False when it told nothing (the lock is held, the file is empty, or the
   // record is of another generation than the one adopted: a re-arm whose
   // adoption needs the purge epoch read, which is the tick's): the caller
-  // must then not answer this request from the cache.  No wait.
-  bool PeekRaise();
+  // must then not answer this request from the cache.  No wait.  When
+  // given, *needs_tick says whether it told nothing because the record is
+  // of another generation, so that only a tick (OnTick) can tell more.
+  bool PeekRaise(bool* needs_tick = nullptr);
 
   // Compare-and-clear (see GENERATIONS).  A record that cannot be read is
   // cleared only for generation 0 and trip time 0, and counts as a content

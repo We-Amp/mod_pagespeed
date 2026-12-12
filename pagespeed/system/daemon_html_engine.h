@@ -1013,8 +1013,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // enough to decide a request on.  The port calls it on its tick path
   // before it posts OnBreakerTick (so the two never contend for the
   // record), and the serve decision calls it again only if still stale.
-  // True when the peek is off.
-  bool RefreshBreakerBeforeServe();
+  // True when the peek is off.  When given, *needs_tick says whether the
+  // read told nothing because the record is of another generation (a
+  // re-arm), which only OnBreakerTick can adopt.
+  bool RefreshBreakerBeforeServe(bool* needs_tick = nullptr);
   // DaemonHtmlBreakerControl.  A content-class re-arm purges the site
   // first (its purge epoch, as a global purge writes it).
   DaemonHtmlBreakerStatus BreakerStatus() const override;

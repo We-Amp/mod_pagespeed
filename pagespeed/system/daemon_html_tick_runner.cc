@@ -10,7 +10,8 @@
 
 #ifndef _WIN32
 #include <pthread.h>
-#include <signal.h>
+
+#include <csignal>
 #endif
 
 #include "pagespeed/kernel/base/timer.h"
@@ -80,8 +81,19 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
                                    int64 cache_flush_poll_interval_sec) {
   // The breaker record, read without waiting on this thread when the last
   // read is a tick old, before any tick is posted: the serve decision then
-  // finds it fresh, and the two never contend for it.
-  engine->RefreshBreakerBeforeServe();
+  // finds it fresh, and the two never contend for it.  A raise applies at
+  // once.  A re-arm (a record of a newer generation) only a breaker tick can
+  // adopt, as it reads the purge epoch first: that one tick runs here, on
+  // the request, so the request is decided on the re-armed state as before.
+  // It is the only tick a request ever waits for, once per re-arm.
+  bool needs_tick = false;
+  if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
+    std::lock_guard<std::mutex> lock(breaker_mutex_);
+    // Another request, or the tick thread, may have adopted it meanwhile.
+    if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
+      engine->OnBreakerTick();
+    }
+  }
   // One request in each process claims each due tick; the others go on.
   const int64 poll_ms =
       std::max<int64>(1, cache_flush_poll_interval_sec) * Timer::kSecondMs;
@@ -96,13 +108,17 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
     Post(Tick::kStatistics, [engine] { engine->OnStatisticsTick(); });
   }
   if (engine->BreakerTickDue(cache_flush_poll_interval_sec)) {
-    Post(Tick::kBreaker, [engine] { engine->OnBreakerTick(); });
+    Post(Tick::kBreaker, [this, engine] {
+      std::lock_guard<std::mutex> lock(breaker_mutex_);
+      engine->OnBreakerTick();
+    });
   }
 }
 
 bool DaemonHtmlTickRunner::ShutDownFor(int64 timeout_ms) {
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::milliseconds(std::max<int64>(0, timeout_ms));
+  const auto deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(std::max<int64>(0, timeout_ms));
   stopping_ = true;
   std::deque<Item> dropped;
   std::thread to_join;
