@@ -690,7 +690,8 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
   EXPECT_EQ(lib, with->serve_gaps());
   EXPECT_FALSE(with->serving());
   EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
-  EXPECT_EQ(0, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
+  // `without` still has it: the gauge counts the engines that do.
+  EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   const int infos = handler_.MessagesOfType(kInfo);
   std::unique_ptr<DaemonHtmlEngine> report_only = NewDaemonHtmlEngineForPort(

@@ -1374,7 +1374,7 @@ struct DaemonHtmlEngine::Counters {
       would_fallthrough[*reason] =
           s->GetVariable(StrCat("daemon_html_would_fallthrough_", *reason));
     }
-    // 0/1 each, set at every reading of the serving conditions.
+    // Each counts the engines that have the gap (SetServeGapStatistics).
     for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
       serve_gap[static_cast<size_t>(row.gap)] =
           row.module
@@ -1753,7 +1753,13 @@ void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
                          why);
 }
 
-DaemonHtmlEngine::~DaemonHtmlEngine() = default;
+DaemonHtmlEngine::~DaemonHtmlEngine() {
+  // This engine no longer counts in the gap gauges (a configuration reload
+  // builds new engines and destroys these).
+  std::lock_guard<std::mutex> lock(gap_stats_mutex_);
+  CountServeGapChanges(counted_gaps_, 0);
+  counted_gaps_ = 0;
+}
 
 void* DaemonHtmlEngine::Cache() const {
   if (deps_.substrate.cache_source) return deps_.substrate.cache_source();
@@ -1975,14 +1981,26 @@ void DaemonHtmlEngine::NoteConfiguredGaps() {
 }
 
 void DaemonHtmlEngine::SetServeGapStatistics(DaemonHtmlServeGaps gaps) {
-  for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
-    UpDownCounter* stat = counters_->serve_gap[static_cast<size_t>(row.gap)];
-    if (stat != nullptr) {
-      stat->Set((gaps & DaemonHtmlServeGapBit(row.gap)) != 0 ? 1 : 0);
-    }
+  // Each gauge counts the engines (one per virtual host and server process)
+  // that have the gap now: this engine adds 1 when it finds a gap and
+  // removes it when the gap goes or the engine does (~DaemonHtmlEngine).
+  {
+    std::lock_guard<std::mutex> lock(gap_stats_mutex_);
+    CountServeGapChanges(counted_gaps_, gaps);
+    counted_gaps_ = gaps;
   }
   const DaemonAbi* abi = deps_.substrate.abi;
   counters_->optimizer_api_minor->Set(abi == nullptr ? 0 : abi->VersionMinor());
+}
+
+void DaemonHtmlEngine::CountServeGapChanges(DaemonHtmlServeGaps from,
+                                            DaemonHtmlServeGaps to) {
+  for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+    UpDownCounter* stat = counters_->serve_gap[static_cast<size_t>(row.gap)];
+    const DaemonHtmlServeGaps bit = DaemonHtmlServeGapBit(row.gap);
+    if (stat == nullptr || (from & bit) == (to & bit)) continue;
+    stat->Add((to & bit) != 0 ? 1 : -1);
+  }
 }
 
 void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {

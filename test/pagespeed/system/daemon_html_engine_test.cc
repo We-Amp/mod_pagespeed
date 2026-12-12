@@ -1068,6 +1068,78 @@ TEST_F(DaemonHtmlEngineTest, TheConfigurationsOwnGapsAreNamedAtBuild) {
                    ->Get());
 }
 
+// Each gap gauge counts the engines (virtual hosts) that have the gap now:
+// an engine moves it only when its own gaps change, and takes its count
+// with it when it is destroyed, as on a configuration reload.
+TEST_F(DaemonHtmlEngineTest, TheGapGaugesCountTheEnginesWithTheGap) {
+  auto gauge = [this](const char* code) {
+    return stats_.GetUpDownCounter(StrCat("daemon_html_serve_gap_", code))
+        ->Get();
+  };
+  abi_.mutable_injection()->agent_entitled = 0;
+  std::unique_ptr<DaemonHtmlEngine> a = NewEngine();
+  std::unique_ptr<DaemonHtmlEngine> b = NewEngine();
+  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
+  // Ticks in the same state count nothing again.
+  a->OnPurgePollTick();
+  b->OnPurgePollTick();
+  a->OnPurgePollTick();
+  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
+  // Fixed: each engine takes its count away when it sees that.
+  abi_.mutable_injection()->agent_entitled = 1;
+  a->OnPurgePollTick();
+  EXPECT_EQ(1, gauge("worker_agent_optimize_off"));
+  b->OnPurgePollTick();
+  EXPECT_EQ(0, gauge("worker_agent_optimize_off"));
+  // Broken again, then one engine goes (a reload): its count goes with it.
+  abi_.mutable_injection()->agent_entitled = 0;
+  a->OnPurgePollTick();
+  b->OnPurgePollTick();
+  EXPECT_EQ(2, gauge("worker_agent_optimize_off"));
+  a.reset();
+  EXPECT_EQ(1, gauge("worker_agent_optimize_off"));
+  b.reset();
+  EXPECT_EQ(0, gauge("worker_agent_optimize_off"));
+  // Two virtual hosts that differ: each counts only its own gap.
+  abi_.mutable_injection()->agent_entitled = 1;
+  config_.agent_optimize = false;
+  std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
+  config_.agent_optimize = true;
+  std::unique_ptr<DaemonHtmlEngine> on = NewEngine();
+  EXPECT_TRUE(on->serving());
+  EXPECT_EQ(1, gauge("module_agent_optimize_off"));
+  on->OnPurgePollTick();
+  off->OnPurgePollTick();
+  on->OnPurgePollTick();
+  EXPECT_EQ(1, gauge("module_agent_optimize_off"));
+  off.reset();
+  EXPECT_EQ(0, gauge("module_agent_optimize_off"));
+}
+
+// A port engine for a correct serving configuration on a 1.15 library
+// logs nothing: such an engine never applies the policy settings, and an
+// unstamped policy matters only to a configuration that serves itself.
+TEST_F(DaemonHtmlEngineTest, APortEngineForACorrectConfigurationLogsNothing) {
+  for (const bool agent : {true, false}) {
+    SCOPED_TRACE(agent ? "AgentOptimize on" : "AgentOptimize off");
+    const int warnings = handler_.MessagesOfType(kWarning);
+    const int infos = handler_.MessagesOfType(kInfo);
+    std::unique_ptr<DaemonHtmlEngine> engine = NewDaemonHtmlEngineForPort(
+        RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, "/tmp/logdir",
+        &abi_, &stats_, &timer_, &handler_, agent);
+    ASSERT_NE(nullptr, engine);
+    engine->OnPurgePollTick();
+    EXPECT_EQ(agent ? 0u
+                    : DaemonHtmlServeGapBit(
+                          DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+              engine->serve_gaps());
+    // AgentOptimize off names that piece, and nothing else.
+    EXPECT_EQ(warnings + (agent ? 0 : 1), handler_.MessagesOfType(kWarning));
+    EXPECT_EQ(infos, handler_.MessagesOfType(kInfo));
+    EXPECT_EQ(GoogleString::npos, Logged().find("no stamp")) << Logged();
+  }
+}
+
 TEST_F(DaemonHtmlEngineTest, TheCommitRunsOnThePortAndReleasesTheBudget) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   class DeferringPort : public InlinePort {

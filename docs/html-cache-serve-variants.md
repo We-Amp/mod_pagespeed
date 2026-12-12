@@ -125,12 +125,13 @@ When a piece is missing, the module logs one line for it, in this form:
 It logs one line per missing piece, so several can show at once. A line is
 logged when the state changes (and, for the module's own settings, when the
 configuration is loaded), not for each request. Each piece also has a
-statistic, `daemon_html_serve_gap_<code>`, which is 1 while the piece is
-missing and 0 otherwise, and the admin console's HTML cache panel lists the
-missing pieces under "Serving is off because". `daemon_optimizer_api_minor`
-gives the C API minor version of the loaded optimizer library (0 when none is
-loaded). The statistics are set by the last server process that checked, so
-on a server whose virtual hosts differ, read them with the log lines.
+statistic, `daemon_html_serve_gap_<code>`: the number of virtual hosts with
+this gap now, counted once in each server process that has checked it (so
+on a server with several worker processes it can be a multiple of the number
+of virtual hosts). 0 means no virtual host has the gap. The admin console's
+HTML cache panel lists the missing pieces under "Serving is off because".
+`daemon_optimizer_api_minor` gives the C API minor version of the loaded
+optimizer library (0 when none is loaded).
 
 | Code | Missing piece | Fix |
 |---|---|---|
@@ -515,7 +516,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
 | `daemon_html_refused_request_header` | Requests refused for a request header (a script's request, or with optimizer C API 1.15 a header the cache key does not contain). This counter (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. Only the store's count is part of `daemon_html_evaluated` and `daemon_html_refused`. |
 | `daemon_html_serve_unavailable` | HTML responses seen while the library or worker does not allow serving. |
-| `daemon_html_serve_gap_<code>` | 1 while that piece is missing, else 0 (see "What is missing, and how to fix it"). |
+| `daemon_html_serve_gap_<code>` | The number of virtual hosts with that gap now, counted once per server process; 0 when none has it (see "What is missing, and how to fix it"). |
 | `daemon_optimizer_api_minor` | The C API minor version of the loaded optimizer library; 0 when none is loaded. |
 | `daemon_html_notify_sent`, `daemon_html_notify_limited` | Requests to the worker to derive a copy, and ones skipped by the rate limit. |
 | `daemon_markdown_served`, `daemon_markdown_not_modified` | Markdown `200` and `304` answers. |

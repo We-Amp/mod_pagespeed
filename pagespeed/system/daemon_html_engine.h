@@ -1044,7 +1044,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool serving() const;
   // What keeps agent serving off, as read with the serving conditions
   // (daemon_html_serve_gaps.h): one bit per missing piece, each also a
-  // daemon_html_serve_gap_<code> statistic.
+  // daemon_html_serve_gap_<code> gauge, which counts the engines (one per
+  // virtual host and server process) that have that gap now.
   DaemonHtmlServeGaps serve_gaps() const;
   // The mode the engine runs: the configured one, except that
   // serve-cached-html reads as serve-variants while the library lacks the
@@ -1149,7 +1150,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // on, at info level), and, for a port that runs a serving configuration
   // report-only, the library's.
   void NoteConfiguredGaps();
+  // The daemon_html_serve_gap_<code> gauges count the engines that have
+  // each gap: only a change of this engine's gaps moves them.
   void SetServeGapStatistics(DaemonHtmlServeGaps gaps);
+  void CountServeGapChanges(DaemonHtmlServeGaps from, DaemonHtmlServeGaps to);
   // Logs the not-serving reason once per state.  `no_cache_reason`, when
   // set, is the reason to log while the serving conditions hold but no
   // volume handle is to be had; without one, nothing is logged while the
@@ -1315,6 +1319,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   DaemonHtmlServeGaps gaps_ = 0;
   bool policy_unstamped_ = false;
   bool unavailable_logged_ = false;
+  // The gaps this engine counts in the gap gauges, under its own lock.
+  std::mutex gap_stats_mutex_;
+  DaemonHtmlServeGaps counted_gaps_ = 0;
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
   GoogleString set15_reason_;

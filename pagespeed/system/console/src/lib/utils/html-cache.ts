@@ -154,8 +154,9 @@ const WOULD_FALLTHROUGH_PREFIX = "daemon_html_would_fallthrough_";
 
 /**
  * What keeps agent serving off, each with its fix: a copy of the module rows
- * of pagespeed/system/daemon_html_serve_gaps.cc, in its order. Each has a 0/1
- * gauge, daemon_html_serve_gap_<code>. test/doctor/serve_gap_tables.py fails
+ * of pagespeed/system/daemon_html_serve_gaps.cc, in its order. Each has a
+ * gauge, daemon_html_serve_gap_<code>: the number of virtual hosts (once per
+ * server process) with the gap now. test/doctor/serve_gap_tables.py fails
  * CI when this copy drifts from the C++ table.
  */
 export type HtmlCacheGapSeverity = "blocking" | "info" | "advisory";

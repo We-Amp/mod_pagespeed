@@ -440,7 +440,8 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     nullptr,
 };
 
-// What keeps agent serving off, one 0/1 gauge each:
+// What keeps agent serving off, one gauge each, the number of engines (one
+// per virtual host and server process) with the gap:
 // daemon_html_serve_gap_<code>.  The codes are the module rows of
 // pagespeed/system/daemon_html_serve_gaps.cc, in its order
 // (daemon_html_serve_gaps_test checks).
