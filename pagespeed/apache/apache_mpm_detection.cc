@@ -48,6 +48,10 @@ MpmThreadInfo QueryMpmThreadInfo() {
   return info;
 }
 
+bool IsPreforkFromMpmInfo(const MpmThreadInfo& info) {
+  return info.query_ok && info.is_threaded == AP_MPMQ_NOT_SUPPORTED;
+}
+
 bool IsThreadedFromMpmInfo(const MpmThreadInfo& info) {
   if (!info.query_ok) {
     return false;  // Assume non-thready by default.

@@ -323,10 +323,14 @@ void CurlUrlAsyncFetcher::PollLoop() {
         }
 
         fetch->Done(msg->data.result);
+        // The transfer may have left its connection in the cache.
+        connections_may_be_idle_ = true;
+        last_fetch_done_ms_ = timer_->NowMonotonicMs();
       }
     }
 
     ReleaseCompletedFetches();
+    MaybeCloseIdleConnections();
 
     // Wait for activity or 10ms timeout
     int numfds;
@@ -364,6 +368,40 @@ int CurlUrlAsyncFetcher::AbortActiveFetches() {
     fetch->Done(CURLE_ABORTED_BY_CALLBACK);
   }
   return static_cast<int>(to_abort.size());
+}
+
+void CurlUrlAsyncFetcher::MaybeCloseIdleConnections() {
+  int64 idle_timeout_ms = idle_connection_timeout_ms_;
+  if (idle_timeout_ms <= 0 || !connections_may_be_idle_) {
+    return;
+  }
+  if (timer_->NowMonotonicMs() - last_fetch_done_ms_ < idle_timeout_ms) {
+    return;
+  }
+  {
+    // A queued fetch is about to want a connection, and an active one is in
+    // the multi handle, which curl_multi_cleanup() must not see: wait until
+    // the fetcher is quiet.
+    ScopedMutex lock(mutex_.get());
+    if (!active_fetches_.empty() || !pending_fetches_.empty()) {
+      return;
+    }
+  }
+  // libcurl has no call that closes idle connections on demand; they live in
+  // the multi handle's connection cache until it is cleaned up. With no easy
+  // handle attached, replacing the multi handle closes exactly those.
+  CURLM* fresh = curl_multi_init();
+  if (fresh == nullptr) {
+    return;  // Keep the old handle and its connections; retry next round.
+  }
+  CURLM* old;
+  {
+    ScopedMutex lock(mutex_.get());
+    old = multi_handle_;
+    multi_handle_ = fresh;
+  }
+  curl_multi_cleanup(old);
+  connections_may_be_idle_ = false;
 }
 
 void CurlUrlAsyncFetcher::FetchComplete(CurlFetch* fetch) {
@@ -410,6 +448,9 @@ void CurlUrlAsyncFetcher::CancelActiveFetches() {
   // easy handles out of it. Ask it to abort everything in flight; it completes
   // each fetch exactly once, on its next iteration.
   cancel_requested_ = true;
+  // Under the lock: the poll thread may replace the multi handle (see
+  // MaybeCloseIdleConnections()).
+  ScopedMutex lock(mutex_.get());
   curl_multi_wakeup(multi_handle_);
 }
 
