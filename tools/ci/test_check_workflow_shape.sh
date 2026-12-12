@@ -313,6 +313,10 @@ expect_bad bad-full-request-any-label '(full-request)'
 expect_bad bad-full-request-ci-gate '(full-request)'
 expect_bad bad-full-caller '(full-request)'
 expect_bad bad-full-caller-labeled '(full-request)'
+expect_good good-full-request-gate
+expect_bad bad-full-request-gate-no-switch '(full-request)'
+expect_bad bad-full-request-gate-or-always '(full-request)'
+expect_bad bad-full-request-gate-outside '(full-request)'
 
 # ci-dev-full-input: the good tree's ci-dev caller has a full job that uses
 # pipeline-full.yml@ci-dev (accepted by the good-tree case above); the same

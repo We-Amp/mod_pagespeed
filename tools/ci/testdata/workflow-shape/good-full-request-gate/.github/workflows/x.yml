@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+# A reusable workflow with the merge-group job of the full tier on request.
+name: x
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  full-request:
+    name: Full tier requested and green
+    if: github.event_name == 'merge_group' && vars.FULL_REQUEST_GATE != 'off'
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      # fetch-depth: 0 so the group's commits can be listed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Every pull request labelled ci:full-once has a green full tier on its head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"
+          git show "origin/${DEFAULT_BRANCH}:tools/ci/full_request_check.sh" > "${RUNNER_TEMP}/full_request_check.sh"
+          bash "${RUNNER_TEMP}/full_request_check.sh"

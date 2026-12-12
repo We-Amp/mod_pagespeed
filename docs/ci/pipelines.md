@@ -693,6 +693,11 @@ check names the head, the merge commit and the base it was built on.
   No check, an API error after three tries or a response it cannot read
   fails too. Queue a labelled pull request after its `Full tier result` is
   green, or remove the label to drop the requirement.
+- **Kill switch.** The repository variable `FULL_REQUEST_GATE` set to `off`
+  skips `Full tier requested and green` (unset or any other value runs it).
+  A skipped job leaves `pr` successful, so `CI gate` stays green and is
+  never absent; the label then no longer blocks a merge. The workflow-shape
+  gate pins the job's `if:`.
 - **Boundary.** `full-on-request.yml` is a caller, like `ci.yml`; it reaches
   the build runners only through `pipeline-full.yml@master`, which the runner
   group admits (see "Runner group policy entries"). A pull request that edits
@@ -1406,7 +1411,10 @@ and fails the build when the shape breaks:
   workflow-level concurrency, a `full` job with the group `full-on-request`
   and `cancel-in-progress: false` whose `if:` tests the added label's name,
   the head repository and the pull request's author (not `github.actor`),
-  and no job named `CI gate` (see "Full tier on request");
+  and no job named `CI gate`; a workflow that names
+  `full_request_check.sh` runs it only from the job `full-request`, whose
+  `if:` is exactly `github.event_name == 'merge_group' &&
+  vars.FULL_REQUEST_GATE != 'off'` (see "Full tier on request");
 - **(e)** `.github/` and `tools/ci/` carry no LAN address literals, no
   `.home` names, no `:9090`, no `self-hosted` and none of the retired runner
   label words (the bare word `pool` is only checked under `.github/`, because

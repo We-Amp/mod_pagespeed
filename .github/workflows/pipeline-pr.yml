@@ -274,9 +274,12 @@ jobs:
   # is read from the default branch, never from the queued tree, and fails
   # closed; a failure here fails `pr` and with it `CI gate`, so the entry
   # leaves the queue, whoever queued it. Read permissions only.
+  # Kill switch: the repository variable FULL_REQUEST_GATE set to `off`
+  # skips the job (unset or any other value runs it); a skipped job leaves
+  # `pr` successful, so `CI gate` stays green and present.
   full-request:
     name: Full tier requested and green
-    if: github.event_name == 'merge_group'
+    if: github.event_name == 'merge_group' && vars.FULL_REQUEST_GATE != 'off'
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ubuntu-24.04
     timeout-minutes: 5

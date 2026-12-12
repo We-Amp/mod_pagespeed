@@ -2215,8 +2215,13 @@ done
 #     repository and the pull request's author (not the actor) against
 #     Dependabot, and calls pipeline-full.yml;
 #   - no job is named `CI gate`, so a label never reports the required check.
+# A workflow that names full_request_check.sh (its test script excepted)
+# names it only inside the job `full-request`, whose if: is exactly FR_GATE_IF:
+# merge groups only, and the kill switch FULL_REQUEST_GATE (off skips the
+# job, which keeps `CI gate` green and present).
 FULL_TRIGGERS="push pull_request merge_group workflow_dispatch schedule"
 FR_WF="full-on-request.yml"
+FR_GATE_IF="    if: github.event_name == 'merge_group' && vars.FULL_REQUEST_GATE != 'off'"
 fr_err() { err "${wf}: $1 (full-request)"; }
 for wf in ${WORKFLOWS[@]+"${WORKFLOWS[@]}"}; do
   [ -f "${wf}" ] || continue
@@ -2231,6 +2236,16 @@ for wf in ${WORKFLOWS[@]+"${WORKFLOWS[@]}"}; do
     done
     if [ "${base}" != "${FR_WF}" ] && grep -qE '^[[:space:]]+types:.*labeled' <<<"${fr_body}"; then
       fr_err "calls pipeline-full.yml on a labeled event; only ${FR_WF} may"
+    fi
+  fi
+  fr_gate_body="$(sed 's/test_full_request_check\.sh//g' "${wf}" | grep -vE '^[[:space:]]*#' || true)"
+  if grep -qE 'full_request_check\.sh' <<<"${fr_gate_body}"; then
+    gblk="$(job_block "${wf}" full-request | grep -vE '^[[:space:]]*(#|$)' || true)"
+    outside="$(sed 's/test_full_request_check\.sh//g' "${wf}" | awk '/^  [A-Za-z0-9_-]+:[ ]*$/ { inj = ($0 == "  full-request:") } !inj' | grep -vE '^[[:space:]]*#' | grep -cE 'full_request_check\.sh' || true)"
+    if [ -z "${gblk}" ] || [ "${outside}" != "0" ]; then
+      fr_err "full_request_check.sh may be named only in the job full-request"
+    elif [ "$(grep -cE '^    if:' <<<"${gblk}" || true)" != "1" ] || ! grep -qxF "${FR_GATE_IF}" <<<"${gblk}"; then
+      fr_err "the full-request job's if: must be exactly: ${FR_GATE_IF#    if: }"
     fi
   fi
   [ "${base}" = "${FR_WF}" ] || continue
