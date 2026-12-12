@@ -74,8 +74,8 @@ HIREDIS_COMMIT = "1.3.1"  # Updated Dec 2026 - upstream security release (2026-0
 HIREDIS_SHA = "ecdde75bcbc1918dd43ce9af4843b980cdcac87c2d8ac83c9801759451beb757"
 JSONCPP_COMMIT = "1.9.6"  # Updated Jan 2026
 JSONCPP_SHA = "f93b6dd7ce796b13d02c108bc9f79812245a82e577581c4c9aabe57075c90ea2"
-LIBPNG_COMMIT = "1.6.58"  # Updated May 2026 - 4 point releases of parser hardening
-LIBPNG_SHA = "a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf"
+LIBPNG_COMMIT = "1.6.59"  # Updated Dec 2026 - upstream security release (2026-09-28)
+LIBPNG_SHA = "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
 LIBWEBP_COMMIT = "1.5.0"  # Updated Mar 2026 - CVE-2023-4863 fix (heap buffer overflow)
 LIBWEBP_SHA = "668c9aba45565e24c27e17f7aaf7060a399f7f31dba6c97a044e1feacb930f37"
 # googleurl (gurl) — Chromium's URL parser, used by pagespeed/kernel/http for
@@ -602,8 +602,8 @@ LIBEVENT_VERSION = "2.1.13-stable"
 LIBEVENT_SHA = "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c"
 
 # libcurl - HTTP client library (built from source)
-LIBCURL_VERSION = "8.22.0"
-LIBCURL_SHA = "222c6b5c1f368ac63aed59bce2774eb5def9e8e67e46e800be182e684d2845a3"
+LIBCURL_VERSION = "8.24.0"
+LIBCURL_SHA = "889729e3d720d3d50aecc11a7f28ad9a84d7eb32fa548e78f212640ac47f4932"
 
 # libmemcached - memcached client library (built from source)
 # Using awesomized/libmemcached fork which is actively maintained

@@ -209,7 +209,7 @@ libjpeg-turbo
   Copyright (c) 1991-2024 Independent JPEG Group
   https://github.com/libjpeg-turbo/libjpeg-turbo/blob/main/LICENSE.md
 
-libpng 1.6.58
+libpng 1.6.59
   License: PNG Reference Library License (libpng)
   Copyright (c) 1995-2024 The PNG Reference Library Authors
   https://github.com/pnggroup/libpng/blob/libpng16/LICENSE
@@ -241,7 +241,7 @@ Chromium base (incl. dmg_fp/dtoa, dynamic_annotations, superfasthash, NSPR-deriv
   1998-2000 Netscape Communications Corporation; 2010 Paul Hsieh
   https://chromium.googlesource.com/chromium/src/+/main/LICENSE
 
-curl (libcurl) 8.22.0
+curl (libcurl) 8.24.0
   License: curl
   Copyright (c) 1996-2026 Daniel Stenberg and many contributors
   https://curl.se/docs/copyright.html
