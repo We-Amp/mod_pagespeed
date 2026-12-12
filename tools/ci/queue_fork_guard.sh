@@ -51,9 +51,10 @@ shas="$(git rev-list "${main_ref}..${HEAD_SHA}")"
 [ -n "${shas}" ] || refuse "empty merge group (${main_ref}..${HEAD_SHA} holds no commits)"
 n_range="$(printf '%s\n' ${shas} | wc -l | tr -dc '0-9')"
 # Sanity bound only. The range counts every entry ahead in a stacked queue plus
-# this one, so it grows with queue depth (up to GitHub's 100-entry queue
-# maximum), not with the ruleset's build group size. A larger range means the
-# default branch ref is stale or wrong, not a legitimate queue.
+# this one, so it grows with queue depth, not with the ruleset's build group
+# size. 100 is far above any queue depth seen here; a larger range means a
+# stale or wrong default-branch ref, not a legitimate queue. pr_tier_scope.sh
+# keeps its first-parent window equal to this bound.
 [ "${n_range}" -le 100 ] || refuse "merge group holds ${n_range} commits; more than 100 is not a queue group"
 
 merges="$(git rev-list --min-parents=2 "${main_ref}..${HEAD_SHA}")"
