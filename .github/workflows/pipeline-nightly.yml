@@ -2928,7 +2928,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check that the shipped SELinux policy module loads on EL9
-        run: bash tools/ci/check_selinux_policy_loads.sh
+        run: bash tools/ci/check_selinux_policy_loads.sh --require-recipe
 
   fuzz-url-arm64:
     permissions:
