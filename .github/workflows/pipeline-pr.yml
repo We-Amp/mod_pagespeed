@@ -3755,9 +3755,8 @@ jobs:
       IIS_AVOID_RUNNER: ""
     steps: &iis-sys-test-steps
       # This job runs pull request code with administrator rights. The guest
-      # credential settings of the host's runner environment are for the
-      # release gates only, so they are blanked for every later step of this
-      # job.
+      # credential settings are for the release gates only, so they are
+      # blanked for every later step of this job.
       - name: Withhold the guest password
         run: |
           "CI_IIS_VM_ADMIN_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

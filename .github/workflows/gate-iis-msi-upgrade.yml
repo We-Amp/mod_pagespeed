@@ -11,9 +11,7 @@
 # the test guests with their clean checkpoints), never on a hosted runner, and
 # is skipped while FLEET_ENABLED is not 'true'. The job holds no secret and no write
 # token: the test step reads the guest administrator credential from a
-# protected file on the runner (CI_IIS_VM_CRED_FILE), and the guest and
-# checkpoint names from the runner's environment. See
-# docs/ci/runner-environment.md. A missing guest, name or credential fails the
+# protected file (CI_IIS_VM_CRED_FILE). See docs/ci/runner-environment.md. A missing guest, name or credential fails the
 # job; the gate is never green by skipping.
 name: gate-iis-msi-upgrade
 
@@ -104,7 +102,7 @@ jobs:
               exit 1
             }
           } elseif (-not $env:CI_IIS_VM_ADMIN_PASSWORD) {
-            Write-Host "::error::CI_IIS_VM_CRED_FILE is not set in the runner environment; see docs/ci/runner-environment.md"
+            Write-Host "::error::CI_IIS_VM_CRED_FILE is not set; see docs/ci/runner-environment.md"
             exit 1
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Get-IisGuestCredential_test.ps1"

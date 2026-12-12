@@ -61,6 +61,21 @@ try {
     $r = Invoke-Helper
     Check 'missing file: fails, without the fallback' (($null -eq $r.Cred) -and ($r.Err -match 'does not exist'))
 
+    $multi = Join-Path $tmp 'multi.xml'
+    $multiValue = "line-1`nline-2"
+    New-Object System.Management.Automation.PSCredential('GuestAdmin', (ConvertTo-SecureString $multiValue -AsPlainText -Force)) |
+        Export-Clixml -LiteralPath $multi
+    Set-Env 'CI_IIS_VM_CRED_FILE' $multi
+    Set-Env 'GITHUB_ACTIONS' 'true'
+    $r = Invoke-Helper
+    Set-Env 'GITHUB_ACTIONS' ''
+    Check 'multi-line value: fails, prints nothing' (($null -eq $r.Cred) -and ($r.Err -match 'single line') -and ($r.Out -eq ''))
+    Set-Env 'CI_IIS_VM_CRED_FILE' ''
+    Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' "cr-value`r"
+    $r = Invoke-Helper
+    Check 'value with CR: fails' (($null -eq $r.Cred) -and ($r.Err -match 'single line'))
+    Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' $envValue
+
     $notCred = Join-Path $tmp 'notcred.xml'
     'just a string' | Export-Clixml -LiteralPath $notCred
     Set-Env 'CI_IIS_VM_CRED_FILE' $notCred
@@ -73,7 +88,7 @@ try {
     Set-Content -LiteralPath $bad -Value $text -Encoding UTF8
     Set-Env 'CI_IIS_VM_CRED_FILE' $bad
     $r = Invoke-Helper
-    Check 'unreadable protected value: fails with a plain message' (($null -eq $r.Cred) -and ($r.Err -match 'cannot be read by this account|empty password'))
+    Check 'unreadable protected value: fails with a plain message' (($null -eq $r.Cred) -and ($r.Err -match 'cannot be read|empty password'))
 } finally {
     foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

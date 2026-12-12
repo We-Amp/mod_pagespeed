@@ -7,11 +7,8 @@
 # provides none.
 #
 # CI_IIS_VM_CRED_FILE names a protected file: a PSCredential written with
-# Export-Clixml. Windows protects its password with DPAPI for the account that
-# wrote it, so only that account (the runner's service account) can read it
-# back; the file holds no readable value. See docs/ci/runner-environment.md.
-# When CI_IIS_VM_CRED_FILE is not set, CI_IIS_VM_ADMIN_PASSWORD is read
-# instead. That fallback is transitional and will be removed.
+# Export-Clixml. See docs/ci/runner-environment.md. A legacy variable is read
+# when no file is configured.
 #
 # Under GitHub Actions the password is registered with ::add-mask:: as soon as
 # it is read, so the runner hides it in every later log line. The value is
@@ -20,8 +17,7 @@
 function Get-IisGuestCredential {
     [CmdletBinding()]
     param(
-        # User name for the transitional variable; a protected file carries
-        # its own.
+        # User name for the legacy variable; a protected file carries its own.
         [string]$UserName = 'Administrator'
     )
 
@@ -29,14 +25,14 @@ function Get-IisGuestCredential {
     $path = $env:CI_IIS_VM_CRED_FILE
     if ($path) {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw 'CI_IIS_VM_CRED_FILE names a file that does not exist or cannot be seen by this account'
+            throw 'CI_IIS_VM_CRED_FILE names a file that does not exist'
         }
         $obj = $null
         try {
             $obj = Import-Clixml -LiteralPath $path -ErrorAction Stop
         } catch {
             # The underlying message never contains the value; keep ours plain.
-            throw 'the file named by CI_IIS_VM_CRED_FILE cannot be read by this account (it must be written by the account that runs this step)'
+            throw 'the file named by CI_IIS_VM_CRED_FILE cannot be read'
         }
         if (-not ($obj -is [System.Management.Automation.PSCredential])) {
             throw 'the file named by CI_IIS_VM_CRED_FILE does not hold a credential'
@@ -52,6 +48,10 @@ function Get-IisGuestCredential {
     $plain = $cred.GetNetworkCredential().Password
     if ([string]::IsNullOrEmpty($plain)) {
         throw 'the guest credential has an empty password'
+    }
+    if ($plain.IndexOfAny([char[]]@("`r", "`n")) -ge 0) {
+        $plain = $null
+        throw 'the guest credential must be a single line'
     }
     if ($env:GITHUB_ACTIONS -eq 'true') {
         # Workflow command data escaping, so the runner masks the exact value.
