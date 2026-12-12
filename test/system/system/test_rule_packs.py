@@ -955,21 +955,39 @@ class TestDaemonServing:
             "save-data": {"Accept": accept, "User-Agent": DESKTOP_UA, "Save-Data": "on"},
             "dpr": {"Accept": accept, "User-Agent": DESKTOP_UA, "Sec-CH-DPR": "2"},
         }
-        for name, headers in clients.items():
-            # The first responses come from the module, then the durable
-            # original; a negotiated variant carries Vary once one exists.
-            deadline = time.time() + IMAGE_WORKER_DEADLINE_S
-            while True:
+        # Settle first: every client class has to be answered with ITS OWN
+        # variant before any of them is revalidated. While the worker is
+        # still producing the others, a client is answered with a stand-in,
+        # another class's variant (capped lifetime, same validator as that
+        # class's). It carries Age and Vary too, so "Age and Vary present"
+        # does not mean the client's own variant exists, and a conditional
+        # request made against the stand-in's ETag meets the client's own
+        # variant, with a different ETag, and gets a 200 instead of a 304.
+        # Distinct validators across the classes is the sign that each has
+        # its own (the same settle rule as the nginx variants suite).
+        settled = {}
+        deadline = time.time() + IMAGE_WORKER_DEADLINE_S
+        while True:
+            for name, headers in clients.items():
                 response = site.get(DAEMON_IMAGE_PATH, headers=headers)
                 require_status_ok(response, f"{DAEMON_HOST}{DAEMON_IMAGE_PATH}")
                 if response.header("Age") and response.header("Vary"):
-                    break
-                if time.time() >= deadline:
-                    pytest.fail(
-                        f"{name}: no negotiated image variant within {IMAGE_WORKER_DEADLINE_S}s; "
-                        f"last response {response.status} {dict(response.headers)}"
-                    )
-                time.sleep(1.0)
+                    settled[name] = response
+                else:
+                    settled.pop(name, None)
+            etags = [r.header("ETag") for r in settled.values()]
+            if len(settled) == len(clients) and len(set(etags)) == len(etags):
+                break
+            if time.time() >= deadline:
+                pytest.fail(
+                    f"the client classes did not settle on distinct variants within "
+                    f"{IMAGE_WORKER_DEADLINE_S}s; "
+                    f"etags: { {n: r.header('ETag') for n, r in settled.items()} }"
+                )
+            time.sleep(2.0)
+
+        for name, headers in clients.items():
+            response = settled[name]
             tokens = {t.strip().lower() for t in response.header("Vary").split(",")}
             assert {"accept", "save-data", "user-agent", "sec-ch-dpr"} <= tokens, (
                 name,
