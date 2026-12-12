@@ -31,6 +31,10 @@ namespace {
 
 Histogram* fast_finish_lookup_latency_ms_ = nullptr;
 
+// Two-significant-digit buckets up to 10^6 ms: a lookup that finishes after
+// the fast finish can take anything from a millisecond to many seconds.
+const int kLatencyHistogramMaxPowerOfTenMs = 6;
+
 }  // namespace
 
 PropertyStore::PropertyStore() : enable_get_cancellation_(false) {}
@@ -40,6 +44,8 @@ PropertyStore::~PropertyStore() {}
 void PropertyStoreGetCallback::InitStats(Statistics* statistics) {
   fast_finish_lookup_latency_ms_ =
       statistics->AddHistogram("PropertyStoreLatencyAfterFastFinishCalledMs");
+  fast_finish_lookup_latency_ms_->SetTwoDigitBuckets(
+      kLatencyHistogramMaxPowerOfTenMs);
 }
 
 PropertyStoreGetCallback::PropertyStoreGetCallback(AbstractMutex* mutex,
