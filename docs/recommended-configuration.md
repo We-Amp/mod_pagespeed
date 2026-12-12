@@ -16,8 +16,9 @@ for module installation on each platform.
   `PurgeMethod` names a request method (for example `PURGE`), the module
   answers every request that uses that method as a cache purge, ahead of the
   admin access options (`StrictAdminAccess`, the per-handler access
-  settings). On IIS the purge verb follows `InfoUrlsLocalOnly`; Envoy has no
-  `PurgeMethod`. A URL ending in `*` purges the whole cache. Restrict the verb
+  settings). On IIS the purge verb follows `InfoUrlsLocalOnly`, and a purge
+  it refuses is answered `403` instead of being passed on to the site; Envoy
+  has no `PurgeMethod`. A URL ending in `*` purges the whole cache. Restrict the verb
   at the web server, for example with `<LimitExcept>` or `Require` in Apache,
   or `limit_except` in nginx, so only the hosts that should purge can send it.
 - **Expensive console reads.** The graphs and console JSON, the configuration

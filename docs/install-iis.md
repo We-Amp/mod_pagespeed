@@ -66,11 +66,20 @@ A request that carries forwarding headers (`X-Forwarded-For`, `Forwarded`,
 `X-ARR-ClientIP`, `X-Real-IP` and similar) was relayed by a proxy, so it is not
 local, even if the proxy runs on the same server: the pages answer such a
 request like any other unknown path. The module only checks that such a header
-is present, never what it says. A proxy or tunnel that adds none of these
-headers cannot be told from a direct request. Restrict the page paths at the
-proxy, or make the proxy add a forwarding header, which the module then
-detects (nginx: `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`,
-HAProxy: `option forwardfor`).
+is present, never what it says. The module looks at the headers as the request
+arrived: the `X-Original-URL` header that a URL Rewrite inbound rule on the
+site adds to the request it rewrites does not make a direct request relayed.
+A cache purge with the configured `PurgeMethod` that is not allowed is
+answered `403` by the module; it is not passed on to the site.
+
+A reverse proxy on the same server that adds none of these headers is treated
+as a direct client, also when a URL Rewrite rule on the site matches the
+request. Configure such a proxy to add a forwarding header, which the module
+then detects (ARR: keep "Preserve client IP in the following header" set to
+`X-Forwarded-For`; nginx:
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`; HAProxy:
+`option forwardfor`), or restrict the admin, statistics and purge paths at the
+proxy.
 
 Two directives change who is served:
 

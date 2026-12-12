@@ -40,6 +40,7 @@
 #include "pagespeed/iis/iis_daemon_html_capture.h"
 #include "pagespeed/iis/iis_daemon_html_serve.h"
 #include "pagespeed/iis/iis_inplace_url_agreement.h"
+#include "pagespeed/iis/iis_local_request.h"
 #include "pagespeed/iis/iis_server_context.h"
 #include "pagespeed/iis/iis_final_view_module.h"
 #include "pagespeed/iis/iis_registration.h"
@@ -49,6 +50,7 @@
 #include "pagespeed/iis/log_message_handler.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <google/protobuf/stubs/common.h>
 
@@ -139,6 +141,20 @@ class MyGlobalModule : public CGlobalModule {
       const std::wstring start = std::to_wstring(dll_timer->NowMs());
       pProvider->GetHttpContext()->GetRootContext()->SetServerVariable(
           kIisRequestStartVariable, start.c_str());
+    }
+
+    // Whether the request, as the client sent it, carries reverse-proxy
+    // forwarding headers: the admin-style pages' local-request rule judges
+    // on this, not on X-Original-URL that an inbound URL Rewrite rule adds
+    // later in this request (iis_local_request.h).  Written over whatever is
+    // there, like the start time above.
+    {
+      const bool forwarded = IisHasForwardingHeaders(
+          [rq](const char* name) { return rq->GetHeader(name) != nullptr; });
+      const char* record = IisArrivalForwardingRecord(forwarded);
+      const std::wstring wide_record(record, record + strlen(record));
+      pProvider->GetHttpContext()->GetRootContext()->SetServerVariable(
+          kIisArrivalForwardingVariable, wide_record.c_str());
     }
 
     PCWSTR tmpx = nullptr;
