@@ -354,6 +354,97 @@ class SnapshotTest(unittest.TestCase):
             cve_scan.load_snapshot_doc(self.path)
 
 
+class SnapshotAgeTest(unittest.TestCase):
+    """The --snapshot scan warns on an old mirror and refuses an expired one."""
+
+    NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+
+    def stamp(self, days):
+        t = self.NOW.timestamp() - days * 86400
+        return datetime.fromtimestamp(t, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+
+    def status(self, generated):
+        return cve_scan.check_snapshot_age(generated, now=self.NOW)[0]
+
+    def check_both(self, days):
+        return cve_scan.check_snapshot_age(self.stamp(days), now=self.NOW)
+
+    def test_thresholds_are_ordered(self):
+        self.assertLess(cve_scan.SNAPSHOT_WARN_AGE_DAYS,
+                        cve_scan.SNAPSHOT_MAX_AGE_DAYS)
+
+    def test_fresh_is_ok(self):
+        self.assertEqual(self.check_both(0), ("ok", ""))
+        self.assertEqual(
+            self.status(self.stamp(cve_scan.SNAPSHOT_WARN_AGE_DAYS)), "ok")
+
+    def test_past_warn_age_warns(self):
+        status, msg = self.check_both(cve_scan.SNAPSHOT_WARN_AGE_DAYS + 1)
+        self.assertEqual(status, "warn")
+        self.assertIn("days ago", msg)
+        self.assertIn("--build-snapshot", msg)
+        self.assertEqual(
+            self.status(self.stamp(cve_scan.SNAPSHOT_MAX_AGE_DAYS)), "warn")
+
+    def test_past_max_age_expires(self):
+        status, msg = self.check_both(cve_scan.SNAPSHOT_MAX_AGE_DAYS + 0.01)
+        self.assertEqual(status, "expired")
+        self.assertIn("maximum age", msg)
+        self.assertEqual(self.status("2026-11-06T18:12:29Z"), "expired")
+
+    def test_missing_or_malformed_stamp_expires(self):
+        for bad in (None, "", "2026-11-06", "yesterday", 20261106):
+            self.assertEqual(self.status(bad), "expired", bad)
+
+    def run_main(self, generated):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        snap = os.path.join(tmp.name, "snap.json")
+        doc = {"schema": 2, "cpes": {}}
+        if generated is not None:
+            doc["generated"] = generated
+        with open(snap, "w") as f:
+            json.dump(doc, f)
+        argv = ["cve_scan.py", "--snapshot", snap,
+                "--json", os.path.join(tmp.name, "r.json")]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+                mock.patch.object(cve_scan, "scan", return_value=([], None)), \
+                mock.patch.object(cve_scan, "print_table", return_value=0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cve_scan.main()
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_main_fresh_snapshot_runs_quietly(self):
+        rc, out, err = self.run_main(
+            datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(rc, 0)
+        self.assertNotIn("WARNING", err)
+        self.assertNotIn("::warning::", out)
+
+    def test_main_old_snapshot_warns_and_runs(self):
+        t = datetime.now(timezone.utc).timestamp() - (
+            cve_scan.SNAPSHOT_WARN_AGE_DAYS + 2) * 86400
+        rc, out, err = self.run_main(datetime.fromtimestamp(
+            t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.assertEqual(rc, 0)
+        self.assertIn("WARNING:", err)
+        self.assertIn("::warning::", out)
+
+    def test_main_expired_snapshot_fails(self):
+        rc, out, err = self.run_main("2020-01-01T00:00:00Z")
+        self.assertEqual(rc, 2)
+        self.assertIn("ERROR:", err)
+        self.assertIn("::error::", out)
+
+    def test_main_unstamped_snapshot_fails(self):
+        rc, _, err = self.run_main(None)
+        self.assertEqual(rc, 2)
+        self.assertIn("no readable 'generated' stamp", err)
+
+
 class IgnoreYamlTest(unittest.TestCase):
 
     def test_fixed_in_parsed(self):

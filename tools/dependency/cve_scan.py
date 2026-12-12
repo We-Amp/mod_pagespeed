@@ -82,6 +82,14 @@ SNAPSHOT_PATH = os.path.join(DEP_DIR, "nvd-snapshot.json")
 # still loads (it simply carries no feeds, so every dep falls back to NVD-only).
 SNAPSHOT_SCHEMA = 2
 SNAPSHOT_SCHEMAS_READABLE = (1, 2)
+# Age of the committed snapshot (its `generated` stamp) that the --snapshot
+# scan tolerates. Past the warning age the scan still runs but says the mirror
+# is getting old; past the maximum age it refuses to run (exit 2), because an
+# old mirror cannot report a CVE published after it was built and the gate
+# would pass on stale data. The fix in both cases is to merge a refreshed
+# snapshot (--refresh --build-snapshot).
+SNAPSHOT_WARN_AGE_DAYS = 14
+SNAPSHOT_MAX_AGE_DAYS = 30
 
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 # NVD asks unauthenticated callers to keep to ~5 requests per rolling 30s.
@@ -665,6 +673,54 @@ def load_snapshot_doc(path=SNAPSHOT_PATH):
     return snap.get("cpes", {}), feeds
 
 
+def snapshot_age(generated, now=None):
+    """Age in days (float) of a snapshot `generated` stamp, or None.
+
+    None means the stamp is missing or not an ISO-8601 UTC time; the caller
+    treats that as too old (fail closed).
+    """
+    if not isinstance(generated, str):
+        return None
+    try:
+        when = datetime.strptime(generated, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    when = when.replace(tzinfo=timezone.utc)
+    now = now or datetime.now(timezone.utc)
+    return (now - when).total_seconds() / 86400.0
+
+
+def check_snapshot_age(generated, path=SNAPSHOT_PATH, now=None,
+                       warn_days=SNAPSHOT_WARN_AGE_DAYS,
+                       max_days=SNAPSHOT_MAX_AGE_DAYS):
+    """Classify the snapshot age -> (status, message).
+
+    status is "ok", "warn" (older than warn_days) or "expired" (older than
+    max_days, or no readable `generated` stamp). message is empty for "ok".
+    """
+    age = snapshot_age(generated, now=now)
+    refresh = ("Refresh it: python3 tools/dependency/cve_scan.py --refresh "
+               "--build-snapshot, then merge the updated "
+               "tools/dependency/nvd-snapshot.json.")
+    if age is None:
+        return "expired", (
+            f"snapshot {path} has no readable 'generated' stamp "
+            f"({generated!r}); its age is unknown, so it cannot be trusted. "
+            f"{refresh}")
+    if age > max_days:
+        return "expired", (
+            f"snapshot {path} was generated {generated}, {int(age)} days ago, "
+            f"past the maximum age of {max_days} days. A mirror this old "
+            f"misses every CVE published since, so the scan refuses to run. "
+            f"{refresh}")
+    if age > warn_days:
+        return "warn", (
+            f"snapshot {path} was generated {generated}, {int(age)} days ago "
+            f"(warning age {warn_days} days; the scan fails after {max_days}). "
+            f"CVEs published since then are not covered. {refresh}")
+    return "ok", ""
+
+
 def load_snapshot(path=SNAPSHOT_PATH):
     """Load the committed snapshot -> {cpe: [vulns]} (matcher-shaped)."""
     return load_snapshot_doc(path)[0]
@@ -972,10 +1028,23 @@ def main():
     if args.snapshot:
         try:
             snapshot, snapshot_feeds = load_snapshot_doc(args.snapshot)
+            with open(args.snapshot) as f:
+                generated = json.load(f).get("generated")
         except Exception as exc:  # noqa: BLE001
             print(f"ERROR: cannot load snapshot {args.snapshot}: {exc}",
                   file=sys.stderr)
             return 2
+        status, msg = check_snapshot_age(generated, path=args.snapshot)
+        in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
+        if status == "expired":
+            print(f"ERROR: {msg}", file=sys.stderr)
+            if in_actions:
+                print(f"::error::{msg}")
+            return 2
+        if status == "warn":
+            print(f"WARNING: {msg}", file=sys.stderr)
+            if in_actions:
+                print(f"::warning::{msg}")
 
     collect = {} if args.build_snapshot else None
     collect_feeds = {} if args.build_snapshot else None
