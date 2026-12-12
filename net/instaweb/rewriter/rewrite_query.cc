@@ -326,16 +326,17 @@ RewriteQuery::Status RewriteQuery::Scan(
   //   minimally escaped.
   // TODO(sligocki): GoogleUrl::UnescapeIgnorePlus(GoogleUrl::EscapeQueryParam)
   //                 is not the identity function. Is this a problem?
+  //   (No longer: the second decode below turns '+' into ' ' and back, as
+  //   the query path does.)
   // * We sanitize the unescaped cookie value by dummying up a GoogleUrl with
   //   the value as a query parameter value, hence re-minimally escaping it.
   // * We then escape this sanitized value since that's the process that we
   //   went through above: if this escaped value equals the cookie value then
   //   the cookie value seems authentic -and- the unescaped value must also be
-  //   sanitized. If the
-  //   escaped value does -not- equal the cookie value, it means the cookie has
-  //   characters that we cannot have put there, and we assume that someone has
-  //   manually set it in an attempt to circumvent our precautions, so we
-  //   ignore the cookie completely.
+  //   sanitized. If the escaped value does -not- equal the cookie value, it
+  //   means the cookie has characters that we cannot have put there, and we
+  //   assume that someone has manually set it in an attempt to circumvent our
+  //   precautions, so we ignore the cookie completely.
   // * The unescaped value is the query parameter's escaped value, so it is
   //   unescaped once more, exactly as a query parameter value is, before it
   //   is passed to our value parsing logic. It is remembered (for clearing

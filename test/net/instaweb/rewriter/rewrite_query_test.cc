@@ -32,6 +32,7 @@
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/server_context.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
+#include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/ref_counted_ptr.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
@@ -188,18 +189,14 @@ class RewriteQueryTest : public RewriteTestBase {
     options->Merge(*rewrite_query_.options());
   }
 
-  // Sets the options in `query`, then returns the name=value part of the sticky
-  // option cookie that a response to that request would set for them.
-  GoogleString StickyOptionCookieFor(StringPiece query) {
-    RequestHeaders request_headers;
-    GoogleString out_query, out_req, out_resp;
-    Parse(kHtmlUrl, query, "", &request_headers, nullptr, &out_query, &out_req,
-          &out_resp);
+  // Returns the name=value part of the sticky option cookie that the server
+  // writes for the PageSpeed query parameters in `pagespeed_query`, given in
+  // their escaped form, as RewriteDriver passes them.
+  GoogleString CookieWrittenFor(StringPiece pagespeed_query) {
     ResponseHeaders response_headers;
     GoogleUrl gurl(kHtmlUrl);
     EXPECT_TRUE(response_headers.SetQueryParamsAsCookies(
-        gurl, rewrite_query_.pagespeed_query_params().ToEscapedString(),
-        StringPieceVector(), 0));
+        gurl, pagespeed_query, StringPieceVector(), 0));
     ConstStringStarVector cookies;
     if (!response_headers.Lookup(HttpAttributes::kSetCookie, &cookies) ||
         cookies.size() != 1) {
@@ -209,6 +206,40 @@ class RewriteQueryTest : public RewriteTestBase {
     }
     StringPiece cookie(*cookies[0]);
     return GoogleString(cookie.substr(0, cookie.find(';')));
+  }
+
+  // Sets the options in `query`, then returns the name=value part of the sticky
+  // option cookie that a response to that request would set for them.
+  GoogleString StickyOptionCookieFor(StringPiece query) {
+    RequestHeaders request_headers;
+    GoogleString out_query, out_req, out_resp;
+    Parse(kHtmlUrl, query, "", &request_headers, nullptr, &out_query, &out_req,
+          &out_resp);
+    return CookieWrittenFor(
+        rewrite_query_.pagespeed_query_params().ToEscapedString());
+  }
+
+  // Scans a request with `query` and the cookie header `cookie` (either may
+  // be empty), and returns the messages logged while doing so.
+  GoogleString ScanAndCollectMessages(StringPiece query, StringPiece cookie,
+                                      RewriteQuery::Status* status) {
+    GoogleUrl url(StrCat(kHtmlUrl, "?", query));
+    RequestHeaders request_headers;
+    if (!cookie.empty()) {
+      request_headers.Add(HttpAttributes::kCookie, cookie);
+    }
+    MockMessageHandler handler(new NullMutex);
+    handler.set_quiet();
+    RequestContextPtr null_request_context;
+    *status = rewrite_query_.Scan(
+        allow_related_options_, allow_options_to_be_set_by_cookies_,
+        allow_all_request_options_, request_option_override_,
+        null_request_context, factory(), server_context(), &url,
+        &request_headers, nullptr, &handler);
+    GoogleString messages;
+    StringWriter writer(&messages);
+    handler.Dump(&writer);
+    return messages;
   }
 
   void TestParseClientOptions(
@@ -1857,6 +1888,107 @@ TEST_F(RewriteQueryTest, StickyOptionCookieTamperedValueIsIgnored) {
     EXPECT_FALSE(options->Enabled(RewriteOptions::kCombineCss));
     EXPECT_TRUE(rewrite_query_.pagespeed_option_cookies().empty());
   }
+}
+
+// An encoded '+' ("%2B") reaches the option parser as '+' from the cookie, as
+// it does from the query string.
+TEST_F(RewriteQueryTest, StickyOptionCookieKeepsEncodedPlus) {
+  allow_options_to_be_set_by_cookies_ = true;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "PageSpeedFilters=%2Bremove_quotes", "");
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+
+  GoogleString cookie =
+      StickyOptionCookieFor("PageSpeedFilters=%2Bremove_quotes");
+  EXPECT_STREQ("PageSpeedFilters=%252Bremove_quotes", cookie);
+
+  RequestHeaders request_headers;
+  GoogleString out_query, out_req, out_resp;
+  options = ParseAndScan(kHtmlUrl, "", cookie, &request_headers, nullptr,
+                         &out_query, &out_req, &out_resp);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_TRUE(options->Enabled(RewriteOptions::kRemoveQuotes));
+  EXPECT_STREQ("PageSpeedFilters=%2Bremove_quotes",
+               rewrite_query_.pagespeed_option_cookies().ToEscapedString());
+}
+
+// A value that is refused from the query string is refused from the cookie
+// the server would write for it too: the cookie passes the authenticity
+// check, and the value is then ignored.
+TEST_F(RewriteQueryTest, StickyOptionCookieIgnoresValueInvalidInQuery) {
+  allow_options_to_be_set_by_cookies_ = true;
+  const char* kInvalid[] = {
+      "PageSpeedJpegRecompressionQuality=150",
+      "PageSpeedJpegRecompressionQuality=7%2B",
+      "PageSpeedFilters=no_such_filter",
+  };
+  for (const char* query : kInvalid) {
+    SCOPED_TRACE(query);
+    RewriteQuery::Status status;
+    ScanAndCollectMessages(query, "", &status);
+    EXPECT_EQ(RewriteQuery::kInvalid, status);
+
+    GoogleString messages =
+        ScanAndCollectMessages("", CookieWrittenFor(query), &status);
+    EXPECT_EQ(RewriteQuery::kNoneFound, status);
+    EXPECT_EQ(GoogleString::npos, messages.find("seems mangled")) << messages;
+    EXPECT_TRUE(rewrite_query_.pagespeed_option_cookies().empty());
+  }
+}
+
+// A percent-encoded UTF-8 value reaches the option parser as the same bytes
+// from the cookie as from the query string.
+TEST_F(RewriteQueryTest, StickyOptionCookieKeepsUtf8Value) {
+  allow_options_to_be_set_by_cookies_ = true;
+  const char kQuery[] = "PageSpeedFilters=%C3%A9t%C3%A9";
+  // Not a filter name, so the parser names it in a warning, which shows the
+  // value it was given.
+  const char kParsedAs[] = "Invalid filter name: \\303\\251t\\303\\251";
+
+  RewriteQuery::Status status;
+  GoogleString messages = ScanAndCollectMessages(kQuery, "", &status);
+  EXPECT_EQ(RewriteQuery::kInvalid, status);
+  EXPECT_NE(GoogleString::npos, messages.find(kParsedAs)) << messages;
+
+  GoogleString cookie = CookieWrittenFor("PageSpeedFilters=%C3%A9t%C3%A9");
+  EXPECT_STREQ("PageSpeedFilters=%25C3%25A9t%25C3%25A9", cookie);
+  messages = ScanAndCollectMessages("", cookie, &status);
+  EXPECT_EQ(RewriteQuery::kNoneFound, status);
+  EXPECT_NE(GoogleString::npos, messages.find(kParsedAs)) << messages;
+  EXPECT_EQ(GoogleString::npos, messages.find("seems mangled")) << messages;
+}
+
+// A separator that the query string encoded twice ("%252C") is decoded once,
+// from the cookie as from the query string: the list stays one (unknown)
+// filter name and no filter from it is enabled.
+TEST_F(RewriteQueryTest, StickyOptionCookieDecodesDoubleEncodedValueOnce) {
+  allow_options_to_be_set_by_cookies_ = true;
+  const char kQuery[] = "PageSpeedFilters=rewrite_css%252Ccombine_css";
+  const char kParsedAs[] = "Invalid filter name: rewrite_css%2Ccombine_css";
+
+  RewriteQuery::Status status;
+  GoogleString messages = ScanAndCollectMessages(kQuery, "", &status);
+  EXPECT_EQ(RewriteQuery::kInvalid, status);
+  EXPECT_NE(GoogleString::npos, messages.find(kParsedAs)) << messages;
+
+  GoogleString cookie = CookieWrittenFor(kQuery);
+  EXPECT_STREQ("PageSpeedFilters=rewrite_css%25252Ccombine_css", cookie);
+  messages = ScanAndCollectMessages("", cookie, &status);
+  EXPECT_EQ(RewriteQuery::kNoneFound, status);
+  EXPECT_NE(GoogleString::npos, messages.find(kParsedAs)) << messages;
+  EXPECT_EQ(GoogleString::npos, messages.find("seems mangled")) << messages;
+
+  // Next to an option that does apply, neither filter appears.
+  RequestHeaders request_headers;
+  GoogleString out_query, out_req, out_resp;
+  const RewriteOptions* options =
+      ParseAndScan(kHtmlUrl, "PageSpeedCssInlineMaxBytes=10", cookie,
+                   &request_headers, nullptr, &out_query, &out_req, &out_resp);
+  ASSERT_TRUE(options != nullptr);
+  EXPECT_EQ(10, options->css_inline_max_bytes());
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kRewriteCss));
+  EXPECT_FALSE(options->Enabled(RewriteOptions::kCombineCss));
 }
 
 // The request context records options taken from the request's headers or
