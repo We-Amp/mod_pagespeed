@@ -94,6 +94,7 @@
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
+#include "pagespeed/system/daemon_markdown_reasons.h"
 #include "pagespeed/system/serve_host_names.h"
 
 namespace net_instaweb {
@@ -1230,7 +1231,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Markdown copy (1.16).
   void DemandCompress(const DaemonHtmlRequestFacts& facts,
                       const GoogleString& url, const GoogleString& hostname);
-  void CountFallThrough(const GoogleString& reason);
+  // A Markdown request's fall-through: counted under
+  // daemon_markdown_fallthrough_<reason> and, for an unconditional request,
+  // in its bucket (CountUnconditional).  `page` says what was read.
+  void CountFallThrough(
+      const DaemonHtmlRequestFacts& facts, const GoogleString& reason,
+      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts());
+  // An unconditional Markdown request (a GET with neither If-None-Match nor
+  // If-Modified-Since) counted in the bucket daemon_markdown_reasons.h gives
+  // `reason`; one without a row in daemon_markdown_unconditional_unmapped,
+  // logged once per name.  Anything else counts nothing.
+  void CountUnconditional(const DaemonHtmlRequestFacts& facts,
+                          const GoogleString& reason,
+                          const DaemonMarkdownBucketFacts& page);
   // A fall-through of an HTML lookup: counted under daemon_html_fallthrough_
   // when the reason has such a counter, never under the Markdown counters.
   void CountHtmlFallThrough(const GoogleString& reason);
@@ -1289,6 +1302,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool worker_agent_entitled_ = false;
   GoogleString unavailable_reason_;
   bool unavailable_logged_ = false;
+  // The reason names counted as unmapped that were logged.
+  std::set<GoogleString> unmapped_logged_;
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
   GoogleString set15_reason_;
