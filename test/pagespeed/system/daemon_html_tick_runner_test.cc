@@ -432,8 +432,8 @@ TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestAdoptsAReArmBeforeItIsDecided) {
   const int64 trip_time_s = kNowMs / Timer::kSecondMs;
   ASSERT_TRUE(record_->Update(
       DaemonHtmlTripUpdate::kTrip,
-      [trip_time_s](DaemonHtmlTripRead, const DaemonHtmlTripRecord& current,
-                    DaemonHtmlTripRecord* next) {
+      [&](DaemonHtmlTripRead, const DaemonHtmlTripRecord& current,
+          DaemonHtmlTripRecord* next) {
         *next = current;
         next->state = DaemonHtmlBreakerState::kContent;
         next->counter = DaemonHtmlInvariant::kHitForbiddenHeader;
