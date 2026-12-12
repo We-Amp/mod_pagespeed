@@ -357,6 +357,19 @@ cc_library(
     ],
 )
 
+# The HTML cache engine's periodic ticks on one background thread, for the
+# servers whose requests would otherwise run them inline (Apache, IIS).
+cc_library(
+    name = "daemon_html_tick_runner",
+    srcs = ["daemon_html_tick_runner.cc"],
+    hdrs = ["daemon_html_tick_runner.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":daemon_html_engine",
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # The purge state a server's options hold, as the HTML cache engine reads it.
 cc_library(
     name = "daemon_html_purge_source",

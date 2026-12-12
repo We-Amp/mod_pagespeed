@@ -332,12 +332,19 @@ namespace net_instaweb {
 			deps.handler = message_handler();
 			deps.limiter = ProcessDaemonHealNotifyLimiter();
 			deps.budget = ProcessDaemonHtmlByteBudget();
-			// The admin path's and the ticks' work run inline, on the IIS
-			// thread that asked.
+			// The admin path's work runs inline, on the IIS thread that
+			// asked; the ticks run on the tick thread
+			// (MaybeTickDaemonHtmlEngine) and their work inline there.
 			deps.runner = nullptr;
 			deps.log_dir = options->log_dir();
 			daemon_html_engine_.reset(
 				new DaemonHtmlEngine(std::move(config), std::move(deps)));
+			// The ticks run on their own thread; before a serve decision the
+			// engine reads the breaker's record without waiting when the last
+			// read is a tick old, so no request is decided on a state older
+			// than one tick.
+			daemon_html_engine_->set_breaker_peek_before_serve(
+				options->cache_flush_poll_interval_sec());
 			if (cache_path() != nullptr) {
 				cache_path()->AddPurgeObserver(daemon_html_engine_.get());
 				daemon_html_observing_ = true;
@@ -354,25 +361,8 @@ namespace net_instaweb {
 			engine->config().mode < DaemonHtmlMode::kServeVariants) {
 			return;
 		}
-		const int64 now_ms = timer()->NowMs();
-		const int64 poll_ms =
-			std::max<int64>(1, config()->cache_flush_poll_interval_sec()) *
-			Timer::kSecondMs;
-		int64 last = daemon_html_last_poll_tick_ms_.load();
-		if (now_ms - last >= poll_ms &&
-			daemon_html_last_poll_tick_ms_.compare_exchange_strong(last, now_ms)) {
-			engine->OnPurgePollTick();
-		}
-		last = daemon_html_last_stats_tick_ms_.load();
-		if (now_ms - last >= kDaemonHtmlStatisticsTickMs &&
-			daemon_html_last_stats_tick_ms_.compare_exchange_strong(last, now_ms)) {
-			engine->OnStatisticsTick();
-		}
-		// The circuit breaker's record, at most every 5 s whatever the
-		// purge-poll setting; inline, before this request's serve decision.
-		if (engine->BreakerTickDue(config()->cache_flush_poll_interval_sec())) {
-			engine->OnBreakerTick();
-		}
+		daemon_html_tick_runner_.PostDue(
+			engine, timer()->NowMs(), config()->cache_flush_poll_interval_sec());
 	}
 
 	void IisServerContext::NoteDaemonHtmlFinalViewMissing() {
@@ -404,7 +394,9 @@ namespace net_instaweb {
 	IisServerContext::~IisServerContext() {
 		// Every request that recorded or served through the engine held this
 		// context, and its commit ran inline before the request let go, so
-		// nothing of the engine's is in flight here.
+		// nothing of the engine's is in flight here but a tick: queued ones
+		// are dropped and a running one finishes before the engine goes.
+		daemon_html_tick_runner_.ShutDown();
 		if (daemon_html_observing_ && cache_path() != nullptr) {
 			cache_path()->RemovePurgeObserver(daemon_html_engine_.get());
 		}
