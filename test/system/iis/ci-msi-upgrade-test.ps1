@@ -94,6 +94,7 @@ if (-not $cred) {
     Write-Error "CI_IIS_VM_CRED_FILE is not set in the runner environment: it names the protected file with the guest Administrator credential (see docs/ci/runner-environment.md)."
     exit 1
 }
+Write-Host "Guest credential source: $(if ($env:CI_IIS_VM_CRED_FILE) { 'protected file' } else { 'environment variable' })"
 
 # --- Derive ExpectedVersionString from ReleaseTag if not supplied ---
 # The local checkout's VERSION file lives at HEAD of master (e.g.
