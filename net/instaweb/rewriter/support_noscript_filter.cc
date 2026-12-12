@@ -22,6 +22,7 @@
 #include <memory>
 
 #include "net/instaweb/public/global_constants.h"
+#include "net/instaweb/rewriter/public/lazyload_images_filter.h"
 #include "net/instaweb/rewriter/public/request_properties.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
@@ -90,8 +91,14 @@ bool SupportNoscriptFilter::IsAnyFilterRequiringScriptExecutionEnabled() const {
         break;
       case RewriteOptions::kDedupInlinedImages:
       case RewriteOptions::kDelayImages:
-      case RewriteOptions::kLazyloadImages:
         filter_enabled = request_properties->SupportsImageInlining();
+        break;
+      case RewriteOptions::kLazyloadImages:
+        // Native lazy loading (loading="lazy") needs no script, so it does
+        // not need the noscript fallback; only the script mode does.
+        filter_enabled = request_properties->SupportsImageInlining() &&
+                         !LazyloadImagesFilter::ShouldApplyNativeMode(
+                             rewrite_driver_);
         break;
       case RewriteOptions::kLocalStorageCache:
       case RewriteOptions::kMobilize:

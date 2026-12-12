@@ -32,6 +32,10 @@ const char kChromeUserAgent[] =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.4 (KHTML, like Gecko) "
     "Chrome/22.0.1229.64 Safari/537.4";
 const char kUnsupportedUserAgent[] = "Unsupported";
+// Supports native loading="lazy"; auto mode picks native mode for it.
+const char kChrome120UserAgent[] =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/120.0.0.0 Safari/537.36";
 
 class SupportNoscriptFilterTest : public RewriteTestBase {
  protected:
@@ -173,6 +177,54 @@ TEST_F(SupportNoscriptFilterTest, TestTemplateBodyAcrossFlush) {
             output_buffer_.find("<head></head><template><body><p>t</p></body>"
                                 "</template><body><noscript>"))
       << output_buffer_;
+}
+
+// Native lazy loading needs no script, so with only lazyload_images enabled
+// the redirect to ?PageSpeed=noscript is not added for a browser that gets
+// native mode, but is for one that gets the script mode.
+class SupportNoscriptLazyloadTest : public SupportNoscriptFilterTest {
+ protected:
+  void SetUp() override {
+    SupportNoscriptFilterTest::SetUp();
+    options()->DisableFilter(RewriteOptions::kDelayImages);
+    options()->EnableFilter(RewriteOptions::kLazyloadImages);
+  }
+
+  // True if the rewritten page carries the noscript redirect.
+  bool HasNoscriptRedirect(const char* user_agent) {
+    SetCurrentUserAgent(user_agent);
+    SetDriverRequestHeaders();
+    SetupWriter();
+    rewrite_driver()->StartParse(StrCat(kTestDomain, "support_noscript.html"));
+    rewrite_driver()->ParseText(
+        "<head></head><body><img src=\"http://test.com/1.jpeg\"/></body>");
+    rewrite_driver()->FinishParse();
+    return output_buffer_.find("?PageSpeed=noscript") != GoogleString::npos;
+  }
+};
+
+TEST_F(SupportNoscriptLazyloadTest, NativeModeAddsNoNoscript) {
+  EXPECT_FALSE(HasNoscriptRedirect(kChrome120UserAgent)) << output_buffer_;
+}
+
+TEST_F(SupportNoscriptLazyloadTest, ExplicitNativeModeAddsNoNoscript) {
+  options()->set_lazyload_images_mode(RewriteOptions::kLazyloadImagesModeNative);
+  EXPECT_FALSE(HasNoscriptRedirect(kChromeUserAgent)) << output_buffer_;
+}
+
+TEST_F(SupportNoscriptLazyloadTest, ScriptModeUserAgentAddsNoscript) {
+  EXPECT_TRUE(HasNoscriptRedirect(kChromeUserAgent)) << output_buffer_;
+}
+
+TEST_F(SupportNoscriptLazyloadTest, ExplicitJsModeAddsNoscript) {
+  options()->set_lazyload_images_mode(RewriteOptions::kLazyloadImagesModeJs);
+  EXPECT_TRUE(HasNoscriptRedirect(kChrome120UserAgent)) << output_buffer_;
+}
+
+// Another filter that needs script keeps the redirect, native lazyload or not.
+TEST_F(SupportNoscriptLazyloadTest, OtherScriptFilterKeepsNoscript) {
+  options()->EnableFilter(RewriteOptions::kDelayImages);
+  EXPECT_TRUE(HasNoscriptRedirect(kChrome120UserAgent)) << output_buffer_;
 }
 
 }  // namespace net_instaweb
