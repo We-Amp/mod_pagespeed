@@ -3360,6 +3360,124 @@
    }
   },
   {
+   "id": "iis-url-rewrite-inbound-purge-method",
+   "runners": [
+    "live"
+   ],
+   "why": "purge: a PURGE for a public URL an inbound rule rewrites is answered by the module, not the site",
+   "ports": [
+    "iis"
+   ],
+   "live": {
+    "mode": "serve-variants",
+    "agent_optimize": true,
+    "vhost": {
+     "url_rewrite_inbound": [
+      [
+       "^blog-(a|b)$",
+       "front"
+      ]
+     ]
+    },
+    "origin": {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html; charset=utf-8"
+      ],
+      [
+       "Cache-Control",
+       "max-age=300"
+      ],
+      [
+       "ETag",
+       "\"v1\""
+      ]
+     ],
+     "body_ref": "page"
+    },
+    "steps": [
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog-a",
+       "headers": []
+      },
+      "expect": {
+       "status": 200,
+       "stored": true
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog-a",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "pre": [
+       {
+        "wait_markdown": {
+         "timeout_s": 30
+        }
+       }
+      ],
+      "expect": {
+       "status": 200
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog-a",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "expect": {
+       "status": 200,
+       "content_type": "text/markdown; charset=utf-8"
+      }
+     },
+     {
+      "request": {
+       "method": "GET",
+       "path": "/blog-a",
+       "headers": [
+        [
+         "Accept",
+         "text/markdown"
+        ]
+       ]
+      },
+      "pre": [
+       {
+        "purge_url": {
+         "url": "/blog-a",
+         "form": "PURGE"
+        }
+       }
+      ],
+      "expect": {
+       "status": 200,
+       "content_type": "text/html",
+       "headers_absent": [
+        "X-Robots-Tag"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
    "id": "iis-original-url-equal-target-stored-and-served",
    "runners": [
     "live"
@@ -3662,7 +3780,7 @@
      {
       "request": {
        "method": "GET",
-       "path": "/blog-a?x=\u00e9",
+       "path": "/blog-a?x=é",
        "headers": []
       },
       "expect": {
@@ -3684,7 +3802,7 @@
      {
       "request": {
        "method": "GET",
-       "path": "/blog-a?x=\u00e9",
+       "path": "/blog-a?x=é",
        "headers": [
         [
          "Accept",
