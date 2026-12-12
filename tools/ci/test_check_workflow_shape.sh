@@ -303,6 +303,21 @@ expect_good good-container-name
 expect_bad bad-container-name-dup '(container-name)'
 expect_bad bad-container-name-flag '(container-name)'
 
+# full-request: who may call the full tier, and the shape of the label caller.
+expect_good good-full-request
+expect_bad bad-full-request-trigger '(full-request)'
+expect_bad bad-full-request-workflow-group '(full-request)'
+expect_bad bad-full-request-job-group '(full-request)'
+expect_bad bad-full-request-actor '(full-request)'
+expect_bad bad-full-request-any-label '(full-request)'
+expect_bad bad-full-request-ci-gate '(full-request)'
+expect_bad bad-full-caller '(full-request)'
+expect_bad bad-full-caller-labeled '(full-request)'
+expect_good good-full-request-gate
+expect_bad bad-full-request-gate-no-switch '(full-request)'
+expect_bad bad-full-request-gate-or-always '(full-request)'
+expect_bad bad-full-request-gate-outside '(full-request)'
+
 # ci-dev-full-input: the good tree's ci-dev caller has a full job that uses
 # pipeline-full.yml@ci-dev (accepted by the good-tree case above); the same
 # call at a feature ref is rejected (bad-caller-full-ref above).

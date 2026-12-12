@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# The full tier on request: adding the label `ci:full-once` to a pull request
+# runs the full tier (pipeline-full.yml, pinned to master) once on the pull
+# request's merge ref, and reports the check `Full tier result` on its head
+# commit. See docs/ci/pipelines.md, "Full tier on request".
+#
+# A caller like ci.yml. Only `labeled` events start it, and only the label
+# `ci:full-once` gets past the `if:` of the `full` job, so any other label
+# gives a run whose jobs are all skipped: it neither waits nor cancels
+# anything, and it reports no `Full tier result`. This workflow never reports
+# `CI gate`.
+#
+# One full tier on request runs at a time: the concurrency group sits on the
+# `full` job, not on the workflow, so only real requests enter it. GitHub
+# keeps one running and one pending entry per group; a third request cancels
+# the pending one, whose `Full tier result` is then red.
+#
+# Not run: a pull request from a fork (refused by the full tier's event guard
+# as well) and a pull request opened by Dependabot (tested on the pull
+# request's author: on a `labeled` event the actor is whoever added the
+# label). A pull request with merge conflicts has no merge ref, so GitHub
+# raises no event and the label does nothing until the conflict is resolved.
+# To run again, remove the label and add it. A new push does not run it.
+#
+# While the label is on the pull request, the merge queue requires a green
+# `Full tier result` on its head (tools/ci/full_request_check.sh, in the PR
+# tier's merge group run).
+
+name: Full tier on request
+
+on:
+  pull_request:
+    branches: [master]
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  # actions: read for the full tier's path filter; a called workflow cannot
+  # exceed what its caller grants.
+  full:
+    if: >-
+      github.event.label.name == 'ci:full-once' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]'
+    concurrency:
+      group: full-on-request
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+    uses: We-Amp/mod_pagespeed/.github/workflows/pipeline-full.yml@master
+
+  # The one check the merge queue reads. Red unless the full tier succeeded,
+  # so a skipped (fork, Dependabot) or cancelled request is red too.
+  result:
+    name: Full tier result
+    needs: [full]
+    if: always() && github.event.label.name == 'ci:full-once'
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # contents: read to name the base commit the merge ref was built on.
+    permissions:
+      contents: read
+    steps:
+      - name: The full tier succeeded on this head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ needs.full.result }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          base="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${MERGE_SHA}" --jq '.parents[0].sha' 2>/dev/null)" || base="unknown"
+          {
+            echo "### Full tier on request: PR #${PR}"
+            echo "- head: \`${HEAD_SHA}\`"
+            echo "- tested: merge commit \`${MERGE_SHA}\` (head merged on base \`${base}\`)"
+            echo "- full tier: ${FULL}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          echo "PR #${PR}: head ${HEAD_SHA} merged on base ${base}, full tier ${FULL}"
+          if [ "${FULL}" != "success" ]; then
+            echo "::error::the full tier finished with '${FULL}'; remove the label ci:full-once and add it again to retry"
+            exit 1
+          fi

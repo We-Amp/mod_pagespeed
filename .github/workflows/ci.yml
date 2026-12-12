@@ -103,7 +103,8 @@ jobs:
   # The full tier runs on a dispatch with full=true, on a pull request
   # labelled ci:full, and on a push to master. The ci:full label is read when
   # the pull request run starts (open, push, reopen); after adding it, push or
-  # re-run to get the full tier. A push skips the full tier only when the
+  # close and reopen (a re-run reuses the old event and its labels). For one
+  # run without a push, add ci:full-once (full-on-request.yml). A push skips the full tier only when the
   # repository variable FULL_TIER_TRIGGER is `nightly`, full-scope succeeded
   # and it printed false; then the scheduled nightly (nightly.yml) carries it.
   # Unset or any other value runs it on every push. !cancelled() keeps the
@@ -216,6 +217,8 @@ jobs:
         run: tools/ci/test_sweep_queued_runs.sh
       - name: Merge-queue fork guard
         run: tools/ci/test_queue_fork_guard.sh
+      - name: Merge-queue full tier on request check
+        run: tools/ci/test_full_request_check.sh
       - name: PR tier fleet scope
         run: tools/ci/test_pr_tier_scope.sh
       - name: Docs lane classifier
