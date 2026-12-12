@@ -196,6 +196,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http:fetch_limits",
     ],
 )
 
@@ -408,6 +409,7 @@ cc_library(
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/html",
         "//pagespeed/kernel/http",
+        "//pagespeed/kernel/http:fetch_limits",
         "//pagespeed/kernel/sharedmem",
         "//pagespeed/kernel/thread",
         "//pagespeed/system",
@@ -588,6 +590,7 @@ cc_library(
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/html",
         "//pagespeed/kernel/http",
+        "//pagespeed/kernel/http:fetch_limits",
         "//pagespeed/kernel/sharedmem",
         "//pagespeed/kernel/thread",
         "//pagespeed/system",
