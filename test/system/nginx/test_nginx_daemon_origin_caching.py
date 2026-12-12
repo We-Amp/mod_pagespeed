@@ -94,6 +94,8 @@ def test_an_origin_public_response_is_stored(site):
     assert response.header("Cache-Control") == DIRECTIVE, dict(response.headers)
 
 
+# Waits up to STORE_TIMEOUT_S for the store, then watches for 45 s.
+@pytest.mark.timeout(300)
 def test_the_stored_copy_keeps_the_origins_freshness(site):
     path = "/daemon_origin/short.jpg"
     site.fetch_until(

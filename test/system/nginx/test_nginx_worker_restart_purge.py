@@ -24,6 +24,8 @@ pytestmark = [
 ]
 
 
+# Same budget as the Apache case in system/test_daemon_site.py.
+@pytest.mark.timeout(400)
 def test_a_url_purge_finds_the_entry_after_a_worker_restart(a, api):  # noqa: F811
     check_a_url_purge_finds_the_entry_after_a_worker_restart(a, api)
 
