@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 SCHEMA = 2
@@ -1398,6 +1399,10 @@ class FakeApi:
             raise VerifyError("no %s at %s" % (path, ref))
 
     def artifacts(self, repo, run_id):
+        seq = getattr(self, "listing_seq", None)
+        if seq:
+            self.listing_calls = getattr(self, "listing_calls", 0) + 1
+            return seq.pop(0) if len(seq) > 1 else seq[0]
         return self._arts_by_run.get(run_id, self._arts)
 
     def download(self, repo, artifact_id, dest):
@@ -1841,7 +1846,14 @@ def _upload_cases():
         api = FakeApi(fx["run"], [], ctx["zips"], arts_by_run={777: ctx["arts"]})
         with tempfile.TemporaryDirectory() as wd:
             try:
-                upload_check(api, "o/r", 777, ctx["binding"], list(names), wd)
+                if ctx.get("lag"):
+                    full = ctx["arts"]
+                    api.listing_seq = [full[:1] if ctx["lag"] == "partial" else []] * ctx["lag_reads"] + [full]
+                if ctx.get("lag_forever"):
+                    api.listing_seq = [[]]
+                sleeps = []
+                upload_check(api, "o/r", 777, ctx["binding"], list(names), wd, sleep=sleeps.append)
+                ctx["sleeps"], ctx["api"] = sleeps, api
                 ok, msg = True, ""
             except VerifyError as e:
                 ok, msg = False, str(e)
@@ -1868,6 +1880,19 @@ def _upload_cases():
     case("accept: one named artifact is read back, the others are left alone", names=("asset-source",),
          after=lambda c: ([a["name"] for a in c["binding"]["artifacts"] if a["new_id"]] == ["asset-source"], "only asset-source"))
     case("refuse: a re-uploaded artifact is missing from this run", lambda c: c["arts"].remove(find(c, "asset-sbom")),
+         refused="'asset-sbom' is listed 0 times")
+    def lag(kind, reads):
+        def m(c):
+            c["lag"], c["lag_reads"] = kind, reads
+        return m
+
+    def lag_forever(c):
+        c["lag_forever"] = True
+    case("accept: a first empty listing is re-read until the uploads show", lag("empty", 2), after=lambda c: (
+         len(c["sleeps"]) == 2 and c["api"].listing_calls == 3 and recorded(c)[0], "sleeps=%r" % c.get("sleeps")))
+    case("accept: a first partial listing is re-read until every upload shows", lag("partial", 1), after=lambda c: (
+         len(c["sleeps"]) == 1 and recorded(c)[0], "sleeps=%r" % c.get("sleeps")))
+    case("refuse: an artifact that never shows up is still refused after the bounded retries", lag_forever,
          refused="'asset-sbom' is listed 0 times")
     case("refuse: an artifact of the binding is listed twice",
          lambda c: c["arts"].append(dict(find(c, "asset-sbom"), id=3000)), refused="listed 2 times")
@@ -2419,14 +2444,32 @@ def check_sums(binding, sums_data):
 # upload-check: read back what `adopt` re-uploaded into this run
 
 
-def upload_check(api, repo, run_id, binding, names, workdir):
+# The artifact listing can lag an upload by a few minutes. Only the "not listed
+# yet" case is retried, with a bounded, growing wait (about 2.5 minutes in all);
+# "listed more than once", expiry and digest mismatches are never retried.
+LISTING_WAITS = (5, 10, 15, 20, 30, 30, 40)
+
+
+def _read_listing(api, repo, run_id, wanted, sleep, waits):
+    """The run's artifact listing, re-read while a wanted name is still absent."""
+    arts = api.artifacts(repo, run_id)
+    for wait in waits:
+        if all(any(a.get("name") == n for a in arts) for n in wanted):
+            break
+        print("artifact listing does not show every re-uploaded artifact yet; re-reading in %ds" % wait)
+        sleep(wait)
+        arts = api.artifacts(repo, run_id)
+    return arts
+
+
+def upload_check(api, repo, run_id, binding, names, workdir, sleep=time.sleep, waits=LISTING_WAITS):
     """Read each named artifact back from this run's own listing, check its zip
     against the API digest and its files against the binding, and record the
     new id and digest in the binding. Mutates and returns the binding."""
     by_name = {a["name"]: a for a in binding.get("artifacts") or []}
     if not names:
         names = [n for n in REUPLOADED if n in by_name]
-    arts = api.artifacts(repo, run_id)
+    arts = _read_listing(api, repo, run_id, [n for n in names if n in by_name and n in REUPLOADED], sleep, waits)
     problems = []
     for n in names:
         rec = by_name.get(n)
