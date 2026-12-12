@@ -129,6 +129,8 @@ def test_a_host_naming_the_other_block_is_not_served_its_entries(a, b):
     _assert_not_served_the_other_sites_entry(b, "/named.css", A_NAME)
 
 
+# Two recordings, each waiting up to DEADLINE_S.
+@pytest.mark.timeout(300)
 def test_a_host_with_the_other_blocks_port_is_not_served_its_entries(a, b):
     a_port = _port("PAGESPEED_DAEMON_SITE_PORT_A")
     for host in (f"{A_NAME}:{a_port}", f"{B_NAME}:{a_port}"):
@@ -136,8 +138,8 @@ def test_a_host_with_the_other_blocks_port_is_not_served_its_entries(a, b):
         _assert_not_served_the_other_sites_entry(b, "/port.css", host)
 
 
-# Two purges, each retried for up to DEADLINE_S.
-@pytest.mark.timeout(400)
+# Two recordings and two purges, each waiting up to DEADLINE_S (4 x 120 s).
+@pytest.mark.timeout(600)
 def test_a_directory_fragment_does_not_move_the_site(a, api):
     _record_through(a, "/plain.css", A_NAME, A_RULE)
     _record_through(a, "/loc/plain.css", A_NAME, A_RULE)
@@ -172,9 +174,9 @@ def check_a_url_purge_finds_the_entry_after_a_worker_restart(a, api):
 
 # On nginx this case runs from nginx/test_nginx_worker_restart_purge.py, after
 # the other cases that use the worker.
-# Waits up to DEADLINE_S for the worker, restarts it (up to 60 s), then retries
-# the purge for up to DEADLINE_S.
-@pytest.mark.timeout(400)
+# Waits up to DEADLINE_S for the worker, restarts it (up to 60 s), then waits
+# up to DEADLINE_S each for the recording and the purge (120+60+120+120 s).
+@pytest.mark.timeout(600)
 @pytest.mark.apache_only
 def test_a_url_purge_finds_the_entry_after_a_worker_restart(a, api):
     check_a_url_purge_finds_the_entry_after_a_worker_restart(a, api)

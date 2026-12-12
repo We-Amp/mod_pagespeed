@@ -171,6 +171,8 @@ class TestAvifContentNegotiation:
             "AVIF-capable request should be served AVIF",
         )
 
+    # Two settled-stats snapshots, each waiting up to _SETTLE_TIMEOUT.
+    @pytest.mark.timeout(300)
     def test_webp_accept_yields_webp(
         self, client: PageSpeedClient, test_root: str, stats_snapshot
     ):
@@ -223,6 +225,8 @@ class TestAvifContentNegotiation:
             "WebP-capable request should be served WebP",
         )
 
+    # Two settled-stats snapshots, each waiting up to _SETTLE_TIMEOUT.
+    @pytest.mark.timeout(300)
     def test_legacy_accept_yields_jpeg(
         self, client: PageSpeedClient, test_root: str, stats_snapshot
     ):
