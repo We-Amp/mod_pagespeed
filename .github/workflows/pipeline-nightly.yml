@@ -2910,6 +2910,26 @@ jobs:
             docker rm -f "${CTR}" >/dev/null 2>&1 || true
           fi
 
+  # The SELinux policy module the generic rpm ships, built in the dev image
+  # as the package build builds it, must load into an EL9 targeted policy
+  # store (tools/ci/check_selinux_policy_loads.sh). The PR tier runs it only
+  # for pull requests that touch its paths; here it also catches drift in
+  # the dev image or the EL9 image. Hosted: the dev image is built cold.
+  selinux-policy:
+    permissions:
+      contents: read
+    name: SELinux policy module loads on EL9
+    needs: event-guard
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the shipped SELinux policy module loads on EL9
+        run: bash tools/ci/check_selinux_policy_loads.sh
+
   fuzz-url-arm64:
     permissions:
       contents: read

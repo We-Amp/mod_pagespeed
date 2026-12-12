@@ -82,6 +82,7 @@ jobs:
       sidecar: ${{ steps.diff.outputs.sidecar }}
       nginx_sys: ${{ steps.diff.outputs.nginx_sys }}
       apache_sys: ${{ steps.diff.outputs.apache_sys }}
+      selinux: ${{ steps.diff.outputs.selinux }}
     steps:
       # fetch-depth: 0 so the diff can reach the pull request's base commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -198,6 +199,13 @@ jobs:
           sidecar=true
           nginx_sys=true
           apache_sys=true
+          # The SELinux policy check builds the dev image cold on a hosted
+          # runner, so a push to the default branch leaves it to the nightly
+          # (pipeline-nightly.yml); a dispatch still runs it.
+          selinux=true
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            selinux=false
+          fi
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
             signing_key=false
             serf=false
@@ -208,6 +216,7 @@ jobs:
             sidecar=false
             nginx_sys=false
             apache_sys=false
+            selinux=false
             changed="${RUNNER_TEMP}/changed-files.txt"
             git diff --name-only "${BASE}...HEAD" > "${changed}"
             wf='\.github/workflows/pipeline-pr\.yml'
@@ -254,6 +263,12 @@ jobs:
             if grep -qE "^(${serving}|pagespeed/apache/|test/pagespeed/apache/|test/system/automatic/|test/system/system/|pagespeed/system/|test/system/run_system_tests\.sh|test/system/setup_apache_test\.sh|test/system/external_origin/|test/system/optimizer-test-pin\.json|test/system/optimizer_lane\.sh|test/system/pagespeed_test_framework/|test/system/daemon_html/|test/system/conftest\.py|test/system/pytest\.ini|test/system/requirements\.txt|install/mod_pagespeed_test/|install/mod_pagespeed_example/|install/do_not_modify/|install/debug\.conf\.template|tools/ci/collect-systest-diagnostics\.sh)" "${changed}"; then
               apache_sys=true
             fi
+            # The SELinux policy module the generic rpm ships: its sources
+            # and recipe, the package build that runs it, the dev image that
+            # compiles it, and the check itself.
+            if grep -qE "^(install/rpm/selinux/|install/rpm/build\.sh\$|docker/|tools/ci/check_selinux_policy_loads\.sh\$|${wf})" "${changed}"; then
+              selinux=true
+            fi
           fi
           {
             echo "signing_key=${signing_key}"
@@ -265,8 +280,9 @@ jobs:
             echo "sidecar=${sidecar}"
             echo "nginx_sys=${nginx_sys}"
             echo "apache_sys=${apache_sys}"
+            echo "selinux=${selinux}"
           } >> "$GITHUB_OUTPUT"
-          echo "path filters: signing_key=${signing_key} serf=${serf} cve=${cve} upgrade=${upgrade} fuzz=${fuzz} iis=${iis} sidecar=${sidecar} nginx_sys=${nginx_sys} apache_sys=${apache_sys}"
+          echo "path filters: signing_key=${signing_key} serf=${serf} cve=${cve} upgrade=${upgrade} fuzz=${fuzz} iis=${iis} sidecar=${sidecar} nginx_sys=${nginx_sys} apache_sys=${apache_sys} selinux=${selinux}"
 
   # One checkout serves every group. Each step runs even when an earlier one
   # failed (`!cancelled()`), so one red run lists every broken guard.
@@ -980,6 +996,40 @@ jobs:
         run: git ls-files --error-unmatch tools/assert-serf-removed.sh
       - name: Assert serf stays removed
         run: bash tools/assert-serf-removed.sh
+
+  # The generic rpm, which EL9 hosts install, ships a SELinux policy module
+  # compiled in the dev image rather than on EL9. A policy compiler newer
+  # than EL9's libsepol writes a module EL9 cannot load, and the package's
+  # %post only warns, so check that the module, built exactly as the
+  # package build builds it, loads into an EL9 targeted policy store.
+  # Hosted: a cold dev image build (no fleet runner needed for a policy
+  # compile; the dev image is not published to a registry). Runs on a pull
+  # request that touches its paths and on a dispatch, never on a push; the
+  # nightly runs the same check.
+  selinux-policy:
+    permissions:
+      contents: read
+    name: SELinux policy module loads on EL9
+    needs: changes
+    if: ${{ needs.changes.outputs.selinux == 'true' }}
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the shipped SELinux policy module loads on EL9
+        run: |
+          set -euo pipefail
+          # A branch that predates a tool takes it from master (docs/ci/pipelines.md;
+          # canonical copy of this block: the changelog self-tests step).
+          h=tools/ci/with-default-branch-tool.sh
+          if [ ! -f "$h" ]; then
+            git fetch --quiet --depth=1 origin master
+            h="${RUNNER_TEMP}/with-default-branch-tool.sh"
+            git show "FETCH_HEAD:tools/ci/with-default-branch-tool.sh" > "$h"
+          fi
+          tool="$(bash "$h" tools/ci/check_selinux_policy_loads.sh)"
+          bash "$tool"
 
   # Vendored C/C++ CVE matcher, anti-drift half: offline and fast. Fails if a
   # dependency in bazel/repositories.bzl lacks a cpe-map.yaml entry, a
