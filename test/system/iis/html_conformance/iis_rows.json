@@ -3780,7 +3780,7 @@
      {
       "request": {
        "method": "GET",
-       "path": "/blog-a?x=é",
+       "path": "/blog-a?x=\u00e9",
        "headers": []
       },
       "expect": {
@@ -3802,7 +3802,7 @@
      {
       "request": {
        "method": "GET",
-       "path": "/blog-a?x=é",
+       "path": "/blog-a?x=\u00e9",
        "headers": [
         [
          "Accept",
