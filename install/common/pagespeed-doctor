@@ -1743,7 +1743,7 @@ check_agent_chain() {
     done
     return
   fi
-  _doc="$DOCS/agent-optimize/"
+  _doc="$DOCS/html-cache/"
   if [ "$AG_SERVE" = 0 ]; then
     _off="DaemonHtmlCache is not set to a serve mode, so nothing is served from stored pages"
     agent_skip D13 "Optimizer library" serve_mode_off "$_off"
