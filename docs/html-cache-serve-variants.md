@@ -437,12 +437,15 @@ before it.
   identifies the server block, virtual host or IIS site.
 - A failed read or write of that file logs a warning,
   `DaemonHtmlCache: purge epoch read failed for site <site> beside <volume>
-  (<error>)`, or `write failed` for a write, once until that operation
-  succeeds again. Reads and writes are limited separately. A global purge
-  writes the file of every site on the cache path; its warning names the
-  first site that failed, and is logged again only after a write for all of
-  them succeeded. Failed writes are also counted in
-  `daemon_html_epoch_write_failed`; a failed write is retried on the next
+  (<error>)`, or `write failed` for a write. Each server process logs each
+  operation at most once a minute while it keeps failing; reads and writes
+  are limited separately, so failing writes do not hide a failing read.
+  `<error>` is the optimizer library's error, with its reason when it gives
+  one. A global purge writes the file of every site on the cache path; its
+  warning names the first site that failed in that minute.
+- Failed reads are counted in `daemon_html_epoch_read_failed`; while reads
+  fail, the site's stored copies count as purged. Failed writes are counted
+  in `daemon_html_epoch_write_failed`; a failed write is retried on the next
   poll.
 - After touching `cache.flush`, wait one poll interval
   (`CacheFlushPollIntervalSec`) before wiping the file cache. A wipe before any
@@ -485,7 +488,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_encoded_copy_missing`, `daemon_markdown_encoded_copy_unbound`, `daemon_markdown_compress_demand_sent` | Compressed copies a request preferred that were not stored yet or were made from an earlier copy, and the requests to the optimizer to write them. |
 | `daemon_markdown_coded_fallback` | Compressed answers sent as the plain copy because a body filter would have rewritten them (nginx). |
 | `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`). |
-| `daemon_html_sidecar_write_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |
+| `daemon_html_sidecar_write_failed`, `daemon_html_epoch_read_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
 
 ## IIS
