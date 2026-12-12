@@ -1138,8 +1138,7 @@ bool NgxFetch::HandleBody(ngx_connection_t* c) {
       NgxFetchAcceptBody(fetch->content_length_known_, fetch->content_length_,
                          fetch->bytes_received_, size);
   if (step.too_large) {
-    // Fail the fetch rather than buffer an unbounded body, and never pass
-    // a cut-off body on as complete.
+    // Fail the fetch: the response body is over the size limit.
     fetch->message_handler()->Message(
         kWarning, "NgxFetch %p: response body exceeds the size limit", fetch);
     return false;
