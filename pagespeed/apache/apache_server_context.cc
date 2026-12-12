@@ -230,6 +230,7 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     deps.timer = timer();
     deps.handler = message_handler();
     deps.limiter = ProcessDaemonHealNotifyLimiter();
+    deps.grace_leak = ProcessDaemonHtmlGraceLeak();
     deps.budget = ProcessDaemonHtmlByteBudget();
     // An Apache request thread may block: the ticks' and the admin path's
     // volume I/O runs inline.

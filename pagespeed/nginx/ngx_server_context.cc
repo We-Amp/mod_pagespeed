@@ -144,6 +144,7 @@ void NgxServerContext::InitDaemonHtmlEngine(
     deps.timer = timer();
     deps.handler = message_handler();
     deps.limiter = ProcessDaemonHealNotifyLimiter();
+    deps.grace_leak = ProcessDaemonHtmlGraceLeak();
     deps.budget = budget;
     deps.runner = runner;
     deps.log_dir = log_dir;

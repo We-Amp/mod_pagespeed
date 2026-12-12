@@ -389,6 +389,12 @@ class DaemonHtmlBlockingRunner {
   virtual void RunBlocking(DaemonHtmlCommit commit) = 0;
 };
 
+// What the grace window decided for one client request, kept by the port
+// across the passes an internal redirect makes (DaemonHtmlPort::
+// GraceDecision): a later pass reuses it, so a client request takes at most
+// one token and a leaked request is never answered stale by a later pass.
+enum class DaemonHtmlGraceDecision { kUndecided, kLeaked, kServedStale };
+
 // What a server port provides for one request.
 class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
  public:
@@ -434,6 +440,20 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   // Whether the port may do so: only then is the plain copy read and carried
   // beside a coded answer (DaemonHtmlServeResult::plain_body, plain_etag).
   virtual bool MaySendPlainInstead() const { return false; }
+  // The grace decision of the client request this pass belongs to, kept
+  // across its internal redirects (nginx: the client-request slot; Apache:
+  // a note on the client request).  A port without such state answers
+  // kUndecided and drops the setting: each pass then decides on its own.
+  virtual DaemonHtmlGraceDecision GraceDecision() const {
+    return DaemonHtmlGraceDecision::kUndecided;
+  }
+  virtual void SetGraceDecision(DaemonHtmlGraceDecision /*decision*/) {}
+  // How the HTML cache answered this request, for the server's access log:
+  // "fresh", "grace" (a stored page past its lifetime, inside the grace
+  // window) or "refresh" (the request that goes to the origin to store the
+  // page again).  Apache: the note pagespeed-html-cache; nginx: the variable
+  // $pagespeed_html_cache.  Never sent to the client.
+  virtual void NoteHtmlCacheAnswer(const char* /*answer*/) {}
 };
 
 // The optimizer's shared volume, through the run-time binding.
@@ -608,6 +628,36 @@ class DaemonMarkdownCompressDemands {
 
 // The set every engine of this process shares (never destroyed).
 DaemonMarkdownCompressDemands* ProcessDaemonMarkdownCompressDemands();
+
+// The grace window's refresh leak (DaemonHtmlCacheGrace): of the requests a
+// stored page would answer past its lifetime, one per kWindowS per stored
+// entry goes to the origin instead, so the page is stored again.  Keyed on
+// the entry (its volume identity and the second it was stored), so a peer's
+// re-store ends the window at once.  Bounded: the oldest key goes first.
+// No reservation is held: the leaked request gets the origin's answer, as
+// it would without grace.  Thread-safe.
+class DaemonHtmlGraceLeak {
+ public:
+  static constexpr size_t kDefaultCapacity = 4096;
+  static constexpr int64 kWindowS = 30;
+
+  explicit DaemonHtmlGraceLeak(size_t capacity = kDefaultCapacity)
+      : capacity_(capacity) {}
+  // True when this request takes the entry's token: no token was taken for
+  // `identity` stored at `stored_at` in the last kWindowS seconds.
+  bool TryTake(const GoogleString& identity, uint32_t stored_at, int64 now_s);
+  size_t size() const;
+
+ private:
+  const size_t capacity_;
+  mutable std::mutex mutex_;
+  // key -> when its token was last taken.
+  std::map<GoogleString, int64> taken_;
+  std::deque<GoogleString> order_;
+};
+
+// The leak every engine of this process shares (never destroyed).
+DaemonHtmlGraceLeak* ProcessDaemonHtmlGraceLeak();
 
 class DaemonHtmlEngine;
 
@@ -823,6 +873,14 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // the scope all, nor after the value changes.  Every other refusal
     // still applies.
     uint32_t agent_default_max_age_s = 0;
+    // DaemonHtmlCacheGrace: seconds, or -1 (auto, the default): 3600 under
+    // the agents scope, 0 under the scope all.  Auto gives an entry stored
+    // under agent_default_max_age_s no grace; an explicit value applies to
+    // every entry.  Sent only to a library with the C API 1.18 set, which
+    // never serves past max_age_s (a hard ceiling) nor past the origin's
+    // stale-while-revalidate, and refuses grace for the entries and
+    // requests it must; without the set only fresh entries are answered.
+    int64 grace_s = -1;
     // DaemonHtmlCacheCredentialed: kPsHtmlCredentialedAnonymousOnly or
     // ...ExplicitPublic.
     int credentialed = 0;
@@ -858,6 +916,9 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     DaemonHtmlByteBudget* budget = nullptr;
     // Runs the admin path's and the ticks' volume I/O; inline when null.
     DaemonHtmlBlockingRunner* runner = nullptr;
+    // The grace window's refresh tokens: one per process
+    // (ProcessDaemonHtmlGraceLeak); the engine's own when null.
+    DaemonHtmlGraceLeak* grace_leak = nullptr;
     // The compress demands sent; the process's own when null.
     DaemonMarkdownCompressDemands* compress_demands = nullptr;
     // The decision log goes to <log_dir>/daemon-html/; none when empty.
@@ -1184,6 +1245,20 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // the scope all would answer).
   uint64 ServeStamp(const RequestPolicy& policy,
                     const PsHtmlStoredFacts& stored, bool shadow) const;
+  // The grace window a lookup sends for an entry with these stored facts
+  // (Config::grace_s resolved): 0 without the C API 1.18 set, for the
+  // shadow sample, and, under auto, for an entry stored under the
+  // agent-default lifetime.
+  uint32_t GraceFor(const RequestPolicy& policy,
+                    const PsHtmlStoredFacts& stored, bool shadow) const;
+  // The longest grace window any entry of this vhost is sent (0 without the
+  // C API 1.18 set): the unsafe-method fence and stale revocation use it.
+  uint32_t MaxGraceS() const;
+  // Counts why a lookup that found an entry past its lifetime got no grace
+  // (daemon_html_grace_vetoed_<cause>), when grace was asked for.
+  void CountGraceVeto(const DaemonHtmlRequestFacts& facts,
+                      const RequestPolicy& policy,
+                      const PsHtmlStoredFacts& stored, uint32_t grace_s);
   // The report of one recording: the counters, and a decision line.
   void Report(const DaemonHtmlRecording& r, const StoreVerdict& verdict,
               bool classified, const DaemonHtmlHeaderLines& store_view,
@@ -1276,6 +1351,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   Deps deps_;
   DaemonHtmlPurgeOracle oracle_;
   std::unique_ptr<Counters> counters_;
+  // Used when Deps::grace_leak is null.
+  DaemonHtmlGraceLeak grace_leak_;
   const DaemonHtmlAgentClassCounters agent_class_counters_;
   std::shared_ptr<DaemonHtmlDecisionLog> log_;
   TestHooks* test_hooks_ = nullptr;

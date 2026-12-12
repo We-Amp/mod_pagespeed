@@ -44,6 +44,10 @@ namespace {
 // note is not reachable from a client.
 const char kServedFromCacheNote[] = "mod_pagespeed_daemon_html_served";
 const char kUnsafeReportedNote[] = "mod_pagespeed_daemon_html_unsafe";
+// The grace window's decision for one client request ("leaked" or
+// "stale"), on the client request's notes, and the access-log note.
+const char kGraceDecisionNote[] = "mod_pagespeed_daemon_html_grace";
+const char kHtmlCacheAnswerNote[] = "pagespeed-html-cache";
 // On the request that reported it: the request that answers.
 const char kUnsafeReporterNote[] = "mod_pagespeed_daemon_html_unsafe_reporter";
 // mod_ssl's variable lookup, as it registers it (mod_ssl.h).
@@ -817,6 +821,33 @@ void ApacheDaemonHtmlPort::RunBlocking(DaemonHtmlCommit commit) {
   in_flight_->Enter();
   commit.Run();
   in_flight_->Leave();
+}
+
+DaemonHtmlGraceDecision ApacheDaemonHtmlPort::GraceDecision() const {
+  const char* note = apr_table_get(ClientRequest(r_)->notes, kGraceDecisionNote);
+  if (note == nullptr) return DaemonHtmlGraceDecision::kUndecided;
+  return strcmp(note, "leaked") == 0 ? DaemonHtmlGraceDecision::kLeaked
+                                     : DaemonHtmlGraceDecision::kServedStale;
+}
+
+void ApacheDaemonHtmlPort::SetGraceDecision(DaemonHtmlGraceDecision decision) {
+  if (decision == DaemonHtmlGraceDecision::kUndecided) return;
+  // The client request's notes outlive every internal redirect of it.
+  apr_table_t* notes = const_cast<request_rec*>(ClientRequest(r_))->notes;
+  apr_table_setn(notes, kGraceDecisionNote,
+                 decision == DaemonHtmlGraceDecision::kLeaked ? "leaked"
+                                                              : "stale");
+}
+
+void ApacheDaemonHtmlPort::NoteHtmlCacheAnswer(const char* answer) {
+  if (answer == nullptr) return;
+  // A static string: the tables keep the pointer.
+  const char* value = strcmp(answer, "grace") == 0     ? "grace"
+                      : strcmp(answer, "refresh") == 0 ? "refresh"
+                                                       : "fresh";
+  apr_table_setn(const_cast<request_rec*>(ClientRequest(r_))->notes,
+                 kHtmlCacheAnswerNote, value);
+  apr_table_setn(r_->notes, kHtmlCacheAnswerNote, value);
 }
 
 void ApacheRemoveContentFilters(request_rec* r) {

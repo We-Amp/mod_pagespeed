@@ -159,6 +159,10 @@ class RewriteStats {
   // have fallen through for under scope all
   // (daemon_html_would_fallthrough_<reason>).
   static const char* const kDaemonHtmlWouldFallthroughReasons[];
+  // The grace window (C API 1.18): why a lookup that found an entry past
+  // its lifetime got no grace (daemon_html_grace_vetoed_<cause>).
+  // nullptr-terminated.
+  static const char* const kDaemonHtmlGraceVetoCauses[];
 
   Variable* ipro_daemon_served() { return ipro_daemon_served_; }
   Variable* ipro_daemon_served_original() {

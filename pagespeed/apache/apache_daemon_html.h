@@ -289,6 +289,13 @@ class ApacheDaemonHtmlPort : public DaemonHtmlPort {
   // The post_read_request hook has already done it, before any handler.
   void RemoveClientConditionals() override {}
   void RunBlocking(DaemonHtmlCommit commit) override;
+  // Kept in a note on the client request, so the per-directory rewrite hop
+  // (an internal redirect) reuses the first pass's decision.
+  DaemonHtmlGraceDecision GraceDecision() const override;
+  void SetGraceDecision(DaemonHtmlGraceDecision decision) override;
+  // The note pagespeed-html-cache, on the client request and on this one,
+  // for %{pagespeed-html-cache}n in a LogFormat.
+  void NoteHtmlCacheAnswer(const char* answer) override;
 
  private:
   void UndoNoCompress();

@@ -331,6 +331,7 @@ namespace net_instaweb {
 			deps.timer = timer();
 			deps.handler = message_handler();
 			deps.limiter = ProcessDaemonHealNotifyLimiter();
+			deps.grace_leak = ProcessDaemonHtmlGraceLeak();
 			deps.budget = ProcessDaemonHtmlByteBudget();
 			// The admin path's and the ticks' work run inline, on the IIS
 			// thread that asked.

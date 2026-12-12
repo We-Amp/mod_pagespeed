@@ -3010,6 +3010,12 @@ struct PsDaemonHtmlClientSlot {
   bool pass_seen = false;
   ngx_uint_t pass_uri_changes = 0;
   const char* pass_cause = nullptr;
+  // The grace window's decision for this client request (DaemonHtmlPort::
+  // GraceDecision), taken on the pass that looked the page up and reused
+  // by every later pass, and how the HTML cache answered, for
+  // $pagespeed_html_cache (a static string, or nullptr).
+  DaemonHtmlGraceDecision grace = DaemonHtmlGraceDecision::kUndecided;
+  const char* html_cache_answer = nullptr;
 };
 
 void ps_daemon_html_client_slot_cleanup(void* data) {
@@ -3820,6 +3826,25 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
   void RemoveClientConditionals() override {
     // Done for every request by the strip handler (POST_READ and REWRITE),
     // which keeps the stash the facts read.
+  }
+
+  // Kept in the client slot, which every internal redirect of the request
+  // keeps (try_files or index to a front controller, a rewrite, a named
+  // location).  Without a slot each pass decides on its own.
+  DaemonHtmlGraceDecision GraceDecision() const override {
+    const PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r_);
+    return slot == nullptr ? DaemonHtmlGraceDecision::kUndecided : slot->grace;
+  }
+  void SetGraceDecision(DaemonHtmlGraceDecision decision) override {
+    PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r_);
+    if (slot != nullptr) slot->grace = decision;
+  }
+  void NoteHtmlCacheAnswer(const char* answer) override {
+    PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r_);
+    if (slot == nullptr || answer == nullptr) return;
+    slot->html_cache_answer = strcmp(answer, "grace") == 0     ? "grace"
+                              : strcmp(answer, "refresh") == 0 ? "refresh"
+                                                               : "fresh";
   }
 
   void RunBlocking(DaemonHtmlCommit commit) override {
@@ -7417,6 +7442,25 @@ ngx_int_t ps_etag_filter_init(ngx_conf_t* cf) {
 }
 
 // Called before configuration.
+// $pagespeed_html_cache: how the HTML cache answered the client request
+// (fresh, grace or refresh), for a log_format; not found when it did not.
+ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
+                                 ngx_http_variable_value_t* v,
+                                 uintptr_t /*data*/) {
+  const PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+  if (slot == nullptr || slot->html_cache_answer == nullptr) {
+    v->not_found = 1;
+    return NGX_OK;
+  }
+  v->data = reinterpret_cast<u_char*>(
+      const_cast<char*>(slot->html_cache_answer));
+  v->len = strlen(slot->html_cache_answer);
+  v->valid = 1;
+  v->no_cacheable = 1;
+  v->not_found = 0;
+  return NGX_OK;
+}
+
 ngx_int_t ps_pre_init(ngx_conf_t* cf) {
   // Directories queued by an earlier configuration (one that failed before
   // ps_init_module ran) do not belong to this one.
@@ -7436,6 +7480,16 @@ ngx_int_t ps_pre_init(ngx_conf_t* cf) {
     return NGX_ERROR;
   }
   xvb_var->get_handler = ps_x_verified_bot_variable;
+
+  // $pagespeed_html_cache, registered the same way so a log_format naming
+  // it always loads.
+  ngx_str_t html_cache_name = ngx_string("pagespeed_html_cache");
+  ngx_http_variable_t* html_cache_var =
+      ngx_http_add_variable(cf, &html_cache_name, NGX_HTTP_VAR_NOCACHEABLE);
+  if (html_cache_var == nullptr) {
+    return NGX_ERROR;
+  }
+  html_cache_var->get_handler = ps_html_cache_variable;
 
   return NGX_OK;
 }

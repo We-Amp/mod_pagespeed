@@ -437,6 +437,33 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_breaker_rearm_refused",
     "daemon_html_breaker_file_unreadable",
     "daemon_html_trip_write_failed",
+    // The grace window (DaemonHtmlCacheGrace, C API 1.18): stored pages and
+    // Markdown copies answered past their lifetime inside the window (parts
+    // of served_html and daemon_markdown_served), the requests sent to the
+    // origin to store such a page again (one per page per 30 seconds per
+    // process), and stale entries removed on a revoking answer: a 200 the
+    // store refused for a reason of the response, or another final status.
+    "daemon_html_served_stale_grace_html",
+    "daemon_html_served_stale_grace_markdown",
+    "daemon_html_grace_refresh",
+    "daemon_html_removed_stale_refused",
+    "daemon_html_removed_stale_status",
+    nullptr,
+};
+
+const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
+    // The origin said must-revalidate, proxy-revalidate or no-cache.
+    "no_stale",
+    // The origin sent s-maxage without stale-while-revalidate.
+    "s_maxage",
+    // The request sent max-age or min-fresh.
+    "client",
+    // The request carried a blocking cookie.
+    "cookie",
+    // Auto grace for a page stored under DaemonHtmlCacheAgentDefaultMaxAge.
+    "agent_default",
+    // The stored header block could not be evaluated (an older entry).
+    "unparsed",
     nullptr,
 };
 
@@ -584,6 +611,10 @@ void RewriteStats::InitStats(Statistics* statistics) {
   for (const char* const* reason = kDaemonHtmlWouldFallthroughReasons;
        *reason != nullptr; ++reason) {
     statistics->AddVariable(StrCat("daemon_html_would_fallthrough_", *reason));
+  }
+  for (const char* const* cause = kDaemonHtmlGraceVetoCauses;
+       *cause != nullptr; ++cause) {
+    statistics->AddVariable(StrCat("daemon_html_grace_vetoed_", *cause));
   }
   statistics->AddVariable(kIproDaemonServed);
   statistics->AddVariable(kIproDaemonServedOriginal);

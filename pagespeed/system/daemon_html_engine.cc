@@ -105,6 +105,11 @@ constexpr char kNoLifetimeNoCacheReason[] = "no_lifetime_no_cache";
 constexpr size_t kDetailMaxBytes = 128;
 
 constexpr char kAfterCommit[] = "after_commit";
+
+// DaemonHtmlCacheGrace auto under the agents scope.
+constexpr uint32_t kDaemonHtmlGraceAutoS = 3600;
+// The minor whose decision-line grammar has the grace reasons.
+constexpr int kGraceReasonMinor = 18;
 constexpr char kAfterRecheck[] = "after_recheck";
 
 // The response-side refusals that remove a stored entry (a 200 the origin
@@ -112,6 +117,13 @@ constexpr char kAfterRecheck[] = "after_recheck";
 // 410, a request-side reason, a lifetime or content rule -- leaves the entry.
 const char* const kRemovingReasons[] = {"private", "no_store", "set_cookie",
                                         "vary", "headers"};
+
+// The store refusals that are the request's, not the response's: a stale
+// entry is left on them (with a grace window, every other refusal of a 200
+// removes a stale entry).  "incomplete" is a capture that did not finish.
+const char* const kRequestSideReasons[] = {
+    "none",       "method", "auth_request", "cookie_request", "request_header",
+    "path",       "mode",   "url",          "incomplete",     "status"};
 
 // The fall-through reasons that are the stored entry's own record (C API
 // 1.15): counted under daemon_html_fallthrough_ for either body.
@@ -1248,6 +1260,36 @@ DaemonMarkdownCompressDemands* ProcessDaemonMarkdownCompressDemands() {
   return demands;
 }
 
+bool DaemonHtmlGraceLeak::TryTake(const GoogleString& identity,
+                                  uint32_t stored_at, int64 now_s) {
+  const GoogleString key = StrCat(identity, "\n", Integer64ToString(stored_at));
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto it = taken_.find(key);
+  if (it != taken_.end()) {
+    if (now_s >= it->second && now_s - it->second < kWindowS) return false;
+    it->second = now_s;
+    return true;
+  }
+  if (capacity_ == 0) return false;
+  while (taken_.size() >= capacity_ && !order_.empty()) {
+    taken_.erase(order_.front());
+    order_.pop_front();
+  }
+  taken_[key] = now_s;
+  order_.push_back(key);
+  return true;
+}
+
+size_t DaemonHtmlGraceLeak::size() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return taken_.size();
+}
+
+DaemonHtmlGraceLeak* ProcessDaemonHtmlGraceLeak() {
+  static DaemonHtmlGraceLeak* const leak = new DaemonHtmlGraceLeak;
+  return leak;
+}
+
 void DaemonHtmlByteBudget::Release(int64 bytes) {
   in_use_.fetch_sub(bytes, std::memory_order_relaxed);
 }
@@ -1349,7 +1391,21 @@ struct DaemonHtmlEngine::Counters {
             s->GetVariable("daemon_html_breaker_rearm_refused")),
         breaker_file_unreadable(
             s->GetVariable("daemon_html_breaker_file_unreadable")),
-        trip_write_failed(s->GetVariable("daemon_html_trip_write_failed")) {
+        trip_write_failed(s->GetVariable("daemon_html_trip_write_failed")),
+        served_stale_grace_html(
+            s->GetVariable("daemon_html_served_stale_grace_html")),
+        served_stale_grace_markdown(
+            s->GetVariable("daemon_html_served_stale_grace_markdown")),
+        grace_refresh(s->GetVariable("daemon_html_grace_refresh")),
+        removed_stale_refused(
+            s->GetVariable("daemon_html_removed_stale_refused")),
+        removed_stale_status(
+            s->GetVariable("daemon_html_removed_stale_status")) {
+    for (const char* const* cause = RewriteStats::kDaemonHtmlGraceVetoCauses;
+         *cause != nullptr; ++cause) {
+      grace_vetoed[*cause] =
+          s->GetVariable(StrCat("daemon_html_grace_vetoed_", *cause));
+    }
     for (const char* const* reason =
              RewriteStats::kDaemonMarkdownFallthroughReasons;
          *reason != nullptr; ++reason) {
@@ -1466,6 +1522,16 @@ struct DaemonHtmlEngine::Counters {
   Variable* breaker_file_unreadable;
   Variable* trip_write_failed;
   std::map<GoogleString, Variable*> would_fallthrough;
+  // The grace window: pages answered past their lifetime, by body; the
+  // requests sent to the origin to refresh such a page; the lookups past
+  // their lifetime that got no grace, by cause; and stale entries removed
+  // on a revoking answer (a refused 200, or another final status).
+  Variable* served_stale_grace_html;
+  Variable* served_stale_grace_markdown;
+  Variable* grace_refresh;
+  Variable* removed_stale_refused;
+  Variable* removed_stale_status;
+  std::map<GoogleString, Variable*> grace_vetoed;
 };
 
 // What the request policy says about one request, before any read.  Filled
@@ -1697,7 +1763,12 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   breaker_deps.file_unreadable = counters_->breaker_file_unreadable;
   breaker_deps.write_failed = counters_->trip_write_failed;
   breaker_ = std::make_unique<DaemonHtmlBreaker>(std::move(breaker_deps));
-  oracle_.SetUnsafeRetentionCap(config_.max_age_s);
+  // An entry is servable until its age reaches the cap, grace included (a
+  // hard ceiling); the fence is kept the cap plus the longest grace window,
+  // so it outlives any capture committed before the unsafe request.  No
+  // cap still means "never dropped for age".
+  oracle_.SetUnsafeRetentionCap(
+      config_.max_age_s == 0 ? 0 : config_.max_age_s + MaxGraceS());
   ReadConditions(/*log_change=*/false);
   ReadSiteEpoch();
   ObservePurgeState();
@@ -3561,13 +3632,27 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
   const bool removing_response =
       (status == 200 && (removing(store) || removing(final_view))) ||
       status == 404 || status == 410;
-  if (!removing_response) return;
+  // With a grace window, a stale entry is removed on more answers (default
+  // deny): a 200 refused for any reason of the response, or any other
+  // final status but 304, 429 and a 5xx.  A fresh entry keeps the rule
+  // above.  The entry's age is read in the commit.
+  auto response_side = [](const StoreVerdict& v) {
+    return !v.stores() && v.detail != "request" &&
+           !ValueIn(v.reason, kRequestSideReasons);
+  };
+  const bool refused_200 =
+      status == 200 && (response_side(store) || response_side(final_view));
+  const bool revoking_status =
+      status >= 300 && status < 500 && status != 304 && status != 429;
+  const bool removing_stale =
+      MaxGraceS() > 0 && !removing_response && (refused_200 || revoking_status);
+  if (!removing_response && !removing_stale) return;
   const int64 now_s = deps_.timer->NowMs() / Timer::kSecondMs;
   const GoogleString scheme = facts.scheme;
   const GoogleString identity = VolumeIdentity(url, hostname, scheme);
   if (RecentlyRemoved(identity, now_s)) return;
-  port->RunBlocking(
-      DaemonHtmlCommit([this, url, hostname, scheme, identity, now_s] {
+  port->RunBlocking(DaemonHtmlCommit([this, url, hostname, scheme, identity,
+                                      now_s, removing_stale, refused_200] {
         const DaemonAbi* abi = deps_.substrate.abi;
         void* cache = Cache();
         if (cache == nullptr) return;
@@ -3578,6 +3663,25 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
                 site, kPsSentinelOriginal, &existing.original) != kPsOk) {
           existing.original = nullptr;
         }
+        if (existing.original != nullptr && removing_stale) {
+          // Only an entry past its lifetime (as the HTML path caps it) is
+          // removed on these answers; a fresh one, or one whose facts
+          // cannot be read, is left.
+          PsHtmlStoredFacts entry = {};
+          entry.struct_size = HtmlStoredFactsSize(*abi);
+          if (abi->HtmlStoredFactsFromReads(existing.original, nullptr,
+                                            nullptr, 0, &entry) != 0 ||
+              (entry.flags & kPsHtmlFactsPresent) == 0) {
+            return;
+          }
+          const int64 age = now_s - static_cast<int64>(entry.stored_at) +
+                            static_cast<int64>(entry.age_at_store);
+          const int64 lifetime =
+              config_.max_age_s == 0
+                  ? entry.lifetime_s
+                  : std::min<int64>(entry.lifetime_s, config_.max_age_s);
+          if (age < lifetime) return;
+        }
         if (existing.original != nullptr) {
           const int rc =
               abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(),
@@ -3585,6 +3689,11 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
           if (rc != kPsOk && rc != kPsErrNotFound) return;
           if (rc == kPsOk) counters_->removed->Add(1);
           counters_->removed_on_refusal->Add(1);
+          if (removing_stale) {
+            (refused_200 ? counters_->removed_stale_refused
+                         : counters_->removed_stale_status)
+                ->Add(1);
+          }
         }
         NoteRemoved(identity, now_s);
       }));
@@ -3950,6 +4059,61 @@ uint64 DaemonHtmlEngine::ServeStamp(const RequestPolicy& policy,
   return stored.entry_policy_stamp == agent_default ? agent_default : own;
 }
 
+uint32_t DaemonHtmlEngine::MaxGraceS() const {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  if (abi == nullptr || !abi->HasHtmlServe18Set()) return 0;
+  if (config_.grace_s >= 0) {
+    return static_cast<uint32_t>(std::min<int64>(
+        config_.grace_s, RewriteOptions::kDaemonHtmlCacheMaxAgeLimitS));
+  }
+  // Auto.
+  return config_.serve_scope == kPsHtmlServeScopeAgents ? kDaemonHtmlGraceAutoS
+                                                        : 0;
+}
+
+uint32_t DaemonHtmlEngine::GraceFor(const RequestPolicy& policy,
+                                    const PsHtmlStoredFacts& stored,
+                                    bool shadow) const {
+  // The shadow sample asks what the scope all would answer today: fresh.
+  if (shadow) return 0;
+  const uint32_t grace = MaxGraceS();
+  if (grace == 0 || config_.grace_s >= 0) return grace;
+  // Auto gives an agent-default entry no grace: its lifetime is this
+  // module's guess, not the origin's statement.
+  const uint64 own = policy.applies ? policy.stamp : config_.policy_stamp;
+  return ServeStamp(policy, stored, false) != own ? 0 : grace;
+}
+
+void DaemonHtmlEngine::CountGraceVeto(const DaemonHtmlRequestFacts& facts,
+                                      const RequestPolicy& policy,
+                                      const PsHtmlStoredFacts& stored,
+                                      uint32_t grace_s) {
+  const DaemonAbi* abi = deps_.substrate.abi;
+  if (abi == nullptr || !abi->HasHtmlServe18Set()) return;
+  const char* cause = nullptr;
+  if (grace_s == 0) {
+    // Auto withheld it from an agent-default entry.
+    if (MaxGraceS() != 0) cause = "agent_default";
+  } else if ((stored.stale_flags & kPsHtmlStaleEvaluated) == 0) {
+    cause = "unparsed";
+  } else if (facts.has_cache_control &&
+             (HasDirective(facts.cache_control, "max-age") ||
+              HasDirective(facts.cache_control, "min-fresh"))) {
+    cause = "client";
+  } else if (policy.applies && policy.blocking_cookie) {
+    cause = "cookie";
+  } else if ((stored.stale_flags & kPsHtmlStaleNoStale) != 0) {
+    cause = "no_stale";
+  } else if ((stored.stale_flags & kPsHtmlStaleSMaxage) != 0 &&
+             (stored.stale_flags & kPsHtmlStaleOriginSwr) == 0) {
+    cause = "s_maxage";
+  }
+  // Anything else is past its window, its origin's window or the cap.
+  if (cause == nullptr) return;
+  auto it = counters_->grace_vetoed.find(cause);
+  if (it != counters_->grace_vetoed.end()) it->second->Add(1);
+}
+
 bool DaemonHtmlEngine::CredentialedForbids(
     const RequestPolicy& policy, const PsHtmlStoredFacts& stored) const {
   if (!policy.applies) return false;
@@ -4109,6 +4273,8 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // The stamp for this entry: an agent-default entry is answered only
     // under the agents scope (ServeStamp).
     request.policy_stamp = ServeStamp(policy, stored, /*shadow=*/false);
+    // The grace window for this entry (read only by a 1.18 library).
+    request.grace_s = GraceFor(policy, stored, /*shadow=*/false);
     // Zeroed before each call: nothing of an earlier verdict is read as
     // this one's.
     memset(&verdict, 0, sizeof(verdict));
@@ -4179,6 +4345,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       result.reason = "other";
     }
     CountFallThrough(result.reason);
+    if (cached_html && result.reason == "stale") {
+      CountGraceVeto(facts, policy, stored, request.grace_s);
+    }
     // The lost copy: a present, fresh page this module's store wrote, with
     // no copy bound to it, asks the worker once per limiter window.
     if ((result.reason == "absent" || result.reason == "binding_stale") &&
@@ -4347,8 +4516,14 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   const GoogleString vary_line = JoinCollection(vary, ", ");
 
   const bool head = facts.method == "HEAD";
+  // A copy answered past its lifetime, inside the grace window (C API
+  // 1.18).  It is never a refresh: falling through would change the format
+  // of the answer, so a page read only as Markdown is refreshed by its HTML
+  // traffic, or when its window ends.
+  const bool stale_markdown = abi->HasHtmlServe18Set() &&
+                              (verdict.serve_flags & kPsHtmlServeFlagStale) != 0;
   result.kind = DaemonHtmlServeResult::kFinal;
-  result.reason = "fresh";
+  result.reason = stale_markdown ? "stale_grace" : "fresh";
   if (not_modified) {
     result.status = 304;
     result.headers.emplace_back("ETag", etag);
@@ -4406,6 +4581,8 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       coded_body && !not_modified && port->CodedAnswerReplacedByPlain();
   const int sent_coding = replaced ? kPsMarkdownEncodingIdentity : coding;
   if (replaced) counters_->coded_fallback->Add(1);
+  if (stale_markdown) counters_->served_stale_grace_markdown->Add(1);
+  port->NoteHtmlCacheAnswer(stale_markdown ? "grace" : "fresh");
   if (not_modified) {
     counters_->markdown_not_modified->Add(1);
   } else {
@@ -4421,7 +4598,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     }
   }
   LogServeSide(
-      "served_markdown", "fresh", facts.host, facts.path, result.status,
+      "served_markdown", result.reason, facts.host, facts.path, result.status,
       not_modified || head ? 0 : (replaced ? plain_len : markdown_len), 0,
       sent_coding == kPsMarkdownEncodingBr     ? "markdown_br"
       : sent_coding == kPsMarkdownEncodingGzip ? "markdown_gzip"
@@ -4463,6 +4640,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
   // as it is for every lookup under the scope all.
   if (shadow) request.serve_scope = kPsHtmlServeScopeAll;
   request.policy_stamp = ServeStamp(s->policy, stored, shadow);
+  // The grace window for this entry (read only by a 1.18 library); never
+  // for the shadow sample, so would_serve keeps its meaning.
+  request.grace_s = GraceFor(s->policy, stored, shadow);
   PsHtmlServeVerdict verdict = {};
   verdict.struct_size = HtmlServeVerdictSize(*abi);
   if (abi->HtmlServeClassify(&request, &stored, &verdict) != 0) {
@@ -4517,6 +4697,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
   }
   result.reason = name == nullptr ? "other" : name;
   CountHtmlFallThrough(result.reason);
+  if (result.reason == "stale") {
+    CountGraceVeto(s->facts, s->policy, stored, request.grace_s);
+  }
   return result;
 }
 
@@ -4546,6 +4729,40 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     fall_through.reason = "credentialed";
     return fall_through;
   }
+  // A page past its lifetime, inside the grace window (C API 1.18).  One
+  // client request per entry per window goes to the origin instead, so the
+  // page is stored again: the refresh leak, decided once per client request
+  // and kept across its internal redirects by the port.  Never a HEAD (its
+  // answer cannot be stored) and never a request that prefers Markdown (its
+  // answer would change format).  No reservation: the leaked request gets
+  // the origin's answer, as it would without grace.
+  const bool stale = abi->HasHtmlServe18Set() &&
+                     (verdict.serve_flags & kPsHtmlServeFlagStale) != 0;
+  if (stale) {
+    const DaemonHtmlGraceDecision decided = s->port->GraceDecision();
+    bool leak = decided == DaemonHtmlGraceDecision::kLeaked;
+    if (decided == DaemonHtmlGraceDecision::kUndecided &&
+        facts.method == "GET" && !markdown_preference) {
+      DaemonHtmlGraceLeak* const tokens =
+          deps_.grace_leak != nullptr ? deps_.grace_leak : &grace_leak_;
+      leak = tokens->TryTake(VolumeIdentity(s->url, s->hostname, facts.scheme),
+                             stored.stored_at,
+                             deps_.timer->NowMs() / Timer::kSecondMs);
+      if (leak) {
+        s->port->SetGraceDecision(DaemonHtmlGraceDecision::kLeaked);
+        counters_->grace_refresh->Add(1);
+        if (abi->VersionMinor() >= kGraceReasonMinor) {
+          LogServeSide("refuse", "grace_refresh", facts.host, facts.path, 0, 0,
+                       stored.lifetime_s, nullptr, verdict.age_s);
+        }
+      }
+    }
+    if (leak) {
+      s->port->NoteHtmlCacheAnswer("refresh");
+      fall_through.reason = "grace_refresh";
+      return fall_through;
+    }
+  }
   const char* content_type =
       s->reads.original == nullptr
           ? nullptr
@@ -4565,7 +4782,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
   DaemonHtmlServeResult result;
   result.kind = DaemonHtmlServeResult::kAsOrigin;
   result.status = 200;
-  result.reason = "fresh";
+  result.reason = stale ? "stale_grace" : "fresh";
   result.suppress_recording = true;
   // The header block's lines in stored order, the origin's Cache-Control and
   // Expires among them, verbatim.
@@ -4632,6 +4849,13 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
     return fall_through;
   }
   counters_->served_html->Add(1);
+  if (stale) {
+    counters_->served_stale_grace_html->Add(1);
+    // A later pass of this client request answers stale too, and never
+    // takes a token.
+    s->port->SetGraceDecision(DaemonHtmlGraceDecision::kServedStale);
+  }
+  s->port->NoteHtmlCacheAnswer(stale ? "grace" : "fresh");
   if (facts.front_controller_hop || facts.target_rewritten) {
     counters_->internal_served_html->Add(1);
   }
@@ -4643,7 +4867,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
           ? counters_->served_html_c3
           : counters_->served_html_unclassed;
   by_class->Add(1);
-  LogServeSide("served_html", "fresh", facts.host, facts.path, 200,
+  LogServeSide("served_html", result.reason, facts.host, facts.path, 200,
                head ? 0 : body_len, stored.lifetime_s, nullptr, verdict.age_s,
                nullptr, GoogleString(), agent_class, config_.serve_scope);
   return result;
@@ -4970,6 +5194,7 @@ void FillDaemonHtmlServeSettings(const RewriteOptions& options,
               RewriteOptions::kDaemonHtmlCacheCredentialedExplicitPublic
           ? kPsHtmlCredentialedExplicitPublic
           : kPsHtmlCredentialedAnonymousOnly;
+  config->grace_s = options.daemon_html_cache_grace_s();
   config->ignore_cookies = options.daemon_html_cache_ignore_cookies();
   config->ignore_cookie.clear();
   StringPieceVector names;
