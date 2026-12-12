@@ -40,6 +40,7 @@ since a fetched copy lives under `$RUNNER_TEMP`.
 | Nightly | `pipeline-nightly.yml`, called by `nightly.yml` (which also calls the full tier) | 04:17 UTC and `workflow_dispatch` | the sanitizer stress rigs (Apache, nginx, IIS), the offline rebuild of both server modules from the vendored tree with no network, the Apache daemon lane, the shared-cache check, the nginx protocol matrix, the full-tree lint, the four fuzz lanes, the IIS Application Verifier matrix, the NVD scan and the nightly dependency scan (see "The nightly tier") |
 | Release | `pipeline-release-module.yml`, called by `release.yml` | a pushed tag `module-v*`, or `workflow_dispatch` with a tag and `dry_run` | the module release lane: build, package, smoke, the Windows installer, the release gates and validation, ending in one run artifact with the asset set, `SHA256SUMS` and `manifest.json`; a real run also signs and creates the release, in hosted jobs of the `release` environment. A dry run signs nothing and uses no secret. See `docs/ci/release.md` |
 | Sweep | `pipeline-sweep.yml`, called by `sweep-queued.yml` | hourly and on dispatch | cancels runs that wait for a runner nobody serves (see "The queued-run sweep") |
+| Infra classify | `pipeline-infra-classify.yml`, called by `infra-classify.yml` | every `CI` run that completes with `failure` (`workflow_run`) | records failed jobs whose build runner was lost; one rerun of such a pull request run only while `INFRA_RERUN` is `on` (see "Infrastructure failure classification") |
 | Tidy sweep | `pipeline-tidy-sweep.yml`, called by `tidy-sweep.yml` | on dispatch | one clang-tidy check full-tree with `-fix`, or a census of several checks with `fix` off; uploads the patch and the log as artifacts |
 
 The license audit (Apache RAT), the public-tree hygiene gate, the workflow-shape
@@ -866,6 +867,61 @@ The release lane's gate (`tools/ci/ci_release_gate.sh`) keeps requiring
 skipped is fine after a green first attempt, a failed leg refuses like any
 other failed job, and after a host failure the rule above applies.
 
+## Infrastructure failure classification
+
+A build runner can drop out in the middle of a job: the job fails with no
+failed step and a failure annotation from the runner service saying it lost
+communication with the server. The change did not cause that, but `CI gate`
+goes red all the same.
+
+`infra-classify.yml` runs on `workflow_run` when a `CI` run completes with
+conclusion `failure`. GitHub starts a `workflow_run` workflow from the
+default branch only, so a pull request cannot change what runs. It calls
+`pipeline-infra-classify.yml@master`, which runs
+`tools/ci/infra_classify.py` on a hosted runner. The script reads the run,
+the jobs of the completed attempt and their annotations through the API; it
+never checks out or runs the pull request's code.
+
+- **Signature `runner-lost`.** Conclusion `failure`, no step with conclusion
+  `failure`, a build runner (`fleet-*` label or runner name), and a failure
+  annotation that starts with the runner service's lost-communication
+  message. Only `Vendor Dependencies`, `Linux Build` and `Windows Build`
+  (under `pr /` and `full /`) count: those jobs run no test suite. The same
+  loss in any other job is recorded as `runner-lost-in-test-job` and never
+  rerun, because a test can take its runner down. Every other failed job is
+  `none`.
+- **Eligible for one rerun** only when every clause holds: the run is a
+  `pull_request` run, attempt 1, not re-run since, from this repository (no
+  fork); the failed jobs, minus `CI gate` and the two jobs that only report
+  on other jobs (`HTML cache conformance ran where the system tests ran`,
+  `IIS system tests ran or were switched off`), are not empty, hold no IIS
+  leg, and are all `runner-lost`; exactly one open pull request has the
+  run's branch as head, at the run's head SHA, not opened by Dependabot; and
+  no other `CI` run of that branch is queued or running. merge_group and push
+  runs are recorded, never rerun: a rerun cannot bring a merge-queue entry
+  back.
+- **Shadow by default.** The `classify` job holds read access only. It
+  writes a table to the job summary and one `::notice title=infra-class::`
+  annotation per job with a signature (run, attempt, event, job, runner,
+  signature, action, reason). The action of an eligible run is
+  `would-rerun`.
+- **Live mode.** With the repository variable `INFRA_RERUN` set to `on`, an
+  eligible run also gets the `rerun` job, the only one that holds `actions:
+  write`. It classifies again and, if the run is still eligible, calls
+  "re-run failed jobs" once. Then it lists the branch's runs again: a newer
+  run that is now cancelled may have been cancelled by the rerun (the PR
+  tier's concurrency group cancels in progress), which is recorded as a
+  `rerun-cancelled-newer-run` warning. Attempt 2 is never rerun.
+- **Tests.** `python3 -I tools/ci/infra_classify.py --self-test` runs every
+  fixture of `tools/ci/testdata/infra-classify/` (API answers of real runs,
+  trimmed, and variants derived from them) in both modes, and fails if the
+  classify path ever asks for a rerun or the rerun path asks in shadow mode.
+  It runs in `CI tooling self-tests` and before each classification.
+- **Before merge, nothing of this can run.** A `workflow_run` workflow only
+  runs from the default branch, and `ci-dev` cannot exercise it either. The
+  self-test is the proof before merge; the notices on real failed runs are
+  the proof after it.
+
 ## Report-only jobs
 
 A job that fails for reasons nobody has fixed yet turns the default branch
@@ -1391,4 +1447,4 @@ We-Amp/mod_pagespeed/.github/workflows/gate-cpanel-smoke.yml@refs/heads/master
 We-Amp/mod_pagespeed/.github/workflows/gate-cpanel-smoke.yml@refs/heads/ci-dev
 ```
 
-Callers (`ci.yml`, `ci-dev.yml`, `nightly.yml`, `sweep-queued.yml`, `release.yml`) never get an entry.
+Callers (`ci.yml`, `ci-dev.yml`, `nightly.yml`, `sweep-queued.yml`, `infra-classify.yml`, `release.yml`) never get an entry.
