@@ -167,6 +167,13 @@ jobs:
         with:
           submodules: false
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --bazel
+
       - name: Detect runner environment
         id: renv
         run: |
@@ -353,6 +360,13 @@ jobs:
         with:
           submodules: false
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -490,6 +504,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.vendor.outputs.channel == 'cache'
@@ -650,6 +671,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.vendor.outputs.channel == 'cache'
@@ -823,6 +851,13 @@ jobs:
         with:
           submodules: false
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class light-native --docker
+
       - name: Download the build bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -944,6 +979,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class light --docker
 
       - name: Download the build bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1070,6 +1112,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          exit $LASTEXITCODE
 
       - name: Resolve the runner environment
         run: |
@@ -1288,6 +1339,15 @@ jobs:
         with:
           submodules: false
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          exit $LASTEXITCODE
+
       - name: Resolve the runner environment
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1500,6 +1560,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis
+          exit $LASTEXITCODE
 
       - name: Resolve the runner environment
         run: |
@@ -2301,6 +2370,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker --bazel
 
       - name: Restore vendored dependencies
         id: vendor-cache

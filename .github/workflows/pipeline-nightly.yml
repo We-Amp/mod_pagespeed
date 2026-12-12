@@ -134,6 +134,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --bazel
+
       - name: Detect runner environment
         id: renv
         run: |
@@ -318,6 +325,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -508,6 +522,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -675,6 +696,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -845,6 +873,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -1052,6 +1087,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -1271,6 +1313,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1442,6 +1491,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1602,6 +1658,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -1809,6 +1872,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -2091,6 +2161,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -2368,6 +2445,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -2698,6 +2782,13 @@ jobs:
         run: |
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -3136,6 +3227,13 @@ jobs:
           [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3485,6 +3583,15 @@ jobs:
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          exit $LASTEXITCODE
+
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -3800,6 +3907,15 @@ jobs:
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class build
+          exit $LASTEXITCODE
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.nightly-vendor.outputs.channel == 'cache'
@@ -4278,6 +4394,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+
+      # Fail fast, as an infrastructure failure, on a build runner whose tools
+      # or environment drifted from docs/ci/runner-environment.md.
+      - name: Runner conformance
+        if: runner.environment != 'github-hosted'
+        shell: bash
+        run: bash tools/ci/check-runner-conformance.sh --class heavy --docker
 
       - name: Docker daemon gate
         run: |

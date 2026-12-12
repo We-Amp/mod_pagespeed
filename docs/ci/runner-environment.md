@@ -208,6 +208,44 @@ reports every CPU of the host. Read `${CI_SLOT_CPUS:-$(nproc)}` and pass it as
 flag; the `nproc` fallback keeps developer machines unchanged. The job's `docker
 run` must pass `-e CI_SLOT_CPUS` (or `MAKE_JOBS`) for the script to see it.
 
+## Runner conformance gate
+
+Every job of the build runner classes in `pipeline-pr.yml`,
+`pipeline-full.yml` and `pipeline-nightly.yml` runs a `Runner conformance`
+step right after its checkout (skipped on hosted runners). It checks that the
+runner offers what that job needs, as listed on this page, and fails in
+seconds when it does not. Each problem is one error annotation and one line in
+the job summary, in this form:
+
+    INFRA: runner nonconformant: <what> (runner <name>, class <class>)
+
+That failure belongs to the host, not to the change under test: repair the
+runner (or take it out of its class, see "Draining a runner") and run the
+failed jobs again. The checks are local, read no network and take well under
+five seconds; no variable value or tool location is printed.
+
+| Class | Script | Checks |
+|---|---|---|
+| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar`; `zstd` when `CI_VENDOR_DIR` or a hub target is set; `ssh` and `rsync` when a hub target is set; `CI_SLOT_CPUS` and `CI_SLOT_MEM_GB` positive integers when set; free space on the workspace file system; with `--docker` the container daemon answers; with `--bazel` one of `bazel`, `bazelisk`, `npm`; `light-native` is not a WSL guest |
+| `fleet-windows`, and `fleet-iis` jobs that build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | `bazelisk` or `bazel` on `PATH` after `CI_WIN_TOOLS_DIR`; Bazel's bash is MSYS2's (see below); `CI_SLOT_CPUS` when set; free space on the workspace drive and the `CI_WIN_BAZEL_OUTPUT_ROOT` drive; `clang-cl` from LLVM 19 that starts; NASM 2.16.03; Visual Studio 2022 with `vcvars64.bat` |
+| `fleet-iis` (IIS system tests) | `tools/ci/Check-RunnerConformance.ps1 -Class iis` | the same first four; `python` that is not the WindowsApps stub; `git`; Visual Studio only as a warning |
+
+Bazel's bash on Windows: the build jobs take `BAZEL_SH`, then a `bash.exe` in
+`CI_WIN_TOOLS_DIR`, then MSYS2's, then Git for Windows' bash; the optimizer
+pin build of the IIS jobs takes `BAZEL_SH`, then MSYS2's, and puts that bash's
+directory on the build `PATH`. The genrules run `gperf`, which only MSYS2
+provides, so the gate requires `gperf.exe` next to whichever bash those orders
+pick. A runner whose `BAZEL_SH` names Git for Windows' bash, or whose
+`CI_WIN_TOOLS_DIR` lists Git's `usr\bin` before MSYS2's, fails the gate.
+
+| Variable | Meaning | Without it |
+|---|---|---|
+| `CI_MIN_FREE_GB` | free-space floor in GiB for the gate (positive integer) | 10 |
+
+The self-test of the Linux script is `tools/ci/test_check_runner_conformance.sh`
+(hosted, in `ci.yml`). To check a runner by hand, run the script for its
+class from a checkout in the runner's own environment (its `.env` loaded).
+
 ## Adding a variable
 
 1. Give it a neutral name that says what it is, not where it lives.
