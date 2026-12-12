@@ -3577,6 +3577,10 @@ class RunnerShape {
          *r != nullptr; ++r) {
       if (name == StrCat("daemon_html_refused_", *r)) return true;
     }
+    for (const char* const* c = RewriteStats::kDaemonHtmlGraceVetoCauses;
+         *c != nullptr; ++c) {
+      if (name == StrCat("daemon_html_grace_vetoed_", *c)) return true;
+    }
     return false;
   }
 
@@ -3833,7 +3837,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(527, kRegisteredRows);
+  EXPECT_EQ(536, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
