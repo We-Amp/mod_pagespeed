@@ -179,7 +179,9 @@ class DaemonMarkdownUnconditionalTest : public testing::Test {
   // Runs one request against a fresh engine with `verdict` injected.
   DaemonHtmlServeResult Run(const PsHtmlServeVerdict& verdict,
                             const DaemonHtmlRequestFacts& facts = Request()) {
-    abi_.mutable_injection()->verdicts = {verdict};
+    // Every classification answers `verdict`, however many requests ran.
+    abi_.mutable_injection()->verdicts.clear();
+    abi_.mutable_injection()->verdict = verdict;
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
     RecordingPort port;
     return engine->Serve(facts, &port);
