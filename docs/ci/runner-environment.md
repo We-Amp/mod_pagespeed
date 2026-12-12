@@ -123,11 +123,12 @@ class must not run on one host at the same time) and needs:
 | `CI_WIN_DUMP_DIR` | directory for crash dumps of the IIS worker; the IIS system tests arm Windows Error Reporting full dumps into it, stage this run's dumps into the failure evidence, and remove them afterwards. The scripts read it as `PAGESPEED_DUMP_DIR` | a directory under the job's temporary directory |
 | `CI_IIS_VM_NAME` | name of the Hyper-V guest that holds a clean IIS installation, for the installer upgrade gate | the gate fails loudly (never a false green) |
 | `CI_IIS_VM_SNAPSHOT` | name of the clean checkpoint the gate restores | the script's default checkpoint name is used |
-| `CI_IIS_VM_ADMIN_PASSWORD` | the guest Administrator password, read by `test/system/iis/ci-msi-upgrade-test.ps1` from the runner's environment, never a parameter, never written in the repository and never printed. Set it in the runner's `.env` file. | the gate fails with a message that names the variable |
+| `CI_IIS_VM_CRED_FILE` | path of a protected file with the guest Administrator credential: a `PSCredential` written with `Export-Clixml` by the account the runner service runs as, so Windows protects its password with DPAPI for that account and only that account can read it back. The path itself is not secret. The IIS test steps read it through `tools/ci/Get-IisGuestCredential.ps1`, which registers the password with `::add-mask::` and never prints it. | the gate fails with a message that names the variable |
+| `CI_IIS_VM_ADMIN_PASSWORD` | transitional: read only when `CI_IIS_VM_CRED_FILE` is not set, and to be removed | as above |
 | `CI_EA4_VM_<OS>` | name of the cPanel guest for one target operating system (for example `CI_EA4_VM_EL9`); the clean checkpoint follows a fixed naming convention per operating system | a conventional guest name is tried; when no guest exists the smoke for that operating system skips with a warning annotation |
 
 The guest variables above (`CI_IIS_VM_NAME`, `CI_IIS_VM_SNAPSHOT`,
-`CI_IIS_VM_ADMIN_PASSWORD` and `CI_EA4_VM_<OS>`) belong only to a `fleet-hyperv`
+`CI_IIS_VM_CRED_FILE` and `CI_EA4_VM_<OS>`) belong only to a `fleet-hyperv`
 host; an IIS-only host in the `fleet-iis` class must not carry them.
 
 The IIS system tests (a pull request job) need none of the guest variables.
