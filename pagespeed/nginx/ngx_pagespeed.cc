@@ -2026,9 +2026,9 @@ char* ps_merge_srv_conf(ngx_conf_t* cf, void* parent, void* child) {
         cfg_s->server_context->config()->file_cache_path().c_str();
     if (file_cache_path[0] == '\0') {
       if (!cfg_s->server_context->global_options()->standby()) {
-        return const_cast<char*>("FileCachePath must be set, even for standby");
-      } else {
         return const_cast<char*>("FileCachePath must be set");
+      } else {
+        return const_cast<char*>("FileCachePath must be set, even for standby");
       }
     } else if (!cfg_m->driver_factory->file_system()
                     ->IsDir(file_cache_path, &handler)
