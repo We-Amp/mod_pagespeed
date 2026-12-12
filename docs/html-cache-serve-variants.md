@@ -147,7 +147,9 @@ Do the steps in this order.
    not carry `Vary: Accept`. The setting of the location or directory that
    answers the request decides (after an internal redirect, the one the
    request ends in). Pages stored for the path before the change are no longer
-   served there. Its pages are still judged and counted as in `report-only`.
+   served there. If the path is switched back on, pages stored earlier are
+   served again until they expire or are purged. Its pages are still judged
+   and counted as in `report-only` while it is off.
    `AgentOptimize on` for a path does not turn serving on where the virtual
    host or `server` block has it off.
 
