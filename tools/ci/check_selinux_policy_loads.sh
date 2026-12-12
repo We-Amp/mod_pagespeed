@@ -40,24 +40,32 @@ done
 
 ROOT="$(pwd)"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-for f in install/rpm/selinux/pagespeed-optimizer.te \
-         install/rpm/selinux/pagespeed-optimizer.fc; do
-  [ -f "${ROOT}/${f}" ] || { echo "::error::${f} not found; run from the repository root" >&2; exit 2; }
-done
 # A branch from before the recipe moved into its own script has nothing
 # this check can build the same way the package build does.
 if [ ! -f "${ROOT}/install/rpm/selinux/build_policy.sh" ]; then
   echo "::notice::install/rpm/selinux/build_policy.sh is not on this branch: nothing to check"
   exit 0
 fi
+for f in install/rpm/selinux/pagespeed-optimizer.te \
+         install/rpm/selinux/pagespeed-optimizer.fc; do
+  [ -f "${ROOT}/${f}" ] || { echo "::error::${f} not found; run from the repository root" >&2; exit 2; }
+done
 
 if [ -z "${BUILDER_IMAGE}" ]; then
   BUILDER_IMAGE="$(bash "${HERE}/ensure-dev-image.sh" "${ARCH}" docker)"
 fi
 # shellcheck source=tools/ci/docker_pull_retry.sh
 . "${HERE}/docker_pull_retry.sh"
-docker_pull_retry "${BUILDER_IMAGE}"
-docker_pull_retry "${TARGET_IMAGE}"
+# Up to six tries per image (two rounds of the helper's three), backing off
+# 20 s and 40 s inside a round and 60 s between the rounds.
+export DOCKER_PULL_RETRY_SLEEP_UNIT="${DOCKER_PULL_RETRY_SLEEP_UNIT:-20}"
+pull() {
+  docker_pull_retry "$1" && return 0
+  sleep 60
+  docker_pull_retry "$1"
+}
+pull "${BUILDER_IMAGE}"
+pull "${TARGET_IMAGE}"
 
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/selinux-policy-check.XXXXXX")"
 trap 'rm -rf "${WORK}"' EXIT
@@ -89,7 +97,8 @@ docker run --rm --user 0 -v "${WORK}:/w:ro" "${TARGET_IMAGE}" bash -c '
   rpm -q libsepol policycoreutils selinux-policy-targeted
   cp /w/pagespeed-optimizer.pp /tmp/
   semodule -n -i /tmp/pagespeed-optimizer.pp || exit 1
-  semodule -n -l | grep -q "^pagespeed-optimizer" || { echo "module not listed after install" >&2; exit 1; }
+  modules="$(semodule -n -l)" || exit 1
+  grep -q "^pagespeed-optimizer" <<<"${modules}" || { echo "module not listed after install" >&2; exit 1; }
   grep -q "pagespeed_cache_t" /etc/selinux/targeted/contexts/files/file_contexts || { echo "file contexts missing from the built policy" >&2; exit 1; }
   echo "pagespeed-optimizer loads; file contexts present"' || rc=$?
 

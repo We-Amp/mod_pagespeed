@@ -25,7 +25,7 @@ OUTDIR="$1"
 SRCDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ ! -f /usr/share/selinux/devel/Makefile ]; then
-  echo "SELinux devel Makefile missing — installing the policy-devel package"
+  echo "SELinux devel Makefile missing - installing the policy-devel package"
   if command -v apt-get >/dev/null 2>&1; then
     apt-get install -y selinux-policy-dev >/dev/null
   elif command -v dnf >/dev/null 2>&1; then

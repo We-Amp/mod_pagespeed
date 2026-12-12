@@ -199,7 +199,13 @@ jobs:
           sidecar=true
           nginx_sys=true
           apache_sys=true
+          # The SELinux policy check builds the dev image cold on a hosted
+          # runner, so a push to the default branch leaves it to the nightly
+          # (pipeline-nightly.yml); a dispatch still runs it.
           selinux=true
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            selinux=false
+          fi
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
             signing_key=false
             serf=false
@@ -997,7 +1003,9 @@ jobs:
   # %post only warns, so check that the module, built exactly as the
   # package build builds it, loads into an EL9 targeted policy store.
   # Hosted: a cold dev image build (no fleet runner needed for a policy
-  # compile).
+  # compile; the dev image is not published to a registry). Runs on a pull
+  # request that touches its paths and on a dispatch, never on a push; the
+  # nightly runs the same check.
   selinux-policy:
     permissions:
       contents: read
@@ -1006,7 +1014,7 @@ jobs:
     if: ${{ needs.changes.outputs.selinux == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check that the shipped SELinux policy module loads on EL9
