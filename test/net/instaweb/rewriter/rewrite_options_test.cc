@@ -5498,4 +5498,48 @@ TEST_F(RewriteOptionsTest, ReadWhileAnotherThreadUpdatesThePurgeSet) {
   EXPECT_TRUE(after->IsUrlCacheValid("http://example.org/", 1000, true));
 }
 
+// Image quality options take -1 (use the default, or the more general quality
+// option) or a quality from 0 to 100. Any other value is refused when the
+// configuration is read, so it never reaches an encoder.
+TEST_F(RewriteOptionsTest, ImageQualityOptionsRefuseOutOfRangeValues) {
+  const char* kQualityOptions[] = {
+      "ImageRecompressionQuality",
+      "JpegRecompressionQuality",
+      "JpegRecompressionQualityForSmallScreens",
+      "JpegQualityForSaveData",
+      "WebpRecompressionQuality",
+      "WebpRecompressionQualityForSmallScreens",
+      "WebpAnimatedRecompressionQuality",
+      "WebpQualityForSaveData",
+      "AvifRecompressionQuality",
+      "AvifRecompressionQualityForSmallScreens",
+      "AvifAnimatedRecompressionQuality",
+      "AvifQualityForSaveData",
+  };
+  NullMessageHandler handler;
+  for (const char* name : kQualityOptions) {
+    SCOPED_TRACE(name);
+    for (const char* value : {"-1", "0", "100"}) {
+      GoogleString msg;
+      EXPECT_EQ(RewriteOptions::kOptionOk, options_.ParseAndSetOptionFromName1(
+                                               name, value, &msg, &handler))
+          << value << ": " << msg;
+    }
+    for (const char* value : {"101", "150", "-2"}) {
+      GoogleString msg;
+      EXPECT_EQ(
+          RewriteOptions::kOptionValueInvalid,
+          options_.ParseAndSetOptionFromName1(name, value, &msg, &handler))
+          << value;
+      EXPECT_NE(GoogleString::npos, msg.find("must be in [-1,100]")) << msg;
+      // Nor is it taken from a request.
+      EXPECT_NE(RewriteOptions::kOptionOk,
+                options_.SetOptionFromQuery(name, value))
+          << value;
+    }
+  }
+  // The refused values left the last accepted one in place.
+  EXPECT_EQ(100, options_.ImageWebpQuality());
+}
+
 }  // namespace net_instaweb
