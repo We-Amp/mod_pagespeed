@@ -12,15 +12,23 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
+
+#ifndef _WIN32
+#include <pthread.h>
+#include <signal.h>
+#endif
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/purge_set.h"
 #include "pagespeed/kernel/util/platform.h"
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
+#include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_engine.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -150,6 +158,57 @@ TEST(DaemonHtmlTickRunnerTest, AShutDownBeforeAnyPostStartsNoThread) {
   EXPECT_FALSE(runner.Post(Tick::kPurgePoll, [] {}));
 }
 
+TEST(DaemonHtmlTickRunnerTest, AShutDownFromATickReturnsWithoutWaiting) {
+  DaemonHtmlTickRunner runner;
+  Gate done;
+  std::atomic<int> result{-1};
+  ASSERT_TRUE(runner.Post(Tick::kBreaker, [&] {
+    // The thread cannot wait for itself: an overrun, never a join.
+    result = runner.ShutDownFor(30 * 1000) ? 1 : 0;
+    done.Open();
+  }));
+  ASSERT_TRUE(done.WaitOpen());
+  EXPECT_EQ(0, result.load());
+  EXPECT_FALSE(runner.Post(Tick::kPurgePoll, [] {}));
+  runner.ShutDown();
+}
+
+TEST(DaemonHtmlTickRunnerTest, AShutDownGivesUpWhenItCannotTakeTheLock) {
+  DaemonHtmlTickRunner runner;
+  Gate ran;
+  ASSERT_TRUE(runner.Post(Tick::kPurgePoll, [&] { ran.Open(); }));
+  ASSERT_TRUE(ran.WaitOpen());
+  bool shut_down = true;
+  {
+    // As a request thread inside Post that a stop signal interrupted.
+    std::unique_lock<std::timed_mutex> held = runner.LockForTesting();
+    std::thread stopper([&] { shut_down = runner.ShutDownFor(20); });
+    stopper.join();
+  }
+  EXPECT_FALSE(shut_down);
+  // Later posts are refused all the same.
+  EXPECT_FALSE(runner.Post(Tick::kStatistics, [] {}));
+  runner.ShutDown();
+}
+
+#ifndef _WIN32
+TEST(DaemonHtmlTickRunnerTest, TheTickThreadTakesNoSignal) {
+  DaemonHtmlTickRunner runner;
+  Gate done;
+  sigset_t mask;
+  sigemptyset(&mask);
+  ASSERT_TRUE(runner.Post(Tick::kStatistics, [&] {
+    pthread_sigmask(SIG_BLOCK, nullptr, &mask);
+    done.Open();
+  }));
+  ASSERT_TRUE(done.WaitOpen());
+  runner.ShutDown();
+  for (int sig : {SIGTERM, SIGHUP, SIGINT, SIGUSR1, SIGALRM, SIGCHLD}) {
+    EXPECT_EQ(1, sigismember(&mask, sig)) << sig;
+  }
+}
+#endif
+
 class Source : public DaemonHtmlPurgeSource {
  public:
   bool IsUrlValidIgnoringGlobal(const GoogleString& url,
@@ -187,6 +246,47 @@ class SlowEpochAbi : public InjectedVerdictDaemonAbi {
   mutable std::atomic<int> reads_done{0};
 };
 
+// The breaker's record, kept in memory, whose no-wait read can be made to
+// find the lock held or the file unreadable.
+class PeekFaultStore : public DaemonHtmlTripStore {
+ public:
+  PeekFaultStore(std::atomic<bool>* busy, std::atomic<bool>* unreadable)
+      : inner_(NewDaemonHtmlTripMemoryStore()),
+        busy_(busy),
+        unreadable_(unreadable) {}
+  DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
+                          bool wait_for_empty) override {
+    return inner_->Read(record, wait_for_empty);
+  }
+  DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) override {
+    if (busy_->load()) return DaemonHtmlTripRead::kBusy;
+    if (unreadable_->load()) return DaemonHtmlTripRead::kUnreadable;
+    return inner_->TryRead(record);
+  }
+  bool Update(
+      DaemonHtmlTripUpdate kind,
+      const std::function<bool(DaemonHtmlTripRead, const DaemonHtmlTripRecord&,
+                               DaemonHtmlTripRecord*)>& decide) override {
+    return inner_->Update(kind, decide);
+  }
+
+ private:
+  std::unique_ptr<DaemonHtmlTripStore> inner_;
+  std::atomic<bool>* busy_;
+  std::atomic<bool>* unreadable_;
+};
+
+class InlinePort : public DaemonHtmlPort {
+ public:
+  bool ClearAndEmitAllowlisted(const DaemonHtmlServeResult&, bool) override {
+    return true;
+  }
+  void MarkNoCompress() override {}
+  void RemoveClientConditionals() override {}
+  void RunBlocking(DaemonHtmlCommit commit) override { commit.Run(); }
+  bool ServesAsOrigin() const override { return true; }
+};
+
 class DaemonHtmlTickRunnerEngineTest : public testing::Test {
  protected:
   DaemonHtmlTickRunnerEngineTest()
@@ -198,6 +298,22 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
     RewriteStats::InitStats(&stats_);
     abi_.mutable_injection()->has_set_15 = true;
     abi_.mutable_injection()->wants_markdown = 1;
+    abi_.mutable_injection()->facts.flags = kPsHtmlFactsPresent;
+    abi_.mutable_injection()->facts.stored_at = 1789999990;
+  }
+
+  DaemonHtmlRequestFacts MarkdownRequest() {
+    DaemonHtmlRequestFacts f;
+    f.method = "GET";
+    f.scheme = "https";
+    f.host = "www.example.test";
+    f.path = "/page";
+    f.site = kSite;
+    f.url_agreed = true;
+    f.options_enabled_and_allowed = true;
+    f.accept_lines = {"text/markdown"};
+    f.capture_start_ms = timer_.NowMs();
+    return f;
   }
 
   std::unique_ptr<DaemonHtmlEngine> NewEngine() {
@@ -216,6 +332,10 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
     deps.handler = &handler_;
     deps.limiter = &limiter_;
     deps.budget = &budget_;
+    deps.trip_store_factory = [this](const GoogleString&) {
+      return std::unique_ptr<DaemonHtmlTripStore>(
+          new PeekFaultStore(&record_busy_, &record_unreadable_));
+    };
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
 
@@ -228,6 +348,8 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
   Source source_;
   FakeDaemonVolume volume_;
   SlowEpochAbi abi_;
+  std::atomic<bool> record_busy_{false};
+  std::atomic<bool> record_unreadable_{false};
 };
 
 // The statistics tick re-reads the site's purge epoch.  With its file's lock
@@ -248,6 +370,45 @@ TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestNeverWaitsForTheEpochRead) {
   abi_.release.Open();
   runner.ShutDown();
   EXPECT_EQ(1, abi_.reads_done.load());
+}
+
+// As Apache and IIS run it: the breaker peek on, the ticks on the runner.
+// The request reads the breaker's record only without waiting; when that
+// read tells nothing, or finds the record unreadable, nothing is answered
+// from the cache, while the tick that would read it properly is still
+// stuck behind the epoch file's lock.
+TEST_F(DaemonHtmlTickRunnerEngineTest, ThePeekDecidesWhileTheTicksAreStuck) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  engine->set_breaker_peek_before_serve(/*cache_flush_poll_interval_sec=*/5);
+  InlinePort port;
+  // Fresh at creation: served.
+  engine->Serve(MarkdownRequest(), &port);
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+
+  // A tick later, with the record's lock held elsewhere and the epoch file
+  // stuck: the request's tick point returns at once.
+  timer_.AdvanceMs(6 * Timer::kSecondMs);
+  record_busy_ = true;
+  abi_.armed = true;
+  DaemonHtmlTickRunner runner;
+  runner.PostDue(engine.get(), timer_.NowMs(), 5);
+  ASSERT_TRUE(abi_.reading.WaitOpen());
+  EXPECT_EQ(0, abi_.reads_done.load());
+  // The serve decision peeks again, learns nothing, and reads nothing.
+  DaemonHtmlServeResult result = engine->Serve(MarkdownRequest(), &port);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+  abi_.release.Open();
+  runner.ShutDown();
+
+  // An unreadable record trips the content class at once: still nothing.
+  record_busy_ = false;
+  record_unreadable_ = true;
+  abi_.armed = false;
+  timer_.AdvanceMs(6 * Timer::kSecondMs);
+  result = engine->Serve(MarkdownRequest(), &port);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
 }
 
 }  // namespace

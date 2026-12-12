@@ -8,6 +8,11 @@
 #include <exception>
 #include <utility>
 
+#ifndef _WIN32
+#include <pthread.h>
+#include <signal.h>
+#endif
+
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/system/daemon_html_engine.h"
 
@@ -17,14 +22,26 @@ DaemonHtmlTickRunner::~DaemonHtmlTickRunner() { ShutDown(); }
 
 bool DaemonHtmlTickRunner::Post(Tick tick, std::function<void()> work) {
   const int kind = static_cast<int>(tick);
-  std::lock_guard<std::mutex> lock(mutex_);
+  std::lock_guard<std::timed_mutex> lock(mutex_);
   if (stopping_ || busy_[kind]) return false;
   if (!thread_.joinable()) {
+#ifndef _WIN32
+    // Started with every signal blocked, so none reaches it before Run
+    // blocks them too.
+    sigset_t all, previous;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &previous);
+#endif
+    bool started = true;
     try {
       thread_ = std::thread([this] { Run(); });
     } catch (const std::exception&) {
-      return false;
+      started = false;
     }
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+#endif
+    if (!started) return false;
   }
   busy_[kind] = true;
   queue_.push_back(Item{tick, std::move(work)});
@@ -33,7 +50,15 @@ bool DaemonHtmlTickRunner::Post(Tick tick, std::function<void()> work) {
 }
 
 void DaemonHtmlTickRunner::Run() {
-  std::unique_lock<std::mutex> lock(mutex_);
+#ifndef _WIN32
+  // No signal is delivered here: the server uses them (Apache's SIGTERM
+  // runs a prefork child's exit), as on every other thread this module
+  // starts (SystemThreadSystem::BeforeThreadRunHook).
+  sigset_t all;
+  sigfillset(&all);
+  pthread_sigmask(SIG_BLOCK, &all, nullptr);
+#endif
+  std::unique_lock<std::timed_mutex> lock(mutex_);
   while (true) {
     wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
     if (stopping_) return;
@@ -76,16 +101,20 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
 }
 
 bool DaemonHtmlTickRunner::ShutDownFor(int64 timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(std::max<int64>(0, timeout_ms));
+  stopping_ = true;
   std::deque<Item> dropped;
   std::thread to_join;
   {
-    std::unique_lock<std::mutex> lock(mutex_);
-    stopping_ = true;
+    std::unique_lock<std::timed_mutex> lock(mutex_, std::defer_lock);
+    if (!lock.try_lock_until(deadline)) return false;
     dropped.swap(queue_);
     wake_.notify_all();
     if (!thread_.joinable()) return true;
-    if (!idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
-                        [this] { return !running_; })) {
+    // From a tick: the thread cannot wait for itself.
+    if (thread_.get_id() == std::this_thread::get_id()) return false;
+    if (!idle_.wait_until(lock, deadline, [this] { return !running_; })) {
       return false;
     }
     to_join = std::move(thread_);
@@ -95,11 +124,11 @@ bool DaemonHtmlTickRunner::ShutDownFor(int64 timeout_ms) {
 }
 
 void DaemonHtmlTickRunner::ShutDown() {
+  stopping_ = true;
   std::deque<Item> dropped;
   std::thread to_join;
   {
-    std::unique_lock<std::mutex> lock(mutex_);
-    stopping_ = true;
+    std::unique_lock<std::timed_mutex> lock(mutex_);
     dropped.swap(queue_);
     wake_.notify_all();
     if (!thread_.joinable()) return;

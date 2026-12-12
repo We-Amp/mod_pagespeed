@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "pagespeed/kernel/base/basictypes.h"
 
@@ -60,12 +61,20 @@ class DaemonHtmlTickRunner {
 
   // Drops every queued tick, refuses later posts, and waits up to
   // `timeout_ms` for a running tick to finish.  True when the thread is
-  // gone (or never started).  False when a tick is still running: then
-  // neither this object nor anything that tick reaches may be destroyed;
-  // the caller leaves them to the process exit.
+  // gone (or never started).  False when a tick is still running, when the
+  // runner's lock could not be taken within `timeout_ms` (a prefork child
+  // stopping from a signal handler that interrupted a request inside
+  // Post), or when called from the tick thread itself: then neither this
+  // object nor anything a tick reaches may be destroyed; the caller leaves
+  // them to the process exit.  Never waits longer than `timeout_ms`.
   bool ShutDownFor(int64 timeout_ms);
   // As ShutDownFor, waiting as long as the running tick takes.
   void ShutDown();
+
+  // Tests only: holds the runner's lock while the returned lock lives.
+  std::unique_lock<std::timed_mutex> LockForTesting() {
+    return std::unique_lock<std::timed_mutex>(mutex_);
+  }
 
  private:
   static constexpr int kTicks = 3;
@@ -76,14 +85,17 @@ class DaemonHtmlTickRunner {
 
   void Run();
 
-  std::mutex mutex_;
-  std::condition_variable wake_;
-  std::condition_variable idle_;
+  // Timed, so a shutdown never waits for it longer than its bound.
+  std::timed_mutex mutex_;
+  std::condition_variable_any wake_;
+  std::condition_variable_any idle_;
   std::deque<Item> queue_;
   // Per kind: queued or running.
   bool busy_[kTicks] = {false, false, false};
   bool running_ = false;
-  bool stopping_ = false;
+  // Set before the lock is taken, so a shutdown that cannot take it still
+  // stops later posts and ticks.
+  std::atomic<bool> stopping_{false};
   std::thread thread_;
 
   // When each tick was last posted, or 0.

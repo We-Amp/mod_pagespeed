@@ -907,6 +907,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_breaker",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_tick_runner",
         "//test/pagespeed/kernel/base:kernel_test_util",
