@@ -202,6 +202,9 @@ def required(pkg_version, prerelease, msi=False):
                     r"^libmod_pagespeed-linux-%s\.so$" % so_arch))
         req.append(("apache module debug files " + arch, "asset-linux-" + art,
                     r"^libmod_pagespeed-debug-linux-%s\.tar\.gz$" % so_arch))
+        # LICENSE, NOTICE and THIRD-PARTY-NOTICES for the bare module.
+        req.append(("apache module notices " + arch, "asset-linux-" + art,
+                    r"^libmod_pagespeed-notices-linux-%s\.tar\.gz$" % so_arch))
         req.append(("nginx tarball " + arch, "asset-linux-" + art,
                     r"^ngx_pagespeed-.*-linux-%s\.tar\.gz$" % tar_arch))
         # `pagespeed lint`, the offline configuration check.
@@ -581,6 +584,7 @@ def self_test():
             mk(st8, "asset-linux-" + art, "mod-pagespeed-%s-1.%s.rpm" % (v, rpm_arch))
             mk(st8, "asset-linux-" + art, "libmod_pagespeed-linux-%s.so" % tar_arch)
             mk(st8, "asset-linux-" + art, "libmod_pagespeed-debug-linux-%s.tar.gz" % tar_arch)
+            mk(st8, "asset-linux-" + art, "libmod_pagespeed-notices-linux-%s.tar.gz" % tar_arch)
             mk(st8, "asset-linux-" + art, "ngx_pagespeed-%s-linux-%s.tar.gz" % (v, tar_arch))
             mk(st8, "asset-linux-" + art, "pagespeed-lint-%s-linux-%s.tar.gz" % (v, tar_arch))
             for suite in SUITES:
@@ -667,6 +671,12 @@ def self_test():
         os.rename(lint, aside)
         expect_exit("missing lint arm64", lambda: build(ns(st8, os.path.join(tmp, "o12g"), profile="part-a", pre="true")))
         os.rename(aside, lint)
+        # the notices that go with the bare module are part of a complete set
+        notices = os.path.join(st8, "asset-linux-x64", "libmod_pagespeed-notices-linux-x86_64.tar.gz")
+        aside = os.path.join(tmp, "notices-x64-aside")
+        os.rename(notices, aside)
+        expect_exit("missing module notices x64", lambda: build(ns(st8, os.path.join(tmp, "o12h"), profile="part-a", pre="true")))
+        os.rename(aside, notices)
         # a pre-release lint file is spelled with a hyphen
         rl = [r for r in required("1.19.0~rc.1", True) if r[0] == "pagespeed lint x64"]
         if len(rl) != 1 or not re.search(rl[0][2], "pagespeed-lint-1.19.0-rc.1-linux-x86_64.tar.gz"):

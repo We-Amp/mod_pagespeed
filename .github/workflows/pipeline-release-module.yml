@@ -1727,6 +1727,10 @@ jobs:
           cp libmod_pagespeed.so "$OUT/asset/libmod_pagespeed-linux-${SO_ARCH}.so"
           cp ngx_pagespeed-*-linux-"${SO_ARCH}".tar.gz "$OUT/asset/"
           cp lint-out/pagespeed-lint-*-linux-"${SO_ARCH}".tar.gz "$OUT/asset/"
+          # The bare module carries no notice files of its own: they ship
+          # beside it, as libmod_pagespeed-notices-linux-<arch>.tar.gz.
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 \
+            -cf - LICENSE NOTICE THIRD-PARTY-NOTICES | gzip -n -9 > "$OUT/asset/libmod_pagespeed-notices-linux-${SO_ARCH}.tar.gz"
           cp packages-old/* "$OUT/oldpkgs/"
           cp debug/* "$OUT/debug/"
           tar -C debug -czf "$OUT/asset/libmod_pagespeed-debug-linux-${SO_ARCH}.tar.gz" libmod_pagespeed.so.debug
@@ -3891,6 +3895,7 @@ jobs:
             /install/iis/
             /LICENSE
             /NOTICE
+            /THIRD-PARTY-NOTICES
             /net/instaweb/public/VERSION
             /pagespeed/tools/cli/pagespeed-lint.schema.json
             /tools/ci/release_version.sh
@@ -3979,7 +3984,7 @@ jobs:
           $lintName = "pagespeed-lint-$($env:RELEASE_VERSION)"
           $lintDir = Join-Path $env:RUNNER_TEMP $lintName
           New-Item -ItemType Directory -Force -Path $lintDir | Out-Null
-          Copy-Item $lintExe, 'LICENSE', 'NOTICE', 'pagespeed\tools\cli\pagespeed-lint.schema.json' $lintDir
+          Copy-Item $lintExe, 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'pagespeed\tools\cli\pagespeed-lint.schema.json' $lintDir
           # bsdtar writes '/'-separated zip entries (Compress-Archive in
           # Windows PowerShell 5.1 writes '\').
           $zip = Join-Path (Join-Path $env:GITHUB_WORKSPACE 'msi-out') "$lintName-win-x64.zip"
@@ -3987,6 +3992,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::could not write $zip"; exit 1 }
           $entries = @(& "$($env:SystemRoot)\System32\tar.exe" -t -f $zip)
           if ($entries -match '\\') { Write-Host "::error::$zip has '\' in an entry name"; exit 1 }
+          # Exactly these files (directory entries aside), the same set as
+          # the Linux tarballs.
+          $wantEntries = @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES', 'pagespeed.exe', 'pagespeed-lint.schema.json') | ForEach-Object { "$lintName/$_" } | Sort-Object
+          $gotEntries = @($entries | Where-Object { -not $_.EndsWith('/') } | Sort-Object)
+          if (($gotEntries -join '|') -cne ($wantEntries -join '|')) {
+            Write-Host "::error::$zip holds $($gotEntries -join ', '); expected $($wantEntries -join ', ')"
+            exit 1
+          }
           Get-ChildItem msi-out | Format-Table Name, Length
           $msiHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $found[0].FullName).Hash.ToLower()
           Add-Content -Path $env:GITHUB_OUTPUT -Value "msi_sha256=$msiHash" -Encoding ascii

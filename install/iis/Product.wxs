@@ -225,6 +225,11 @@
             Source="$(var.SrcDir)\NOTICE"
             KeyPath="yes" />
     </Component>
+    <Component Id="ThirdPartyNoticesFile" Directory="INSTALLDIR" Guid="*">
+      <File Id="THIRD_PARTY_NOTICES" Name="THIRD-PARTY-NOTICES"
+            Source="$(var.SrcDir)\THIRD-PARTY-NOTICES"
+            KeyPath="yes" />
+    </Component>
 
     <!--
       IIS service control — cycles BOTH the Windows Process Activation
@@ -440,6 +445,14 @@
       <File Id="optimizer_NOTICE" Name="optimizer-NOTICE.txt"
             Source="$(var.OptimizerDir)\NOTICE" KeyPath="yes" />
     </Component>
+<?ifdef OptimizerThirdPartyNotices ?>
+    <!-- Its third-party notices, when its zip carries them (build-msi.ps1
+         defines OptimizerThirdPartyNotices then). -->
+    <Component Id="OptimizerThirdPartyNoticesFile" Directory="INSTALLDIR" Guid="*">
+      <File Id="optimizer_THIRD_PARTY_NOTICES" Name="optimizer-THIRD-PARTY-NOTICES.txt"
+            Source="$(var.OptimizerDir)\THIRD-PARTY-NOTICES" KeyPath="yes" />
+    </Component>
+<?endif ?>
 
     <!-- The worker's cache volume directory. Permanent: an uninstall keeps
          the optimized cache, as it keeps the module's own cache. -->
@@ -458,6 +471,7 @@
       <ComponentRef Id="SampleConfig" />
       <ComponentRef Id="LicenseFile" />
       <ComponentRef Id="NoticeFile" />
+      <ComponentRef Id="ThirdPartyNoticesFile" />
       <ComponentRef Id="IisServiceControl" />
       <ComponentRef Id="InstalledVersionValue" />
       <ComponentRef Id="CacheDirComp" />
@@ -470,6 +484,9 @@
       <ComponentRef Id="OptimizerVolumeDir" />
       <ComponentRef Id="OptimizerLicenseFile" />
       <ComponentRef Id="OptimizerNoticeFile" />
+<?ifdef OptimizerThirdPartyNotices ?>
+      <ComponentRef Id="OptimizerThirdPartyNoticesFile" />
+<?endif ?>
       <ComponentRef Id="OptimizerCacheSizeValue" />
 <?endif ?>
     </Feature>

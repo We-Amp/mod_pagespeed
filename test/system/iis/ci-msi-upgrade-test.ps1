@@ -388,11 +388,11 @@ $installScript = {
     # The license text and the attribution notices install next to the module
     # (Apache-2.0 terms). Missing or empty is a packaging regression.
     $installDir = "C:\Program Files\We-Amp\PageSpeed"
-    foreach ($f in @('LICENSE', 'NOTICE')) {
+    foreach ($f in @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES')) {
         $p = Join-Path $installDir $f
         if (-not (Test-Path -LiteralPath $p)) {
             Get-Content $log -Tail 30 | Write-Host
-            throw "$f not installed at $p (the MSI must ship LICENSE and NOTICE alongside pagespeed_iis.dll)"
+            throw "$f not installed at $p (the MSI must ship LICENSE, NOTICE and THIRD-PARTY-NOTICES alongside pagespeed_iis.dll)"
         }
         if ((Get-Item -LiteralPath $p).Length -eq 0) {
             throw "$p is empty"
@@ -401,7 +401,7 @@ $installScript = {
     if (-not (Select-String -LiteralPath (Join-Path $installDir 'LICENSE') -Pattern 'Apache License' -Quiet)) {
         throw "$installDir\LICENSE is not the Apache License text"
     }
-    Write-Host "LICENSE + NOTICE installed alongside the module"
+    Write-Host "LICENSE + NOTICE + THIRD-PARTY-NOTICES installed alongside the module"
 
     # The optimizer, when the package carries it: installed, and off.
     if ($using:expectOptimizer) {
@@ -636,7 +636,7 @@ $uninstallScript = {
     if (Test-Path "C:\Program Files\We-Amp\PageSpeed\pagespeed_iis.dll") {
         throw "pagespeed_iis.dll still present after uninstall"
     }
-    foreach ($f in @('LICENSE', 'NOTICE')) {
+    foreach ($f in @('LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES')) {
         if (Test-Path -LiteralPath "C:\Program Files\We-Amp\PageSpeed\$f") {
             throw "$f still present after uninstall"
         }

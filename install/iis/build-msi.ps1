@@ -94,6 +94,13 @@ if ($OptimizerDir) {
     }
     $OptimizerDir = (Resolve-Path $OptimizerDir).Path
     $OptimizerDefine = @("-d", "OptimizerDir=$OptimizerDir")
+    # The optimizer's third-party notices, installed when its zip carries
+    # them (zips of older optimizer releases do not).
+    if (Test-Path (Join-Path $OptimizerDir "THIRD-PARTY-NOTICES")) {
+        $OptimizerDefine += @("-d", "OptimizerThirdPartyNotices=1")
+    } else {
+        Write-Host "WARNING: $OptimizerDir has no THIRD-PARTY-NOTICES; the package installs the optimizer's LICENSE and NOTICE only"
+    }
 }
 
 # --- Ensure WiX toolset v5 is installed (pinned for extension compatibility) ---
@@ -161,6 +168,33 @@ if ($LASTEXITCODE -ne 0) {
     Write-Error "WiX build failed."
     exit 1
 }
+
+# --- Check the licence files in the package ---
+# The File table names each installed file "short|long" (or just the name);
+# a lost notice file fails the build rather than shipping.
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($MsiPath, 0))
+$view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT ``FileName`` FROM ``File``"))
+$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+$packaged = @()
+while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
+    $packaged += ($record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, 1) -split '\|')[-1]
+}
+$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) | Out-Null
+[System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
+$wantFiles = @("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES")
+if ($OptimizerDir) {
+    $wantFiles += @("optimizer-LICENSE.txt", "optimizer-NOTICE.txt")
+    if (Test-Path (Join-Path $OptimizerDir "THIRD-PARTY-NOTICES")) { $wantFiles += "optimizer-THIRD-PARTY-NOTICES.txt" }
+}
+foreach ($f in $wantFiles) {
+    if ($packaged -cnotcontains $f) {
+        Write-Error "$MsiName does not install $f (it installs: $($packaged -join ', '))"
+        exit 1
+    }
+}
+Write-Host "Licence files in the package: $($wantFiles -join ', ')"
 
 # --- Sign MSI (if signtool available) ---
 # Azure Trusted Signing: requires azure-sign-tool or signtool with Azure Key Vault

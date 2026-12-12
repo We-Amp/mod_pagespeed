@@ -10,8 +10,9 @@
 # Reads the pin (default install\debian\optimizer-pin.json), downloads that
 # release's SHA256SUMS and checks it against the pinned hash, then downloads
 # the release's win-x64 zip, checks it against SHA256SUMS and extracts it
-# into -OutDir (factory_worker.exe, pagespeed.dll, LICENSE, NOTICE). Pass
-# -OutDir to build-msi.ps1 as -OptimizerDir.
+# into -OutDir (factory_worker.exe, pagespeed.dll, LICENSE, NOTICE, and
+# THIRD-PARTY-NOTICES when the zip has it). Pass -OutDir to build-msi.ps1 as
+# -OptimizerDir.
 #
 # Exit status: 0 = fetched and verified; 1 = any verification or download
 # failure; 3 = the pinned release carries no Windows zip (a release cut
@@ -68,7 +69,7 @@ try {
         exit 1
     }
 
-    # Only the four expected entries, each written to a fixed name: no
+    # Only the expected entries, each written to a fixed name: no
     # path from inside the archive reaches the file system.
     if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
@@ -82,6 +83,14 @@ try {
                 exit 1
             }
             [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $OutDir $f), $true)
+        }
+        # Optional: zips of older optimizer releases have no third-party
+        # notices file.
+        $entry = $archive.Entries | Where-Object { $_.FullName -ceq "THIRD-PARTY-NOTICES" } | Select-Object -First 1
+        if ($entry) {
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $OutDir "THIRD-PARTY-NOTICES"), $true)
+        } else {
+            Write-Host "$($entries[0].Name) has no THIRD-PARTY-NOTICES"
         }
     } finally {
         $archive.Dispose()
