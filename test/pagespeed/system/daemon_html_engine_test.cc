@@ -2894,6 +2894,14 @@ TEST_F(DaemonHtmlNoLifetimeTest, AutoGraceIsZeroForAnAgentDefaultEntry) {
       {"auto, ordinary entry", -1, kOwn, 3600, 0},
       {"explicit, agent-default entry", 120, kAgent300, 120, 0},
   };
+  // An HTML lookup the library answers "stale": the veto is counted there.
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  abi_.mutable_injection()->verdict.reason = 6;  // stale
+  DaemonHtmlRequestFacts html = MarkdownRequest();
+  html.accept_lines = {"text/html"};
+  html.agent_class = 3;
   for (const Case& c : kCases) {
     ConfigureAgentDefault(300);
     config_.grace_s = c.grace_s;
@@ -2902,7 +2910,7 @@ TEST_F(DaemonHtmlNoLifetimeTest, AutoGraceIsZeroForAnAgentDefaultEntry) {
     std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
     InlinePort port;
     const int64 vetoed_before = Count("daemon_html_grace_vetoed_agent_default");
-    engine->Serve(MarkdownRequest(), &port);
+    EXPECT_EQ("stale", engine->Serve(html, &port).reason) << c.what;
     ASSERT_EQ(1u, abi_.serve_requests().size()) << c.what;
     EXPECT_EQ(c.sent, abi_.serve_requests()[0].grace_s) << c.what;
     EXPECT_EQ(vetoed_before + c.vetoed,
