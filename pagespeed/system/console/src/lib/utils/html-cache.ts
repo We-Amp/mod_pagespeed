@@ -155,8 +155,8 @@ const WOULD_FALLTHROUGH_PREFIX = "daemon_html_would_fallthrough_";
 /**
  * What keeps agent serving off, each with its fix: a copy of the module rows
  * of pagespeed/system/daemon_html_serve_gaps.cc, in its order. Each has a
- * gauge, daemon_html_serve_gap_<code>: the number of virtual hosts (once per
- * server process) with the gap now. test/doctor/serve_gap_tables.py fails
+ * gauge, daemon_html_serve_gap_<code>: the time (Unix seconds) a virtual host
+ * was last seen with the gap. test/doctor/serve_gap_tables.py fails
  * CI when this copy drifts from the C++ table.
  */
 export type HtmlCacheGapSeverity = "blocking" | "info" | "advisory";
@@ -230,10 +230,27 @@ export interface HtmlCacheGaps {
   notes: HtmlCacheGap[];
 }
 
-/** The gaps whose gauge is set now, from GET /stats_json variables. */
-export function htmlCacheGaps(stats: Record<string, unknown>): HtmlCacheGaps {
+/**
+ * How long a gap counts as current after a virtual host was last seen with
+ * it (kDaemonHtmlServeGapFreshS in daemon_html_serve_gaps.h). The module
+ * stamps a gap at least every 30 seconds while it has traffic; a fixed gap is
+ * no longer stamped and drops out of the list after this long.
+ */
+export const SERVE_GAP_FRESH_S = 600;
+
+/**
+ * The gaps seen recently, from GET /stats_json. Each gauge holds the time
+ * (Unix seconds) a virtual host was last seen with the gap, 0 for never.
+ * `nowMs` is the server's capture time (stats_json timestamp_ms), so the
+ * browser's clock does not matter; without it the browser's is used.
+ */
+export function htmlCacheGaps(stats: Record<string, unknown>, nowMs: number = Date.now()): HtmlCacheGaps {
   const known = HTML_CACHE_GAPS.some((gap) => `${SERVE_GAP_PREFIX}${gap.code}` in stats);
-  const set = HTML_CACHE_GAPS.filter((gap) => count(stats, `${SERVE_GAP_PREFIX}${gap.code}`) > 0);
+  const nowS = Math.floor(nowMs / 1000);
+  const set = HTML_CACHE_GAPS.filter((gap) => {
+    const seenS = count(stats, `${SERVE_GAP_PREFIX}${gap.code}`);
+    return seenS > 0 && nowS - seenS <= SERVE_GAP_FRESH_S;
+  });
   return {
     known,
     blocking: set.filter((gap) => gap.severity === "blocking"),

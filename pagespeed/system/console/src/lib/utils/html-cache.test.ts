@@ -12,6 +12,7 @@ import {
   configRetryDelayMs,
   HTML_CACHE_BREAKER_TEXT,
   HTML_CACHE_GAPS,
+  SERVE_GAP_FRESH_S,
   SERVE_GAP_PREFIX,
   breakerTime,
   htmlCacheGaps,
@@ -650,15 +651,20 @@ describe("serve-cached-html", () => {
 });
 
 describe("htmlCacheGaps", () => {
-  const gauges = (set: string[]) =>
-    Object.fromEntries(HTML_CACHE_GAPS.map((g) => [`${SERVE_GAP_PREFIX}${g.code}`, set.includes(g.code) ? 1 : 0]));
+  const NOW_MS = 1_800_000_000_000;
+  const NOW_S = NOW_MS / 1000;
+  const gauges = (seen: Record<string, number>) =>
+    Object.fromEntries(HTML_CACHE_GAPS.map((g) => [`${SERVE_GAP_PREFIX}${g.code}`, seen[g.code] ?? 0]));
 
   it("knows nothing from a module without the gauges", () => {
-    expect(htmlCacheGaps({ daemon_html_evaluated: 3 })).toEqual({ known: false, blocking: [], notes: [] });
+    expect(htmlCacheGaps({ daemon_html_evaluated: 3 }, NOW_MS)).toEqual({ known: false, blocking: [], notes: [] });
   });
 
-  it("names every blocking piece, in table order, each with its fix", () => {
-    const gaps = htmlCacheGaps(gauges(["worker_html_mode", "module_agent_optimize_off", "library_below_1_15"]));
+  it("names every piece seen recently, in table order, each with its fix", () => {
+    const gaps = htmlCacheGaps(
+      gauges({ worker_html_mode: NOW_S - 20, module_agent_optimize_off: NOW_S, library_below_1_15: NOW_S - 600 }),
+      NOW_MS,
+    );
     expect(gaps.known).toBe(true);
     expect(gaps.blocking.map((g) => g.code)).toEqual([
       "library_below_1_15",
@@ -669,16 +675,26 @@ describe("htmlCacheGaps", () => {
     expect(gaps.notes).toEqual([]);
   });
 
+  it("drops a piece not seen for longer than the window: it was fixed", () => {
+    const gaps = htmlCacheGaps(gauges({ worker_agent_optimize_off: NOW_S - SERVE_GAP_FRESH_S - 1, worker_html_mode: NOW_S }), NOW_MS);
+    expect(gaps.blocking.map((g) => g.code)).toEqual(["worker_html_mode"]);
+  });
+
   it("keeps report-only by choice and a missing LogDir out of the blocking list", () => {
-    const gaps = htmlCacheGaps(gauges(["module_report_only", "logdir_unset"]));
+    const gaps = htmlCacheGaps(gauges({ module_report_only: NOW_S, logdir_unset: NOW_S }), NOW_MS);
     expect(gaps.blocking).toEqual([]);
     expect(gaps.notes.map((g) => g.code)).toEqual(["module_report_only", "logdir_unset"]);
   });
 
   it("reads a malformed gauge as not set", () => {
-    const gaps = htmlCacheGaps({ ...gauges([]), [`${SERVE_GAP_PREFIX}library_missing`]: "1" });
+    const gaps = htmlCacheGaps({ ...gauges({}), [`${SERVE_GAP_PREFIX}library_missing`]: "1" }, NOW_MS);
     expect(gaps.known).toBe(true);
     expect(gaps.blocking).toEqual([]);
+  });
+
+  it("uses the same window as the module", () => {
+    const src = readFileSync(new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.h", import.meta.url), "utf8");
+    expect(src).toContain(`kDaemonHtmlServeGapFreshS = ${SERVE_GAP_FRESH_S};`);
   });
 
   it("carries exactly the module rows of the C++ table", () => {
@@ -697,7 +713,7 @@ describe("HtmlCachePanel gap list", () => {
 
   it("lists the blocking pieces under the heading, each with its fix", () => {
     expect(HTML_CACHE_TEXT.gapsHeading).toBe("Serving is off because");
-    expect(panel).toContain("htmlCacheGaps(variables)");
+    expect(panel).toContain("htmlCacheGaps(variables, stats.timestamp_ms");
     expect(panel).toContain('data-testid="html-cache-gaps"');
     expect(panel).toContain("{gap.what}. {text.gapFix}: {gap.fix}");
   });

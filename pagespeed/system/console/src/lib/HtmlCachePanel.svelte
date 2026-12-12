@@ -51,7 +51,8 @@
         configRetryAt = Date.now() + configRetryDelayMs(configFailures);
       }
     }
-    const variables = (await api.getStats()).variables;
+    const stats = await api.getStats();
+    const variables = stats.variables;
     const result = htmlCacheView(variables, mode, previousServeUnavailable, previousVariantsOnly, settings);
     previousServeUnavailable = htmlCacheServeUnavailable(variables);
     previousVariantsOnly = htmlCacheVariantsOnly(variables);
@@ -61,7 +62,7 @@
     const breaker = servesFromStore(mode)
       ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
       : null;
-    return { result, breaker, gaps: htmlCacheGaps(variables) };
+    return { result, breaker, gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()) };
   });
   const view = $derived(poll.data?.result);
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
