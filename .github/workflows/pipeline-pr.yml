@@ -871,7 +871,7 @@ jobs:
             net/instaweb/rewriter/generated
             net/instaweb/rewriter/js_disable_filter.cc
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
       - name: Run browser client-JS tests
@@ -899,7 +899,7 @@ jobs:
             net/instaweb/rewriter/*.js
             net/instaweb/rewriter/generated
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: tools/js/.nvmrc
       - name: Install the pinned esbuild
@@ -936,7 +936,7 @@ jobs:
             pagespeed/nginx/ngx_rewrite_options.cc
             pagespeed/system/system_rewrite_options.cc
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: pagespeed/system/console/.nvmrc
       - name: Run console tests
