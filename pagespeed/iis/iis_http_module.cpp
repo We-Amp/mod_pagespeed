@@ -143,8 +143,27 @@ namespace net_instaweb
 		IHttpRequest* request = pHttpContext->GetRequest();
 		GoogleString remote_ip_address = GetIPString(request->GetRemoteAddress());
 		GoogleString local_ip_address = GetIPString(request->GetLocalAddress());
-		bool has_forwarding_headers = IisHasForwardingHeaders(
-			[request](const char* name) { return request->GetHeader(name) != nullptr; });
+		// Judged on the headers the client sent: the record the global
+		// GL_PRE_BEGIN_REQUEST notification kept before any inbound rewrite
+		// could add X-Original-URL.  Without a readable record, every
+		// forwarding header present now counts.
+		GoogleString arrival_record;
+		PCWSTR arrival = nullptr;
+		DWORD arrival_length = 0;
+		if (SUCCEEDED(pHttpContext->GetRootContext()->GetServerVariable(
+				kIisArrivalForwardingVariable, &arrival, &arrival_length)) &&
+			arrival != nullptr) {
+			for (const wchar_t* c = arrival; *c != L'\0'; ++c) {
+				if (*c > 0x7f || arrival_record.size() > 8) {
+					arrival_record.clear();
+					break;
+				}
+				arrival_record.push_back(static_cast<char>(*c));
+			}
+		}
+		bool has_forwarding_headers = IisRequestIsRelayed(
+			[request](const char* name) { return request->GetHeader(name) != nullptr; },
+			arrival_record);
 		// Without options (the site failed to start) the secure default applies
 		// unless the caller passes the failed site's own options.
 		bool treat_proxied_as_local =
@@ -1839,6 +1858,28 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					"an admin, statistics, console or message page. To serve such "
 					"requests, allow the host with AdminDomains or StatisticsDomains, "
 					"or set TreatProxiedRequestsAsLocal on.");
+			}
+			if (response_category == RequestRouting::kCachePurge) {
+				// The purge method is the module's: a refused purge is
+				// answered here, so it never reaches the site's handler and
+				// never looks like a purge that succeeded.
+				innerContext->set_leave(true);
+				if (innerContext->base_fetch() != nullptr) {
+					delete innerContext->base_fetch();
+					innerContext->set_base_fetch(nullptr);
+				}
+				static const char kPurgeRefused[] = "Purge refused\n";
+				IHttpResponse* r = pHttpContext->GetResponse();
+				r->Clear();
+				r->SetStatus(403, "Forbidden");
+				r->SetHeader("Content-Type", "text/plain", 10, true);
+				r->SetHeader("Cache-Control", "no-cache, no-store", 18, true);
+				const GoogleString length =
+					IntegerToString(static_cast<int>(sizeof(kPurgeRefused) - 1));
+				r->SetHeader("Content-Length", length.c_str(), (USHORT)length.size(), true);
+				WriteResponseMessage(pHttpContext, (PVOID)kPurgeRefused,
+					sizeof(kPurgeRefused) - 1, true);
+				return RQ_NOTIFICATION_FINISH_REQUEST;
 			}
 			is_an_admin_handler = false;
 		} 
