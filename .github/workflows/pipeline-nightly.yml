@@ -4104,6 +4104,25 @@ jobs:
             # finding and not a logic error. This job only reports, and the
             # per-pull-request gate reads the committed snapshot, so skip.
             echo "refresh_ok=false" >> "$GITHUB_OUTPUT"
+            # A skipped night is fine while the committed snapshot is recent.
+            # Once it is past the warning age a skip is no longer harmless:
+            # fail, so a run of skipped nights cannot age the snapshot until
+            # the per-pull-request gate refuses it.
+            age_status="$(python3 - <<'PY'
+          import json, sys
+          sys.path.insert(0, "tools/dependency")
+          import cve_scan
+          with open(cve_scan.SNAPSHOT_PATH) as f:
+              generated = json.load(f).get("generated")
+          status, msg = cve_scan.check_snapshot_age(generated)
+          print(msg or "ok", file=sys.stderr)
+          print(status)
+          PY
+          )"
+            if [ "$age_status" != ok ]; then
+              echo "::error::NVD unreachable or rate limited, and the committed snapshot is past the warning age (${age_status}): the refresh cannot be skipped"
+              exit 1
+            fi
             echo "::warning::NVD unreachable or rate limited: snapshot refresh skipped, the committed snapshot is retained"
           else
             echo "refresh_ok=false" >> "$GITHUB_OUTPUT"
@@ -4122,9 +4141,9 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The refreshed snapshot rides along so a reviewer, or a later bot job
-      # with its own token, can propose it. A refused upload must not turn
-      # the scan red.
+      # The refreshed snapshot rides along for a reviewer. The committed
+      # snapshot is proposed weekly by nvd-snapshot-refresh.yml. A refused
+      # upload must not turn the scan red.
       - name: Upload the report and the refreshed snapshot
         if: always()
         continue-on-error: true
