@@ -1908,10 +1908,14 @@ constexpr DaemonHtmlServeGaps kRuntimeGaps =
     DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerAgentOptimizeOff) |
     DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerHtmlMode);
 
-void LogServeGap(MessageHandler* handler, const DaemonHtmlServeGapRow& row) {
+// `detail`, when not empty, is what the library says of itself.
+void LogServeGap(MessageHandler* handler, const DaemonHtmlServeGapRow& row,
+                 const GoogleString& detail = GoogleString()) {
   handler->Message(
       row.severity == DaemonHtmlServeGapSeverity::kInfo ? kInfo : kWarning,
-      "DaemonHtmlCache: agent serving is off: %s; fix: %s", row.what, row.fix);
+      "DaemonHtmlCache: agent serving is off: %s%s%s%s; fix: %s", row.what,
+      detail.empty() ? "" : " (", detail.c_str(), detail.empty() ? "" : ")",
+      row.fix);
 }
 
 }  // namespace
@@ -2006,18 +2010,21 @@ void DaemonHtmlEngine::NoteServe15Unavailable() {
   // Only a configuration that serves is affected; a library without the
   // 1.14 set is reported by the serving conditions instead.
   if (!Serve15SetMissing()) return;
+  GoogleString reason;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (set15_bound_ || set15_logged_.load(std::memory_order_relaxed)) {
       return;
     }
     set15_logged_.store(true, std::memory_order_release);
+    reason = set15_reason_;
   }
   if (deps_.handler == nullptr) return;
   // Nothing is stored or served from the HTML cache then, Markdown copies
   // included; responses are only reported.
   LogServeGap(deps_.handler,
-              DaemonHtmlServeGapInfo(DaemonHtmlServeGap::kLibraryBelow15));
+              DaemonHtmlServeGapInfo(DaemonHtmlServeGap::kLibraryBelow15),
+              reason);
 }
 
 void DaemonHtmlEngine::NoteForwardedProtoMismatch() {

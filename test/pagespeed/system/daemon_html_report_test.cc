@@ -645,19 +645,21 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
             engine->Serve(markdown, nullptr).kind);
 
   // Without AgentOptimize, serve-variants names that missing piece, with
-  // its fix, once, when the engine is built.
-  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  // its fix, once, when the engine is built (and a library below 1.15 its
+  // own).
+  const int lib = abi_->HasHtmlServe15Set() ? 0 : 1;
+  EXPECT_EQ(1 + lib, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   // Off builds nothing; an empty LogDir warns once.
   EXPECT_EQ(nullptr, NewDaemonHtmlEngineForPort(
                          RewriteOptions::kDaemonHtmlCacheOff, 5 << 20, "",
                          abi_.get(), &stats_, &timer_, &handler_));
-  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(1 + lib, handler_.MessagesOfType(kWarning));
   EXPECT_NE(nullptr, NewDaemonHtmlEngineForPort(
                          RewriteOptions::kDaemonHtmlCacheReportOnly, 5 << 20,
                          "", abi_.get(), &stats_, &timer_, &handler_));
-  EXPECT_EQ(2, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(2 + lib, handler_.MessagesOfType(kWarning));
 }
 
 // A port that runs a serving configuration report-only names each missing
@@ -666,21 +668,28 @@ TEST_F(DaemonHtmlReportTest, ServeVariantsOnAPortReportsExactlyAsReportOnly) {
 // AgentOptimize on is the operator's choice: an info line, no warning.
 TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
   const int warnings = handler_.MessagesOfType(kWarning);
+  // The library this test loads may be below 1.15: then that piece is named
+  // too, on each engine that asks to serve.
+  const bool below15 = !abi_->HasHtmlServe15Set();
+  const DaemonHtmlServeGaps lib =
+      below15 ? DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryBelow15) : 0;
+  const int n = below15 ? 1 : 0;
   std::unique_ptr<DaemonHtmlEngine> without = NewDaemonHtmlEngineForPort(
       RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
       abi_.get(), &stats_, &timer_, &handler_, /*agent_optimize=*/false);
   ASSERT_NE(nullptr, without);
-  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff),
-            without->serve_gaps());
-  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(
+      DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff) | lib,
+      without->serve_gaps());
+  EXPECT_EQ(warnings + 1 + n, handler_.MessagesOfType(kWarning));
 
   std::unique_ptr<DaemonHtmlEngine> with = NewDaemonHtmlEngineForPort(
       RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
       abi_.get(), &stats_, &timer_, &handler_, /*agent_optimize=*/true);
   ASSERT_NE(nullptr, with);
-  EXPECT_EQ(0u, with->serve_gaps());
+  EXPECT_EQ(lib, with->serve_gaps());
   EXPECT_FALSE(with->serving());
-  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(0, Gauge("daemon_html_serve_gap_module_agent_optimize_off"));
 
   const int infos = handler_.MessagesOfType(kInfo);
@@ -690,7 +699,7 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
   ASSERT_NE(nullptr, report_only);
   EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleReportOnly),
             report_only->serve_gaps());
-  EXPECT_EQ(warnings + 1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(warnings + 1 + 2 * n, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
   EXPECT_EQ(1, Gauge("daemon_html_serve_gap_module_report_only"));
 
@@ -699,11 +708,11 @@ TEST_F(DaemonHtmlReportTest, APortNamesWhatKeepsAgentServingOff) {
       RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, dir_.string(),
       nullptr, &stats_, &timer_, &handler_, /*agent_optimize=*/false);
   ASSERT_NE(nullptr, no_library);
-  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryMissing) |
-                DaemonHtmlServeGapBit(
-                    DaemonHtmlServeGap::kModuleAgentOptimizeOff),
-            no_library->serve_gaps());
-  EXPECT_EQ(warnings + 3, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(
+      DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryMissing) |
+          DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+      no_library->serve_gaps());
+  EXPECT_EQ(warnings + 3 + 2 * n, handler_.MessagesOfType(kWarning));
   EXPECT_EQ(0, Gauge("daemon_optimizer_api_minor"));
 }
 

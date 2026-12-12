@@ -1784,7 +1784,7 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsReportOnlyBelowFifteen) {
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
   EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
-  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
+  EXPECT_NE(GoogleString::npos, Logged().find("agent serving is off"));
   EXPECT_NE(GoogleString::npos, Logged().find("C API 1.14"));
   // Once per state: the next response counts, and logs nothing more.
   Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
@@ -1978,7 +1978,7 @@ TEST_F(DaemonHtmlEngineTest, ServeVariantsRunsReportOnlyBelowFifteen) {
               stats_.GetVariable("daemon_html_serve_unavailable")->Get());
     EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
   }
-  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
+  EXPECT_NE(GoogleString::npos, Logged().find("agent serving is off"));
   // The 1.14 library is never told explicit-public.
   ASSERT_FALSE(abi_.store_request_flags.empty());
   for (uint32_t flags : abi_.store_request_flags) {
