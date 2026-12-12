@@ -138,7 +138,9 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
   // once.  A re-arm (a record of a newer generation) only a breaker tick can
   // adopt, as it reads the purge epoch first: it goes to the tick thread,
   // and this request waits for it at most the adopt wait, or not at all
-  // while a breaker tick is already queued or running.
+  // while a breaker tick is already queued or running.  If that tick cannot
+  // adopt it, the first request of the next breaker interval that finds it
+  // waits again: at most one adopt wait per breaker interval.
   bool needs_tick = false;
   if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
     AdoptOnTickThread(engine);

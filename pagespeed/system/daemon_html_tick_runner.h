@@ -58,7 +58,11 @@ class DaemonHtmlTickRunner {
   // thread ahead of any queued tick, and the request waits for it at most
   // the adopt wait (kAdoptWaitMs); while a breaker tick is already queued or
   // running, the request does not wait at all.  A request not adopted in
-  // time is decided as the peek left it: not from the cache.  The engine
+  // time is decided as the peek left it: not from the cache.  A breaker tick
+  // that could not adopt it (the purge epoch unreadable) leaves the record
+  // fresh for one breaker interval, after which the next request that finds
+  // the re-arm waits again: at most one adopt wait per breaker interval in
+  // each process.  The engine
   // must have the peek turned on (set_breaker_peek_before_serve) and must
   // outlive this runner's shutdown.
   void PostDue(DaemonHtmlEngine* engine, int64 now_ms,
