@@ -244,14 +244,14 @@ stacked_args 12
 HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-612-abc"
 make_repo "${ARGS[@]}"
 run_case twelve-stacked-entries-ok 0 "PR #612"
-stacked_args 100
-HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-700-abc"
+stacked_args 30
+HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-630-abc"
 make_repo "${ARGS[@]}"
-run_case hundred-stacked-entries-ok 0 "PR #700"
-stacked_args 101
-HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-701-abc"
+run_case thirty-stacked-entries-ok 0 "PR #630"
+stacked_args 31
+HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-631-abc"
 make_repo "${ARGS[@]}"
-run_case hundred-and-one-entries-refused 1 "more than 100"
+run_case thirty-one-entries-refused 1 "more than 30"
 HEAD_REF_VAL="refs/heads/gh-readonly-queue/main/pr-553-abc"
 make_repo "a (#551)" "b (#552)" "c (#553)"
 git -C "${REPO}" commit -q --allow-empty -m "unrelated main"

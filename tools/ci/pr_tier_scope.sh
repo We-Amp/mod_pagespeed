@@ -38,7 +38,7 @@
 # branch for the same SHA) skips the fleet jobs, unless the push changes the
 # pipeline itself or the pull request of ANY commit of the merge group (the
 # last `(#N)` of each subject, looked up through the API; the group is the
-# union of the push range and the last GROUP_WINDOW (100) first-parent
+# union of the push range and the last GROUP_WINDOW (30) first-parent
 # commits, as many as queue_fork_guard.sh accepts in one group, because a
 # stacked group's base is the previous entry) is from a fork, from another
 # repository or from dependabot[bot]: such a group ran on hosted runners. An
@@ -85,7 +85,7 @@ pipeline_change() {
 # MAX_PUSH_COMMITS commits (a push lands a few entries, not a whole queue). The base is
 # the first argument (default BEFORE_SHA) and must be an ancestor of HEAD.
 MAX_PUSH_COMMITS=10
-GROUP_WINDOW=100
+GROUP_WINDOW=30
 range_commits() {
   local before="${1-${BEFORE_SHA:-}}" list n
   [ -n "${before}" ] || return 1
