@@ -5024,17 +5024,34 @@ jobs:
               exit 1
             fi
           fi
+          # The body is this release's section of RELEASE_NOTES.md at the tag
+          # (the same text the website's release notes page carries). When the
+          # section is missing or empty, the generic text below is used instead.
+          if python3 -I tooling/tools/ci/release_notes_section.py extract RELEASE_NOTES.md "$VERSION" > section.md; then
+            echo "::notice::release body taken from the ${VERSION} section of RELEASE_NOTES.md"
+          else
+            echo "::warning::no RELEASE_NOTES.md section for ${VERSION}; the release body uses the generic text"
+            : > section.md
+          fi
           {
-            printf '## mod_pagespeed %s\n\n' "$VERSION"
-            if [ "$IS_PRERELEASE" = true ]; then
-              printf 'This is a release candidate. It is built and tested like a release but is not meant for production.\n\n'
-            fi
-            if [ "$OPTIMIZER_TAG" = "optimizer-v${VERSION}" ]; then
-              printf 'The module packages for Apache, nginx and IIS, released with the pagespeed-optimizer packages of %s. Install the optimizer and the module package of the same version together.\n\n' "$OPTIMIZER_TAG"
+            if [ -s section.md ]; then
+              if [ "$IS_PRERELEASE" = true ]; then
+                printf 'This is a release candidate. It is built and tested like a release but is not meant for production.\n\n'
+              fi
+              cat section.md
+              printf '\n'
             else
-              # A module-only release (or a release candidate): the pin names
-              # an older optimizer release, which the packages depend on.
-              printf 'The module packages for Apache, nginx and IIS, released with the pagespeed-optimizer packages of %s, which the module packages depend on. Install that optimizer version and the module package together.\n\n' "$OPTIMIZER_TAG"
+              printf '## mod_pagespeed %s\n\n' "$VERSION"
+              if [ "$IS_PRERELEASE" = true ]; then
+                printf 'This is a release candidate. It is built and tested like a release but is not meant for production.\n\n'
+              fi
+              if [ "$OPTIMIZER_TAG" = "optimizer-v${VERSION}" ]; then
+                printf 'The module packages for Apache, nginx and IIS, released with the pagespeed-optimizer packages of %s. Install the optimizer and the module package of the same version together.\n\n' "$OPTIMIZER_TAG"
+              else
+                # A module-only release (or a release candidate): the pin names
+                # an older optimizer release, which the packages depend on.
+                printf 'The module packages for Apache, nginx and IIS, released with the pagespeed-optimizer packages of %s, which the module packages depend on. Install that optimizer version and the module package together.\n\n' "$OPTIMIZER_TAG"
+              fi
             fi
             printf 'The native pair of the ASP.NET Core sidecar (nginx, the module built against it and the launch shim, per architecture) is in pagespeed-sidecar-native-%s-linux-*.tar.gz, described by sidecar-pair.json, and is for the WeAmp.PageSpeed.Sidecar NuGet packages.\n\n' "$VERSION"
             printf 'Source commit: %s\n\n' "$RELEASE_SHA"
