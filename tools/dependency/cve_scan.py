@@ -90,6 +90,9 @@ SNAPSHOT_SCHEMAS_READABLE = (1, 2)
 # snapshot (--refresh --build-snapshot).
 SNAPSHOT_WARN_AGE_DAYS = 14
 SNAPSHOT_MAX_AGE_DAYS = 30
+# A stamp further in the future than this (clock skew allowance) is not
+# trusted: it would otherwise read as a fresh snapshot forever.
+SNAPSHOT_FUTURE_SKEW_DAYS = 1
 
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 # NVD asks unauthenticated callers to keep to ~5 requests per rolling 30s.
@@ -696,17 +699,28 @@ def check_snapshot_age(generated, path=SNAPSHOT_PATH, now=None,
     """Classify the snapshot age -> (status, message).
 
     status is "ok", "warn" (older than warn_days) or "expired" (older than
-    max_days, or no readable `generated` stamp). message is empty for "ok".
+    max_days, no readable `generated` stamp, or a stamp more than
+    SNAPSHOT_FUTURE_SKEW_DAYS in the future). message is empty for "ok".
     """
     age = snapshot_age(generated, now=now)
-    refresh = ("Refresh it: python3 tools/dependency/cve_scan.py --refresh "
-               "--build-snapshot, then merge the updated "
-               "tools/dependency/nvd-snapshot.json.")
+    refresh = (
+        "To refresh: merge the open 'Refresh the NVD snapshot' pull request "
+        "(branch bot/nvd-snapshot-refresh; when the workflow token may not "
+        "open it, an open 'NVD snapshot refresh ready' issue links to it), or "
+        "run the 'NVD snapshot refresh' workflow if neither exists. Fallback "
+        "by hand: python3 tools/dependency/cve_scan.py --refresh "
+        "--build-snapshot tools/dependency/nvd-snapshot.json, then open a "
+        "pull request with the updated file.")
     if age is None:
         return "expired", (
             f"snapshot {path} has no readable 'generated' stamp "
             f"({generated!r}); its age is unknown, so it cannot be trusted. "
             f"{refresh}")
+    if age < -SNAPSHOT_FUTURE_SKEW_DAYS:
+        return "expired", (
+            f"snapshot {path} has a 'generated' stamp {generated} more than "
+            f"{SNAPSHOT_FUTURE_SKEW_DAYS} day(s) in the future; its age is "
+            f"unknown, so it cannot be trusted. {refresh}")
     if age > max_days:
         return "expired", (
             f"snapshot {path} was generated {generated}, {int(age)} days ago, "

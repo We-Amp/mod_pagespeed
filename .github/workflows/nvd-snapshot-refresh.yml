@@ -14,11 +14,13 @@
 #   build    read-only; runs the matcher against the live NVD feed, checks the
 #            size of the result and the cve-ignore.yaml entries against it,
 #            and uploads the snapshot as an artifact.
-#   propose  holds the only write token; runs none of the tree's code. It
-#            validates the artifact, commits it to the bot branch, and then
-#            opens the pull request, or comments on the open one. When the
-#            workflow token may not open pull requests (a repository setting),
-#            it opens or updates one issue with the link that opens it.
+#   propose  holds the only write token; of the tree's code it runs only
+#            master's stdlib-only check_snapshot_refresh.py. It validates the
+#            artifact (nothing lost against master's snapshot), commits it to
+#            the bot branch, and then opens the pull request, or comments on
+#            the open one. When the workflow token may not open pull requests
+#            (a repository setting), it opens or updates one issue with the
+#            link that opens it.
 #
 # A push or a pull request made with the workflow token does not start the
 # pull request checks. The pull request body says how to start them.
@@ -147,42 +149,18 @@ jobs:
           name: nvd-snapshot-refresh
           path: ${{ runner.temp }}/new
 
-      # Stdlib checks only (python3 -I, no file from the tree): a regular
-      # file within the size limit, valid JSON of a known schema, a fresh
-      # generated stamp and at least as many CPEs as master's snapshot.
+      # tools/dependency/check_snapshot_refresh.py from this master checkout:
+      # stdlib only, imports nothing, run with python3 -I. A regular file
+      # within the size limit, a known schema, a fresh stamp, an id on every
+      # entry, and nothing lost against master's snapshot: no CPE, no CVE id
+      # of a CPE, no OSV feed and no feed entry.
       - name: Validate the artifact
         env:
           NEW: ${{ runner.temp }}/new/nvd-snapshot.json
         run: |
           set -euo pipefail
-          if [ ! -f "$NEW" ] || [ -L "$NEW" ]; then
-            echo "::error::the snapshot artifact is missing or not a regular file"
-            exit 1
-          fi
-          python3 -I - "$NEW" "$SNAPSHOT" "$MAX_SNAPSHOT_BYTES" <<'PY'
-          import json, os, sys
-          from datetime import datetime, timezone
-          new, old, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
-          if os.path.getsize(new) > limit:
-              sys.exit(f"snapshot is over {limit} bytes")
-          with open(new) as f:
-              doc = json.load(f)
-          if doc.get("schema") not in (1, 2):
-              sys.exit(f"unknown schema {doc.get('schema')!r}")
-          cpes = doc.get("cpes")
-          if not isinstance(cpes, dict) or not cpes:
-              sys.exit("snapshot has no CPEs")
-          when = datetime.strptime(doc["generated"], "%Y-%m-%dT%H:%M:%SZ")
-          age = datetime.now(timezone.utc) - when.replace(tzinfo=timezone.utc)
-          if not 0 <= age.total_seconds() <= 2 * 86400:
-              sys.exit(f"generated stamp {doc['generated']} is not from this run")
-          with open(old) as f:
-              old_cpes = json.load(f).get("cpes", {})
-          missing = sorted(set(old_cpes) - set(cpes))
-          if missing:
-              sys.exit(f"snapshot drops CPEs {missing}; refresh by hand with --allow-snapshot-shrink if intended")
-          print(f"artifact ok: {len(cpes)} CPEs, generated {doc['generated']}")
-          PY
+          python3 -I tools/dependency/check_snapshot_refresh.py \
+            "$NEW" "$SNAPSHOT" --max-bytes "$MAX_SNAPSHOT_BYTES"
 
       - name: Commit to the bot branch, then open or update the pull request
         env:
