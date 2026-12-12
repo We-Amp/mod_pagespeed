@@ -3755,11 +3755,12 @@ jobs:
       IIS_AVOID_RUNNER: ""
     steps: &iis-sys-test-steps
       # This job runs pull request code with administrator rights. The guest
-      # password that the host's runner environment holds is for the release
-      # gates only, so it is blanked for every later step of this job.
+      # credential settings are for the release gates only, so they are
+      # blanked for every later step of this job.
       - name: Withhold the guest password
         run: |
           "CI_IIS_VM_ADMIN_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CI_IIS_VM_CRED_FILE=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # The first attempt always tests. A retry leg that lands on the runner
       # the first attempt failed on holds that runner, without testing, until
@@ -3828,6 +3829,15 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.role.outputs.role == 'test' }}
+
+      # Hermetic self-test of the guest credential helper the release gate
+      # uses (made-up values only), so a change to it is tested on pull
+      # requests.
+      - name: Guest credential helper - self-test
+        if: ${{ steps.role.outputs.role == 'test' }}
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Get-IisGuestCredential_test.ps1"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Get-IisGuestCredential self-test failed (exit $LASTEXITCODE)"; exit 1 }
 
       # Tool locations come from PATH, or from the runner's environment when
       # it provides one (docs/ci/runner-environment.md). Nothing here names a
