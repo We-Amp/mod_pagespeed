@@ -33,6 +33,8 @@ set -uo pipefail
 
 # --- REPO-SPECIFIC: the lanes ---------------------------------------------------
 LANES=(nginx_sys apache_sys)
+# How the `Diff against the base commit` step of pipeline-pr.yml lists paths.
+TODAY_DIFF_OPT='-M'
 
 # Paths no lane reads, in either port's lanes.
 NOT_SERVING_COMMON='docs/|changelog\.d/|html/|\.oss-scanner/|\.github/|\.vscode/|\.githooks/|[^/]+\.md$|THIRD-PARTY-NOTICES$|NOTICE$|LICENSE$|\.clang-format$|\.clang-tidy$|\.rat-excludes$|\.pre-commit-config\.yaml$|\.gitignore$|\.git-blame-ignore-revs$|[^/]+\.bat$|sbom/|packaging/|aspnetcore/|benchmark/|test/(net|browser|doctor|load|package-test|tools)/|test/main\.cc$|test/test_runner\.h$|test/pagespeed/(kernel|automatic|opt|system|tools|envoy)/|test/system/(envoy|cpanel|el9-selinux)/|pagespeed/envoy/|tools/(html-parse-corpus|js-minify-corpus|pack-loader-corpus|rule-pack-filter-corpus|url-corpus|dependency|sbom|changelog|console-audit|stress)/|install/(iis|debian|rpm|centos|ubuntu|upgrade_test)/'
@@ -53,10 +55,14 @@ OLD_nginx_sys='pagespeed/nginx/|test/pagespeed/nginx/|test/system/nginx/|test/sy
 OLD_apache_sys='pagespeed/apache/|test/pagespeed/apache/|test/system/automatic/|test/system/system/|pagespeed/system/|test/system/run_system_tests\.sh|test/system/setup_apache_test\.sh|test/system/external_origin/|test/system/optimizer-test-pin\.json|test/system/optimizer_lane\.sh|test/system/pagespeed_test_framework/|test/system/daemon_html/|test/system/conftest\.py|test/system/pytest\.ini|test/system/requirements\.txt|install/mod_pagespeed_test/|install/mod_pagespeed_example/|install/do_not_modify/|install/debug\.conf\.template|tools/ci/collect-systest-diagnostics\.sh'
 # --- end of the repo-specific sections -------------------------------------------
 
-# The two regexes today's filter builds for a lane.
+# The regex today's filter builds for a lane.
 old_regex() {
   local v="OLD_$1"
-  printf '^(%s|%s)' "${OLD_SERVING}" "${!v}"
+  if [ -n "${OLD_SERVING}" ]; then
+    printf '^(%s|%s)' "${OLD_SERVING}" "${!v}"
+  else
+    printf '^(%s)' "${!v}"
+  fi
 }
 
 # all_true <reason>: every output true.
@@ -86,11 +92,10 @@ head="${2:-HEAD}"
 git rev-parse -q --verify "${base}^{commit}" >/dev/null 2>&1 || all_true "base ${base} unknown"
 git rev-parse -q --verify "${head}^{commit}" >/dev/null 2>&1 || all_true "head ${head} unknown"
 # New rule: renames are not detected, so a move out of a serving path still
-# lists the path it left. Today's filter reads the default (rename-detecting)
-# list.
+# lists the path it left. Today's filter reads its own list (TODAY_DIFF_OPT).
 changed="$(git diff --no-renames --name-only "${base}...${head}" 2>/dev/null)" || all_true "diff failed"
 [ -n "${changed}" ] || all_true "empty diff"
-today_list="$(git diff -M --name-only "${base}...${head}" 2>/dev/null)" || all_true "diff failed"
+today_list="$(git diff "${TODAY_DIFF_OPT}" --name-only "${base}...${head}" 2>/dev/null)" || all_true "diff failed"
 n="$(printf '%s\n' "${changed}" | wc -l | tr -d ' ')"
 
 serving=false
