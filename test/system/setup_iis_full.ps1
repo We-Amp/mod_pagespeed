@@ -823,6 +823,9 @@ pagespeed StatisticsLogging on
 pagespeed EnableCachePurge on
 pagespeed RateLimitBackgroundFetches on
 pagespeed InPlaceResourceOptimization on
+# As in the Apache test configuration: the X-Forwarded-Proto tests
+# (test_iis_headers.py) need the module to read the header.
+pagespeed RespectXForwardedProto on
 pagespeed FetchHttps enable,allow_self_signed
 pagespeed CriticalImagesBeaconEnabled false
 pagespeed CriticalCssAboveTheFoldOnly off

@@ -1443,30 +1443,16 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 
 		log(pHttpContext, "pristine url [%s]", url);
 
-		StringPiece xf = StringPiece(pHttpContext->GetRequest()->GetHeader("X-Forwarded-Proto"));
-
 		bool https = pHttpContext->GetRequest()->GetRawHttpRequest()->pSslInfo != nullptr;
 		int port = ntohs(((PSOCKADDR_IN)pHttpContext->GetRequest()->GetLocalAddress())->sin_port);
-		bool noport = (https && port == 443) || (!https && port == 80) || xf != nullptr;
-		if (noport) {
-			// An IPv6 literal host is bracketed and holds colons of its own: only
-			// a colon after the closing bracket starts the port (iis_url_port.h).
-			const GoogleString without_port = IisUrlWithoutPort(url);
-			memcpy(url, without_port.c_str(), without_port.size() + 1);
-			url_len = static_cast<int>(without_port.size()) + 1;
+		// The port goes when it is the default one for the connection's
+		// scheme (iis_url_port.h).  X-Forwarded-Proto is applied once the
+		// options are known (CreateRequestContext).
+		const GoogleString connection_url = IisConnectionUrl(url, https, port);
+		if (connection_url.size() + 1 != static_cast<size_t>(url_len)) {
+			memcpy(url, connection_url.c_str(), connection_url.size() + 1);
+			url_len = static_cast<int>(connection_url.size()) + 1;
 			log(pHttpContext, "noport processing url [%s]", url);
-		}
-
-		if (xf != nullptr && xf.length() <= 6) {
-			StringPiece url_sp(url);
-			StringPiece::size_type colon_pos = url_sp.find(":");
-			if (colon_pos != StringPiece::npos)
-			{
-				snprintf(url, url_len + 32, "%s%s",
-				         std::string(xf.data(), xf.size()).c_str(),
-				         std::string(url_sp.substr(colon_pos)).c_str());
-				log(pHttpContext, "xf-proto processed url [%s]", url);
-			}
 		}
 
 		log(pHttpContext, "processed url [%s]", url);
@@ -3261,6 +3247,31 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			return nullptr;
 		}
 
+
+		// With RespectXForwardedProto on, X-Forwarded-Proto sets the scheme of
+		// the request URL, as on Apache and nginx.  Only the scheme changes.
+		PCSTR forwarded_proto = pHttpContext->GetRequest()->GetHeader("X-Forwarded-Proto");
+		GoogleString forwarded_url(url);
+		const IisForwardedProto forwarded = IisApplyXForwardedProto(
+			server_context->global_options()->respect_x_forwarded_proto(),
+			forwarded_proto != nullptr ? StringPiece(forwarded_proto) : StringPiece(),
+			&forwarded_url);
+		if (forwarded == IisForwardedProto::kUnsupported) {
+			server_context->message_handler()->Message(kWarning,
+				"Unsupported X-Forwarded-Proto: %s for URL %s protocol not changed.",
+				forwarded_proto, url);
+		} else if (forwarded == IisForwardedProto::kApplied &&
+			GoogleUrl(forwarded_url).IsWebValid()) {
+			char* forwarded_buffer = (char*)pHttpContext->AllocateRequestMemory(
+				static_cast<DWORD>(forwarded_url.size() + 1));
+			if (forwarded_buffer != nullptr) {
+				memcpy(forwarded_buffer, forwarded_url.c_str(), forwarded_url.size() + 1);
+				url = forwarded_buffer;
+				url_len = static_cast<int>(forwarded_url.size()) + 1;
+				gurl->Reset(forwarded_url);
+				log(pHttpContext, "xf-proto processed url [%s]", url);
+			}
+		}
 
 		bool is_resource = server_context->IsPagespeedResource(*gurl);
 
