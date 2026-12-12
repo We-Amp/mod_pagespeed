@@ -19,6 +19,7 @@
 
 #include "pagespeed/nginx/ngx_fetch_body.h"
 
+#include "pagespeed/kernel/http/fetch_limits.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -88,6 +89,59 @@ TEST(NgxFetchBodyTest, HeadResponseIsCompleteWithItsHeaders) {
 
 TEST(NgxFetchBodyTest, IncompleteHeadersAtCloseAreNotComplete) {
   EXPECT_FALSE(NgxFetchCompleteOnClose(false, false, -1, 0));
+}
+
+const int64 kMaxBody = static_cast<int64>(kMaxFetchResponseBodyBytes);
+
+TEST(NgxFetchBodyTest, AnnouncedLengthOverTheLimitIsTooLarge) {
+  // Nothing is accepted, from the first byte on.
+  NgxFetchBodyStep step = NgxFetchAcceptBody(true, kMaxBody + 1, 0, 4096);
+  EXPECT_EQ(0u, step.accept);
+  EXPECT_TRUE(step.too_large);
+  EXPECT_FALSE(step.complete);
+  step = NgxFetchAcceptBody(true, int64{1} << 62, 0, 1);
+  EXPECT_EQ(0u, step.accept);
+  EXPECT_TRUE(step.too_large);
+}
+
+TEST(NgxFetchBodyTest, BodyWithoutLengthPastTheLimitIsTooLarge) {
+  NgxFetchBodyStep step = NgxFetchAcceptBody(false, -1, kMaxBody - 10, 11);
+  EXPECT_EQ(0u, step.accept);
+  EXPECT_TRUE(step.too_large);
+  EXPECT_FALSE(step.complete);
+  step = NgxFetchAcceptBody(false, -1, kMaxBody, 1);
+  EXPECT_TRUE(step.too_large);
+}
+
+TEST(NgxFetchBodyTest, BodyExactlyAtTheLimitIsAccepted) {
+  // Announced: the last bytes complete the body.
+  NgxFetchBodyStep step = NgxFetchAcceptBody(true, kMaxBody, kMaxBody - 10, 10);
+  EXPECT_EQ(10u, step.accept);
+  EXPECT_TRUE(step.complete);
+  EXPECT_FALSE(step.overflow);
+  EXPECT_FALSE(step.too_large);
+  // Without a length: reaching the limit is fine, passing it is not.
+  step = NgxFetchAcceptBody(false, -1, kMaxBody - 10, 10);
+  EXPECT_EQ(10u, step.accept);
+  EXPECT_FALSE(step.complete);
+  EXPECT_FALSE(step.too_large);
+}
+
+TEST(NgxFetchBodyTest, OverflowPastAnAnnouncedLengthIsNotTooLarge) {
+  // Bytes past an announced length under the limit stay an overflow, even
+  // when the bytes read would pass the limit.
+  NgxFetchBodyStep step = NgxFetchAcceptBody(true, kMaxBody, kMaxBody - 1, 64);
+  EXPECT_EQ(1u, step.accept);
+  EXPECT_TRUE(step.complete);
+  EXPECT_TRUE(step.overflow);
+  EXPECT_FALSE(step.too_large);
+}
+
+TEST(NgxFetchBodyTest, BodiesUnderTheLimitAreNeverTooLarge) {
+  EXPECT_FALSE(NgxFetchAcceptBody(true, 100, 0, 50).too_large);
+  EXPECT_FALSE(NgxFetchAcceptBody(true, 100, 90, 30).too_large);
+  EXPECT_FALSE(NgxFetchAcceptBody(true, 0, 0, 5).too_large);
+  EXPECT_FALSE(NgxFetchAcceptBody(false, -1, 1000, 4096).too_large);
 }
 
 }  // namespace
