@@ -29,6 +29,55 @@ bool IisHasForwardingHeaders(
   return false;
 }
 
+// URL Rewrite adds X-Original-URL to a request an inbound rule rewrites;
+// X-Rewrite-URL is the same header from other in-process rewriters.
+const char* const kIisRewriteAddedHeaders[] = {
+    "X-Original-URL",
+    "X-Rewrite-URL",
+};
+const int kIisRewriteAddedHeaderCount =
+    sizeof(kIisRewriteAddedHeaders) / sizeof(kIisRewriteAddedHeaders[0]);
+
+namespace {
+
+const char kArrivalForwarded[] = "a1";
+const char kArrivalDirect[] = "a0";
+
+bool IsRewriteAddedHeader(const char* name) {
+  for (int i = 0; i < kIisRewriteAddedHeaderCount; ++i) {
+    if (StringCaseEqual(name, kIisRewriteAddedHeaders[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+const char* IisArrivalForwardingRecord(bool had_forwarding_headers) {
+  return had_forwarding_headers ? kArrivalForwarded : kArrivalDirect;
+}
+
+bool IisRequestIsRelayed(const std::function<bool(const char*)>& has_header,
+                         StringPiece arrival_record) {
+  const bool record_valid = arrival_record == kArrivalForwarded ||
+                            arrival_record == kArrivalDirect;
+  if (record_valid && arrival_record == kArrivalForwarded) {
+    return true;
+  }
+  for (int i = 0; i < kIisForwardingHeaderCount; ++i) {
+    const char* name = kIisForwardingHeaders[i];
+    if (record_valid && IsRewriteAddedHeader(name)) {
+      // Not there on arrival (the record says so): added on this server.
+      continue;
+    }
+    if (has_header(name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool IisIsLocalRequest(bool peer_is_loopback, StringPiece remote_ip,
                        StringPiece local_ip, bool has_forwarding_headers,
                        bool treat_proxied_as_local) {
