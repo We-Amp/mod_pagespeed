@@ -19,6 +19,7 @@
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 
+#include <initializer_list>
 #include <memory>
 
 #include "net/instaweb/rewriter/public/server_context.h"
@@ -215,6 +216,19 @@ const char kFetchLatencyHistogram[] = "Pagespeed Resource Latency Histogram";
 const char kRewriteLatencyHistogram[] = "Rewrite Latency Histogram";
 const char kBackendLatencyHistogram[] =
     "Backend Fetch First Byte Latency Histogram";
+
+// The histograms above use two-significant-digit buckets
+// (Histogram::SetTwoDigitBuckets): one unit wide below 100, then never wider
+// than a tenth of their lower bound. The millisecond ones go up to 10^6 ms
+// (about 17 minutes), which covers every beacon value accepted (at most 10
+// minutes, see server_context.cc) and any realistic fetch or rewrite. CLS
+// arrives in milli-units and is accepted up to 100000, so it gets the same
+// upper bound: values below 100 (a CLS under 0.1) keep a bucket of their own
+// and the 0.1 and 0.25 thresholds are bucket edges. Negative values, which a
+// clock going backwards can produce for the latencies, land in the bottom
+// catcher bucket and still count towards the minimum.
+const int kMsHistogramMaxPowerOfTen = 6;
+const int kClsMilliHistogramMaxPowerOfTen = 6;
 
 // TimedVariable names.
 const char kTotalFetchCount[] = "total_fetch_count";
@@ -529,14 +543,15 @@ void RewriteStats::InitStats(Statistics* statistics) {
   statistics->AddVariable(kNumCacheControlRewritableResources);
   statistics->AddVariable(kNumCacheControlNotRewritableResources);
   statistics->AddVariable(kNumFlushes);
-  statistics->AddHistogram(kBeaconTimingsMsHistogram);
-  statistics->AddHistogram(kBeaconLcpMsHistogram);
-  statistics->AddHistogram(kBeaconClsMilliHistogram);
-  statistics->AddHistogram(kBeaconInpMsHistogram);
-  statistics->AddHistogram(kBeaconTtfbMsHistogram);
-  statistics->AddHistogram(kFetchLatencyHistogram);
-  statistics->AddHistogram(kRewriteLatencyHistogram);
-  statistics->AddHistogram(kBackendLatencyHistogram);
+  for (const char* name :
+       {kBeaconTimingsMsHistogram, kBeaconLcpMsHistogram, kBeaconInpMsHistogram,
+        kBeaconTtfbMsHistogram, kFetchLatencyHistogram,
+        kRewriteLatencyHistogram, kBackendLatencyHistogram}) {
+    statistics->AddHistogram(name)->SetTwoDigitBuckets(
+        kMsHistogramMaxPowerOfTen);
+  }
+  statistics->AddHistogram(kBeaconClsMilliHistogram)
+      ->SetTwoDigitBuckets(kClsMilliHistogramMaxPowerOfTen);
   statistics->AddVariable(kFallbackResponsesServed);
   statistics->AddVariable(kProactivelyFreshenUserFacingRequest);
   statistics->AddVariable(kFallbackResponsesServedWhileRevalidate);
@@ -725,16 +740,6 @@ RewriteStats::RewriteStats(bool has_waveforms, Statistics* stats,
       total_rewrite_count_(stats->GetTimedVariable(kTotalRewriteCount)),
       num_rewrites_executed_(stats->GetTimedVariable(kRewritesExecuted)),
       num_rewrites_dropped_(stats->GetTimedVariable(kRewritesDropped)) {
-  // Timers are not guaranteed to go forward in time, however
-  // Histograms will CHECK-fail given a negative value unless
-  // EnableNegativeBuckets is called, allowing bars to be created with
-  // negative x-axis labels in the histogram.
-  // TODO(sligocki): Any reason not to set this by default for all Histograms?
-  beacon_timings_ms_histogram_->EnableNegativeBuckets();
-  fetch_latency_histogram_->EnableNegativeBuckets();
-  rewrite_latency_histogram_->EnableNegativeBuckets();
-  backend_latency_histogram_->EnableNegativeBuckets();
-
   for (auto& counter_name : kWaveFormCounters) {
     if (has_waveforms) {
       thread_queue_depths_.push_back(
