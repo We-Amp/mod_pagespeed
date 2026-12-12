@@ -96,8 +96,10 @@ DaemonHtmlServeState EvaluateDaemonHtmlServe(const DaemonHtmlServeInputs& in) {
   } else if (in.configured_agent_optimize) {
     add(DaemonHtmlServeGap::kModuleReportOnly);
   }
-  state.policy_unstamped =
-      in.library && in.set14 && in.set15 && !in.policy_stamped;
+  // Only a configuration that serves needs the stamp: a port that runs a
+  // configuration report-only never applies its policy settings.
+  state.policy_unstamped = in.serve_mode && in.agent_optimize && in.library &&
+                           in.set14 && in.set15 && !in.policy_stamped;
   // The worker: only once the module asks to serve, as before.
   const bool reads_worker = DaemonHtmlServeReadsWorker(in);
   if (reads_worker) {

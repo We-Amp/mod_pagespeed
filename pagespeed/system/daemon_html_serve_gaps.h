@@ -20,8 +20,9 @@ namespace net_instaweb {
 // THE SINGLE SOURCE.  The admin console (console/src/lib/utils/html-cache.ts,
 // HTML_CACHE_GAPS) carries a copy of the module rows, and
 // test/doctor/serve_gap_tables.py fails CI when a copy drifts from
-// kDaemonHtmlServeGapTable.  Every module row has a 0/1 statistic,
-// daemon_html_serve_gap_<code> (RewriteStats::kDaemonHtmlServeGapCodes).
+// kDaemonHtmlServeGapTable.  Every module row has a gauge,
+// daemon_html_serve_gap_<code> (RewriteStats::kDaemonHtmlServeGapCodes): the
+// number of engines (one per virtual host and server process) with the gap.
 enum class DaemonHtmlServeGap {
   kLibraryMissing,
   kLibraryBelow15,
@@ -110,8 +111,9 @@ bool DaemonHtmlServeReadsWorker(const DaemonHtmlServeInputs& in);
 
 struct DaemonHtmlServeState {
   DaemonHtmlServeGaps gaps = 0;
-  // Not an operator gap: the configuration's policy settings were not
-  // applied, so nothing is stored or served (fails closed).
+  // Not an operator gap: a configuration that serves (serve mode and
+  // AgentOptimize on) had its policy settings not applied, so nothing is
+  // stored or served (fails closed).
   bool policy_unstamped = false;
   bool serving = false;
 };
