@@ -118,3 +118,7 @@ class TestForwardedProtoOnNonDefaultPort:
         assert "xfp-marker" in response.text and "   " not in response.text, (
             f"mapped site: {path} is not the optimized stylesheet:\n"
             f"{response.text[:500]}")
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
