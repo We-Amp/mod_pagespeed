@@ -430,6 +430,44 @@ def worker_state_mismatches(want: dict, stated: dict) -> List[str]:
     return out
 
 
+def breaker_rearm_target(status: dict) -> Optional[str]:
+    """The "<generation>:<trip time>" a re-arm names for the breaker status
+    `status` (a GET /pagespeed_admin/html_cache_breaker answer), or None when
+    there is nothing to re-arm yet. The console's rule: a record that cannot
+    be read is cleared by naming 0:0; otherwise only a trip that is in the
+    record can be re-armed.
+
+    The status's "state" is not enough: a process runs tripped as soon as
+    its own invariant counter moves, before its trip is written (the status
+    then says "write_pending" and its "record" is still the armed one), and
+    a process that read a stronger record without adopting it yet runs at
+    that state too. Re-arming the record such a status names re-arms
+    nothing: the server answers "not tripped", or "refused" once the trip
+    lands."""
+    if not status.get("available"):
+        return None
+    if status.get("unreadable"):
+        return "0:0"
+    record = status.get("record") or {}
+    if record.get("state") in (None, "armed") or "generation" not in record:
+        return None
+    return f"{record['generation']}:{int(record['trip_time_s'])}"
+
+
+def rearm_answer_failure(target: str, status: int, body: bytes) -> Optional[str]:
+    """Why the answer to a re-arm of `target` did not re-arm the breaker, or
+    None when it did. The server answers 200 with {"success": false} for a
+    re-arm it refused or could not write, so the outcome is read from the
+    body."""
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    if status == 200 and isinstance(answer, dict) and answer.get("outcome") == "rearmed":
+        return None
+    return f"re-arm {target} answered {status}: {body[:300]!r}"
+
+
 class Provider(abc.ABC):
     """One server lane, as the conformance runner drives it.
 
