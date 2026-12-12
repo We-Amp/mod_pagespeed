@@ -19,35 +19,84 @@
 
 namespace net_instaweb {
 
+namespace {
+
+// Blocks every signal on the calling thread while it lives, then restores
+// the mask.  A prefork child's stop handler runs on the request thread and
+// destroys the runner; it must never run while that thread holds the
+// runner's lock or waits on it.  Nothing on Windows.
+class ScopedSignalBlock {
+ public:
+  ScopedSignalBlock() {
+#ifndef _WIN32
+    sigset_t all;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &previous_);
+#endif
+  }
+  ~ScopedSignalBlock() {
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &previous_, nullptr);
+#endif
+  }
+  ScopedSignalBlock(const ScopedSignalBlock&) = delete;
+  ScopedSignalBlock& operator=(const ScopedSignalBlock&) = delete;
+
+ private:
+#ifndef _WIN32
+  sigset_t previous_;
+#endif
+};
+
+}  // namespace
+
 DaemonHtmlTickRunner::~DaemonHtmlTickRunner() { ShutDown(); }
+
+bool DaemonHtmlTickRunner::StartThreadLocked() {
+  if (thread_.joinable()) return true;
+  // The caller blocks every signal, so the thread starts with none, before
+  // Run blocks them too.
+  try {
+    thread_ = std::thread([this] { Run(); });
+  } catch (const std::exception&) {
+    return false;
+  }
+  return true;
+}
 
 bool DaemonHtmlTickRunner::Post(Tick tick, std::function<void()> work) {
   const int kind = static_cast<int>(tick);
+  // Declared first: the mask is restored after the lock is released.
+  ScopedSignalBlock no_signals;
   std::lock_guard<std::timed_mutex> lock(mutex_);
   if (stopping_ || busy_[kind]) return false;
-  if (!thread_.joinable()) {
-#ifndef _WIN32
-    // Started with every signal blocked, so none reaches it before Run
-    // blocks them too.
-    sigset_t all, previous;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &previous);
-#endif
-    bool started = true;
-    try {
-      thread_ = std::thread([this] { Run(); });
-    } catch (const std::exception&) {
-      started = false;
-    }
-#ifndef _WIN32
-    pthread_sigmask(SIG_SETMASK, &previous, nullptr);
-#endif
-    if (!started) return false;
-  }
+  if (!StartThreadLocked()) return false;
   busy_[kind] = true;
   queue_.push_back(Item{tick, std::move(work)});
   wake_.notify_one();
   return true;
+}
+
+void DaemonHtmlTickRunner::AdoptOnTickThread(DaemonHtmlEngine* engine) {
+  const int kind = static_cast<int>(Tick::kBreaker);
+  // Declared first: the mask is restored after the lock is released, so no
+  // stop handler runs while this thread holds the lock or waits.
+  ScopedSignalBlock no_signals;
+  std::unique_lock<std::timed_mutex> lock(mutex_);
+  // A breaker tick queued or running adopts the re-arm when it reads the
+  // record; this request does not wait for it.
+  if (stopping_ || busy_[kind]) return;
+  if (!StartThreadLocked()) return;
+  busy_[kind] = true;
+  // Ahead of a queued purge poll or statistics tick.
+  queue_.push_front(
+      Item{Tick::kBreaker, [engine] { engine->OnBreakerTick(); }});
+  wake_.notify_one();
+  const uint64 target = breaker_ticks_done_ + 1;
+  breaker_done_.wait_for(
+      lock,
+      std::chrono::milliseconds(std::max<int64>(0, adopt_wait_ms_.load())),
+      [this, target] { return breaker_ticks_done_ >= target; });
 }
 
 void DaemonHtmlTickRunner::Run() {
@@ -73,6 +122,10 @@ void DaemonHtmlTickRunner::Run() {
     lock.lock();
     running_ = false;
     busy_[static_cast<int>(item.tick)] = false;
+    if (item.tick == Tick::kBreaker) {
+      ++breaker_ticks_done_;
+      breaker_done_.notify_all();
+    }
     idle_.notify_all();
   }
 }
@@ -83,21 +136,12 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
   // read is a tick old, before any tick is posted: the serve decision then
   // finds it fresh, and the two never contend for it.  A raise applies at
   // once.  A re-arm (a record of a newer generation) only a breaker tick can
-  // adopt, as it reads the purge epoch first: the first request in this
-  // process that finds it runs that tick here, so it is decided on the
-  // re-armed state as before.  Requests that find it meanwhile wait for that
-  // tick (or for a breaker tick the tick thread is running) on
-  // breaker_mutex_.  The tick can wait for the record and the purge-epoch
-  // file; while the epoch cannot be read, the re-arm is not adopted and the
-  // check repeats at most once per breaker tick interval (5 s at most).
-  // These are the only ticks a request ever waits for.
+  // adopt, as it reads the purge epoch first: it goes to the tick thread,
+  // and this request waits for it at most the adopt wait, or not at all
+  // while a breaker tick is already queued or running.
   bool needs_tick = false;
   if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
-    std::lock_guard<std::mutex> lock(breaker_mutex_);
-    // Another request, or the tick thread, may have adopted it meanwhile.
-    if (!engine->RefreshBreakerBeforeServe(&needs_tick) && needs_tick) {
-      engine->OnBreakerTick();
-    }
+    AdoptOnTickThread(engine);
   }
   // One request in each process claims each due tick; the others go on.
   const int64 poll_ms =
@@ -113,10 +157,7 @@ void DaemonHtmlTickRunner::PostDue(DaemonHtmlEngine* engine, int64 now_ms,
     Post(Tick::kStatistics, [engine] { engine->OnStatisticsTick(); });
   }
   if (engine->BreakerTickDue(cache_flush_poll_interval_sec)) {
-    Post(Tick::kBreaker, [this, engine] {
-      std::lock_guard<std::mutex> lock(breaker_mutex_);
-      engine->OnBreakerTick();
-    });
+    Post(Tick::kBreaker, [engine] { engine->OnBreakerTick(); });
   }
 }
 

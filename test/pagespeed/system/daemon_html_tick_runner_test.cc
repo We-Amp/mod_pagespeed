@@ -60,9 +60,19 @@ class Gate {
     std::unique_lock<std::mutex> lock(mutex_);
     return cv_.wait_for(lock, kGiveUp, [this] { return open_; });
   }
+  bool WaitOpenFor(int64 ms) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, std::chrono::milliseconds(ms),
+                        [this] { return open_; });
+  }
   bool is_open() {
     std::lock_guard<std::mutex> lock(mutex_);
     return open_;
+  }
+  // Only while nothing waits at it.
+  void Reset() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    open_ = false;
   }
 
  private:
@@ -246,16 +256,34 @@ class SlowEpochAbi : public InjectedVerdictDaemonAbi {
   mutable std::atomic<int> reads_done{0};
 };
 
+// A record file whose lock another process holds, or a hung disk: once
+// held, the tick's waiting read (DaemonHtmlTripStore::Read) waits until the
+// test releases it.  The no-wait read never waits.
+struct ReadHold {
+  std::atomic<bool> held{false};
+  Gate reading;
+  Gate release;
+};
+
 // The breaker's record, kept in memory and shared by the engines of one
 // test as the record file is by a server's processes, whose no-wait read
-// can be made to find the lock held or the file unreadable.
+// can be made to find the lock held or the file unreadable, and whose
+// waiting read can be held (`hold`, may be null).
 class PeekFaultStore : public DaemonHtmlTripStore {
  public:
   PeekFaultStore(std::shared_ptr<DaemonHtmlTripStore> inner,
-                 std::atomic<bool>* busy, std::atomic<bool>* unreadable)
-      : inner_(std::move(inner)), busy_(busy), unreadable_(unreadable) {}
+                 std::atomic<bool>* busy, std::atomic<bool>* unreadable,
+                 ReadHold* hold)
+      : inner_(std::move(inner)),
+        busy_(busy),
+        unreadable_(unreadable),
+        hold_(hold) {}
   DaemonHtmlTripRead Read(DaemonHtmlTripRecord* record,
                           bool wait_for_empty) override {
+    if (hold_ != nullptr && hold_->held.load()) {
+      hold_->reading.Open();
+      hold_->release.WaitOpen();
+    }
     return inner_->Read(record, wait_for_empty);
   }
   DaemonHtmlTripRead TryRead(DaemonHtmlTripRecord* record) override {
@@ -274,6 +302,25 @@ class PeekFaultStore : public DaemonHtmlTripStore {
   std::shared_ptr<DaemonHtmlTripStore> inner_;
   std::atomic<bool>* busy_;
   std::atomic<bool>* unreadable_;
+  ReadHold* hold_;
+};
+
+// Runs `call` on a thread of its own, so a test can tell whether it
+// returns in time without hanging when it does not.
+class Call {
+ public:
+  explicit Call(std::function<void()> call)
+      : thread_([this, call] {
+          call();
+          returned_.Open();
+        }) {}
+  ~Call() { thread_.join(); }
+  bool ReturnedWithin(int64 ms) { return returned_.WaitOpenFor(ms); }
+  bool returned() { return returned_.is_open(); }
+
+ private:
+  Gate returned_;  // Before thread_: built first.
+  std::thread thread_;
 };
 
 class InlinePort : public DaemonHtmlPort {
@@ -316,7 +363,8 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
     return f;
   }
 
-  std::unique_ptr<DaemonHtmlEngine> NewEngine() {
+  // `held_reads`: the engine's waiting record reads honour record_hold_.
+  std::unique_ptr<DaemonHtmlEngine> NewEngine(bool held_reads = false) {
     DaemonHtmlEngine::Config config;
     config.mode = DaemonHtmlMode::kServeVariants;
     config.agent_optimize = true;
@@ -332,9 +380,10 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
     deps.handler = &handler_;
     deps.limiter = &limiter_;
     deps.budget = &budget_;
-    deps.trip_store_factory = [this](const GoogleString&) {
+    deps.trip_store_factory = [this, held_reads](const GoogleString&) {
       return std::unique_ptr<DaemonHtmlTripStore>(
-          new PeekFaultStore(record_, &record_busy_, &record_unreadable_));
+          new PeekFaultStore(record_, &record_busy_, &record_unreadable_,
+                             held_reads ? &record_hold_ : nullptr));
     };
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
@@ -351,6 +400,39 @@ class DaemonHtmlTickRunnerEngineTest : public testing::Test {
   std::shared_ptr<DaemonHtmlTripStore> record_{NewDaemonHtmlTripMemoryStore()};
   std::atomic<bool> record_busy_{false};
   std::atomic<bool> record_unreadable_{false};
+  ReadHold record_hold_;
+
+  // Another process trips the breaker's content class and re-arms it: the
+  // record now holds the next generation, armed.  Then one breaker interval
+  // passes, so the next request's peek reads the record again.
+  void ReArmElsewhere(DaemonHtmlEngine* there) {
+    const int64 trip_time_s = timer_.NowMs() / Timer::kSecondMs;
+    uint64 generation = 0;
+    ASSERT_TRUE(record_->Update(
+        DaemonHtmlTripUpdate::kTrip,
+        [&](DaemonHtmlTripRead, const DaemonHtmlTripRecord& current,
+            DaemonHtmlTripRecord* next) {
+          *next = current;
+          next->state = DaemonHtmlBreakerState::kContent;
+          next->counter = DaemonHtmlInvariant::kHitForbiddenHeader;
+          next->trip_time_s = trip_time_s;
+          generation = current.generation;
+          return true;
+        }));
+    there->OnBreakerTick();
+    DaemonHtmlRearmOutcome outcome = DaemonHtmlRearmOutcome::kFailed;
+    there->RearmBreaker(generation, trip_time_s,
+                        [&outcome](const DaemonHtmlRearmResult& result) {
+                          outcome = result.outcome;
+                        });
+    ASSERT_EQ(DaemonHtmlRearmOutcome::kRearmed, outcome);
+    timer_.AdvanceMs(6 * Timer::kSecondMs);
+  }
+
+  // The hung-disk case of AHungDiskHoldsNoRequestPastTheCap: the re-arm's
+  // adoption hangs in the record read (`epoch` false) or the purge-epoch
+  // read (`epoch` true).
+  void HungDiskCase(bool epoch);
 };
 
 // The statistics tick re-reads the site's purge epoch.  With its file's lock
@@ -412,10 +494,16 @@ TEST_F(DaemonHtmlTickRunnerEngineTest, ThePeekDecidesWhileTheTicksAreStuck) {
   EXPECT_EQ(1u, abi_.serve_requests().size());
 }
 
+// The request's tick point runs on the request's thread; the runner's own
+// clocks start at 0, so passing now_ms 0 keeps the purge-poll and statistics
+// ticks from coming due, and only breaker ticks touch the engines from the
+// tick thread in the tests below.
+constexpr int64 kNoPeriodicTicks = 0;
+
 // Another process re-arms the breaker.  Only a breaker tick can adopt the
-// re-arm (it reads the purge epoch first), so the first request here after
-// it runs that tick itself, before its serve decision, and is answered from
-// the cache again at once rather than at a later request.
+// re-arm (it reads the purge epoch first): the request that finds it hands
+// it to the tick thread and waits for it, and is answered from the cache
+// again at once rather than at a later request.
 TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestAdoptsAReArmBeforeItIsDecided) {
   std::unique_ptr<DaemonHtmlEngine> here = NewEngine();
   std::unique_ptr<DaemonHtmlEngine> there = NewEngine();
@@ -423,45 +511,131 @@ TEST_F(DaemonHtmlTickRunnerEngineTest, ARequestAdoptsAReArmBeforeItIsDecided) {
   InlinePort port;
   here->Serve(MarkdownRequest(), &port);
   ASSERT_EQ(1u, abi_.serve_requests().size());
-  // Only the synchronous part of the request's tick point runs: nothing is
-  // posted to a tick thread, so nothing else touches the engines.
-  DaemonHtmlTickRunner runner;
-  runner.ShutDown();
-
-  // A content trip in the record, adopted by the other process.
-  const int64 trip_time_s = kNowMs / Timer::kSecondMs;
-  ASSERT_TRUE(record_->Update(
-      DaemonHtmlTripUpdate::kTrip,
-      [&](DaemonHtmlTripRead, const DaemonHtmlTripRecord& current,
-          DaemonHtmlTripRecord* next) {
-        *next = current;
-        next->state = DaemonHtmlBreakerState::kContent;
-        next->counter = DaemonHtmlInvariant::kHitForbiddenHeader;
-        next->trip_time_s = trip_time_s;
-        return true;
-      }));
-  there->OnBreakerTick();
-  timer_.AdvanceMs(6 * Timer::kSecondMs);
-  runner.PostDue(here.get(), timer_.NowMs(), 5);
+  ReArmElsewhere(there.get());
+  // The peek alone cannot adopt it: the serve decision learns nothing.
   EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
             here->Serve(MarkdownRequest(), &port).kind);
   EXPECT_EQ(1u, abi_.serve_requests().size());
 
-  // The other process re-arms it.
-  DaemonHtmlRearmOutcome outcome = DaemonHtmlRearmOutcome::kFailed;
-  there->RearmBreaker(0, trip_time_s,
-                      [&outcome](const DaemonHtmlRearmResult& result) {
-                        outcome = result.outcome;
-                      });
-  ASSERT_EQ(DaemonHtmlRearmOutcome::kRearmed, outcome);
-  timer_.AdvanceMs(6 * Timer::kSecondMs);
-  // The peek alone cannot adopt it: the serve decision learns nothing.
-  here->Serve(MarkdownRequest(), &port);
-  EXPECT_EQ(1u, abi_.serve_requests().size());
-  // The request's tick point adopts it, and the request is served.
-  runner.PostDue(here.get(), timer_.NowMs(), 5);
+  DaemonHtmlTickRunner runner;
+  // Long enough for any machine: this test is about the adoption.
+  runner.set_adopt_wait_ms_for_testing(30 * 1000);
+  // This interval's periodic breaker tick is taken, so the adoption is the
+  // only tick the tick thread runs.
+  ASSERT_TRUE(here->BreakerTickDue(5));
+  runner.PostDue(here.get(), kNoPeriodicTicks, 5);
   here->Serve(MarkdownRequest(), &port);
   EXPECT_EQ(2u, abi_.serve_requests().size());
+  runner.ShutDown();
+}
+
+// While one request waits for the adoption, which hangs in the record read,
+// another request that finds the re-arm does not wait: it goes on, and is
+// not answered from the cache.  The first is served once the read ends.
+TEST_F(DaemonHtmlTickRunnerEngineTest, ASecondRequestDoesNotWait) {
+  std::unique_ptr<DaemonHtmlEngine> here = NewEngine(/*held_reads=*/true);
+  std::unique_ptr<DaemonHtmlEngine> there = NewEngine();
+  here->set_breaker_peek_before_serve(5);
+  InlinePort port;
+  ReArmElsewhere(there.get());
+  DaemonHtmlTickRunner runner;
+  runner.set_adopt_wait_ms_for_testing(60 * 1000);
+  record_hold_.held = true;
+  {
+    Call first([&] { runner.PostDue(here.get(), kNoPeriodicTicks, 5); });
+    ASSERT_TRUE(record_hold_.reading.WaitOpen());
+    Call second([&] { runner.PostDue(here.get(), kNoPeriodicTicks, 5); });
+    EXPECT_TRUE(second.ReturnedWithin(5 * 1000));
+    EXPECT_FALSE(first.returned());
+    if (second.returned()) {
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+                here->Serve(MarkdownRequest(), &port).kind);
+      EXPECT_EQ(0u, abi_.serve_requests().size());
+    }
+    record_hold_.release.Open();
+    EXPECT_TRUE(first.ReturnedWithin(30 * 1000));
+  }
+  here->Serve(MarkdownRequest(), &port);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+  runner.ShutDown();
+}
+
+// The periodic breaker tick hangs in the record read; a request that finds
+// a re-arm meanwhile does not wait behind it.
+TEST_F(DaemonHtmlTickRunnerEngineTest,
+       ARequestDoesNotWaitBehindThePeriodicBreakerTick) {
+  std::unique_ptr<DaemonHtmlEngine> here = NewEngine(/*held_reads=*/true);
+  std::unique_ptr<DaemonHtmlEngine> there = NewEngine();
+  here->set_breaker_peek_before_serve(5);
+  InlinePort port;
+  DaemonHtmlTickRunner runner;
+  runner.set_adopt_wait_ms_for_testing(60 * 1000);
+  // A breaker interval on, the periodic tick comes due and hangs.
+  timer_.AdvanceMs(6 * Timer::kSecondMs);
+  record_hold_.held = true;
+  runner.PostDue(here.get(), kNoPeriodicTicks, 5);
+  ASSERT_TRUE(record_hold_.reading.WaitOpen());
+  ReArmElsewhere(there.get());
+  {
+    Call request([&] { runner.PostDue(here.get(), kNoPeriodicTicks, 5); });
+    EXPECT_TRUE(request.ReturnedWithin(5 * 1000));
+    if (request.returned()) {
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+                here->Serve(MarkdownRequest(), &port).kind);
+      EXPECT_EQ(0u, abi_.serve_requests().size());
+    }
+    record_hold_.release.Open();
+  }
+  runner.ShutDown();
+}
+
+void DaemonHtmlTickRunnerEngineTest::HungDiskCase(bool epoch) {
+  std::unique_ptr<DaemonHtmlEngine> here = NewEngine(/*held_reads=*/true);
+  std::unique_ptr<DaemonHtmlEngine> there = NewEngine();
+  here->set_breaker_peek_before_serve(5);
+  InlinePort port;
+  ReArmElsewhere(there.get());
+  const size_t served = abi_.serve_requests().size();
+  DaemonHtmlTickRunner runner;
+  runner.set_adopt_wait_ms_for_testing(50);
+  Gate& reading = epoch ? abi_.reading : record_hold_.reading;
+  Gate& release = epoch ? abi_.release : record_hold_.release;
+  if (epoch) {
+    abi_.armed = true;
+  } else {
+    record_hold_.held = true;
+  }
+  {
+    // The adoption hangs and is never released while the requests run: each
+    // is back within the cap, and none is answered from the cache.
+    Call first([&] { runner.PostDue(here.get(), kNoPeriodicTicks, 5); });
+    EXPECT_TRUE(first.ReturnedWithin(5 * 1000));
+    EXPECT_TRUE(reading.WaitOpen());
+    if (first.returned()) {
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+                here->Serve(MarkdownRequest(), &port).kind);
+      EXPECT_EQ(served, abi_.serve_requests().size());
+    }
+    Call second([&] { runner.PostDue(here.get(), kNoPeriodicTicks, 5); });
+    EXPECT_TRUE(second.ReturnedWithin(5 * 1000));
+    release.Open();
+  }
+  runner.ShutDown();
+  abi_.armed = false;
+  record_hold_.held = false;
+  reading.Reset();
+  release.Reset();
+}
+
+TEST_F(DaemonHtmlTickRunnerEngineTest, AHungDiskHoldsNoRequestPastTheCap) {
+  {
+    SCOPED_TRACE("the record read hangs");
+    HungDiskCase(/*epoch=*/false);
+  }
+  {
+    SCOPED_TRACE("the purge-epoch read hangs");
+    HungDiskCase(/*epoch=*/true);
+  }
 }
 
 }  // namespace

@@ -31,9 +31,7 @@ class DaemonHtmlEngine;
 // Ticks run one at a time, in the order they were posted.  While a tick of
 // one kind is queued or running, another of that kind is dropped (the next
 // interval posts it again), so a slow disk never piles ticks up.  Nothing
-// posted here ever runs on the posting thread.  One exception, in PostDue:
-// a re-arm of the circuit breaker is adopted by the first request that
-// finds it, on that request (see there).
+// posted here ever runs on the posting thread.
 class DaemonHtmlTickRunner {
  public:
   enum class Tick { kPurgePoll = 0, kStatistics = 1, kBreaker = 2 };
@@ -55,12 +53,21 @@ class DaemonHtmlTickRunner {
   // BreakerTickDue says).  First, on the calling thread, reads the
   // breaker's record without waiting when the last read is a tick old
   // (DaemonHtmlEngine::RefreshBreakerBeforeServe), so the request's serve
-  // decision finds it fresh; a re-arm found that way is adopted here, by
-  // one breaker tick on the calling thread.  The engine must have the peek
-  // turned on (set_breaker_peek_before_serve) and must outlive this
-  // runner's shutdown.
+  // decision finds it fresh.  A re-arm found that way (a record of a newer
+  // generation, which only a breaker tick can adopt) is handed to the tick
+  // thread ahead of any queued tick, and the request waits for it at most
+  // the adopt wait (kAdoptWaitMs); while a breaker tick is already queued or
+  // running, the request does not wait at all.  A request not adopted in
+  // time is decided as the peek left it: not from the cache.  The engine
+  // must have the peek turned on (set_breaker_peek_before_serve) and must
+  // outlive this runner's shutdown.
   void PostDue(DaemonHtmlEngine* engine, int64 now_ms,
                int64 cache_flush_poll_interval_sec);
+
+  // The longest a request waits for the tick thread to adopt a re-arm.
+  static constexpr int64 kAdoptWaitMs = 250;
+  // Tests only: another adopt wait.
+  void set_adopt_wait_ms_for_testing(int64 ms) { adopt_wait_ms_ = ms; }
 
   // Drops every queued tick, refuses later posts, and waits up to
   // `timeout_ms` for a running tick to finish.  True when the thread is
@@ -87,11 +94,22 @@ class DaemonHtmlTickRunner {
   };
 
   void Run();
+  // With mutex_ held: starts the thread unless it runs.  False when it
+  // could not be started.
+  bool StartThreadLocked();
+  // PostDue's re-arm hand-off: queues a breaker tick of `engine` at the
+  // front and waits for it at most adopt_wait_ms_.  Returns at once while a
+  // breaker tick is queued or running, or once shutting down.
+  void AdoptOnTickThread(DaemonHtmlEngine* engine);
 
   // Timed, so a shutdown never waits for it longer than its bound.
   std::timed_mutex mutex_;
   std::condition_variable_any wake_;
   std::condition_variable_any idle_;
+  // Breaker ticks completed, and the signal of each: the adopt wait's
+  // alone (a shutdown never touches it).
+  uint64 breaker_ticks_done_ = 0;
+  std::condition_variable_any breaker_done_;
   std::deque<Item> queue_;
   // Per kind: queued or running.
   bool busy_[kTicks] = {false, false, false};
@@ -101,9 +119,7 @@ class DaemonHtmlTickRunner {
   std::atomic<bool> stopping_{false};
   std::thread thread_;
 
-  // Held around every breaker tick, on the tick thread or on a request
-  // adopting a re-arm (PostDue).
-  std::mutex breaker_mutex_;
+  std::atomic<int64> adopt_wait_ms_{kAdoptWaitMs};
 
   // When each tick was last posted, or 0.
   std::atomic<int64> last_poll_ms_{0};
