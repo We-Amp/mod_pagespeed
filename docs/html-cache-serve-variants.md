@@ -419,6 +419,77 @@ Consequences to plan for:
 - A `proxy_hide_header` does not hide a `Set-Cookie`, `Cache-Control`, `Vary`
   or `Pragma` from the store decision.
 
+## The grace window (`DaemonHtmlCacheGrace`)
+
+With an optimizer library that publishes C API 1.18, a stored page past its
+lifetime may still be answered for a while, inside a grace window, while a
+later request fetches it from the origin again. This is the cache's own
+`stale-while-revalidate`: nothing in the response says so.
+
+```apache
+ModPagespeedDaemonHtmlCacheGrace 600
+```
+
+```nginx
+pagespeed DaemonHtmlCacheGrace 600;
+```
+
+- **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
+  under `all`, and 0 for pages stored through
+  `DaemonHtmlCacheAgentDefaultMaxAge`. A value you set (0 to 86400) applies
+  to every page. `DaemonHtmlCacheGrace 0` turns it off and keeps the earlier
+  behaviour: only fresh pages are answered.
+- **Ceiling.** `DaemonHtmlCacheMaxAge` is a hard ceiling: no page, nor its
+  Markdown copy, is answered once its age reaches it, grace or not. Grace
+  adds time only for pages whose lifetime is shorter than the cap (or with
+  no cap).
+- **The origin decides first.** There is no grace for a page whose origin
+  sent `must-revalidate`, `proxy-revalidate` or `no-cache`, for one with
+  `s-maxage` but no `stale-while-revalidate`, or past the origin's own
+  `stale-while-revalidate` when it sent one (a malformed one counts as 0).
+  This follows RFC 9111 and RFC 5861 except in two narrower ways: grace is
+  never longer than the origin's `stale-while-revalidate`, and without one
+  the cache still serves stale only within your setting and the cap.
+- **The client decides too.** A request that sends `max-age` or
+  `min-fresh` in its `Cache-Control`, or a cookie the cache does not ignore,
+  gets no stale page.
+- **Refresh.** Of the requests that would get a page past its lifetime, one
+  per page per 30 seconds in each server process goes to the origin
+  instead, and its answer is stored again (or, if it can no longer be
+  stored, the stale page is removed, see below). That request gets the
+  origin's answer, whatever it is, as it would without grace. A `HEAD`
+  request and a request that prefers Markdown never refresh. A request that
+  an internal redirect sends through a front controller (nginx `try_files`
+  or `index`, an Apache per-directory rewrite) counts once. There is no
+  background fetch: under Apache prefork, with many processes, a page can
+  see up to one origin request per process per 30 seconds, never more than
+  without grace.
+- **Markdown.** A Markdown copy is answered inside the window too, but a
+  Markdown request never refreshes the page (its answer would change
+  format): a page read only as Markdown is refreshed by its HTML traffic, or
+  when its window ends.
+- **Headers.** A stale page keeps the headers it was stored with, its
+  `Cache-Control` byte for byte; `Age` is its true age, so a cache in front
+  does not add to the staleness. No `stale-*` directive and no `Warning` is
+  added. If a shared cache in front of the server ignores `Age`, an agent's
+  stale answer under the agents scope may reach other visitors through it.
+- **Purges and unsafe methods** end the window at once, as they end a fresh
+  page. The unsafe-method fence lasts the cap plus the grace window.
+- **Revocation.** A page past its lifetime is removed when its origin now
+  answers a clean `GET` with something it would not store: a `200` the
+  store refuses for a reason of the response (`private`, `no-store`,
+  `Set-Cookie`, `Vary`, no lifetime, a content rule), or any other final
+  status except `304`, `429` and a `5xx`. A fresh page keeps the earlier
+  rule (`404`, `410` and the response refusals listed under "Limits").
+- **Ports.** Apache and nginx answer HTML and Markdown inside the window;
+  IIS answers Markdown only; Envoy has no HTML cache.
+- **Access log.** Apache sets the note `pagespeed-html-cache` (use
+  `%{pagespeed-html-cache}n` in a `LogFormat`) and nginx the variable
+  `$pagespeed_html_cache`: `fresh`, `grace` (answered past its lifetime) or
+  `refresh` (sent to the origin to refresh the page).
+- **Older libraries.** With an optimizer library below C API 1.18 the
+  setting has no effect: only fresh pages are answered.
+
 ## Purging
 
 A URL purge (the purge method or `?purge=`) removes the stored page and its
@@ -490,6 +561,10 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`). |
 | `daemon_html_sidecar_write_failed`, `daemon_html_epoch_read_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
+| `daemon_html_served_stale_grace_html`, `daemon_html_served_stale_grace_markdown` | Pages and Markdown copies answered inside the grace window (parts of `daemon_html_served_html` and `daemon_markdown_served`). |
+| `daemon_html_grace_refresh` | Requests sent to the origin to refresh a page the grace window would have answered. |
+| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`, `no-cache`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `unparsed` (a page stored before the grace window; it gets grace once stored again). |
+| `daemon_html_removed_stale_refused`, `daemon_html_removed_stale_status` | Pages past their lifetime removed on a revoking answer: a `200` the store refused, or another final status. |
 
 ## IIS
 
