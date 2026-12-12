@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "AX2zzapV6L18YfYu6VTC9cPZsr9GGlivZsdgcft6mto=",
+        "bzlTransitiveDigest": "DAicGoPqeWdIiJqh5vrY5b0tEd99b8XktjQjzpfybNU=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -868,10 +868,10 @@
           "libpng": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "libpng-1.6.58",
-              "url": "https://github.com/glennrp/libpng/archive/v1.6.58.tar.gz",
+              "strip_prefix": "libpng-1.6.59",
+              "url": "https://github.com/glennrp/libpng/archive/v1.6.59.tar.gz",
               "build_file_content": "\n\n# TODO(oschaaf): we need to revisit this for linking against the system library\n# later on.\n\ngenrule(\n  name = \"copy_prebuild_header\",\n  srcs = [\"scripts/pnglibconf.h.prebuilt\"],\n  outs = [\"pnglibconf.h\"],\n  cmd = \"cp $< $@\",\n)\n\ncc_library(\n    name = \"libpng\",\n    srcs = [\n            \"png.c\",\n            \"pngerror.c\",\n            \"pngget.c\",\n            \"pngmem.c\",\n            \"pngpread.c\",\n            \"pngread.c\",\n            \"pngrio.c\",\n            \"pngrtran.c\",\n            \"pngrutil.c\",\n            \"pngset.c\",\n            \"pngtrans.c\",\n            \"pngwio.c\",\n            \"pngwrite.c\",\n            \"pngwtran.c\",\n            \"pngwutil.c\",\n    ],\n    hdrs = [\n            \"pngpriv.h\",\n            \"pnginfo.h\",\n            \"png.h\",\n            \"pngconf.h\",\n            \"pngdebug.h\",\n            \"pngstruct.h\",\n            \":copy_prebuild_header\",\n    ],\n    includes = [\".\"],\n    # Our sources include these headers as \"external/libpng/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/libpng\",\n    deps = [\"@zlib_ng//:zlib-ng\"],\n    defines = [\n              # We end up including setjmp.h directly, but libpng\n              # doesn't like that. This define tells libpng to not\n              # complain about our inclusion of setjmp.h.\n              'PNG_SKIP_SETJMP_CHECK',\n\n              # The PNG_FREE_ME_SUPPORTED define was dropped in libpng\n              # 1.4.0beta78, with its behavior becoming the default\n              # behavior.\n              # Hence, we define it ourselves for version >= 1.4.0\n              'PNG_FREE_ME_SUPPORTED',\n\n              # Disable ARM NEON optimizations since we don't compile\n              # the NEON assembly files\n              'PNG_ARM_NEON_OPT=0',\n            ],\n    visibility = [\"//visibility:public\"],\n)\n",
-              "sha256": "a9d4df463d36a6e5f9c29bd6f4967312d17e996c1854f3511f833924eb1993cf"
+              "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
             }
           },
           "libwebp": {
@@ -966,9 +966,9 @@
           "curl_src": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "curl-curl-8_22_0",
-              "url": "https://github.com/curl/curl/archive/refs/tags/curl-8_22_0.tar.gz",
-              "sha256": "222c6b5c1f368ac63aed59bce2774eb5def9e8e67e46e800be182e684d2845a3",
+              "strip_prefix": "curl-curl-8_24_0",
+              "url": "https://github.com/curl/curl/archive/refs/tags/curl-8_24_0.tar.gz",
+              "sha256": "889729e3d720d3d50aecc11a7f28ad9a84d7eb32fa548e78f212640ac47f4932",
               "build_file_content": "\nfilegroup(\n    name = \"all_srcs\",\n    srcs = glob([\"**\"]),\n    visibility = [\"//visibility:public\"],\n)\n",
               "patches": [
                 "@@//bazel:curl_boringssl_ssl_connect_8_20.patch"
