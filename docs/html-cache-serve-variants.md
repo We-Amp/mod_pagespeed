@@ -108,8 +108,44 @@ module and the worker have to agree:
     management API (enabled with `PAGESPEED_API_PORT` or
     `PAGESPEED_API_SOCKET` in the images).
 - The module needs `AgentOptimize on` and `DaemonHtmlCache serve-variants`.
-- A `LogDir` is needed for the decision log (below).
+  Set both: neither turns the other on. `AgentOptimize on` alone keeps its
+  meaning (content negotiation, no stored pages), and a serve mode without
+  `AgentOptimize on` stays in `report-only`, so turning on one never changes
+  what a site serves until the operator turns on the other.
+- `LogDir` is optional. Serving works without it; it only turns on the
+  decision log (below).
 - nginx must be 1.13.10 or later.
+
+### What is missing, and how to fix it
+
+When a piece is missing, the module logs one line for it, in this form:
+
+    DaemonHtmlCache: agent serving is off: <what>; fix: <fix>
+
+It logs one line per missing piece, so several can show at once. A line is
+logged when the state changes (and, for the module's own settings, when the
+configuration is loaded), not for each request. Each piece also has a
+statistic, `daemon_html_serve_gap_<code>`, which is 1 while the piece is
+missing and 0 otherwise, and the admin console's HTML cache panel lists the
+missing pieces under "Serving is off because". `daemon_optimizer_api_minor`
+gives the C API minor version of the loaded optimizer library (0 when none is
+loaded). The statistics are set by the last server process that checked, so
+on a server whose virtual hosts differ, read them with the log lines.
+
+| Code | Missing piece | Fix |
+|---|---|---|
+| `library_missing` | No optimizer library is loaded. | Install pagespeed-optimizer, set `DaemonSocketPath`, then restart the web server. |
+| `library_below_1_15` | The optimizer library is older than C API 1.15. | Upgrade pagespeed-optimizer to C API 1.15 or later, restart it, then restart (not reload) the web server. |
+| `module_agent_optimize_off` | A serve mode is set, but `AgentOptimize` is off. | Add `AgentOptimize on` next to `DaemonHtmlCache`, at server or virtual-host level. |
+| `module_report_only` | `AgentOptimize` is on and `DaemonHtmlCache` is `report-only`. Logged as information, not a warning: report-only is your choice. | To serve agents, set `DaemonHtmlCache serve-variants` after reading the report-only counters. |
+| `worker_config_missing` | The optimizer's `pagespeed-shared.conf` cannot be read (the optimizer has not started on this volume). | Start the optimizer on the volume named by `DaemonVolumePath`. |
+| `worker_agent_optimize_off` | The optimizer runs with agent optimization off. | Start the optimizer with `--agent-optimize` (Docker: `PAGESPEED_AGENT_OPTIMIZE=true`) and restart it. |
+| `worker_html_mode` | The optimizer does not derive Markdown copies of stored pages (an optimizer from before C API 1.17 not in a Markdown mode, or one that states it does not). | Upgrade pagespeed-optimizer (C API 1.17 derives them in `html_mode` `full`), or set `html_mode` to `markdown-static` on the optimizer. |
+| `logdir_unset` | `LogDir` is not set, so the decision log is off. Serving is not affected. | Set `LogDir` to a directory the web server user can write, for the decision log. |
+
+The optimizer's state is checked only once the module asks to serve (a serve
+mode and `AgentOptimize on`); until then, only the module's and the library's
+pieces are named.
 
 ## Turn it on
 
@@ -153,13 +189,10 @@ Do the steps in this order.
    served").
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
-   why (for example, that the worker states it does not derive Markdown copies
-   of pages this module stores, that an optimizer from
-   before C API 1.17 is not in a Markdown mode, or that the optimizer library
-   is older than C API 1.15) each time that state
-   changes, and keeps running as `report-only`;
-   `daemon_html_serve_unavailable` counts the HTML responses seen in that
-   state.
+   one line for each missing piece, with its fix (see "What is missing, and
+   how to fix it"), each time that state changes, and keeps running as
+   `report-only`; `daemon_html_serve_unavailable` counts the HTML responses
+   seen in that state.
 5. Check with a `GET` that prefers Markdown:
 
    ```sh
@@ -482,6 +515,8 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
 | `daemon_html_refused_request_header` | Requests refused for a request header (a script's request, or with optimizer C API 1.15 a header the cache key does not contain). This counter (and, with optimizer C API 1.15, `daemon_html_refused_auth`, `daemon_html_refused_cookie_request` and `daemon_html_refused_path`) counts once at the store and once at each lookup the cache makes: for a Markdown request, and, in `serve-cached-html` on a server that answers HTML requests with the stored page, for an HTML request. Only the store's count is part of `daemon_html_evaluated` and `daemon_html_refused`. |
 | `daemon_html_serve_unavailable` | HTML responses seen while the library or worker does not allow serving. |
+| `daemon_html_serve_gap_<code>` | 1 while that piece is missing, else 0 (see "What is missing, and how to fix it"). |
+| `daemon_optimizer_api_minor` | The C API minor version of the loaded optimizer library; 0 when none is loaded. |
 | `daemon_html_notify_sent`, `daemon_html_notify_limited` | Requests to the worker to derive a copy, and ones skipped by the rate limit. |
 | `daemon_markdown_served`, `daemon_markdown_not_modified` | Markdown `200` and `304` answers. |
 | `daemon_markdown_served_br`, `daemon_markdown_served_gzip`, `daemon_markdown_served_identity` | Markdown `200` answers by the coding sent (C API 1.16 libraries). |
