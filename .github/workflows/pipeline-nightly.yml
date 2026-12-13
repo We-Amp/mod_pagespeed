@@ -1638,11 +1638,21 @@ jobs:
             docker run --rm --entrypoint cat "${DOCKER_IMAGE}" /etc/passwd; } > "${RUNNER_TEMP}/ci-passwd"
           docker rm -f "${CTR}" >/dev/null 2>&1 || true
           # The IPv6 fetcher smoke needs the loopback ::1 and two host names
-          # that /etc/hosts cannot be edited for as a non-root user.
-          docker run -d --init --name "${CTR}" "${EXTRA[@]}" \
-            --sysctl net.ipv6.conf.all.disable_ipv6=0 \
-            --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
-            --add-host v6only.test:::1 --add-host dual.test:127.0.0.1 \
+          # that /etc/hosts cannot be edited for as a non-root user. A host
+          # with IPv6 disabled refuses the sysctls: the container then runs
+          # without them and that smoke is allowed to skip.
+          V6ARGS=(--add-host v6only.test:::1 --add-host dual.test:127.0.0.1)
+          if docker run --rm --entrypoint true \
+              --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+              --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
+              "${DOCKER_IMAGE}" >/dev/null 2>&1; then
+            V6ARGS+=(--sysctl net.ipv6.conf.all.disable_ipv6=0
+                     --sysctl net.ipv6.conf.lo.disable_ipv6=0)
+          else
+            echo "::notice::this host cannot enable IPv6 in the container: the IPv6 fetcher smoke may skip"
+            echo "NATIVE_IPV6_SMOKE_ALLOW_SKIP=1" >> "${GITHUB_ENV}"
+          fi
+          docker run -d --init --name "${CTR}" "${EXTRA[@]}" "${V6ARGS[@]}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${RAM_GB}g" --memory-swap="${RAM_GB}g" \
             --user "$(id -u):$(id -g)" \
@@ -1687,10 +1697,11 @@ jobs:
           EOS
 
       # Failed-reload factory handling and the native fetcher over IPv6.
-      # Both scripts fail on a skip, so a missing prerequisite is red, not
-      # silently green. They run even when the race smoke failed.
+      # A missing prerequisite is red, not silently green, except the IPv6
+      # smoke on a host that cannot enable IPv6 in a container. They run even
+      # when the race smoke failed, but not when the job was cancelled.
       - name: Run the failed-reload smoke
-        if: always() && env.CTR != ''
+        if: ${{ !cancelled() && env.CTR != '' }}
         run: |
           docker exec -i "${CTR}" bash -s <<'EOS'
           set -euo pipefail
@@ -1703,9 +1714,9 @@ jobs:
           EOS
 
       - name: Run the native fetcher IPv6 smoke
-        if: always() && env.CTR != ''
+        if: ${{ !cancelled() && env.CTR != '' }}
         run: |
-          docker exec -i "${CTR}" bash -s <<'EOS'
+          docker exec -i -e NATIVE_IPV6_SMOKE_ALLOW_SKIP "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           export WORKSPACE=/workspace
           export MODULE=/workspace/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
