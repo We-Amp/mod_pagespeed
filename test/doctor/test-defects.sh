@@ -187,6 +187,23 @@ check "agent: grace below C API 1.18: D13 passes and names DaemonHtmlCacheGrace"
 agent_stats 18; run_agent
 check "agent: grace with C API 1.18: D13 passes without the note" \
   "[ \"\$(field D13 '.status')\" = pass ] && ! field D13 '.message' | grep -q DaemonHtmlCacheGrace"
+# Auto grace (unset, or a value that is not a number) is 3600 s under the
+# agents scope, the default, and 0 under all.
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-cached-html" "DaemonHtmlCacheServeScope agents" "DaemonHtmlCacheGrace auto" "LogDir $A/logs"
+agent_stats 17; run_agent
+check "agent: auto grace, scope agents, C API 1.17: D13 passes with the note" \
+  "[ \"\$(field D13 '.status')\" = pass ] && field D13 '.message' | grep -q 'auto: 3600 s under DaemonHtmlCacheServeScope agents) needs C API 1.18'"
+agent_stats 18; run_agent
+check "agent: auto grace, scope agents, C API 1.18: no note" \
+  "[ \"\$(field D13 '.status')\" = pass ] && ! field D13 '.message' | grep -q DaemonHtmlCacheGrace"
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-cached-html" "LogDir $A/logs"
+agent_stats 17; run_agent
+check "agent: grace unset, scope agents by default, C API 1.17: D13 passes with the note" \
+  "[ \"\$(field D13 '.status')\" = pass ] && field D13 '.message' | grep -q 'auto: 3600 s under DaemonHtmlCacheServeScope agents) needs C API 1.18'"
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-cached-html" "DaemonHtmlCacheServeScope all" "DaemonHtmlCacheGrace auto" "LogDir $A/logs"
+run_agent
+check "agent: auto grace, scope all, C API 1.17: no note" \
+  "[ \"\$(field D13 '.status')\" = pass ] && ! field D13 '.message' | grep -q DaemonHtmlCacheGrace"
 agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
 agent_stats 17
 rm -f "$A/stats.json"; run_agent

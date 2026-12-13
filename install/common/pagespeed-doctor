@@ -113,7 +113,7 @@ PROCESS_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-process-scope-options$/,/^# END
 SERVER_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-server-scope-options$/,/^# END doctor-server-scope-options$/p' "$0" 2>/dev/null | sed -n 's/^#: //p') || SERVER_SCOPE_OPTIONS=""
 
 # Options whose value may be printed. Everything else shows as ***.
-VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting AgentOptimize DaemonHtmlCache DaemonHtmlCacheGrace"
+VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting AgentOptimize DaemonHtmlCache DaemonHtmlCacheGrace DaemonHtmlCacheServeScope"
 
 # The agent-serving gaps D13-D18 name, one `code|severity|what|fix` line per
 # row. A copy of kDaemonHtmlServeGapTable in
@@ -1764,15 +1764,24 @@ check_agent_chain() {
       elif [ "$_m" -lt 15 ]; then
         add_check D13 "$_title" fail library_below_1_15 S13 "$(gap_text library_below_1_15 what): C API 1.$_m" "$(gap_text library_below_1_15 fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       else
-        # A grace window set under serve-cached-html needs C API 1.18; an
-        # older library answers stored pages only while they are fresh.
+        # A grace window under serve-cached-html needs C API 1.18; an older
+        # library answers stored pages only while they are fresh. The
+        # effective grace as the module computes it (MaxGraceS): a number
+        # is used as given; unset (auto) is 3600 s under
+        # DaemonHtmlCacheServeScope agents (the default scope) and 0 under
+        # all. DaemonHtmlCacheMaxAge can still cap it per page.
         _gr=""
         _gs=$(corpus_values DaemonHtmlCacheGrace | tail -n 1)
-        if [ "$_m" -lt 18 ] && [ "$AG_MODE" = serve-cached-html ]; then
-          case "$_gs" in
-            ''|0|*[!0-9]*) ;;
-            *) _gr="; DaemonHtmlCacheGrace $_gs needs C API 1.18, so stored pages are answered only while fresh" ;;
-          esac
+        _sc=$(corpus_values DaemonHtmlCacheServeScope | tail -n 1 | tr '[:upper:]' '[:lower:]')
+        case "$_gs" in
+          ''|*[!0-9]*)
+            if [ "$_sc" = all ]; then _ge=0; else _ge=3600; fi
+            _gl="DaemonHtmlCacheGrace (auto: ${_ge} s under DaemonHtmlCacheServeScope ${_sc:-agents})" ;;
+          *) _ge=$(printf '%s' "$_gs" | sed 's/^0*//'); _ge=${_ge:-0}
+             _gl="DaemonHtmlCacheGrace $_ge" ;;
+        esac
+        if [ "$_m" -lt 18 ] && [ "$AG_MODE" = serve-cached-html ] && [ "$_ge" -gt 0 ]; then
+          _gr="; $_gl needs C API 1.18, so stored pages are answered only while fresh"
         fi
         add_check D13 "$_title" pass "" S13 "optimizer library C API 1.$_m$_gr" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       fi
