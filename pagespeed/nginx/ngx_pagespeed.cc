@@ -7554,8 +7554,8 @@ ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
 }
 
 // $pagespeed_html_cache_rule: the DaemonHtmlCachePolicy rule that matched
-// the client request's path ("<index>:<id>": its position and a short id), for a
-// log_format; not found when none did.
+// the client request's path ("<index>:<id>": its position and a short id),
+// for a log_format; not found when none did.
 ngx_int_t ps_html_cache_rule_variable(ngx_http_request_t* r,
                                       ngx_http_variable_value_t* v,
                                       uintptr_t /*data*/) {

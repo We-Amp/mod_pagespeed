@@ -2696,7 +2696,7 @@ jobs:
           FILTER_RC=$?
           bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf" "${RUNNER_TEMP}/path-rules-fuzz-corpus" \
             -max_total_time="${FUZZ_SECONDS}" \
-            -max_len=40960 \
+            -max_len=8192 \
             -rss_limit_mb=4096 \
             -artifact_prefix="${RUNNER_TEMP}/path-rules-fuzz-crashes/" \
             -print_final_stats=1

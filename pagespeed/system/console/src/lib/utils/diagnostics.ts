@@ -537,7 +537,7 @@ export const POLICY_TEXT_REMOVED = "[DaemonHtmlCachePolicy text removed]";
  * stays, the rest goes.
  */
 export function cutPolicyText(message: string): string {
-  const at = message.toLowerCase().indexOf("daemonhtmlcachepolicy");
+  const at = message.search(/daemonhtmlcachepolicy/i);
   return at < 0 ? message : `${message.slice(0, at)}${POLICY_TEXT_REMOVED}`;
 }
 

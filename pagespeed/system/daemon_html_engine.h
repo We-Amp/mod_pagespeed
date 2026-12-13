@@ -480,8 +480,9 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   virtual void NoteHtmlCacheAnswer(const char* /*answer*/) {}
   // Which DaemonHtmlCachePolicy rule matched this request's path, for the
   // server's access log: "<index>:<id>" (DaemonHtmlRuleLogValue), the
-  // rule's position and a short id.  Apache: the note pagespeed-html-cache-rule; nginx: the
-  // variable $pagespeed_html_cache_rule.  Not called when no rule matched.
+  // rule's position and a short id.  Apache: the note
+  // pagespeed-html-cache-rule; nginx: the variable $pagespeed_html_cache_rule.
+  // Not called when no rule matched.
   virtual void NoteHtmlCacheRule(const GoogleString& /*rule*/) {}
 };
 
