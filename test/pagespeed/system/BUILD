@@ -1403,6 +1403,24 @@ pagespeed_cc_test(
     ],
 )
 
+# The decision log writer thread blocks every signal, though the request
+# thread that starts it does not. A binary of its own, so it starts the writer.
+pagespeed_cc_test(
+    name = "daemon_html_decision_log_writer_signal_test",
+    srcs = ["daemon_html_decision_log_writer_signal_test.cc"],
+    data = [":libdaemon_stub_html_policy.so"],
+    shard_count = 1,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":daemon_stub_test_util",
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_decision_log",
+        "//pagespeed/system:daemon_html_engine",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The rule_packs decision log: dedup, the daily cap, retention, the date
 # rollover, and whole lines from several processes (threads on Windows)
 # appending to one file.
