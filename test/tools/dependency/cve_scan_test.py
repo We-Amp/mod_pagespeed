@@ -1565,6 +1565,89 @@ class DeclaredDepsTest(unittest.TestCase):
         self.assertIn("Drop the not_bundled entry", buf.getvalue())
 
 
+class SbomPurlPinTest(unittest.TestCase):
+    """A purl tag stays tied to the pin it was verified for, so a pin move
+    cannot leave VEX statements suppressing on the old purl."""
+
+    gen = validate_deps._gen
+
+    def dep(self, name):
+        return next(d for d in self.gen.CPP_DEPS if d["name"] == name)
+
+    def test_every_dep_forms_its_purl_at_its_pin(self):
+        resolved = self.gen.load_resolved()
+        for name, version in self.gen.cpp_dep_pins():
+            purl = self.gen.dep_purl(self.dep(name), version, resolved)
+            self.assertTrue(purl.startswith("pkg:"), name)
+
+    def test_hand_written_tags_carry_a_pin(self):
+        for dep in self.gen.CPP_DEPS:
+            if dep.get("purl") or dep.get("purl_version"):
+                self.assertIn("purl_version_pin", dep, dep["name"])
+
+    def test_moved_commit_pin_fails(self):
+        for name in ("envoy", "aom"):
+            with self.assertRaises(self.gen.PurlPinError) as cm:
+                self.gen.dep_purl(self.dep(name), "1" * 40)
+            self.assertIn("purl_version_pin", str(cm.exception))
+        # Negative control: at the recorded pin the purl forms.
+        self.assertEqual(self.gen.dep_purl(
+            self.dep("aom"), self.dep("aom")["purl_version_pin"]),
+            "pkg:generic/aom@v3.12.0")
+        # A hand-written tag without a recorded pin fails too.
+        with self.assertRaises(self.gen.PurlPinError):
+            self.gen.dep_purl({"name": "x", "repo": "o/x",
+                               "purl_version": "v1.0"}, "1.0")
+
+    def test_derived_tags_follow_the_version(self):
+        for name, version, want in (
+                ("libpng", "1.6.60", "pkg:github/glennrp/libpng@v1.6.60"),
+                ("curl", "8.25.0", "pkg:github/curl/curl@curl-8_25_0"),
+                ("pcre2", "10.50", "pkg:github/PCRE2Project/pcre2@pcre2-10.50"),
+                ("libpsl", "0.21.6", "pkg:github/rockdaboot/libpsl@0.21.6"),
+                ("nginx", "1.30.10", "pkg:generic/nginx@1.30.10")):
+            self.assertEqual(self.gen.dep_purl(self.dep(name), version), want)
+
+    def test_pin_move_reaches_validate_vex(self):
+        """The aom pin moves and its tag is re-verified (v3.13.0): the SBOM
+        purl changes, and validate-vex fails on the three aom statements
+        until they are re-evaluated."""
+        spec = importlib.util.spec_from_file_location(
+            "validate_vex", os.path.join(REPO_ROOT, "tools", "ci", "validate-vex.py"))
+        vv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vv)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.spdx.json")) as f:
+            sbom = json.load(f)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.vex.json")) as f:
+            vex = json.load(f)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "p.vex.json")
+
+        def run(doc):
+            with open(os.path.join(tmp.name, "p.spdx.json"), "w") as f:
+                json.dump(doc, f)
+            with open(path, "w") as f:
+                json.dump(vex, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(io.StringIO()):
+                return vv.validate(path), buf.getvalue()
+
+        # Negative control: the committed pair passes.
+        self.assertTrue(run(sbom)[0])
+        moved = dict(self.dep("aom"), purl="pkg:generic/aom@v3.13.0",
+                     purl_version_pin="2" * 40)
+        new_purl = self.gen.dep_purl(moved, "2" * 40)
+        for pkg in sbom["packages"]:
+            if pkg["name"] == "aom":
+                for ref in pkg["externalRefs"]:
+                    if ref["referenceType"] == "purl":
+                        ref["referenceLocator"] = new_purl
+        ok, err = run(sbom)
+        self.assertFalse(ok)
+        self.assertIn("pkg:generic/aom@v3.12.0", err)
+
+
 class SbomCpeTest(unittest.TestCase):
     """generate-sbom.py: the release number in the cpe23Type reference."""
 
