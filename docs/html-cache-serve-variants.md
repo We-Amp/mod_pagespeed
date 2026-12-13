@@ -521,9 +521,9 @@ pagespeed DaemonHtmlCacheGrace 600;
   sent `must-revalidate`, `proxy-revalidate` or `no-cache`, for one with
   `s-maxage` but no `stale-while-revalidate`, or past the origin's own
   `stale-while-revalidate` when it sent one (a malformed one counts as 0).
-  This follows RFC 9111 and RFC 5861 except in two narrower ways: grace is
-  never longer than the origin's `stale-while-revalidate`, and without one
-  the cache still serves stale only within your setting and the cap.
+  Grace is never longer than the origin's own `stale-while-revalidate`.
+  Without one, grace is bounded by `DaemonHtmlCacheGrace` and
+  `DaemonHtmlCacheMaxAge` alone.
 - **The client decides too.** A request that sends `max-age` or
   `min-fresh` in its `Cache-Control`, or a cookie the cache does not ignore,
   gets no stale page.
@@ -535,9 +535,9 @@ pagespeed DaemonHtmlCacheGrace 600;
   request and a request that prefers Markdown never refresh. A request that
   an internal redirect sends through a front controller (nginx `try_files`
   or `index`, an Apache per-directory rewrite) counts once. There is no
-  background fetch: under Apache prefork, with many processes, a page can
-  see up to one origin request per process per 30 seconds, never more than
-  without grace.
+  background fetch: under Apache prefork, with many processes, each process
+  has its own 30-second window, so a page can see up to one refresh request
+  per process per 30 seconds.
 - **Markdown.** Under `serve-cached-html` (on IIS, under `serve-variants`
   too) a Markdown copy is answered inside the window as well, but a
   Markdown request never refreshes the page (its answer would change
@@ -546,10 +546,11 @@ pagespeed DaemonHtmlCacheGrace 600;
 - **Headers.** A stale HTML page is sent with the same headers as a fresh
   answer of that page, `Cache-Control` included; a `stale-*` directive
   appears only if the origin sent it. A stale Markdown copy is sent with the
-  same fixed Markdown header set as a fresh one. `Age` is its true age, so a
-  cache in front does not add to the staleness. No `Warning` is added. If a
-  shared cache in front of the server ignores `Age`, an agent's stale answer
-  under the agents scope may reach other visitors through it.
+  same fixed Markdown header set as a fresh one. `Age` is its true age,
+  which a cache in front that honours `Age` takes into account. No `Warning`
+  is added. If a shared cache in front of the server ignores `Age`, an
+  agent's stale answer under the agents scope may reach other visitors
+  through it.
 - **Purges and unsafe methods** end the window at once, as they end a fresh
   page. The unsafe-method fence lasts the cap plus the grace window, where
   grace applies.
