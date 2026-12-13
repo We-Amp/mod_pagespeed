@@ -148,7 +148,7 @@ class NullHost : public PackHost {
 class EofEndTags : public net_instaweb::EmptyHtmlFilter {
  public:
   void EndElement(net_instaweb::HtmlElement* element) override {
-    if (element->close_style() == net_instaweb::HtmlElement::UNCLOSED_AT_EOF) {
+    if (element->style() == net_instaweb::HtmlElement::UNCLOSED_AT_EOF) {
       const auto name = element->name_str();
       tags_.push_back("</" + std::string(name.data(), name.size()) + ">");
     }
