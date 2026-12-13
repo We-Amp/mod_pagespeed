@@ -390,9 +390,10 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_markdown_unconditional_miss_stale_page",
     "daemon_markdown_unconditional_excluded",
     "daemon_markdown_unconditional_unmapped",
-    // The agent class of each classified request (daemon_html_agent_class.h):
-    // c1, c3 and c4 partition them; c1_not_ready and signature_failed are
-    // parts of c3 and c4.
+    // The agent class of each HTML page response (daemon_html_agent_class.h),
+    // counted once per client request where AgentClassCounters is on (the
+    // default): c1, c3 and c4 partition them; c1_not_ready and
+    // signature_failed are parts of c3 and c4.
     "daemon_html_agent_class_c1",
     "daemon_html_agent_class_c3",
     "daemon_html_agent_class_c4",
@@ -450,6 +451,19 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_trip_write_failed",
     nullptr,
 };
+
+// What keeps agent serving off, one gauge each, the time (Unix seconds) a
+// virtual host was last seen with the gap, 0 for never:
+// daemon_html_serve_gap_<code>.  The codes are the module rows of
+// pagespeed/system/daemon_html_serve_gaps.cc, in its order
+// (daemon_html_serve_gaps_test checks).
+const char* const RewriteStats::kDaemonHtmlServeGapCodes[] = {
+    "library_missing",    "library_below_1_15",    "module_agent_optimize_off",
+    "module_report_only", "worker_config_missing", "worker_agent_optimize_off",
+    "worker_html_mode",   "logdir_unset",          nullptr,
+};
+const char RewriteStats::kDaemonOptimizerApiMinor[] =
+    "daemon_optimizer_api_minor";
 
 const char* const RewriteStats::kDaemonMarkdownFallthroughReasons[] = {
     // ps_html_serve_reason_name, in the library's order.
@@ -596,6 +610,13 @@ void RewriteStats::InitStats(Statistics* statistics) {
        *reason != nullptr; ++reason) {
     statistics->AddVariable(StrCat("daemon_html_would_fallthrough_", *reason));
   }
+  // Gauges, set by the HTML cache engine at each reading of its serving
+  // conditions; the console reads them raw.
+  for (const char* const* code = kDaemonHtmlServeGapCodes; *code != nullptr;
+       ++code) {
+    statistics->AddUpDownCounter(StrCat("daemon_html_serve_gap_", *code));
+  }
+  statistics->AddUpDownCounter(kDaemonOptimizerApiMinor);
   statistics->AddVariable(kIproDaemonServed);
   statistics->AddVariable(kIproDaemonServedOriginal);
   statistics->AddVariable(kIproDaemonFallthrough);

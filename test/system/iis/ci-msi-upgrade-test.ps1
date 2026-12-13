@@ -51,9 +51,10 @@
 #                            net/instaweb/public/version.h.in. Derived from
 #                            net/instaweb/public/VERSION if not supplied.
 #
-# The guest Administrator password is read from the environment variable
-# CI_IIS_VM_ADMIN_PASSWORD of the runner (docs/ci/runner-environment.md). It is
-# never a parameter, never written in this file and never printed.
+# The guest Administrator credential is read from the protected file named by
+# CI_IIS_VM_CRED_FILE (tools/ci/Get-IisGuestCredential.ps1,
+# docs/ci/runner-environment.md). It is never a parameter, never written in
+# this file and never printed.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -86,8 +87,11 @@ if ([string]::IsNullOrEmpty($VMName)) {
     Write-Error "No VM name: pass -VMName or set CI_IIS_VM_NAME in the runner environment (the checkpointed Hyper-V base image this script restores and drives)."
     exit 1
 }
-if ([string]::IsNullOrEmpty($env:CI_IIS_VM_ADMIN_PASSWORD)) {
-    Write-Error "CI_IIS_VM_ADMIN_PASSWORD is not set in the runner environment: it holds the guest Administrator password (see docs/ci/runner-environment.md)."
+. (Join-Path $PSScriptRoot '..\..\..\tools\ci\Get-IisGuestCredential.ps1')
+$cred = $null
+try { $cred = Get-IisGuestCredential } catch { Write-Error "guest credential: $($_.Exception.Message) (see docs/ci/runner-environment.md)."; exit 1 }
+if (-not $cred) {
+    Write-Error "CI_IIS_VM_CRED_FILE is not set: it names the protected file with the guest Administrator credential (see docs/ci/runner-environment.md)."
     exit 1
 }
 
@@ -147,8 +151,6 @@ $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out
 $expectOptimizer = $serviceNames -contains 'WeAmpPageSpeedOptimizer'
 Write-Host "Package carries the optimizer service: $expectOptimizer"
 $oldMsiName = if ($OldMsiPath) { Split-Path $OldMsiPath -Leaf } else { "" }
-$adminPass = ConvertTo-SecureString $env:CI_IIS_VM_ADMIN_PASSWORD -AsPlainText -Force
-$cred = New-Object System.Management.Automation.PSCredential("Administrator", $adminPass)
 
 # --- Step 1: Restore VM to clean IIS-ready state ---
 Write-Host "=== Restoring VM '$VMName' to checkpoint '$Snapshot' ==="

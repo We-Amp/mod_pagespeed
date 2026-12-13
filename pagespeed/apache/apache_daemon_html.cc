@@ -364,27 +364,17 @@ const request_rec* ClientRequest(const request_rec* r) {
 
 }  // namespace
 
-const DaemonHtmlAgentClassCounters* ApacheDaemonHtmlAgentClassCounters(
-    ApacheServerContext* context) {
-  if (context == nullptr || context->global_config()->daemon_html_cache() ==
-                                RewriteOptions::kDaemonHtmlCacheOff) {
-    return nullptr;
-  }
-  DaemonHtmlEngine* engine = context->daemon_html_engine();
-  return engine == nullptr ? nullptr : &engine->agent_class_counters();
-}
+namespace {
 
-int ApacheDaemonHtmlAgentClass(request_rec* r,
-                               const DaemonHtmlAgentClassCounters* counters) {
-  if (r == nullptr || counters == nullptr) {
-    return kDaemonHtmlAgentClassUnknown;
-  }
+// The client request's slot, created and resolved on the first call.  Null
+// only when the pool cannot hold it.
+DaemonHtmlAgentClassSlot* AgentClassSlot(request_rec* r) {
   const request_rec* client = ClientRequest(r);
   apr_pool_t* pool = client->pool;
   void* data = nullptr;
   if (apr_pool_userdata_get(&data, kAgentClassKey, pool) == APR_SUCCESS &&
       data != nullptr) {
-    return static_cast<const DaemonHtmlAgentClassSlot*>(data)->agent_class();
+    return static_cast<DaemonHtmlAgentClassSlot*>(data);
   }
   // The client request's first User-Agent line, as every other reader of
   // it takes it.
@@ -393,14 +383,46 @@ int ApacheDaemonHtmlAgentClass(request_rec* r,
           ? nullptr
           : apr_table_get(client->headers_in, HttpAttributes::kUserAgent);
   void* memory = apr_palloc(pool, sizeof(DaemonHtmlAgentClassSlot));
-  if (memory == nullptr) return kDaemonHtmlAgentClassUnknown;
+  if (memory == nullptr) return nullptr;
   // Trivially destructible: the pool's own release frees it.
   DaemonHtmlAgentClassSlot* slot = new (memory) DaemonHtmlAgentClassSlot();
-  const int agent_class =
-      slot->Resolve(user_agent == nullptr ? "" : user_agent,
-                    DaemonHtmlAgentSignature::kNone, counters);
+  slot->Resolve(user_agent == nullptr ? "" : user_agent,
+                DaemonHtmlAgentSignature::kNone);
   apr_pool_userdata_setn(slot, kAgentClassKey, apr_pool_cleanup_null, pool);
-  return agent_class;
+  return slot;
+}
+
+}  // namespace
+
+bool ApacheDaemonHtmlAgentClassAtRequest(ApacheServerContext* context) {
+  return context != nullptr &&
+         context->global_config()->daemon_html_cache() !=
+             RewriteOptions::kDaemonHtmlCacheOff &&
+         context->daemon_html_engine() != nullptr;
+}
+
+int ApacheDaemonHtmlAgentClass(request_rec* r, bool compute) {
+  if (r == nullptr || !compute) return kDaemonHtmlAgentClassUnknown;
+  DaemonHtmlAgentClassSlot* slot = AgentClassSlot(r);
+  return slot == nullptr ? kDaemonHtmlAgentClassUnknown : slot->agent_class();
+}
+
+void ApacheCountDaemonHtmlAgentPage(
+    request_rec* r, const DaemonHtmlAgentClassCounters* counters) {
+  if (r == nullptr || counters == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = AgentClassSlot(r);
+  if (slot != nullptr) slot->CountOnce(counters);
+}
+
+void ApacheCountDaemonHtmlAgentAnswer(
+    request_rec* r, const DaemonHtmlRequestFacts& facts,
+    const DaemonHtmlServeResult& result,
+    const DaemonHtmlAgentClassCounters* counters) {
+  if (!DaemonHtmlAgentAnswerMayCount(facts) ||
+      !DaemonHtmlAgentAnswerCounts(result)) {
+    return;
+  }
+  ApacheCountDaemonHtmlAgentPage(r, counters);
 }
 
 void SetApacheDaemonHtmlSslVarLookupForTesting(
@@ -554,7 +576,7 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
   facts->has_if_range = Has(in, "If-Range");
   facts->has_origin = Has(in, HttpAttributes::kOrigin);
   facts->agent_class = ApacheDaemonHtmlAgentClass(
-      r, ApacheDaemonHtmlAgentClassCounters(context));
+      r, ApacheDaemonHtmlAgentClassAtRequest(context));
   facts->ajax_marker = ApacheDaemonHtmlAjaxMarker(in);
   // For the request guard and the cookie classes (C API 1.15): every
   // request header line, the target as the client sent it, and the Cookie
@@ -575,6 +597,9 @@ void FillApacheDaemonHtmlRequestFacts(request_rec* r,
     facts->options_enabled_and_allowed = options->enabled() &&
                                          url.IsWebValid() &&
                                          options->IsAllowed(url.Spec());
+    // The <Location>, <Directory> or .htaccess value: read from the same
+    // per-directory options at the serve point and at the store.
+    facts->agent_optimize = options->agent_optimize();
     if (OptionContext::Compute(*options, &facts->option_context,
                                &facts->option_signature) !=
         OptionContextStatus::kOk) {

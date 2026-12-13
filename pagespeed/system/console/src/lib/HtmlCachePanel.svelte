@@ -17,6 +17,7 @@
     HTML_CACHE_BREAKER_TEXT as breakerText,
     configRetryDelayMs,
     htmlCacheBreakerView,
+    htmlCacheGaps,
     htmlCacheMode,
     htmlCacheServeUnavailable,
     htmlCacheSettings,
@@ -24,6 +25,7 @@
     htmlCacheView,
     rearmMessage,
     type HtmlCacheBreakerView,
+    type HtmlCacheGaps,
     servesFromStore,
     type HtmlCacheMode,
     type HtmlCacheSettings,
@@ -50,7 +52,8 @@
         configRetryAt = Date.now() + configRetryDelayMs(configFailures);
       }
     }
-    const variables = (await api.getStats()).variables;
+    const stats = await api.getStats();
+    const variables = stats.variables;
     const result = htmlCacheView(variables, mode, previousServeUnavailable, previousVariantsOnly, settings);
     previousServeUnavailable = htmlCacheServeUnavailable(variables);
     previousVariantsOnly = htmlCacheVariantsOnly(variables);
@@ -60,9 +63,15 @@
     const breaker = servesFromStore(mode)
       ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
       : null;
-    return { result, breaker, unconditional: markdownUnconditionalView(variables) };
+    return {
+      result,
+      breaker,
+      gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()),
+      unconditional: markdownUnconditionalView(variables),
+    };
   });
   const view = $derived(poll.data?.result);
+  const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
   const unconditional = $derived(poll.data?.unconditional ?? null);
   let rearmNote: string | null = $state(null);
@@ -101,6 +110,29 @@
   {#if rearmNote}<p class="note" role="status" data-testid="html-cache-breaker-rearm-result">{rearmNote}</p>{/if}
 {/snippet}
 
+{#snippet gapsSection()}
+  {#if gaps && gaps.blocking.length > 0}
+    <div data-testid="html-cache-gaps">
+      <p class="note"><strong>{text.gapsHeading}:</strong></p>
+      <ul>
+        {#each gaps.blocking as gap (gap.code)}
+          <li data-testid="html-cache-gap-{gap.code}">{gap.what}. {text.gapFix}: {gap.fix}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+  {#if gaps && gaps.notes.length > 0}
+    <div data-testid="html-cache-gap-notes">
+      <p class="note"><strong>{text.gapNotes}:</strong></p>
+      <ul>
+        {#each gaps.notes as gap (gap.code)}
+          <li data-testid="html-cache-gap-{gap.code}">{gap.what}. {gap.fix}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
+{/snippet}
+
 {#if view}
   <section class="daemon-section" id="optimizer-html-cache" aria-labelledby="optimizer-html-cache-heading">
     <h2 id="optimizer-html-cache-heading" class="section-title">{text.heading}</h2>
@@ -108,17 +140,24 @@
       <p class="note" data-testid="html-cache-off">{text.off}</p>
     {:else if view.state === "waiting"}
       <p class="note" data-testid="html-cache-waiting">{view.mode === "report-only" ? text.waitingReportOnly : text.waiting}</p>
+      {@render gapsSection()}
       {@render breakerSection()}
     {:else if view.state === "unavailable"}
-      <p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>
+      {#if gaps && gaps.blocking.length > 0}
+        {@render gapsSection()}
+      {:else}
+        <p class="note" data-testid="html-cache-unavailable">{text.unavailable}</p>
+        {@render gapsSection()}
+      {/if}
       {@render breakerSection()}
     {:else}
       <p class="note" data-testid="html-cache-mode">
         {text.mode}: {view.mode === null ? text.modeUnknown : text.modeNames[view.mode]}{view.modeInferred ? ` ${text.inferred}` : ""}.
         {view.mode === "serve-cached-html" ? text.introCached : view.mode === "serve-variants" ? text.introServe : text.intro}
       </p>
-      {#if servesFromStore(view.mode)}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
+      {#if servesFromStore(view.mode) && !gaps?.known}<p class="note" data-testid="html-cache-agent-optimize">{text.agentOptimizeOff}</p>{/if}
       <p class="note" data-testid="html-cache-log">{text.decisionLog}</p>
+      {@render gapsSection()}
       {@render breakerSection()}
       {#if view.variantsOnlyNow || view.variantsOnlyTotal > 0}
         <div data-testid={view.variantsOnlyNow ? "html-cache-variants-only" : "html-cache-variants-only-history"}>

@@ -288,6 +288,12 @@ function Run-Tests {
         if ($env:PAGESPEED_MODE_VHOSTS_PORT) {
             $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),mode_vhosts"
         }
+        # Lane fixture xfp_vhosts: setup_iis_full.ps1 creates the
+        # xfp-map and xfp-plain.example.com sites on the main site's port and
+        # exports PAGESPEED_XFP_VHOSTS_PORT.
+        if ($env:PAGESPEED_XFP_VHOSTS_PORT) {
+            $env:PAGESPEED_LANE_FIXTURES = "$($env:PAGESPEED_LANE_FIXTURES),xfp_vhosts"
+        }
     }
     # Force unbuffered output so CI runners see pytest progress in real-time
     $env:PYTHONUNBUFFERED = "1"

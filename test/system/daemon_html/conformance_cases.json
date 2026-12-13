@@ -52,7 +52,7 @@
     "state the lane's optimizer worker must publish for the row; checked, never",
     "applied), vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
-    "pagespeed_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
+    "pagespeed_off_location, agent_optimize_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
     "poll_interval_s, respect_xfp, chained_module_origin, front_controller,",
     "serve_scope (agents | all), agent_default_max_age_s, max_bytes), origin",
     "{status, headers, body_ref,",
@@ -73,6 +73,7 @@
     "keys: status,",
     "content_type, headers_exact (name -> {count, value | contains | tokens: the",
     "comma-separated list in order, names case-insensitive, spaces ignored}),",
+    "vary_lacks (tokens no Vary line names; the response may carry no Vary),",
     "headers_only (no header beyond headers_exact and the server core's",
     "transport lines Date, Server, Connection, Keep-Alive, Transfer-Encoding),",
     "headers_absent, stored (an original entry for the request URL is present",
@@ -11081,7 +11082,7 @@
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
               "log_lines": 1,
-              "log_contains": "serving is unavailable"
+              "log_contains": "agent serving is off: the optimizer library is older than C API 1.15"
             }
           },
           {
@@ -11446,7 +11447,7 @@
               ],
               "counters": {"daemon_html_serve_unavailable": 1},
               "log_lines": 1,
-              "log_contains": "states it does not derive Markdown copies"
+              "log_contains": "does not derive Markdown copies of stored pages"
             }
           },
           {
@@ -20429,6 +20430,46 @@
       }
     },
     {
+      "id": "live-gate-agent-optimize-off-location",
+      "runners": ["live"],
+      "why": "serve: no copy where AgentOptimize is off for the location",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_optimize_off_location": "/nomd/"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "vary_lacks": ["Accept"]}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 5, "expect_ready": false}}],
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "vary_lacks": ["Accept"]}
+          }
+        ]
+      }
+    },
+    {
       "id": "live-internal-redirect-never-stored",
       "runners": ["live"],
       "why": "request: a page from a named location (internal redirect) is never stored",
@@ -20495,6 +20536,43 @@
               "headers_exact": {"X-Lane-Rerouted": {"count": 1, "value": "error_page"}},
               "origin_requests_delta": 1,
               "agent_class_once": "c4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-class-markdown-answer-counts-once",
+      "runners": ["live"],
+      "why": "agent class: a Markdown answer is counted once, as a page; a HEAD is not",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "counter_delta": {"daemon_html_agent_class_c1": 0, "daemon_html_agent_class_c3": 0, "daemon_html_agent_class_c4": 0}
             }
           }
         ]

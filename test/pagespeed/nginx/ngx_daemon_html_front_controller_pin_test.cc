@@ -131,5 +131,34 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, SlotWrittenOnTheFirstPassOnly) {
                        "first_pass\";"));
 }
 
+// AgentOptimize for the location: read in the one facts builder that the
+// serve point and the store both use, from the location's options, so a
+// location with AgentOptimize off neither serves nor stores (the engine
+// reads DaemonHtmlRequestFacts::agent_optimize at both).  The live rows
+// live-gate-agent-optimize-off-location proves the behaviour.
+TEST(NgxDaemonHtmlFrontControllerPinTest, AgentOptimizeReadPerLocation) {
+  const GoogleString src = ReadStripped();
+  const GoogleString facts =
+      Body(src, "voidps_daemon_html_request_facts(ngx_http_request_t*r,");
+  ASSERT_FALSE(facts.empty());
+  EXPECT_NE(GoogleString::npos,
+            facts.find("constps_loc_conf_t*cfg_l=ps_get_loc_config(r);"
+                       "facts->agent_optimize=cfg_l!=nullptr&&cfg_l->options!="
+                       "nullptr?cfg_l->options->agent_optimize():server_"
+                       "context->global_options()->agent_optimize();"));
+  const GoogleString serve = Body(src, kServe);
+  ASSERT_FALSE(serve.empty());
+  EXPECT_NE(GoogleString::npos, serve.find("ps_daemon_html_request_facts(r,"));
+  const GoogleString start =
+      Body(src,
+           "std::unique_ptr<DaemonHtmlRecording>ps_start_daemon_html_"
+           "recording(");
+  ASSERT_FALSE(start.empty());
+  EXPECT_NE(GoogleString::npos, start.find("ps_daemon_html_request_facts(r,"));
+  // Neither overwrites it afterwards.
+  EXPECT_EQ(GoogleString::npos, serve.find("facts.agent_optimize="));
+  EXPECT_EQ(GoogleString::npos, start.find("facts.agent_optimize="));
+}
+
 }  // namespace
 }  // namespace net_instaweb

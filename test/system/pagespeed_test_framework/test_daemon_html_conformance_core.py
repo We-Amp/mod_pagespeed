@@ -566,6 +566,15 @@ class TestRowsFromTheFile:
         failures = run(ROWS["live-inm-fresh-304"], FakeProvider({"duplicate_vary"}))
         assert any("2 Vary lines" in f for f in failures), failures
 
+    def test_vary_lacks_fails_on_a_named_token_and_passes_without_one(self):
+        row = synthetic([{"request": GET_PAGE, "expect": {"vary_lacks": ["accept"]}}])
+        assert conf.validate_row(row, BODIES) == []
+        failures = run(row, FakeProvider())
+        assert any("Vary names accept" in f for f in failures), failures
+        assert run(row, FakeProvider({"no_vary_accept"})) == []
+        bad = synthetic([{"request": GET_PAGE, "expect": {"vary_lacks": ["a, b"]}}])
+        assert any("vary_lacks" in e for e in conf.validate_row(bad, BODIES))
+
     def test_a_header_outside_the_allowlist_fails(self):
         failures = run(ROWS["live-head-markdown"], FakeProvider({"extra_header"}))
         assert any("Strict-Transport-Security" in f and "outside" in f for f in failures), failures

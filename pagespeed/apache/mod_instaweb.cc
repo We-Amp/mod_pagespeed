@@ -332,6 +332,22 @@ bool is_html_like(const request_rec* request) {
   return type != nullptr && type->IsHtmlLike();
 }
 
+// AgentClassCounters: counts the client request once by agent class when its
+// response is an HTML page the module handles, a 200 of an HTML type to
+// anything but a HEAD: the output filter calls it once it has a context for
+// the response (PageSpeed on).  Counting only: nothing is copied and no HTML
+// cache engine is needed.
+void count_agent_class_page(request_rec* request,
+                            ApacheServerContext* server_context) {
+  if (server_context == nullptr || request->main != nullptr ||
+      request->header_only || request->status != HTTP_OK ||
+      server_context->global_config()->unplugged() || !is_html_like(request)) {
+    return;
+  }
+  ApacheCountDaemonHtmlAgentPage(request,
+                                 server_context->agent_class_counters());
+}
+
 // DaemonHtmlCache.  These functions read the response and never write it:
 // the body through the bytes process_bucket has already read for the
 // rewriter, the headers through copies of the tables.  The HTML cache engine
@@ -826,6 +842,9 @@ apr_status_t instaweb_out_filter(ap_filter_t* filter, apr_bucket_brigade* bb) {
       return ap_pass_brigade(filter->next, bb);
     }
     filter->ctx = context;
+    // Only a page the module handles: build_context_for_request gave a
+    // context, so PageSpeed is on for it (not off, unplugged or disallowed).
+    count_agent_class_page(request, report_context);
     if (report) {
       bool unavailable = false;
       DaemonHtmlRecording* recording = start_daemon_html_recording(
@@ -1551,9 +1570,10 @@ int pagespeed_modify_request(request_rec* r) {
   }
   ApacheTreatSelfFetchAsRemote(r);
   // The agent class, once per client request: an internal redirect runs this
-  // hook again and finds the first pass's.  Only where the HTML cache is on.
+  // hook again and finds the first pass's.  Only where the HTML cache engine
+  // reads it; counting waits for the HTML page response (instaweb_out_filter).
   ApacheDaemonHtmlAgentClass(
-      r, ApacheDaemonHtmlAgentClassCounters(server_context));
+      r, ApacheDaemonHtmlAgentClassAtRequest(server_context));
   return APACHE_OK;
 }
 

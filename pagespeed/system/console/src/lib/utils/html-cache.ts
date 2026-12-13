@@ -122,6 +122,9 @@ export const HTML_CACHE_TEXT = {
   blockingCookies:
     "The name of the cookie that blocks a request is in the decision log: look for the lines with reason cookie_request; the detail field names the cookie. Cookie values are never recorded.",
   agentOptimizeOff: "With the module's AgentOptimize off, the module only reports and no counter shows it.",
+  gapsHeading: "Serving is off because",
+  gapFix: "Fix",
+  gapNotes: "Notes",
   warnings: "Warnings",
   evaluated: "HTML responses evaluated",
   unavailableCount: "Not evaluated (unavailable)",
@@ -148,6 +151,112 @@ const REFUSED_PREFIX = "daemon_html_refused_";
 const FALLTHROUGH_PREFIX = "daemon_markdown_fallthrough_";
 const HTML_FALLTHROUGH_PREFIX = "daemon_html_fallthrough_";
 const WOULD_FALLTHROUGH_PREFIX = "daemon_html_would_fallthrough_";
+
+/**
+ * What keeps agent serving off, each with its fix: a copy of the module rows
+ * of pagespeed/system/daemon_html_serve_gaps.cc, in its order. Each has a
+ * gauge, daemon_html_serve_gap_<code>: the time (Unix seconds) a virtual host
+ * was last seen with the gap. test/doctor/serve_gap_tables.py fails
+ * CI when this copy drifts from the C++ table.
+ */
+export type HtmlCacheGapSeverity = "blocking" | "info" | "advisory";
+export interface HtmlCacheGap {
+  code: string;
+  severity: HtmlCacheGapSeverity;
+  what: string;
+  fix: string;
+}
+// BEGIN SERVE GAP TABLE
+export const HTML_CACHE_GAPS: ReadonlyArray<HtmlCacheGap> = [
+  {
+    code: "library_missing",
+    severity: "blocking",
+    what: "no optimizer library is loaded",
+    fix: "Install pagespeed-optimizer, set DaemonSocketPath, then restart the web server.",
+  },
+  {
+    code: "library_below_1_15",
+    severity: "blocking",
+    what: "the optimizer library is older than C API 1.15",
+    fix: "Upgrade pagespeed-optimizer to C API 1.15 or later, restart it, then restart (not reload) the web server.",
+  },
+  {
+    code: "module_agent_optimize_off",
+    severity: "blocking",
+    what: "AgentOptimize is off",
+    fix: "Add AgentOptimize on next to DaemonHtmlCache, at server or virtual-host level.",
+  },
+  {
+    code: "module_report_only",
+    severity: "info",
+    what: "DaemonHtmlCache is report-only",
+    fix: "To serve agents, set DaemonHtmlCache serve-variants after reading the report-only counters.",
+  },
+  {
+    code: "worker_config_missing",
+    severity: "blocking",
+    what: "the optimizer's pagespeed-shared.conf cannot be read",
+    fix: "Start the optimizer on the volume named by DaemonVolumePath.",
+  },
+  {
+    code: "worker_agent_optimize_off",
+    severity: "blocking",
+    what: "the optimizer runs with agent optimization off",
+    fix: "Start the optimizer with --agent-optimize (Docker: PAGESPEED_AGENT_OPTIMIZE=true) and restart it.",
+  },
+  {
+    code: "worker_html_mode",
+    severity: "blocking",
+    what: "the optimizer does not derive Markdown copies of stored pages",
+    fix: "Upgrade pagespeed-optimizer (C API 1.17 derives them in html_mode full), or set html_mode to markdown-static on the optimizer.",
+  },
+  {
+    code: "logdir_unset",
+    severity: "advisory",
+    what: "LogDir is not set, so the decision log is off",
+    fix: "Set LogDir to a directory the web server user can write, for the decision log.",
+  },
+];
+// END SERVE GAP TABLE
+
+export const SERVE_GAP_PREFIX = "daemon_html_serve_gap_";
+
+export interface HtmlCacheGaps {
+  /** The module publishes the gap gauges (a module from before them does not). */
+  known: boolean;
+  /** What keeps serving off, in table order. */
+  blocking: HtmlCacheGap[];
+  /** Report-only by choice, and a missing LogDir: serving is not affected by them. */
+  notes: HtmlCacheGap[];
+}
+
+/**
+ * How long a gap counts as current after a virtual host was last seen with
+ * it (kDaemonHtmlServeGapFreshS in daemon_html_serve_gaps.h). The module
+ * stamps a gap at least every 30 seconds while it has traffic; a fixed gap is
+ * no longer stamped and drops out of the list after this long.
+ */
+export const SERVE_GAP_FRESH_S = 600;
+
+/**
+ * The gaps seen recently, from GET /stats_json. Each gauge holds the time
+ * (Unix seconds) a virtual host was last seen with the gap, 0 for never.
+ * `nowMs` is the server's capture time (stats_json timestamp_ms), so the
+ * browser's clock does not matter; without it the browser's is used.
+ */
+export function htmlCacheGaps(stats: Record<string, unknown>, nowMs: number = Date.now()): HtmlCacheGaps {
+  const known = HTML_CACHE_GAPS.some((gap) => `${SERVE_GAP_PREFIX}${gap.code}` in stats);
+  const nowS = Math.floor(nowMs / 1000);
+  const set = HTML_CACHE_GAPS.filter((gap) => {
+    const seenS = count(stats, `${SERVE_GAP_PREFIX}${gap.code}`);
+    return seenS > 0 && nowS - seenS <= SERVE_GAP_FRESH_S;
+  });
+  return {
+    known,
+    blocking: set.filter((gap) => gap.severity === "blocking"),
+    notes: set.filter((gap) => gap.severity !== "blocking"),
+  };
+}
 
 /** Counters that should stay at zero; each is shown as a warning when it moves. */
 export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [

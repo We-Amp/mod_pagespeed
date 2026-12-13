@@ -333,6 +333,15 @@ cc_library(
     ],
 )
 
+# What keeps the HTML cache from serving agents, each with its fix: the single
+# source the console and pagespeed-doctor copy (test/doctor/serve_gap_tables.py).
+cc_library(
+    name = "daemon_html_serve_gaps",
+    srcs = ["daemon_html_serve_gaps.cc"],
+    hdrs = ["daemon_html_serve_gaps.h"],
+    visibility = ["//visibility:public"],
+)
+
 # The HTML cache engine: store, Markdown serve and purge fence for every port,
 # with every policy verdict from the library through the run-time binding.
 # The same LICENSING BOUNDARY as :daemon_adapter applies.
@@ -347,6 +356,7 @@ cc_library(
         ":daemon_html_breaker",
         ":daemon_html_decision_log",
         ":daemon_html_purge_observer",
+        ":daemon_html_serve_gaps",
         ":daemon_markdown_reasons",
         ":daemon_record_arm",
         ":daemon_serve_arm",
@@ -355,6 +365,19 @@ cc_library(
         "//net/instaweb/rewriter",
         "//pagespeed/kernel/base:pagespeed_base",
         "@boringssl//:crypto",
+    ],
+)
+
+# The HTML cache engine's periodic ticks on one background thread, for the
+# servers whose requests would otherwise run them inline (Apache, IIS).
+cc_library(
+    name = "daemon_html_tick_runner",
+    srcs = ["daemon_html_tick_runner.cc"],
+    hdrs = ["daemon_html_tick_runner.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":daemon_html_engine",
+        "//pagespeed/kernel/base:pagespeed_base",
     ],
 )
 
@@ -628,6 +651,7 @@ cc_library(
         "//net/instaweb:net_instaweb_lib",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
+        "//pagespeed/kernel/http:fetch_limits",
         "//bazel:curl",
     ],
 )

@@ -76,6 +76,23 @@ test.describe("Overview", () => {
     await expectNoJunk(page);
   });
 
+  test("agent traffic: HTML pages by client, with shares", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", healthy({ stats_json: F.STATS_AGENT_TRAFFIC }));
+    const card = page.getByTestId("agent-traffic-card");
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("120 HTML pages");
+    await expect(page.getByTestId("agent-traffic-known")).toContainText("30");
+    await expect(page.getByTestId("agent-traffic-known")).toContainText("25%");
+    await expect(page.getByTestId("agent-traffic-other")).toContainText("75%");
+    await expect(page.getByTestId("agent-traffic-note")).toContainText("AgentClassCounters off");
+    await expectNoJunk(page);
+  });
+
+  test("agent traffic: no card before the first counted page", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", healthy());
+    await expect(page.getByTestId("agent-traffic-card")).toHaveCount(0);
+  });
+
   test("scope falls back to the admin path when the configuration cannot be read", async ({ page }) => {
     await open(page, "pagespeed_global_admin", healthy({ config: { status: 500, body: { error: "x" } } }));
     await expect(page.getByTestId("overview-scope")).toHaveText("All virtual hosts (the whole server)");
