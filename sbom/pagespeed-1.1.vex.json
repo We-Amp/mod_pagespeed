@@ -330,48 +330,6 @@
     },
     {
       "vulnerability": {
-        "name": "CVE-2026-26740"
-      },
-      "timestamp": "2026-12-13T12:00:00Z",
-      "products": [
-        {
-          "@id": "pkg:generic/giflib@5.2.2"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "The defect is in the GIF encoder's extension handling. mod_pagespeed 1.1 reads untrusted GIFs through the streaming decoder API only; the one caller of the affected encoder function is test-only code that is never run in the product. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
-    },
-    {
-      "vulnerability": {
-        "name": "CVE-2024-45993"
-      },
-      "timestamp": "2026-12-13T12:00:00Z",
-      "products": [
-        {
-          "@id": "pkg:generic/giflib@5.2.2"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_present",
-      "impact_statement": "The defect is in the gif2rgb command-line utility. The giflib build (bazel/giflib.bzl) compiles only the library sources, none of the utilities, so the affected code is not in any artefact. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
-    },
-    {
-      "vulnerability": {
-        "name": "CVE-2026-23868"
-      },
-      "timestamp": "2026-12-13T12:00:00Z",
-      "products": [
-        {
-          "@id": "pkg:generic/giflib@5.2.2"
-        }
-      ],
-      "status": "not_affected",
-      "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "Double free in GifMakeSavedImage; the product never calls it, and the giflib decoder library does not call it either. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
-    },
-    {
-      "vulnerability": {
         "name": "CVE-2026-63380"
       },
       "timestamp": "2026-12-13T12:00:00Z",
