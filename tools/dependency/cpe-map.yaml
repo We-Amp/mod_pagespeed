@@ -35,6 +35,11 @@
 #                 refresh, so the per-PR scan stays offline. Missing/unparseable
 #                 feed -> the scan falls back to NVD findings + ignore list.
 #                 Only use a feed the upstream project itself publishes.
+#   scan_exempt   OPTIONAL. One-line reason a dep has NEITHER a CPE nor a
+#                 GitHub source repository (CPP_DEPS `repo`, which OSV's GIT
+#                 ecosystem matches). validate-deps.py fails on a dep with no
+#                 CPE, no repository and no scan_exempt, and on a scan_exempt
+#                 dep that has either (the exemption would be stale).
 #
 # CPE choices were verified against the live NVD CPE dictionary + CVE API on
 # 2026-05-24 (totalResults shown in comments). A WRONG CPE is a silent
@@ -100,6 +105,13 @@ deps:
   spdlog:
     cpe: "cpe:2.3:a:gabime:spdlog"             # NVD: 1 CVE
     release_date: "2026-01-04"                  # v1.17.0 — GitHub release published 2026-01-04
+
+  brotli:
+    cpe: "cpe:2.3:a:google:brotli"             # NVD: CPE dictionary has google:brotli 0.1.0 .. 1.2.1 (verified 2026-12-13)
+    # A dependency of Envoy, used only by the source-only Envoy filter. Envoy's
+    # registry pins a snapshot of upstream master (1.2.0-260930-42a2ed4), not a
+    # release, so the date is the snapshot commit's committer.date.
+    release_date: "2026-09-30"                  # google/brotli 42a2ed4 - commit committer.date 2026-09-30
 
   envoy:
     cpe: "cpe:2.3:a:envoyproxy:envoy"          # NVD: 95 CVEs
