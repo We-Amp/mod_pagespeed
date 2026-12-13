@@ -37,7 +37,7 @@ test.describe("Histograms page", () => {
     const headers = table.locator("thead th");
     await expect(headers.first()).toBeVisible();
     const headerTexts = await headers.allTextContents();
-    expect(headerTexts).toContain("Histogram Name");
+    expect(headerTexts).toContain("Histogram");
     expect(headerTexts).toContain("Count");
     expect(headerTexts).toContain("Avg");
 
@@ -81,16 +81,14 @@ test.describe("Histograms page", () => {
     const cells = firstRow.locator("td");
     const cellCount = await cells.count();
 
-    // Should have 10 columns: name, count, avg, stddev, min, median, max, p90, p95, p99.
+    // Ten value cells after the name: unit, count, avg, stddev, min, median,
+    // max, p90, p95, p99.
     expect(cellCount).toBe(10);
 
-    // The name cell should contain a histogram name (not concatenated numbers).
-    const nameText = await cells.nth(0).textContent();
-    expect(nameText?.trim().length).toBeGreaterThan(3);
-
-    // The count cell should be a clean number.
+    // The unit cell is a unit, and the count cell a clean number.
+    await expect(cells.nth(0)).toHaveText(/\S/);
     const countText = await cells.nth(1).textContent();
-    expect(countText?.trim()).toMatch(/^\d+$/);
+    expect(countText?.trim()).toMatch(/^[\d,]+$/);
   });
 
   test("clicking a histogram row shows its bucket detail", async ({
@@ -131,51 +129,27 @@ test.describe("Histograms page", () => {
     const totalBefore = await table.locator("tbody tr").count();
 
     // Type a filter that should match only some histograms.
-    await page.fill(".search-input", "Rewrite");
-    await page.waitForTimeout(300);
+    await page.getByLabel("Filter histograms by name").fill("Rewrite");
 
-    const totalAfter = await table.locator("tbody tr").count();
-    expect(totalAfter).toBeGreaterThan(0);
-    expect(totalAfter).toBeLessThanOrEqual(totalBefore);
+    await expect(async () => {
+      const totalAfter = await table.locator("tbody tr").count();
+      expect(totalAfter).toBeGreaterThan(0);
+      expect(totalAfter).toBeLessThan(totalBefore);
+    }).toPass({ timeout: 5000 });
 
     // The visible row should contain "Rewrite" in its name.
-    const firstName = await table
-      .locator("tbody tr")
-      .first()
-      .locator("td")
-      .first()
-      .textContent();
-    expect(firstName?.toLowerCase()).toContain("rewrite");
+    await expect(table.locator("tbody tr").first().getByRole("button")).toContainText(/rewrite/i);
   });
 
   test("auto-refresh controls work", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-
-    // Pause button should be visible (auto-refresh is on by default).
-    const pauseBtn = page.locator("button", {
-      hasText: "Pause Auto-Refresh",
-    });
-    await expect(pauseBtn).toBeVisible({ timeout: 5000 });
-
-    // Click Pause.
-    await pauseBtn.click();
-
-    // Should now show "Resume Auto-Refresh".
-    const resumeBtn = page.locator("button", {
-      hasText: "Resume Auto-Refresh",
-    });
-    await expect(resumeBtn).toBeVisible({ timeout: 3000 });
-
-    // Click Resume.
-    await resumeBtn.click();
-
-    // Should switch back to Pause.
-    await expect(pauseBtn).toBeVisible({ timeout: 3000 });
-
-    // Refresh Now button should always be visible.
-    await expect(
-      page.locator("button", { hasText: "Refresh Now" }),
-    ).toBeVisible();
+    const toggle = page.getByRole("button", { name: /^Auto-refresh · \d+ s$/ });
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
   });
 
   test("no JavaScript errors on histogram page", async ({ page }) => {
@@ -232,12 +206,11 @@ test.describe("Configuration page", () => {
   test("Refresh button reloads config", async ({ page }) => {
     await navigateTo(page, "#/configuration");
 
-    const refreshBtn = page.locator("button", { hasText: "Refresh" });
+    const refreshBtn = page.getByRole("button", { name: "Refresh", exact: true });
     await expect(refreshBtn).toBeVisible({ timeout: 5000 });
 
     // Click Refresh and verify the config is still displayed.
     await refreshBtn.click();
-    await page.waitForTimeout(1000);
 
     const pre = page.getByTestId("config-text");
     await expect(pre).toBeVisible({ timeout: 10000 });
