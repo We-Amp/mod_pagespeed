@@ -2030,29 +2030,35 @@ TEST_F(ImageRewriteTest, ResizeTargetDensityDefaultKeepsDisplayedSize) {
   EXPECT_EQ(192, dims.height());
 }
 
-TEST_F(ImageRewriteTest, ResizeTargetDensityOutOfRangeIsClamped) {
+TEST_F(ImageRewriteTest, ResizeTargetDensityKeysApartFromSameSizeAt1x) {
   options()->EnableFilter(RewriteOptions::kResizeImages);
-  options()->set_image_resize_target_density_percent(1000);
+  options()->set_image_resize_target_density_percent(200);
   rewrite_driver()->AddFilters();
-  ImageDim dims;
-  // Clamped to 300.
-  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
-                                             " width=256 height=192", &dims);
-  EXPECT_THAT(src, testing::HasSubstr("/768x576xPuzzle.jpg.pagespeed.ic."));
-  EXPECT_EQ(768, dims.width());
-  EXPECT_EQ(576, dims.height());
-}
-
-TEST_F(ImageRewriteTest, ResizeTargetDensityBelow100IsClamped) {
-  options()->EnableFilter(RewriteOptions::kResizeImages);
-  options()->set_image_resize_target_density_percent(50);
-  rewrite_driver()->AddFilters();
-  ImageDim dims;
-  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
-                                             " width=256 height=192", &dims);
-  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
-  EXPECT_EQ(256, dims.width());
-  EXPECT_EQ(192, dims.height());
+  const GoogleString initial_url = StrCat(kTestDomain, kPuzzleJpgFile);
+  AddFileToMockFetcher(initial_url, kPuzzleJpgFile, kContentTypeJpeg, 100);
+  // Both ask for 1364x1022 of the 1023x766 original. The first stays at 1x
+  // (its srcset supplies the 2x candidate), so it is not resized. The second
+  // is displayed at 682x511 and gets as much of 2x as the original has.
+  const GoogleString exempt =
+      StrCat("<img src='", initial_url, "' width=1364 height=1022 srcset='",
+             initial_url, " 2x'>");
+  const GoogleString scaled =
+      StrCat("<img src='", initial_url, "' width=682 height=511>");
+  const char kScaled[] = "/1022x766xPuzzle.jpg.pagespeed.ic.";
+  int page = 0;
+  auto src_of = [&](StringPiece html) -> GoogleString {
+    ParseUrl(StrCat(kTestDomain, "density", page++, ".html"), html);
+    StringVector srcs;
+    CollectImgSrcs("density", output_buffer_, &srcs);
+    EXPECT_EQ(1, srcs.size());
+    return srcs.empty() ? "" : srcs[0];
+  };
+  // Each order, with the other's result already cached.
+  EXPECT_EQ(initial_url, src_of(exempt));
+  EXPECT_THAT(src_of(scaled), testing::HasSubstr(kScaled));
+  lru_cache()->Clear();
+  EXPECT_THAT(src_of(scaled), testing::HasSubstr(kScaled));
+  EXPECT_EQ(initial_url, src_of(exempt));
 }
 
 TEST_F(ImageRewriteTest, ResizeTargetDensityNeverUpscales) {

@@ -5105,6 +5105,24 @@ TEST_F(RewriteOptionsTest, ImageResizeTargetDensityPercent) {
             options.ParseAndSetOptionFromName1(
                 "ImageResizeTargetDensityPercent", "2x", &msg, &handler));
   EXPECT_EQ(150, options.image_resize_target_density_percent());
+  // Values outside [100,300] are rejected at parse time and leave the
+  // setting as it was.
+  for (const char* value : {"99", "50", "0", "-100", "301", "1000"}) {
+    msg.clear();
+    EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+              options.ParseAndSetOptionFromName1(
+                  "ImageResizeTargetDensityPercent", value, &msg, &handler))
+        << value;
+    EXPECT_NE(GoogleString::npos, msg.find("[100,300]")) << msg;
+    EXPECT_EQ(150, options.image_resize_target_density_percent()) << value;
+  }
+  for (const char* value : {"100", "300"}) {
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              options.ParseAndSetOptionFromName1(
+                  "ImageResizeTargetDensityPercent", value, &msg, &handler))
+        << value;
+  }
+  EXPECT_EQ(300, options.image_resize_target_density_percent());
 }
 
 // How long a fetch with a negative rewrite deadline waits is set in the server

@@ -180,10 +180,6 @@ void SetDesiredDimensionsIfRequired(ImageDim* desired_dim,
   }
 }
 
-// Bounds of ImageResizeTargetDensityPercent; a value outside is clamped.
-constexpr int kMinTargetDensityPercent = 100;
-constexpr int kMaxTargetDensityPercent = 300;
-
 // True if a srcset value names any candidate by width ("480w").
 bool SrcSetHasWidthDescriptor(StringPiece srcset) {
   std::vector<SrcSetSlotCollection::ImageCandidate> candidates;
@@ -568,6 +564,17 @@ class ImageRewriteFilter::Context : public SingleRewriteContext {
 
   // Implements FetchOutputVariesByRequest of RewriteContext.
   bool FetchOutputVariesByRequest() const override;
+
+  // An element sized for a higher density keys its result apart from one at
+  // the displayed size with the same URL size: the two can differ when the
+  // original is smaller than the URL asks for. Empty at 100, so keys are
+  // unchanged by default.
+  GoogleString CacheKeySuffix() const override {
+    if (density_percent_ > 100) {
+      return StrCat("d", density_percent_);
+    }
+    return SingleRewriteContext::CacheKeySuffix();
+  }
 
   void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                ResponseHeaders* headers) override {
@@ -2409,9 +2416,9 @@ bool ImageRewriteFilter::ParseDimensionAttribute(const char* position,
 
 int ImageRewriteFilter::TargetDensityPercent(
     HtmlElement* element, bool is_resized_using_rendered_dimensions) {
+  // Configuration rejects values outside [100,300].
   const int configured =
-      std::clamp(driver()->options()->image_resize_target_density_percent(),
-                 kMinTargetDensityPercent, kMaxTargetDensityPercent);
+      driver()->options()->image_resize_target_density_percent();
   if (configured <= 100) {
     // Sizing to the displayed size, exactly as without this option.
     return 100;

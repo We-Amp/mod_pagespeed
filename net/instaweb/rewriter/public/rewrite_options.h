@@ -4258,7 +4258,7 @@ class RewriteOptions {
   // Options governing when to retain optimized images vs keep original
   Option<int> image_limit_optimized_percent_;
   Option<int> image_limit_resize_area_percent_;
-  Option<int> image_resize_target_density_percent_;
+  RangeBoundedOption<int, 100, 300> image_resize_target_density_percent_;
   Option<int> image_limit_rendered_area_percent_;
 
   // Options related to webp compression.
