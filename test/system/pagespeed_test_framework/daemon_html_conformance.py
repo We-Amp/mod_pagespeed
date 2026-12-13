@@ -760,9 +760,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 166
-LIVE_ROWS_PENDING = 189
+LIVE_ROWS_PENDING = 191
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 349
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 351
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -784,9 +784,11 @@ def _prefers_markdown(step: dict) -> bool:
 
 def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
     """The mode audit: every row that runs serve-variants and asks for a
-    Markdown copy, again in serve-cached-html. That mode serves the Markdown
-    copies exactly as serve-variants does (its stored-HTML answer is a request
-    without a Markdown preference), so each row must pass unchanged, with one
+    Markdown copy, again in serve-cached-html, with DaemonHtmlCacheGrace 0.
+    The audit claims parity with serve-variants only at grace 0: there that
+    mode serves the Markdown copies exactly as serve-variants does (its
+    stored-HTML answer is a request without a Markdown preference), so each
+    row must pass unchanged, with one
     exception on a port that serves cached HTML (CACHED_HTML_PORTS): there a
     request without a Markdown preference is also looked up, and the request
     policy that refuses its store refuses that lookup too, so a counter of
@@ -808,6 +810,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
         audit["id"] = f"{row['id']}-in-{AUDIT_MODE}"
         audit["mode_audit"] = row["id"]
         audit["live"]["mode"] = AUDIT_MODE
+        # The grace window is the one way serve-cached-html answers Markdown
+        # copies differently on purpose: it answers a stale copy (or a 304
+        # for it) inside the window. The copy runs with DaemonHtmlCacheGrace
+        # 0, which keeps the earlier behaviour, so it compares like with
+        # like; the grace rows cover the window itself.
+        audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
+        audit["live"]["vhost"].setdefault("grace_s", 0)
         if port in CACHED_HTML_PORTS:
             for step in audit["live"]["steps"]:
                 delta = step.get("expect", {}).get("counter_delta")

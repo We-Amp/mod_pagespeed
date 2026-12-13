@@ -542,7 +542,9 @@ pagespeed DaemonHtmlCacheGrace 600;
   too) a Markdown copy is answered inside the window as well, but a
   Markdown request never refreshes the page (its answer would change
   format): a page read only as Markdown is refreshed by its HTML traffic, or
-  when its window ends.
+  when its window ends. A conditional request whose validator matches a
+  Markdown copy answered under grace gets a `304`, as it would for a fresh
+  copy.
 - **Headers.** A stale HTML page is sent with the same headers as a fresh
   answer of that page, `Cache-Control` included; a `stale-*` directive
   appears only if the origin sent it. A stale Markdown copy is sent with the
