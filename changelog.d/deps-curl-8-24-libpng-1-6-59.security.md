@@ -10,7 +10,7 @@
   CVE-2026-111878, CVE-2026-111950, CVE-2026-111951, CVE-2026-111952,
   CVE-2026-111953, CVE-2026-111954, CVE-2026-115528, CVE-2026-124332,
   CVE-2026-124333, CVE-2026-124334, CVE-2026-124335, CVE-2026-125700 and
-  CVE-2026-125701). libpng 1.6.59 includes the fix for CVE-2026-46675 and a
-  double-free fix. The module's build and use of these libraries do not reach
-  these vulnerabilities, so this is a hardening update that keeps the bundled
+  CVE-2026-125701). libpng 1.6.59 includes the fix for CVE-2026-46675 and an
+  additional memory-safety fix. These vulnerabilities are not known to affect
+  the module as shipped, so this is a hardening update that keeps the bundled
   versions current.
