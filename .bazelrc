@@ -523,6 +523,17 @@ build:windows --features=fully_static_link
 build:windows --features=static_link_msvcrt
 build:windows --dynamic_mode=off
 
+# Download every output of a remote or disk cache hit on Windows. With the
+# default (toplevel), Bazel keeps only a reference to intermediate outputs,
+# stores it in the output base's action cache and trusts it in later builds.
+# Once the cache has evicted that blob, the build fails with "Lost inputs no
+# longer available remotely" and Bazel retries the build at once in the same
+# server; on Windows that retry fails because files of the actions it just
+# cancelled are still open ("Couldn't delete action output directory").
+# With "all", outputs are fetched when the hit happens, so a missing blob is a
+# cache miss and the action runs locally.
+build:windows --remote_download_outputs=all
+
 # Windows AddressSanitizer via clang-cl (runtime half of the Windows
 # memory-safety hardening; the compile-time half is --config=win-analyze below)
 # Detects heap/stack buffer overflows, use-after-free, use-after-return.
