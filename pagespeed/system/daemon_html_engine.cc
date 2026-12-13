@@ -18,6 +18,7 @@
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_html_decision_log.h"
+#include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_notify_params.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/system/site_cache_fragment.h"
@@ -1373,7 +1374,20 @@ struct DaemonHtmlEngine::Counters {
       would_fallthrough[*reason] =
           s->GetVariable(StrCat("daemon_html_would_fallthrough_", *reason));
     }
+    // Each the time a virtual host was last seen with the gap
+    // (SetServeGapStatistics).
+    for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+      serve_gap[static_cast<size_t>(row.gap)] =
+          row.module
+              ? s->GetUpDownCounter(StrCat("daemon_html_serve_gap_", row.code))
+              : nullptr;
+    }
+    optimizer_api_minor =
+        s->GetUpDownCounter(RewriteStats::kDaemonOptimizerApiMinor);
   }
+
+  UpDownCounter* serve_gap[static_cast<size_t>(DaemonHtmlServeGap::kCount)];
+  UpDownCounter* optimizer_api_minor;
 
   Variable* stored;
   Variable* refused_budget;
@@ -1711,6 +1725,7 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
     breaker_fresh_ms_.store(deps_.timer->NowMs());
   }
   NoteAgentDefaultIgnored();
+  NoteConfiguredGaps();
 }
 
 void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
@@ -1739,6 +1754,7 @@ void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
                          why);
 }
 
+// Writes nothing: on IIS the statistics may be gone before the engines are.
 DaemonHtmlEngine::~DaemonHtmlEngine() = default;
 
 void* DaemonHtmlEngine::Cache() const {
@@ -1748,8 +1764,12 @@ void* DaemonHtmlEngine::Cache() const {
 
 bool DaemonHtmlEngine::serving() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return set_bound_ && worker_markdown_ && worker_agent_entitled_ &&
-         !serve15_missing_;
+  return serving_;
+}
+
+DaemonHtmlServeGaps DaemonHtmlEngine::serve_gaps() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return gaps_;
 }
 
 DaemonHtmlMode DaemonHtmlEngine::UncappedMode() const {
@@ -1803,97 +1823,207 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
   // is logged by ReadServe15Condition alone.
   const bool below15 = Serve15SetMissing();
   ReadServe15Condition(log_change);
-  bool markdown = false;
-  bool entitled = false;
+  DaemonHtmlServeInputs in;
+  in.library = abi != nullptr;
+  in.set14 = set;
+  in.set15 = abi != nullptr && abi->HasHtmlServe15Set();
+  in.serve_mode = config_.mode >= DaemonHtmlMode::kServeVariants;
+  in.agent_optimize = config_.agent_optimize;
+  in.configured_serve_mode =
+      in.serve_mode ||
+      config_.configured_mode >= DaemonHtmlMode::kServeVariants;
+  in.configured_agent_optimize =
+      in.agent_optimize || config_.configured_agent_optimize;
+  in.policy_stamped = config_.policy_stamp != 0;
+  in.log_dir_set = !deps_.log_dir.empty();
   int codings = -1;
-  GoogleString reason;
-  if (!set) {
-    reason = abi == nullptr ? GoogleString("no optimizer library is loaded")
-                            : abi->HtmlServeSetUnavailableReason();
-  } else if (config_.mode < DaemonHtmlMode::kServeVariants ||
-             !config_.agent_optimize) {
-    // Nothing to serve here: the worker's state is not read at all.
-    reason = "this configuration does not serve";
-  } else if (abi->HasHtmlServe15Set() && config_.policy_stamp == 0) {
-    // Fails closed: with C API 1.15 every stored page and every lookup
-    // carries the stamp of the credentialed policy, and a configuration
-    // that was not applied (ApplyPolicySettings) has none.
-    reason =
-        "the credentialed policy of this configuration has no stamp (its "
-        "settings were not applied)";
-  } else {
+  // Only a configuration that serves reads the worker's state, exactly as
+  // before the gaps were named (DaemonHtmlServeReadsWorker).
+  if (DaemonHtmlServeReadsWorker(in)) {
     const char* path = deps_.substrate.cache_path.c_str();
     // Whether the worker derives the Markdown copies of pages this module
     // stores: its own statement (C API 1.17; from then on it does so in
     // html_mode full too), or, when it states nothing (an older worker or
     // library: -1), the earlier rule that only a markdown-* html_mode does.
-    const int stated = abi->ReadSharedConfigModuleMarkdown(path);
-    if (stated >= 0) {
-      markdown = stated == 1;
-    } else {
+    in.worker_stated_markdown = abi->ReadSharedConfigModuleMarkdown(path);
+    if (in.worker_stated_markdown < 0) {
       const int mode = abi->ReadSharedConfigHtmlMode(path);
-      markdown = mode == kPsHtmlModeMarkdownStatic ||
-                 mode == kPsHtmlModeMarkdownRendered;
+      in.worker_html_mode_markdown = mode == kPsHtmlModeMarkdownStatic ||
+                                     mode == kPsHtmlModeMarkdownRendered;
     }
-    entitled = abi->ReadSharedConfigAgentEntitled(path) == 1;
+    in.worker_entitled = abi->ReadSharedConfigAgentEntitled(path);
+    // The library reads a missing file as agent optimization off, so the
+    // file itself is looked at (where the library looks: beside the
+    // volume), and only when the answer is not "on".  Without a volume path
+    // the library's -1 is all there is.
+    if (in.worker_entitled == 1) {
+      in.worker_config_present = true;
+    } else if (deps_.substrate.cache_path.empty()) {
+      in.worker_config_present = in.worker_entitled >= 0;
+    } else {
+      std::error_code ec;
+      in.worker_config_present =
+          in.worker_entitled >= 0 &&
+          std::filesystem::exists(
+              std::filesystem::path(deps_.substrate.cache_path).parent_path() /
+                  "pagespeed-shared.conf",
+              ec);
+    }
     codings = abi->HasHtmlServe16Set()
                   ? abi->ReadSharedConfigMarkdownCodings(path)
                   : -1;
-    if (!markdown && stated < 0) {
-      reason =
-          "the optimizer worker's html_mode is not markdown-static or "
-          "markdown-rendered (a worker or library from before C API 1.17 "
-          "derives Markdown copies only in those modes)";
-    } else if (!entitled) {
-      reason = "the optimizer worker reports agent-optimize off";
-    } else if (!markdown) {
-      // The module knows only the worker's statement, not why (agent
-      // optimization off, html_mode off, or anything else): it says no more.
-      reason =
-          "the optimizer worker states it does not derive Markdown copies of "
-          "pages this module stores";
-    }
   }
+  const DaemonHtmlServeState state = EvaluateDaemonHtmlServe(in);
+  SetServeGapStatistics(state.gaps);
   bool log = false;
-  bool now_serving = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    const bool was_serving = set_bound_ && worker_markdown_ &&
-                             worker_agent_entitled_ && !serve15_missing_;
-    now_serving = set && markdown && entitled && !below15;
-    const bool changed =
-        was_serving != now_serving || reason != unavailable_reason_;
+    const bool changed = serving_ != state.serving || gaps_ != state.gaps ||
+                         policy_unstamped_ != state.policy_unstamped;
     set_bound_ = set;
     serve15_missing_ = below15;
-    worker_markdown_ = markdown;
-    worker_agent_entitled_ = entitled;
+    serving_ = state.serving;
+    gaps_ = state.gaps;
+    policy_unstamped_ = state.policy_unstamped;
     set16_bound_ = set && abi->HasHtmlServe16Set();
     markdown_codings_ = codings;
-    unavailable_reason_ = reason;
     if (changed) {
       unavailable_logged_ = false;
       // Not serving only because the 1.15 set is missing: its own warning
       // (NoteServe15Unavailable) is the one line.
-      if (log_change && (now_serving || !reason.empty())) {
+      if (log_change && (state.serving || LoggedRuntimeGaps(state.gaps) != 0 ||
+                         state.policy_unstamped)) {
         log = true;
-        unavailable_logged_ = !now_serving;
+        unavailable_logged_ = !state.serving;
       }
     }
   }
   if (log && deps_.handler != nullptr) {
-    if (now_serving) {
+    if (state.serving) {
       deps_.handler->Message(
           kInfo,
           "DaemonHtmlCache: the optimizer library and worker allow serving; "
           "storing pages and serving their Markdown copies");
     } else {
-      deps_.handler->Message(
-          kWarning,
-          "DaemonHtmlCache: serving is unavailable (%s); running "
-          "report-only",
-          reason.c_str());
+      LogRuntimeGaps(state.gaps, state.policy_unstamped);
     }
   }
+}
+
+namespace {
+
+// The gaps the module sets from its own configuration: known when the
+// engine is built, logged then, once.
+constexpr DaemonHtmlServeGaps kConfiguredGaps =
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleReportOnly);
+
+// The gaps found in the library and the worker, logged when they change.
+// LogDir is not among them: the port logs its own line for it.
+constexpr DaemonHtmlServeGaps kRuntimeGaps =
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryMissing) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryBelow15) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerAgentOptimizeOff) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerHtmlMode);
+
+// `detail`, when not empty, is what the library says of itself.
+void LogServeGap(MessageHandler* handler, const DaemonHtmlServeGapRow& row,
+                 const GoogleString& detail = GoogleString()) {
+  handler->Message(
+      row.severity == DaemonHtmlServeGapSeverity::kInfo ? kInfo : kWarning,
+      "DaemonHtmlCache: agent serving is off: %s%s%s%s; fix: %s", row.what,
+      detail.empty() ? "" : " (", detail.c_str(), detail.empty() ? "" : ")",
+      row.fix);
+}
+
+}  // namespace
+
+DaemonHtmlServeGaps DaemonHtmlEngine::LoggedRuntimeGaps(
+    DaemonHtmlServeGaps gaps) const {
+  DaemonHtmlServeGaps logged = gaps & kRuntimeGaps;
+  // A library with the 1.14 set but not the 1.15 one has its own line,
+  // logged once per state wherever a request meets it
+  // (NoteServe15Unavailable).
+  if (Serve15SetMissing()) {
+    logged &= ~DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLibraryBelow15);
+  }
+  return logged;
+}
+
+void DaemonHtmlEngine::LogRuntimeGaps(DaemonHtmlServeGaps gaps,
+                                      bool policy_unstamped) const {
+  if (deps_.handler == nullptr) return;
+  const DaemonHtmlServeGaps logged = LoggedRuntimeGaps(gaps);
+  for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+    if ((logged & DaemonHtmlServeGapBit(row.gap)) != 0) {
+      LogServeGap(deps_.handler, row);
+    }
+  }
+  if (policy_unstamped) {
+    // Fails closed: with C API 1.15 every stored page and every lookup
+    // carries the stamp of the credentialed policy, and a configuration
+    // that was not applied (ApplyPolicySettings) has none.
+    deps_.handler->Message(
+        kWarning,
+        "DaemonHtmlCache: serving is unavailable (the credentialed policy of "
+        "this configuration has no stamp (its settings were not applied)); "
+        "running report-only");
+  }
+}
+
+void DaemonHtmlEngine::NoteConfiguredGaps() {
+  DaemonHtmlServeGaps gaps = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    gaps = gaps_;
+  }
+  if (deps_.handler != nullptr) {
+    for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+      if ((gaps & kConfiguredGaps & DaemonHtmlServeGapBit(row.gap)) != 0) {
+        LogServeGap(deps_.handler, row);
+      }
+    }
+  }
+  // A port that runs a serving configuration report-only never meets the
+  // serving path, so the library's gaps are named now, once.
+  if (config_.configured_mode >= DaemonHtmlMode::kServeVariants &&
+      config_.mode < DaemonHtmlMode::kServeVariants) {
+    NoteUnavailable();
+  }
+}
+
+void DaemonHtmlEngine::SetServeGapStatistics(DaemonHtmlServeGaps gaps) {
+  // Each gauge holds the time (Unix seconds) a virtual host was last seen
+  // with the gap, in any server process.  Only an engine that has a gap
+  // writes it, with the time now, so writers never disagree, nothing has to
+  // be taken back when a gap goes or an engine is destroyed, and a gap that
+  // was fixed stops being refreshed and ages out (kDaemonHtmlServeGapFreshS
+  // in the readers).  0: not seen since the statistics were created.
+  if (deps_.timer != nullptr) {
+    const int64 now_ms = deps_.timer->NowMs();
+    gap_stamped_ms_.store(now_ms, std::memory_order_relaxed);
+    const int64 now_s = now_ms / Timer::kSecondMs;
+    for (const DaemonHtmlServeGapRow& row : kDaemonHtmlServeGapTable) {
+      UpDownCounter* stat = counters_->serve_gap[static_cast<size_t>(row.gap)];
+      if (stat != nullptr && (gaps & DaemonHtmlServeGapBit(row.gap)) != 0) {
+        stat->Set(now_s);
+      }
+    }
+  }
+  const DaemonAbi* abi = deps_.substrate.abi;
+  counters_->optimizer_api_minor->Set(abi == nullptr ? 0 : abi->VersionMinor());
+}
+
+void DaemonHtmlEngine::RefreshServeGapStamps() {
+  if (deps_.timer == nullptr) return;
+  const int64 now_ms = deps_.timer->NowMs();
+  int64 last = gap_stamped_ms_.load(std::memory_order_relaxed);
+  if (now_ms - last < kServeGapRestampMs ||
+      !gap_stamped_ms_.compare_exchange_strong(last, now_ms)) {
+    return;
+  }
+  SetServeGapStatistics(serve_gaps());
 }
 
 void DaemonHtmlEngine::ReadServe15Condition(bool log_change) {
@@ -1931,13 +2061,11 @@ void DaemonHtmlEngine::NoteServe15Unavailable() {
     reason = set15_reason_;
   }
   if (deps_.handler == nullptr) return;
-  deps_.handler->Message(
-      kWarning,
-      "DaemonHtmlCache: %s; serving from the HTML cache needs C API 1.15 on "
-      "every server, so this one runs report-only: nothing is stored or "
-      "served from the HTML cache, Markdown copies included, and responses "
-      "are only reported",
-      reason.c_str());
+  // Nothing is stored or served from the HTML cache then, Markdown copies
+  // included; responses are only reported.
+  LogServeGap(deps_.handler,
+              DaemonHtmlServeGapInfo(DaemonHtmlServeGap::kLibraryBelow15),
+              reason);
 }
 
 void DaemonHtmlEngine::NoteForwardedProtoMismatch() {
@@ -2299,27 +2427,29 @@ const char* DaemonHtmlEngine::ServeModeName() const {
 }
 
 void DaemonHtmlEngine::NoteUnavailable(const char* no_cache_reason) {
-  GoogleString reason;
+  DaemonHtmlServeGaps gaps = 0;
+  bool policy_unstamped = false;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (unavailable_logged_) return;
-    reason = unavailable_reason_;
-    // An empty reason means the serving conditions hold now.  Either the
+    gaps = LoggedRuntimeGaps(gaps_);
+    policy_unstamped = policy_unstamped_;
+    // Nothing to name means the serving conditions hold now.  Either the
     // caller has no volume handle (and says so), or the conditions changed
     // after the caller read them: nothing to report then, and the line is
     // kept for a later state that has a reason.
-    if (reason.empty()) {
-      if (no_cache_reason == nullptr) return;
-      reason = no_cache_reason;
-    }
+    if (gaps == 0 && !policy_unstamped && no_cache_reason == nullptr) return;
     unavailable_logged_ = true;
   }
-  if (deps_.handler != nullptr) {
+  if (deps_.handler == nullptr) return;
+  if (gaps == 0 && !policy_unstamped) {
     deps_.handler->Message(
         kWarning,
         "DaemonHtmlCache: serving is unavailable (%s); running report-only",
-        reason.c_str());
+        no_cache_reason);
+    return;
   }
+  LogRuntimeGaps(gaps, policy_unstamped);
 }
 
 bool DaemonHtmlEngine::ReadSiteEpoch() {
@@ -2430,6 +2560,7 @@ void DaemonHtmlEngine::OnPurgePollTick() {
 }
 
 void DaemonHtmlEngine::OnStatisticsTick() {
+  RefreshServeGapStamps();
   ObservePurgeState();
   ReadSiteEpoch();
   std::map<GoogleString, Unpaired> watched;
@@ -2589,7 +2720,8 @@ void DaemonHtmlEngine::set_breaker_peek_before_serve(
       BreakerTickIntervalMs(cache_flush_poll_interval_sec));
 }
 
-bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
+bool DaemonHtmlEngine::RefreshBreakerBeforeServe(bool* needs_tick) {
+  if (needs_tick != nullptr) *needs_tick = false;
   const int64 interval_ms = breaker_peek_interval_ms_.load();
   if (interval_ms <= 0 || deps_.timer == nullptr ||
       config_.mode < DaemonHtmlMode::kServeVariants) {
@@ -2599,7 +2731,7 @@ bool DaemonHtmlEngine::RefreshBreakerBeforeServe() {
   if (now_ms - breaker_fresh_ms_.load() < interval_ms) return true;
   // Raise-only and never waiting; lowering, writes and the epoch read stay
   // with the tick on the blocking runner.
-  if (!breaker_->PeekRaise()) return false;
+  if (!breaker_->PeekRaise(needs_tick)) return false;
   breaker_fresh_ms_.store(now_ms);
   return true;
 }
@@ -2677,6 +2809,9 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     const DaemonHtmlRequestFacts& facts, DaemonHtmlPort* port,
     bool* unavailable) {
   if (unavailable != nullptr) *unavailable = false;
+  // Keeps the gap gauges current while traffic flows, on every engine,
+  // also those that never tick (report-only).
+  RefreshServeGapStamps();
   if (config_.mode == DaemonHtmlMode::kOff) return nullptr;
   if (facts.served_from_cache) {
     // The cache answered this request: recording it would store the page
@@ -2696,10 +2831,14 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
   // report-only (nothing stored), a hit-path trip as serve-variants.  Below
   // C API 1.15 every serving configuration runs report-only.
   const bool below15 = Serve15SetMissing();
+  // AgentOptimize as the server sets it and as the request's own location
+  // or directory reads it: the serve gate (PrepareServe) reads the same
+  // two, so a page is never stored where its copies are not served.
+  const bool agent_optimize = config_.agent_optimize && facts.agent_optimize;
   const bool serve_mode = effective_mode() >= DaemonHtmlMode::kServeVariants &&
-                          config_.agent_optimize && !below15;
+                          agent_optimize && !below15;
   bool may_store = false;
-  if (below15 && config_.agent_optimize) {
+  if (below15 && agent_optimize) {
     NoteServe15SetMissing();
   } else if (serve_mode && config_.mode == DaemonHtmlMode::kServeCachedHtml &&
              UncappedMode() != DaemonHtmlMode::kServeCachedHtml) {
@@ -3703,8 +3842,12 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
   // mode is read once, with the breaker's cap: a content trip serves
   // nothing, a hit-path trip only the Markdown copies.
   const DaemonHtmlMode mode = effective_mode();
+  // AgentOptimize off for the request's location or directory serves
+  // nothing there, as it is off for the whole server (StartRecording stores
+  // nothing there either).
   if (mode < DaemonHtmlMode::kServeVariants || !config_.agent_optimize ||
-      !IsSiteId(config_.site) || facts.site != config_.site) {
+      !facts.agent_optimize || !IsSiteId(config_.site) ||
+      facts.site != config_.site) {
     return pending;
   }
   // Below C API 1.15 every serving configuration runs report-only: nothing
@@ -5057,7 +5200,7 @@ bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
-    Timer* timer, MessageHandler* handler) {
+    Timer* timer, MessageHandler* handler, bool agent_optimize) {
   if (DaemonHtmlCacheQuiet(mode, abi)) return nullptr;
   if (log_dir.empty()) {
     handler->Message(kWarning,
@@ -5066,6 +5209,9 @@ std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
   DaemonHtmlEngine::Config config;
   // No port stores or serves yet: serve-variants reports, as report-only.
   config.mode = DaemonHtmlMode::kReportOnly;
+  // What was configured, so the missing pieces are named.
+  config.configured_mode = DaemonHtmlModeFor(mode);
+  config.configured_agent_optimize = agent_optimize;
   config.max_bytes = max_bytes;
   DaemonHtmlEngine::Deps deps;
   deps.substrate.abi = abi;

@@ -11,6 +11,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -28,6 +30,7 @@
 #include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
+#include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_message_handler.h"
@@ -562,6 +565,7 @@ class DaemonHtmlEngineTest : public testing::Test {
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = with_abi ? &abi_ : nullptr;
     deps.substrate.cache = with_cache ? &volume_ : nullptr;
+    deps.substrate.cache_path = cache_path_;
     deps.purge_source = &source_;
     deps.statistics = &stats_;
     deps.timer = &timer_;
@@ -578,6 +582,11 @@ class DaemonHtmlEngineTest : public testing::Test {
     return std::make_unique<DaemonHtmlEngine>(config, deps);
   }
   bool apply_stamp_ = true;
+  GoogleString cache_path_;
+  int64 Gauge(const char* code) {
+    return stats_.GetUpDownCounter(StrCat("daemon_html_serve_gap_", code))
+        ->Get();
+  }
 
   DaemonHtmlRequestFacts MarkdownRequest() {
     DaemonHtmlRequestFacts f;
@@ -857,8 +866,8 @@ TEST_F(DaemonHtmlEngineTest, TheWorkersStatementDecidesNotItsHtmlMode) {
   engine->OnPurgePollTick();
   EXPECT_FALSE(engine->serving());
   EXPECT_NE(GoogleString::npos,
-            Logged().find("does not derive Markdown copies of pages this "
-                          "module stores"))
+            Logged().find("does not derive Markdown copies of stored "
+                          "pages"))
       << Logged();
 
   // And back.
@@ -889,9 +898,280 @@ TEST_F(DaemonHtmlEngineTest, WithoutTheStatementOnlyAMarkdownModeServes) {
     engine->OnPurgePollTick();
     EXPECT_FALSE(engine->serving());
     EXPECT_NE(GoogleString::npos,
-              Logged().find("html_mode is not markdown-static or "
-                            "markdown-rendered"))
+              Logged().find("does not derive Markdown copies of stored "
+                            "pages"))
         << Logged();
+  }
+}
+
+// The engine decides with EvaluateDaemonHtmlServe and nothing else: over
+// every library, configuration and worker state the fake can stand for, its
+// serving() and serve_gaps() are the evaluation of what it read, and each
+// module gap's 0/1 statistic follows.  (daemon_html_serve_gaps_test proves
+// the evaluation serves exactly when the earlier if-chain did.)
+TEST_F(DaemonHtmlEngineTest, ServingIsTheEvaluationOfWhatWasRead) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  int rows = 0;
+  for (const bool set14 : {false, true}) {
+    for (const bool set15 : {false, true}) {
+      for (const bool serve : {false, true}) {
+        for (const bool agent : {false, true}) {
+          for (const bool stamped : {false, true}) {
+            for (const int stated : {-1, 0, 1}) {
+              for (const bool markdown_mode : {false, true}) {
+                for (const int entitled : {-1, 0, 1, 2}) {
+                  SCOPED_TRACE(testing::Message()
+                               << "set14=" << set14 << " set15=" << set15
+                               << " serve=" << serve << " agent=" << agent
+                               << " stamped=" << stamped
+                               << " stated=" << stated
+                               << " markdown_mode=" << markdown_mode
+                               << " entitled=" << entitled);
+                  HtmlServeInjection* fake =
+                      abi_.mutable_injection();
+                  fake->has_set = set14;
+                  fake->has_set_15 = set15;
+                  fake->module_markdown = stated;
+                  fake->html_mode = markdown_mode ? kPsHtmlModeMarkdownStatic
+                                                  : kPsHtmlModeFull;
+                  fake->agent_entitled = entitled;
+                  config_.mode = serve ? DaemonHtmlMode::kServeVariants
+                                       : DaemonHtmlMode::kReportOnly;
+                  config_.agent_optimize = agent;
+                  config_.policy_stamp = stamped ? 0x5A5A : 0;
+                  apply_stamp_ = false;
+                  timer_.AdvanceMs(1000);
+                  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+                  DaemonHtmlServeInputs in;
+                  in.library = true;
+                  in.set14 = set14;
+                  in.set15 = set14 && set15;
+                  in.serve_mode = in.configured_serve_mode = serve;
+                  in.agent_optimize = in.configured_agent_optimize = agent;
+                  in.policy_stamped = stamped;
+                  in.worker_stated_markdown = set14 && set15 ? stated : -1;
+                  in.worker_html_mode_markdown = markdown_mode;
+                  in.worker_entitled = entitled;
+                  // No volume path here: the library's -1 is all there is.
+                  in.worker_config_present = entitled >= 0;
+                  in.log_dir_set = false;
+                  const DaemonHtmlServeState want =
+                      EvaluateDaemonHtmlServe(in);
+                  EXPECT_EQ(want.serving, engine->serving());
+                  EXPECT_EQ(want.gaps, engine->serve_gaps());
+                  // Each gap the engine has is stamped now; no other is.
+                  for (const DaemonHtmlServeGapRow& row :
+                       kDaemonHtmlServeGapTable) {
+                    if (!row.module) continue;
+                    EXPECT_EQ(
+                        (want.gaps & DaemonHtmlServeGapBit(row.gap)) != 0,
+                        stats_.GetUpDownCounter(
+                                  StrCat("daemon_html_serve_gap_", row.code))
+                                ->Get() == timer_.NowMs() / 1000)
+                        << row.code;
+                  }
+                  ++rows;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  EXPECT_EQ(2 * 2 * 2 * 2 * 2 * 3 * 2 * 4, rows);
+}
+
+// A change of state logs one line per missing piece, each with its fix,
+// once: neither a later tick in the same state nor a request repeats it.
+TEST_F(DaemonHtmlEngineTest, EachMissingPieceIsLoggedOncePerState) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->serving());
+  EXPECT_EQ(0u, engine->serve_gaps() &
+                    ~DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLogDirUnset));
+  EXPECT_EQ(14,
+            stats_.GetUpDownCounter("daemon_optimizer_api_minor")->Get());
+  const int before = handler_.MessagesOfType(kWarning);
+  abi_.mutable_injection()->agent_entitled = 0;
+  abi_.mutable_injection()->html_mode = kPsHtmlModeFull;
+  engine->OnPurgePollTick();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_EQ(before + 2, handler_.MessagesOfType(kWarning));
+  const GoogleString logged = Logged();
+  EXPECT_NE(GoogleString::npos,
+            logged.find("DaemonHtmlCache: agent serving is off: the optimizer "
+                        "runs with agent optimization off; fix: Start the "
+                        "optimizer with --agent-optimize"))
+      << logged;
+  EXPECT_NE(GoogleString::npos,
+            logged.find("agent serving is off: the optimizer does not derive "
+                        "Markdown copies of stored pages; fix: "))
+      << logged;
+  const int64 seen_s = timer_.NowMs() / 1000;
+  EXPECT_EQ(seen_s, Gauge("worker_agent_optimize_off"));
+  EXPECT_EQ(seen_s, Gauge("worker_html_mode"));
+  // The same state: nothing more, from a tick or from requests.
+  engine->OnPurgePollTick();
+  InlinePort port;
+  for (int i = 0; i < 3; ++i) {
+    engine->Serve(MarkdownRequest(), &port);
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), &port);
+    if (rec != nullptr) rec->Finish(false);
+  }
+  EXPECT_EQ(before + 2, handler_.MessagesOfType(kWarning));
+  // One piece fixed: the state changed, so the piece still missing is
+  // named again, alone.
+  abi_.mutable_injection()->agent_entitled = 1;
+  timer_.AdvanceMs(5000);
+  engine->OnPurgePollTick();
+  EXPECT_EQ(before + 3, handler_.MessagesOfType(kWarning));
+  // The fixed piece is no longer stamped; the missing one is.
+  EXPECT_EQ(seen_s, Gauge("worker_agent_optimize_off"));
+  EXPECT_EQ(seen_s + 5, Gauge("worker_html_mode"));
+  // Both fixed: serving, and neither is stamped again.
+  abi_.mutable_injection()->html_mode = kPsHtmlModeMarkdownStatic;
+  timer_.AdvanceMs(5000);
+  engine->OnPurgePollTick();
+  EXPECT_TRUE(engine->serving());
+  EXPECT_EQ(before + 3, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(seen_s + 5, Gauge("worker_html_mode"));
+}
+
+// The configuration's own gaps are named when the engine is built, once:
+// a serve mode without AgentOptimize is a warning; report-only with
+// AgentOptimize on is the operator's choice, an info line.  Neither turns
+// the other on.
+TEST_F(DaemonHtmlEngineTest, TheConfigurationsOwnGapsAreNamedAtBuild) {
+  config_.agent_optimize = false;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_EQ(DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+            engine->serve_gaps() &
+                ~DaemonHtmlServeGapBit(DaemonHtmlServeGap::kLogDirUnset));
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_NE(GoogleString::npos,
+            Logged().find("agent serving is off: AgentOptimize is off; fix: "
+                          "Add AgentOptimize on next to DaemonHtmlCache"))
+      << Logged();
+  engine->OnPurgePollTick();
+  engine->OnPurgePollTick();
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(0, CallsOf("ps_read_shared_config_agent_entitled"))
+      << "the worker is read only once the module asks to serve";
+
+  config_.agent_optimize = true;
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  const int infos = handler_.MessagesOfType(kInfo);
+  const int64 first_s = timer_.NowMs() / 1000;
+  EXPECT_EQ(first_s, Gauge("module_agent_optimize_off"));
+  EXPECT_EQ(0, Gauge("module_report_only"));
+  timer_.AdvanceMs(1000);
+  engine = NewEngine();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
+  EXPECT_EQ(infos + 1, handler_.MessagesOfType(kInfo));
+  EXPECT_EQ(first_s + 1, Gauge("module_report_only"));
+  EXPECT_EQ(first_s, Gauge("module_agent_optimize_off"));
+}
+
+// Each gap gauge holds the time a virtual host was last seen with the gap,
+// in any process.  Only an engine that has the gap writes it; traffic
+// re-stamps it at most every 30 seconds, also on an engine that never ticks;
+// a fixed gap is no longer stamped and ages out; destroying an engine writes
+// nothing, so no count can be left behind by a process that goes away.
+TEST_F(DaemonHtmlEngineTest, TheGapGaugesStampTheLastTimeAGapWasSeen) {
+  // One HTML response through the engine.
+  auto Touch = [this](DaemonHtmlEngine* engine) {
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(MarkdownRequest(), nullptr);
+    if (rec != nullptr) rec->Finish(/*aborted=*/true);
+  };
+  const int64 start_s = timer_.NowMs() / 1000;
+  config_.agent_optimize = false;
+  std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
+  config_.agent_optimize = true;
+  std::unique_ptr<DaemonHtmlEngine> on = NewEngine();
+  EXPECT_TRUE(on->serving());
+  EXPECT_EQ(start_s, Gauge("module_agent_optimize_off"));
+  // The vhost without the gap never clears it.
+  timer_.AdvanceMs(60 * 1000);
+  on->OnPurgePollTick();
+  Touch(on.get());
+  EXPECT_EQ(start_s, Gauge("module_agent_optimize_off"));
+  // Traffic on the vhost with it re-stamps it, at most every 30 s.
+  Touch(off.get());
+  EXPECT_EQ(start_s + 60, Gauge("module_agent_optimize_off"));
+  timer_.AdvanceMs(10 * 1000);
+  Touch(off.get());
+  EXPECT_EQ(start_s + 60, Gauge("module_agent_optimize_off"));
+  timer_.AdvanceMs(25 * 1000);
+  off->OnStatisticsTick();
+  EXPECT_EQ(start_s + 95, Gauge("module_agent_optimize_off"));
+  // Destroying the engine (a reload, a recycled process) writes nothing.
+  off.reset();
+  EXPECT_EQ(start_s + 95, Gauge("module_agent_optimize_off"));
+  // A reader counts the gap as current only while the stamp is fresh.
+  EXPECT_EQ(600, kDaemonHtmlServeGapFreshS);
+}
+
+// The real library answers 0, not -1, when pagespeed-shared.conf is missing
+// (it reads a missing file as an empty configuration), so the module looks
+// at the file itself, beside the volume, where the library reads it.
+TEST_F(DaemonHtmlEngineTest, AMissingSharedConfigIsNamedAsSuch) {
+  const std::filesystem::path dir =
+      std::filesystem::path(GTestTempDir()) / "shared-config-check";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "volume");
+  cache_path_ = (dir / "volume").string();
+  abi_.mutable_injection()->agent_entitled = 0;  // what the library answers
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_FALSE(engine->serving());
+  EXPECT_NE(
+      0u, engine->serve_gaps() &
+              DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing));
+  EXPECT_EQ(0u, engine->serve_gaps() &
+                    DaemonHtmlServeGapBit(
+                        DaemonHtmlServeGap::kWorkerAgentOptimizeOff));
+  // The optimizer starts, without agent optimization: now that is named.
+  std::ofstream(dir / "pagespeed-shared.conf") << "version=1\n";
+  engine->OnPurgePollTick();
+  EXPECT_EQ(
+      0u, engine->serve_gaps() &
+              DaemonHtmlServeGapBit(DaemonHtmlServeGap::kWorkerConfigMissing));
+  EXPECT_NE(0u, engine->serve_gaps() &
+                    DaemonHtmlServeGapBit(
+                        DaemonHtmlServeGap::kWorkerAgentOptimizeOff));
+  // And with it on, serving; the file is not looked at then.
+  abi_.mutable_injection()->agent_entitled = 1;
+  std::filesystem::remove(dir / "pagespeed-shared.conf");
+  engine->OnPurgePollTick();
+  EXPECT_TRUE(engine->serving());
+  std::filesystem::remove_all(dir);
+}
+
+// A port engine for a correct serving configuration on a 1.15 library
+// logs nothing: such an engine never applies the policy settings, and an
+// unstamped policy matters only to a configuration that serves itself.
+TEST_F(DaemonHtmlEngineTest, APortEngineForACorrectConfigurationLogsNothing) {
+  for (const bool agent : {true, false}) {
+    SCOPED_TRACE(agent ? "AgentOptimize on" : "AgentOptimize off");
+    const int warnings = handler_.MessagesOfType(kWarning);
+    const int infos = handler_.MessagesOfType(kInfo);
+    std::unique_ptr<DaemonHtmlEngine> engine = NewDaemonHtmlEngineForPort(
+        RewriteOptions::kDaemonHtmlCacheServeVariants, 5 << 20, "/tmp/logdir",
+        &abi_, &stats_, &timer_, &handler_, agent);
+    ASSERT_NE(nullptr, engine);
+    engine->OnPurgePollTick();
+    EXPECT_EQ(agent ? 0u
+                    : DaemonHtmlServeGapBit(
+                          DaemonHtmlServeGap::kModuleAgentOptimizeOff),
+              engine->serve_gaps());
+    // AgentOptimize off names that piece, and nothing else.
+    EXPECT_EQ(warnings + (agent ? 0 : 1), handler_.MessagesOfType(kWarning));
+    EXPECT_EQ(infos, handler_.MessagesOfType(kInfo));
+    EXPECT_EQ(GoogleString::npos, Logged().find("no stamp")) << Logged();
   }
 }
 
@@ -943,6 +1223,68 @@ TEST_F(DaemonHtmlEngineTest, ACommitDroppedUnrunReleasesItsBudget) {
   port.held.clear();  // Dropped by a port that is shutting down.
   EXPECT_EQ(0, budget_.in_use());
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+}
+
+// AgentOptimize off for the request's location or directory, under a server
+// that has it on: the page is reported but never stored, and the Markdown
+// request is never looked up, so the store and the serve gate agree.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOffForThePathStoresAndServesNothing) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->serving());
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.agent_optimize = false;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  EXPECT_TRUE(port.held.empty());
+  EXPECT_EQ(0, budget_.in_use());
+  EXPECT_EQ(1, stats_.GetVariable("daemon_html_evaluated")->Get());
+  EXPECT_EQ(0, stats_.GetVariable("daemon_html_serve_unavailable")->Get());
+  const DaemonHtmlServeResult result = engine->Serve(facts, &port);
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, result.kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(0, CallsOf("ps_headers_sidecar_read"));
+  EXPECT_EQ(0, CallsOf("ps_html_serve_classify"));
+}
+
+// The same request with AgentOptimize on for its path: stored and looked up.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOnForThePathStoresAndLooksUp) {
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  ASSERT_TRUE(engine->serving());
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  ASSERT_TRUE(facts.agent_optimize);  // A port that does not narrow it.
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  Capture(engine.get(), &port, kOrigin, kOrigin, facts);
+  EXPECT_EQ(1u, port.held.size());
+  port.held.clear();
+  engine->Serve(facts, &port);
+  EXPECT_EQ(1u, abi_.serve_requests().size());
+}
+
+// A path cannot turn serving on where the server has AgentOptimize off.
+TEST_F(DaemonHtmlEngineTest, AgentOptimizeOnForThePathNeedsTheServersValue) {
+  config_.agent_optimize = false;
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.agent_optimize = true;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  DeferringPort port;
+  std::unique_ptr<DaemonHtmlRecording> rec =
+      engine->StartRecording(facts, &port);
+  if (rec != nullptr) {
+    rec->set_status(200);
+    rec->SetOriginHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+  }
+  EXPECT_TRUE(port.held.empty());
+  EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+            engine->Serve(facts, &port).kind);
+  EXPECT_TRUE(abi_.serve_requests().empty());
 }
 
 TEST_F(DaemonHtmlEngineTest, AnAjaxRequestIsNeitherStoredNorServed) {
@@ -1611,7 +1953,7 @@ TEST_F(DaemonHtmlEngineTest, ServeCachedHtmlRunsReportOnlyBelowFifteen) {
   EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
   EXPECT_EQ(0, stats_.GetVariable("daemon_html_stored")->Get());
   EXPECT_EQ(1, handler_.MessagesOfType(kWarning));
-  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
+  EXPECT_NE(GoogleString::npos, Logged().find("agent serving is off"));
   EXPECT_NE(GoogleString::npos, Logged().find("C API 1.14"));
   // Once per state: the next response counts, and logs nothing more.
   Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
@@ -1805,7 +2147,7 @@ TEST_F(DaemonHtmlEngineTest, ServeVariantsRunsReportOnlyBelowFifteen) {
               stats_.GetVariable("daemon_html_serve_unavailable")->Get());
     EXPECT_EQ(0, CallsOf("ps_cache_write_original_site"));
   }
-  EXPECT_NE(GoogleString::npos, Logged().find("runs report-only"));
+  EXPECT_NE(GoogleString::npos, Logged().find("agent serving is off"));
   // The 1.14 library is never told explicit-public.
   ASSERT_FALSE(abi_.store_request_flags.empty());
   for (uint32_t flags : abi_.store_request_flags) {
@@ -1902,7 +2244,10 @@ TEST_F(DaemonHtmlEngineTest, ANonDefaultIgnoreCookieSettingAppliedOnlyOn15) {
     engine->OnPurgePollTick();
     EXPECT_EQ(before + 1, handler_.MessagesOfType(kWarning)) << which;
     const GoogleString logged = Logged().substr(mark);
-    EXPECT_NE(GoogleString::npos, logged.find("runs report-only")) << which;
+    EXPECT_NE(GoogleString::npos,
+              logged.find("agent serving is off: the optimizer library is "
+                          "older than C API 1.15"))
+        << which;
   }
   abi_.mutable_injection()->has_set_15 = true;
   const int before = handler_.MessagesOfType(kWarning);

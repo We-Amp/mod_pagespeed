@@ -862,8 +862,21 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_observer",
+        "//pagespeed/system:daemon_html_serve_gaps",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "@boringssl//:crypto",
+    ],
+)
+
+# The missing-piece table, and the truth table proving that naming every
+# missing piece changed no serve decision.
+pagespeed_cc_test(
+    name = "daemon_html_serve_gaps_test",
+    srcs = ["daemon_html_serve_gaps_test.cc"],
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/system:daemon_html_serve_gaps",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 
@@ -886,6 +899,30 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_html_breaker",
         "//pagespeed/system:daemon_html_engine",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# The HTML cache engine's ticks on a thread of their own (Apache, IIS): a
+# request posts them and never waits for the purge-epoch file; one tick of a
+# kind at a time; shutdown drops queued ticks and waits for the running one.
+pagespeed_cc_test(
+    name = "daemon_html_tick_runner_test",
+    srcs = [
+        "daemon_html_tick_runner_test.cc",
+        "fake_daemon_volume.h",
+        "injected_verdict_daemon_abi.h",
+        "recording_daemon_abi.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_breaker",
+        "//pagespeed/system:daemon_html_engine",
+        "//pagespeed/system:daemon_html_tick_runner",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )

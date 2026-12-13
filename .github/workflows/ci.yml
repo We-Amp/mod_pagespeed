@@ -220,12 +220,16 @@ jobs:
         run: tools/ci/test_pr_tier_scope.sh
       - name: Docs lane classifier
         run: tools/ci/test_docs_only.sh
+      - name: Serving-path classifier (shadow)
+        run: tools/ci/test_serving_path.sh
       - name: Push range base
         run: tools/ci/test_push_range_base.sh
       - name: dnf retry helper
         run: tools/ci/test_dnf_retry.sh
       - name: docker pull retry helper
         run: tools/ci/test_docker_pull_retry.sh
+      - name: SELinux policy check, missing recipe
+        run: tools/ci/test_check_selinux_policy_loads.sh
       - name: Full tier scope
         run: tools/ci/test_full_tier_scope.sh
       - name: Failing target extraction
@@ -308,6 +312,8 @@ jobs:
         run: tools/ci/test_runner_health.sh
       - name: Runner conformance gate
         run: tools/ci/test_check_runner_conformance.sh
+      - name: Infrastructure failure classifier
+        run: python3 -I tools/ci/infra_classify.py --self-test
       - name: IIS retry check of the skip-check job
         run: tools/ci/test_iis_retry_check.sh
       - name: HTML cache conformance ran where the system tests ran

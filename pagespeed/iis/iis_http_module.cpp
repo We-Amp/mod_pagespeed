@@ -143,8 +143,27 @@ namespace net_instaweb
 		IHttpRequest* request = pHttpContext->GetRequest();
 		GoogleString remote_ip_address = GetIPString(request->GetRemoteAddress());
 		GoogleString local_ip_address = GetIPString(request->GetLocalAddress());
-		bool has_forwarding_headers = IisHasForwardingHeaders(
-			[request](const char* name) { return request->GetHeader(name) != nullptr; });
+		// Judged on the headers the client sent: the record the global
+		// GL_PRE_BEGIN_REQUEST notification kept before any inbound rewrite
+		// could add X-Original-URL.  Without a readable record, every
+		// forwarding header present now counts.
+		GoogleString arrival_record;
+		PCWSTR arrival = nullptr;
+		DWORD arrival_length = 0;
+		if (SUCCEEDED(pHttpContext->GetRootContext()->GetServerVariable(
+				kIisArrivalForwardingVariable, &arrival, &arrival_length)) &&
+			arrival != nullptr) {
+			for (const wchar_t* c = arrival; *c != L'\0'; ++c) {
+				if (*c > 0x7f || arrival_record.size() > 8) {
+					arrival_record.clear();
+					break;
+				}
+				arrival_record.push_back(static_cast<char>(*c));
+			}
+		}
+		bool has_forwarding_headers = IisRequestIsRelayed(
+			[request](const char* name) { return request->GetHeader(name) != nullptr; },
+			arrival_record);
 		// Without options (the site failed to start) the secure default applies
 		// unless the caller passes the failed site's own options.
 		bool treat_proxied_as_local =
@@ -1163,6 +1182,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		if (options != nullptr) {
 			facts->options_enabled_and_allowed =
 				options->enabled() && options->IsAllowed(inner->gurl()->Spec());
+			// The value for this request's path: read from the same options at
+			// the serve point and at the store.
+			facts->agent_optimize = options->agent_optimize();
 			if (OptionContext::Compute(*options, &facts->option_context,
 				&facts->option_signature) != OptionContextStatus::kOk) {
 				facts->option_context.clear();
@@ -1443,30 +1465,16 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 
 		log(pHttpContext, "pristine url [%s]", url);
 
-		StringPiece xf = StringPiece(pHttpContext->GetRequest()->GetHeader("X-Forwarded-Proto"));
-
 		bool https = pHttpContext->GetRequest()->GetRawHttpRequest()->pSslInfo != nullptr;
 		int port = ntohs(((PSOCKADDR_IN)pHttpContext->GetRequest()->GetLocalAddress())->sin_port);
-		bool noport = (https && port == 443) || (!https && port == 80) || xf != nullptr;
-		if (noport) {
-			// An IPv6 literal host is bracketed and holds colons of its own: only
-			// a colon after the closing bracket starts the port (iis_url_port.h).
-			const GoogleString without_port = IisUrlWithoutPort(url);
-			memcpy(url, without_port.c_str(), without_port.size() + 1);
-			url_len = static_cast<int>(without_port.size()) + 1;
+		// The port goes when it is the default one for the connection's
+		// scheme (iis_url_port.h).  X-Forwarded-Proto is applied once the
+		// options are known (CreateRequestContext).
+		const GoogleString connection_url = IisConnectionUrl(url, https, port);
+		if (connection_url.size() + 1 != static_cast<size_t>(url_len)) {
+			memcpy(url, connection_url.c_str(), connection_url.size() + 1);
+			url_len = static_cast<int>(connection_url.size()) + 1;
 			log(pHttpContext, "noport processing url [%s]", url);
-		}
-
-		if (xf != nullptr && xf.length() <= 6) {
-			StringPiece url_sp(url);
-			StringPiece::size_type colon_pos = url_sp.find(":");
-			if (colon_pos != StringPiece::npos)
-			{
-				snprintf(url, url_len + 32, "%s%s",
-				         std::string(xf.data(), xf.size()).c_str(),
-				         std::string(url_sp.substr(colon_pos)).c_str());
-				log(pHttpContext, "xf-proto processed url [%s]", url);
-			}
 		}
 
 		log(pHttpContext, "processed url [%s]", url);
@@ -1839,6 +1847,28 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					"an admin, statistics, console or message page. To serve such "
 					"requests, allow the host with AdminDomains or StatisticsDomains, "
 					"or set TreatProxiedRequestsAsLocal on.");
+			}
+			if (response_category == RequestRouting::kCachePurge) {
+				// The purge method is the module's: a refused purge is
+				// answered here, so it never reaches the site's handler and
+				// never looks like a purge that succeeded.
+				innerContext->set_leave(true);
+				if (innerContext->base_fetch() != nullptr) {
+					delete innerContext->base_fetch();
+					innerContext->set_base_fetch(nullptr);
+				}
+				static const char kPurgeRefused[] = "Purge refused\n";
+				IHttpResponse* r = pHttpContext->GetResponse();
+				r->Clear();
+				r->SetStatus(403, "Forbidden");
+				r->SetHeader("Content-Type", "text/plain", 10, true);
+				r->SetHeader("Cache-Control", "no-cache, no-store", 18, true);
+				const GoogleString length =
+					IntegerToString(static_cast<int>(sizeof(kPurgeRefused) - 1));
+				r->SetHeader("Content-Length", length.c_str(), (USHORT)length.size(), true);
+				WriteResponseMessage(pHttpContext, (PVOID)kPurgeRefused,
+					sizeof(kPurgeRefused) - 1, true);
+				return RQ_NOTIFICATION_FINISH_REQUEST;
 			}
 			is_an_admin_handler = false;
 		} 
@@ -3261,6 +3291,31 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			return nullptr;
 		}
 
+
+		// With RespectXForwardedProto on, X-Forwarded-Proto sets the scheme of
+		// the request URL, as on Apache and nginx.  Only the scheme changes.
+		PCSTR forwarded_proto = pHttpContext->GetRequest()->GetHeader("X-Forwarded-Proto");
+		GoogleString forwarded_url(url);
+		const IisForwardedProto forwarded = IisApplyXForwardedProto(
+			server_context->global_options()->respect_x_forwarded_proto(),
+			forwarded_proto != nullptr ? StringPiece(forwarded_proto) : StringPiece(),
+			&forwarded_url);
+		if (forwarded == IisForwardedProto::kUnsupported) {
+			server_context->message_handler()->Message(kWarning,
+				"Unsupported X-Forwarded-Proto: %s for URL %s protocol not changed.",
+				forwarded_proto, url);
+		} else if (forwarded == IisForwardedProto::kApplied &&
+			GoogleUrl(forwarded_url).IsWebValid()) {
+			char* forwarded_buffer = (char*)pHttpContext->AllocateRequestMemory(
+				static_cast<DWORD>(forwarded_url.size() + 1));
+			if (forwarded_buffer != nullptr) {
+				memcpy(forwarded_buffer, forwarded_url.c_str(), forwarded_url.size() + 1);
+				url = forwarded_buffer;
+				url_len = static_cast<int>(forwarded_url.size()) + 1;
+				gurl->Reset(forwarded_url);
+				log(pHttpContext, "xf-proto processed url [%s]", url);
+			}
+		}
 
 		bool is_resource = server_context->IsPagespeedResource(*gurl);
 

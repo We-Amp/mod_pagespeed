@@ -2,8 +2,8 @@
   "_comment": "Pinned grype vulnerability DB for the BLOCKING dep-scan path. The blocking CI job imports THIS archive with GRYPE_DB_AUTO_UPDATE=false so a newly-published CVE cannot non-deterministically break an in-flight PR or release \u2014 the same posture as pagespeed-optimizer's blocking-dep-scan. Report-only / scheduled runs use the live DB instead, so a new CVE still surfaces within a day, it just does not redden an unrelated PR. To bump: get the current archive from `grype db list -o raw` (or https://grype.anchore.io/databases/v6/latest.json), update path+checksum+built here, re-run the blocking job, and review like any dependency bump. schema/url_base must match the grype version pinned in dep-scan.sh. `max_age_days` is the staleness ratchet \u2014 the scheduled dep-scan FAILS once the pin is older than this, so a forgotten pin is loud, not silent. Kept in sync with corp + pagespeed-optimizer tools/sbom/grype-db-pin.json.",
   "schema": "v6",
   "url_base": "https://grype.anchore.io/databases/v6",
-  "path": "vulnerability-db_v6.1.10_2026-12-10T00:23:01Z_1796883983.tar.zst",
-  "checksum": "sha256:802da4e27959be6148a6a74a39e21c20661cc05d83be2547617027b7164377ac",
-  "built": "2026-12-10T06:26:23Z",
+  "path": "vulnerability-db_v6.1.10_2026-12-12T00:24:11Z_1797056579.tar.zst",
+  "checksum": "sha256:2d4bbda8d937495a62940a73ccc7a7f960424fa2067ca081289f533424c5fddf",
+  "built": "2026-12-12T06:22:59Z",
   "max_age_days": 14
 }
