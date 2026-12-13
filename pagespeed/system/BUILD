@@ -333,6 +333,15 @@ cc_library(
     ],
 )
 
+# What keeps the HTML cache from serving agents, each with its fix: the single
+# source the console and pagespeed-doctor copy (test/doctor/serve_gap_tables.py).
+cc_library(
+    name = "daemon_html_serve_gaps",
+    srcs = ["daemon_html_serve_gaps.cc"],
+    hdrs = ["daemon_html_serve_gaps.h"],
+    visibility = ["//visibility:public"],
+)
+
 # The HTML cache engine: store, Markdown serve and purge fence for every port,
 # with every policy verdict from the library through the run-time binding.
 # The same LICENSING BOUNDARY as :daemon_adapter applies.
@@ -347,6 +356,7 @@ cc_library(
         ":daemon_html_breaker",
         ":daemon_html_decision_log",
         ":daemon_html_purge_observer",
+        ":daemon_html_serve_gaps",
         ":daemon_record_arm",
         ":daemon_serve_arm",
         ":serve_host_names",

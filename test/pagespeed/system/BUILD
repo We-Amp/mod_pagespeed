@@ -862,8 +862,21 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_observer",
+        "//pagespeed/system:daemon_html_serve_gaps",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "@boringssl//:crypto",
+    ],
+)
+
+# The missing-piece table, and the truth table proving that naming every
+# missing piece changed no serve decision.
+pagespeed_cc_test(
+    name = "daemon_html_serve_gaps_test",
+    srcs = ["daemon_html_serve_gaps_test.cc"],
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/system:daemon_html_serve_gaps",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 

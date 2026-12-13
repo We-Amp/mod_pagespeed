@@ -261,7 +261,8 @@ namespace net_instaweb {
 					options->daemon_html_cache(), options->daemon_html_max_bytes(),
 					options->log_dir(),
 					daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi(),
-					statistics(), timer(), message_handler());
+					statistics(), timer(), message_handler(),
+					options->agent_optimize());
 				daemon_html_engine_built_.store(daemon_html_engine_.get(),
 					std::memory_order_release);
 				return;
