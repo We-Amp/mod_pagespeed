@@ -113,7 +113,7 @@ PROCESS_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-process-scope-options$/,/^# END
 SERVER_SCOPE_OPTIONS=$(sed -n '/^# BEGIN doctor-server-scope-options$/,/^# END doctor-server-scope-options$/p' "$0" 2>/dev/null | sed -n 's/^#: //p') || SERVER_SCOPE_OPTIONS=""
 
 # Options whose value may be printed. Everything else shows as ***.
-VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting AgentOptimize DaemonHtmlCache"
+VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSocketPath DaemonVolumePath DaemonApiSocketPath LogDir AdminPath GlobalAdminPath StatisticsPath GlobalStatisticsPath MessagesPath ConsolePath EnableFilters DisableFilters ForbidFilters RewriteLevel Statistics StatisticsLogging InPlaceResourceOptimization FetchHttps SslCertDirectory SslCertFile EnableRewriting AgentOptimize DaemonHtmlCache DaemonHtmlCacheGrace"
 
 # The agent-serving gaps D13-D18 name, one `code|severity|what|fix` line per
 # row. A copy of kDaemonHtmlServeGapTable in
