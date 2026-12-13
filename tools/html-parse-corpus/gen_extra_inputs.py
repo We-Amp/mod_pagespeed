@@ -11,10 +11,12 @@ directory named by --dest:
                           lexer's unconditional 10MB token ceiling
                           (kMaxTokenSize), exercising volume without
                           tripping the limit. Status: ok.
-  oversize-comment.html   a single comment token over 10MB: trips
-                          size_limit_exceeded mid-token. Status: size-limit.
+  oversize-comment.html   a single comment token over 10MB: trips the
+                          token ceiling mid-token, and the comment read so
+                          far and the rest of the input are passed through
+                          as text. Status: ok.
   oversize-chars.html     a single characters run over 10MB: same trip via
-                          the literal buffer. Status: size-limit.
+                          the literal buffer. Status: ok.
 
 Deterministic: no timestamps, no randomness; same version -> same bytes.
 The goldens manifest pins this script's sha256.
