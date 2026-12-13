@@ -40,7 +40,7 @@ since a fetched copy lives under `$RUNNER_TEMP`.
 | Nightly | `pipeline-nightly.yml`, called by `nightly.yml` (which also calls the full tier) | 04:17 UTC and `workflow_dispatch` | the sanitizer stress rigs (Apache, nginx, IIS), the offline rebuild of both server modules from the vendored tree with no network, the Apache daemon lane, the shared-cache check, the nginx protocol matrix, the full-tree lint, the four fuzz lanes, the SELinux policy load check, the IIS Application Verifier matrix, the NVD scan and the nightly dependency scan (see "The nightly tier") |
 | Release | `pipeline-release-module.yml`, called by `release.yml` | a pushed tag `module-v*`, or `workflow_dispatch` with a tag and `dry_run` | the module release lane: build, package, smoke, the Windows installer, the release gates and validation, ending in one run artifact with the asset set, `SHA256SUMS` and `manifest.json`; a real run also signs and creates the release, in hosted jobs of the `release` environment. A dry run signs nothing and uses no secret. See `docs/ci/release.md` |
 | Sweep | `pipeline-sweep.yml`, called by `sweep-queued.yml` | hourly and on dispatch | cancels runs that wait for a runner nobody serves (see "The queued-run sweep") |
-| Infra classify | `pipeline-infra-classify.yml`, called by `infra-classify.yml` | every `CI` run that completes with `failure` (`workflow_run`) | records failed jobs whose build runner was lost; one rerun of such a pull request run only while `INFRA_RERUN` is `on` (see "Infrastructure failure classification") |
+| Infra classify | `pipeline-infra-classify.yml` and `pipeline-infra-rerun.yml`, called by `infra-classify.yml` | every `CI` run that completes with `failure` (`workflow_run`) | records failed jobs whose build runner was lost; one rerun of such a pull request run only while `INFRA_RERUN` is `on` (see "Infrastructure failure classification") |
 | Tidy sweep | `pipeline-tidy-sweep.yml`, called by `tidy-sweep.yml` | on dispatch | one clang-tidy check full-tree with `-fix`, or a census of several checks with `fix` off; uploads the patch and the log as artifacts |
 
 The license audit (Apache RAT), the public-tree hygiene gate, the workflow-shape
@@ -880,7 +880,7 @@ goes red all the same.
 `infra-classify.yml` runs on `workflow_run` when a `CI` run completes with
 conclusion `failure`. GitHub starts a `workflow_run` workflow from the
 default branch only, so a pull request cannot change what runs. It calls
-`pipeline-infra-classify.yml@master`, which runs
+`pipeline-infra-classify.yml@master` (and, in live mode, `pipeline-infra-rerun.yml@master`), which run
 `tools/ci/infra_classify.py` on a hosted runner. The script reads the run,
 the jobs of the completed attempt and their annotations through the API; it
 never checks out or runs the pull request's code.
@@ -910,7 +910,10 @@ never checks out or runs the pull request's code.
   `would-rerun`.
 - **Live mode.** With the repository variable `INFRA_RERUN` set to `on`, an
   eligible run also gets the `rerun` job, the only one that holds `actions:
-  write`. It classifies again and, if the run is still eligible, calls
+  write`. It is a separate reusable workflow, `pipeline-infra-rerun.yml`:
+  GitHub checks every job of a called workflow against the caller job's
+  permissions at startup, so the read-only `classify` call cannot share a
+  file with it. It classifies again and, if the run is still eligible, calls
   "re-run failed jobs" once. Then it lists the branch's runs again: a newer
   run that is now cancelled may have been cancelled by the rerun (the PR
   tier's concurrency group cancels in progress), which is recorded as a

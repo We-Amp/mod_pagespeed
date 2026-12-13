@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# pipeline-infra-rerun.yml -- asks for one rerun of the failed jobs of a CI
+# run that classified as eligible (tools/ci/infra_classify.py rerun). Called by
+# infra-classify.yml, pinned to master, on a workflow_run event: the checkout is
+# the default branch, never the pull request's code. Hosted, so it keeps
+# working when the build runners do not.
+#
+# Its own file because it holds actions: write; the classify job lives in
+# pipeline-infra-classify.yml with read access only. GitHub checks every job
+# of a called workflow against the caller job's permissions at startup,
+# whatever the job's `if:` says.
+#
+# It classifies again and reruns only if the run is still eligible and the
+# repository variable INFRA_RERUN is `on`.
+
+name: pipeline-infra-rerun
+
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: Id of the completed CI run
+        required: true
+        type: string
+      run_attempt:
+        description: Attempt of that run that completed
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun the failed jobs once
+    if: ${{ vars.INFRA_RERUN == 'on' }}
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Self-test the classifier
+        run: python3 -I tools/ci/infra_classify.py --self-test
+
+      - name: Rerun if still eligible
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INFRA_RERUN: ${{ vars.INFRA_RERUN }}
+          RUN_ID: ${{ inputs.run_id }}
+          RUN_ATTEMPT: ${{ inputs.run_attempt }}
+        run: python3 -I tools/ci/infra_classify.py rerun "${RUN_ID}" "${RUN_ATTEMPT}"
