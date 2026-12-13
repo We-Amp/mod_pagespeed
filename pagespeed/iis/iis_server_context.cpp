@@ -292,6 +292,9 @@ namespace net_instaweb {
 				cache_path() != nullptr ? cache_path()->purge_file() : GoogleString()));
 			DaemonHtmlEngine::Config config;
 			config.mode = DaemonHtmlModeFor(options->daemon_html_cache());
+			// IIS answers only Markdown copies from the store, and keeps
+			// their grace window in either serving mode.
+			config.markdown_grace_when_serving = true;
 			config.max_bytes = options->daemon_html_max_bytes();
 			config.agent_optimize = options->agent_optimize();
 			FillDaemonHtmlServeSettings(*options, &config);

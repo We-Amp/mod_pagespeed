@@ -824,7 +824,8 @@ void ApacheDaemonHtmlPort::RunBlocking(DaemonHtmlCommit commit) {
 }
 
 DaemonHtmlGraceDecision ApacheDaemonHtmlPort::GraceDecision() const {
-  const char* note = apr_table_get(ClientRequest(r_)->notes, kGraceDecisionNote);
+  const char* note =
+      apr_table_get(ClientRequest(r_)->notes, kGraceDecisionNote);
   if (note == nullptr) return DaemonHtmlGraceDecision::kUndecided;
   return strcmp(note, "leaked") == 0 ? DaemonHtmlGraceDecision::kLeaked
                                      : DaemonHtmlGraceDecision::kServedStale;
@@ -834,9 +835,9 @@ void ApacheDaemonHtmlPort::SetGraceDecision(DaemonHtmlGraceDecision decision) {
   if (decision == DaemonHtmlGraceDecision::kUndecided) return;
   // The client request's notes outlive every internal redirect of it.
   apr_table_t* notes = const_cast<request_rec*>(ClientRequest(r_))->notes;
-  apr_table_setn(notes, kGraceDecisionNote,
-                 decision == DaemonHtmlGraceDecision::kLeaked ? "leaked"
-                                                              : "stale");
+  apr_table_setn(
+      notes, kGraceDecisionNote,
+      decision == DaemonHtmlGraceDecision::kLeaked ? "leaked" : "stale");
 }
 
 void ApacheDaemonHtmlPort::NoteHtmlCacheAnswer(const char* answer) {

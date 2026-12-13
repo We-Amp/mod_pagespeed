@@ -1546,24 +1546,36 @@ TEST_F(DaemonHtmlEngineTest, APathWithoutALeadingSlashNamesNoEntry) {
 
 // The unsafe-method fence outlives any servable answer: it is kept twice
 // the cap plus the longest grace window (an entry is servable until its age
-// reaches the cap, grace included); without the 1.18 set, the cap alone.
+// reaches the cap, grace included); without the 1.18 set, or in a mode
+// without grace, the cap alone.
 TEST_F(DaemonHtmlEngineTest, TheUnsafeFenceIsKeptForTheCapPlusGrace) {
   struct Case {
     const char* what;
+    DaemonHtmlMode mode;
+    bool markdown_grace_when_serving;
     bool set_18;
     int64 grace_s;
     int64 retention_s;
   };
   const Case kCases[] = {
-      {"explicit grace", true, 3600, 2 * (600 + 3600)},
-      {"auto grace, scope all", true, -1, 2 * 600},
-      {"no 1.18 set", false, 3600, 2 * 600},
+      {"explicit grace", DaemonHtmlMode::kServeCachedHtml, false, true, 3600,
+       2 * (600 + 3600)},
+      {"auto grace, scope all", DaemonHtmlMode::kServeCachedHtml, false, true,
+       -1, 2 * 600},
+      {"no 1.18 set", DaemonHtmlMode::kServeCachedHtml, false, false, 3600,
+       2 * 600},
+      {"serve-variants", DaemonHtmlMode::kServeVariants, false, true, 3600,
+       2 * 600},
+      {"serve-variants, IIS", DaemonHtmlMode::kServeVariants, true, true, 3600,
+       2 * (600 + 3600)},
   };
   for (const Case& c : kCases) {
     SCOPED_TRACE(c.what);
     abi_.mutable_injection()->has_set_16 = true;
     abi_.mutable_injection()->has_set_17 = true;
     abi_.mutable_injection()->has_set_18 = c.set_18;
+    config_.mode = c.mode;
+    config_.markdown_grace_when_serving = c.markdown_grace_when_serving;
     config_.serve_scope = kPsHtmlServeScopeAll;
     config_.max_age_s = 600;
     config_.grace_s = c.grace_s;
@@ -1576,11 +1588,107 @@ TEST_F(DaemonHtmlEngineTest, TheUnsafeFenceIsKeptForTheCapPlusGrace) {
     // Another fence's eviction pass leaves this one while it lasts.
     engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/q",
                                              timer_.NowMs());
-    EXPECT_TRUE(engine->oracle()->UnsafeFenced(
-        "https://www.example.test/page", stored_s));
+    EXPECT_TRUE(engine->oracle()->UnsafeFenced("https://www.example.test/page",
+                                               stored_s));
     timer_.AdvanceMs(1);
-    EXPECT_FALSE(engine->oracle()->UnsafeFenced(
-        "https://www.example.test/page", stored_s));
+    EXPECT_FALSE(engine->oracle()->UnsafeFenced("https://www.example.test/page",
+                                                stored_s));
+  }
+}
+
+// The grace window is for serve-cached-html: in every other serving mode a
+// lookup sends grace_s 0, even with an explicit DaemonHtmlCacheGrace.  IIS
+// (markdown_grace_when_serving) keeps it for its Markdown copies in either
+// serving mode.
+TEST_F(DaemonHtmlEngineTest, GraceIsSentOnlyUnderServeCachedHtmlOrOnIis) {
+  struct Case {
+    const char* what;
+    DaemonHtmlMode mode;
+    bool markdown_grace_when_serving;
+    uint32_t sent;
+  };
+  const Case kCases[] = {
+      {"serve-variants", DaemonHtmlMode::kServeVariants, false, 0},
+      {"serve-cached-html", DaemonHtmlMode::kServeCachedHtml, false, 600},
+      {"serve-variants, IIS", DaemonHtmlMode::kServeVariants, true, 600},
+      {"serve-cached-html, IIS", DaemonHtmlMode::kServeCachedHtml, true, 600},
+  };
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.what);
+    config_.mode = c.mode;
+    config_.markdown_grace_when_serving = c.markdown_grace_when_serving;
+    config_.grace_s = 600;
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.agent_class = 3;
+    engine->Serve(facts, &port);
+    ASSERT_FALSE(abi_.serve_requests().empty());
+    EXPECT_EQ(c.sent, abi_.serve_requests()[0].grace_s);
+  }
+}
+
+// A redirect for the URL of an entry past its lifetime removes it only
+// where grace applies (serve-cached-html, or IIS in either serving mode);
+// in serve-variants and report-only it is left, as a fresh entry is.
+TEST_F(DaemonHtmlEngineTest, StaleRevocationOnlyWhereGraceApplies) {
+  struct Case {
+    const char* what;
+    DaemonHtmlMode mode;
+    bool markdown_grace_when_serving;
+    int removed;
+  };
+  const Case kCases[] = {
+      {"serve-variants", DaemonHtmlMode::kServeVariants, false, 0},
+      {"serve-cached-html", DaemonHtmlMode::kServeCachedHtml, false, 1},
+      {"serve-variants, IIS", DaemonHtmlMode::kServeVariants, true, 1},
+      // Last: report-only may leave the queued store verdicts unread.
+      {"report-only", DaemonHtmlMode::kReportOnly, false, 0},
+  };
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  // Stored 10 seconds ago with a 5 second lifetime: past it.
+  abi_.mutable_injection()->facts.stored_at =
+      static_cast<uint32_t>(kNowMs / 1000 - 10);
+  abi_.mutable_injection()->facts.lifetime_s = 5;
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.what);
+    FakeVolumeEntry entry;
+    entry.alternate_id = kPsSentinelOriginal;
+    entry.body = kBody;
+    entry.inserted_at = static_cast<uint32_t>(kNowMs / 1000 - 10);
+    entry.max_age = 5;
+    entry.origin_ct = "text/html";
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+        kPsSentinelOriginal}] = entry;
+    config_.mode = c.mode;
+    config_.markdown_grace_when_serving = c.markdown_grace_when_serving;
+    config_.grace_s = 600;
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines.clear();
+    Variable* stale = stats_.GetVariable("daemon_html_removed_stale_status");
+    const int64 stale_before = stale->Get();
+    abi_.Queue(kPsHtmlStoreActionStore, "none");
+    abi_.Queue(kPsHtmlStoreActionRefuse, "status");
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    ASSERT_NE(nullptr, rec);
+    rec->set_status(302);
+    rec->SetOriginHeaders(kOrigin);
+    rec->NoteStoreHeaders(kOrigin);
+    rec->AddBody(kBody, sizeof(kBody) - 1);
+    rec->Finish(false);
+    EXPECT_EQ(c.removed, CallsOf("ps_cache_remove_site"));
+    EXPECT_EQ(stale_before + c.removed, stale->Get());
   }
 }
 

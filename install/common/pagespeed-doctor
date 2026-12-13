@@ -1810,8 +1810,7 @@ exit "$EXIT"
 #: CssInlineMaxBytes CssOutlineMinBytes CssParseMaxBytes CssPreserveURLs
 #: CustomFetchHeader CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
-#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace
-#: DaemonHtmlCacheIgnoreCookie
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
 #: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
 #: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
 #: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
@@ -1932,8 +1931,7 @@ exit "$EXIT"
 #: CacheFlushPollIntervalSec CompressMetadataCache ConsolePath
 #: CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe DaemonApiSocketPath
 #: DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
-#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace
-#: DaemonHtmlCacheIgnoreCookie
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
 #: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
 #: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
 #: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath

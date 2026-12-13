@@ -159,9 +159,9 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_trip_write_failed:
     "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
   daemon_html_served_stale_grace_html:
-    "Stored pages answered past their lifetime, inside the DaemonHtmlCacheGrace window, while a later request refreshes them. Part of daemon_html_served_html.",
+    "Stored pages answered past their lifetime, inside the DaemonHtmlCacheGrace window, while a later request refreshes them. Part of the stored pages served.",
   daemon_html_served_stale_grace_markdown:
-    "Markdown copies answered past their page's lifetime, inside the DaemonHtmlCacheGrace window. Part of daemon_markdown_served.",
+    "Markdown copies answered past their page's lifetime, inside the DaemonHtmlCacheGrace window. Part of the Markdown copies served.",
   daemon_html_grace_refresh:
     "Requests sent to the origin to store a page again that the grace window would have answered stale: at most one per page per 30 seconds in each server process.",
   daemon_html_removed_stale_refused:
@@ -169,7 +169,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_removed_stale_status:
     "Stored pages past their lifetime removed because the origin now answers with another final status (a redirect or a 4xx other than 429).",
   daemon_html_grace_vetoed_no_stale:
-    "Lookups of a page past its lifetime that got no grace window because the origin said must-revalidate or proxy-revalidate. A no-cache page on the HTML path falls through as needs_validation instead.",
+    "Lookups of a page past its lifetime that got no grace window because the origin said must-revalidate or proxy-revalidate. A no-cache page on the HTML path falls through as needing validation instead.",
   daemon_html_grace_vetoed_s_maxage:
     "Lookups of a page past its lifetime that got no grace window because the origin sent s-maxage without stale-while-revalidate.",
   daemon_html_grace_vetoed_client:

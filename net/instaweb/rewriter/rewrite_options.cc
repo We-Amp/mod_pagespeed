@@ -1554,9 +1554,13 @@ void RewriteOptions::AddProperties() {
                   &RewriteOptions::daemon_html_cache_grace_, "dhcg",
                   kDaemonHtmlCacheGrace, kServerScope,
                   "How long, in seconds, 0 to 86400, a page stored by "
-                  "DaemonHtmlCache (experimental) may still be answered "
-                  "past its lifetime while a later request refreshes it "
-                  "from the origin. Never past DaemonHtmlCacheMaxAge, never "
+                  "DaemonHtmlCache serve-cached-html (experimental) may "
+                  "still be answered past its lifetime while a later "
+                  "request refreshes it from the origin; no effect in "
+                  "another mode. On IIS, which answers Markdown copies "
+                  "only, the grace window also applies under "
+                  "serve-variants. Never past "
+                  "DaemonHtmlCacheMaxAge, never "
                   "for a page whose origin says must-revalidate, "
                   "proxy-revalidate or no-cache, never past the origin's own "
                   "stale-while-revalidate, and never for a request that "

@@ -613,8 +613,8 @@ void RewriteStats::InitStats(Statistics* statistics) {
        *reason != nullptr; ++reason) {
     statistics->AddVariable(StrCat("daemon_html_would_fallthrough_", *reason));
   }
-  for (const char* const* cause = kDaemonHtmlGraceVetoCauses;
-       *cause != nullptr; ++cause) {
+  for (const char* const* cause = kDaemonHtmlGraceVetoCauses; *cause != nullptr;
+       ++cause) {
     statistics->AddVariable(StrCat("daemon_html_grace_vetoed_", *cause));
   }
   statistics->AddVariable(kIproDaemonServed);

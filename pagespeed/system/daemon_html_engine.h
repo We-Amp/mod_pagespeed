@@ -878,11 +878,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // DaemonHtmlCacheGrace: seconds, or -1 (auto, the default): 3600 under
     // the agents scope, 0 under the scope all.  Auto gives an entry stored
     // under agent_default_max_age_s no grace; an explicit value applies to
-    // every entry.  Sent only to a library with the C API 1.18 set, which
-    // never serves past max_age_s (a hard ceiling) nor past the origin's
+    // every entry.  Applies only under serve-cached-html (see
+    // markdown_grace_when_serving for IIS): in every other mode grace_s 0
+    // is sent and no stale entry is removed on a revoking answer.  Sent
+    // only to a library with the C API 1.18 set, which never serves past
+    // max_age_s (a hard ceiling) nor past the origin's
     // stale-while-revalidate, and refuses grace for the entries and
     // requests it must; without the set only fresh entries are answered.
     int64 grace_s = -1;
+    // IIS: the port answers no HTML from the store, only Markdown copies,
+    // and grace_s applies to them in either serving mode (serve-variants
+    // or serve-cached-html), as do the stale removals.  Apache and nginx
+    // leave it false: grace there is for serve-cached-html only.
+    bool markdown_grace_when_serving = false;
     // DaemonHtmlCacheCredentialed: kPsHtmlCredentialedAnonymousOnly or
     // ...ExplicitPublic.
     int credentialed = 0;
@@ -1247,14 +1255,22 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // the scope all would answer).
   uint64 ServeStamp(const RequestPolicy& policy,
                     const PsHtmlStoredFacts& stored, bool shadow) const;
+  // Whether a lookup in this mode may be sent a grace window: one under
+  // serve-cached-html, or any serving lookup with
+  // Config::markdown_grace_when_serving (IIS).
+  bool GraceAppliesTo(bool cached_html) const;
   // The grace window a lookup sends for an entry with these stored facts
-  // (Config::grace_s resolved): 0 without the C API 1.18 set, for the
-  // shadow sample, and, under auto, for an entry stored under the
-  // agent-default lifetime.
+  // (Config::grace_s resolved): 0 without the C API 1.18 set, for a lookup
+  // GraceAppliesTo refuses, for the shadow sample, and, under auto, for an
+  // entry stored under the agent-default lifetime.
   uint32_t GraceFor(const RequestPolicy& policy,
-                    const PsHtmlStoredFacts& stored, bool shadow) const;
-  // The longest grace window any entry of this vhost is sent (0 without the
-  // C API 1.18 set): the unsafe-method fence and stale revocation use it.
+                    const PsHtmlStoredFacts& stored, bool shadow,
+                    bool cached_html) const;
+  // The longest grace window any entry of this vhost is sent: 0 without
+  // the C API 1.18 set, and 0 unless the configured mode is
+  // serve-cached-html (or a serving mode, with
+  // Config::markdown_grace_when_serving).  The unsafe-method fence and
+  // stale revocation use it.
   uint32_t MaxGraceS() const;
   // Counts why a lookup that found an entry past its lifetime got no grace
   // (daemon_html_grace_vetoed_<cause>), when grace was asked for.

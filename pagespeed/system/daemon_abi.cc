@@ -672,8 +672,8 @@ class LibraryDaemonAbi : public DaemonAbi {
         original, markdown, withheld_marker, sidecar_present, out);
     out->struct_size = size;
     // Zeroed only when the caller's struct reaches it.
-    if (size >= offsetof(PsHtmlStoredFacts, entry_policy_stamp) +
-                    sizeof(uint64_t)) {
+    if (size >=
+        offsetof(PsHtmlStoredFacts, entry_policy_stamp) + sizeof(uint64_t)) {
       out->entry_policy_stamp = 0;
     }
     return rc;

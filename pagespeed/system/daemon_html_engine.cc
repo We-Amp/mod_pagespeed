@@ -122,8 +122,8 @@ const char* const kRemovingReasons[] = {"private", "no_store", "set_cookie",
 // entry is left on them (with a grace window, every other refusal of a 200
 // removes a stale entry).  "incomplete" is a capture that did not finish.
 const char* const kRequestSideReasons[] = {
-    "none",       "method", "auth_request", "cookie_request", "request_header",
-    "path",       "mode",   "url",          "incomplete",     "status"};
+    "none", "method", "auth_request", "cookie_request", "request_header",
+    "path", "mode",   "url",          "incomplete",     "status"};
 
 // The fall-through reasons that are the stored entry's own record (C API
 // 1.15): counted under daemon_html_fallthrough_ for either body.
@@ -3634,10 +3634,12 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
   const bool removing_response =
       (status == 200 && (removing(store) || removing(final_view))) ||
       status == 404 || status == 410;
-  // With a grace window, a stale entry is removed on more answers (default
-  // deny): a 200 refused for any reason of the response, or any other
-  // final status but 304, 429 and a 5xx.  A fresh entry keeps the rule
-  // above.  The entry's age is read in the commit.
+  // With a grace window (serve-cached-html, or IIS serving Markdown; see
+  // MaxGraceS), a stale entry is removed on more answers (default deny): a
+  // 200 refused for any reason of the response, or any other final status
+  // but 304, 429 and a 5xx.  A fresh entry keeps the rule above, and so
+  // does every entry in another mode.  The entry's age is read in the
+  // commit.
   auto response_side = [](const StoreVerdict& v) {
     return !v.stores() && v.detail != "request" &&
            !ValueIn(v.reason, kRequestSideReasons);
@@ -3655,50 +3657,50 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
   if (RecentlyRemoved(identity, now_s)) return;
   port->RunBlocking(DaemonHtmlCommit([this, url, hostname, scheme, identity,
                                       now_s, removing_stale, refused_200] {
-        const DaemonAbi* abi = deps_.substrate.abi;
-        void* cache = Cache();
-        if (cache == nullptr) return;
-        const char* site = config_.site.c_str();
-        ServeReads existing(abi);
-        if (abi->CacheReadAlternateSite(
-                cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(),
-                site, kPsSentinelOriginal, &existing.original) != kPsOk) {
-          existing.original = nullptr;
-        }
-        if (existing.original != nullptr && removing_stale) {
-          // Only an entry past its lifetime (as the HTML path caps it) is
-          // removed on these answers; a fresh one, or one whose facts
-          // cannot be read, is left.
-          PsHtmlStoredFacts entry = {};
-          entry.struct_size = HtmlStoredFactsSize(*abi);
-          if (abi->HtmlStoredFactsFromReads(existing.original, nullptr,
-                                            nullptr, 0, &entry) != 0 ||
-              (entry.flags & kPsHtmlFactsPresent) == 0) {
-            return;
-          }
-          const int64 age = now_s - static_cast<int64>(entry.stored_at) +
-                            static_cast<int64>(entry.age_at_store);
-          const int64 lifetime =
-              config_.max_age_s == 0
-                  ? entry.lifetime_s
-                  : std::min<int64>(entry.lifetime_s, config_.max_age_s);
-          if (age < lifetime) return;
-        }
-        if (existing.original != nullptr) {
-          const int rc =
-              abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(),
-                                   hostname.c_str(), scheme.c_str(), site);
-          if (rc != kPsOk && rc != kPsErrNotFound) return;
-          if (rc == kPsOk) counters_->removed->Add(1);
-          counters_->removed_on_refusal->Add(1);
-          if (removing_stale) {
-            (refused_200 ? counters_->removed_stale_refused
-                         : counters_->removed_stale_status)
-                ->Add(1);
-          }
-        }
-        NoteRemoved(identity, now_s);
-      }));
+    const DaemonAbi* abi = deps_.substrate.abi;
+    void* cache = Cache();
+    if (cache == nullptr) return;
+    const char* site = config_.site.c_str();
+    ServeReads existing(abi);
+    if (abi->CacheReadAlternateSite(
+            cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(),
+            site, kPsSentinelOriginal, &existing.original) != kPsOk) {
+      existing.original = nullptr;
+    }
+    if (existing.original != nullptr && removing_stale) {
+      // Only an entry past its lifetime (as the HTML path caps it) is
+      // removed on these answers; a fresh one, or one whose facts
+      // cannot be read, is left.
+      PsHtmlStoredFacts entry = {};
+      entry.struct_size = HtmlStoredFactsSize(*abi);
+      if (abi->HtmlStoredFactsFromReads(existing.original, nullptr, nullptr, 0,
+                                        &entry) != 0 ||
+          (entry.flags & kPsHtmlFactsPresent) == 0) {
+        return;
+      }
+      const int64 age = now_s - static_cast<int64>(entry.stored_at) +
+                        static_cast<int64>(entry.age_at_store);
+      const int64 lifetime =
+          config_.max_age_s == 0
+              ? entry.lifetime_s
+              : std::min<int64>(entry.lifetime_s, config_.max_age_s);
+      if (age < lifetime) return;
+    }
+    if (existing.original != nullptr) {
+      const int rc =
+          abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(), hostname.c_str(),
+                               scheme.c_str(), site);
+      if (rc != kPsOk && rc != kPsErrNotFound) return;
+      if (rc == kPsOk) counters_->removed->Add(1);
+      counters_->removed_on_refusal->Add(1);
+      if (removing_stale) {
+        (refused_200 ? counters_->removed_stale_refused
+                     : counters_->removed_stale_status)
+            ->Add(1);
+      }
+    }
+    NoteRemoved(identity, now_s);
+  }));
 }
 
 void DaemonHtmlEngine::Notify(const DaemonHtmlRequestFacts& facts,
@@ -4061,9 +4063,20 @@ uint64 DaemonHtmlEngine::ServeStamp(const RequestPolicy& policy,
   return stored.entry_policy_stamp == agent_default ? agent_default : own;
 }
 
+bool DaemonHtmlEngine::GraceAppliesTo(bool cached_html) const {
+  return cached_html || config_.markdown_grace_when_serving;
+}
+
 uint32_t DaemonHtmlEngine::MaxGraceS() const {
   const DaemonAbi* abi = deps_.substrate.abi;
   if (abi == nullptr || !abi->HasHtmlServe18Set()) return 0;
+  // Grace is for serve-cached-html; IIS has it for its Markdown copies in
+  // either serving mode.  The configured mode, not the effective one: the
+  // fence may outlast a breaker cap, and removing a stale entry is safe.
+  const bool configured = config_.mode == DaemonHtmlMode::kServeCachedHtml ||
+                          (config_.markdown_grace_when_serving &&
+                           config_.mode >= DaemonHtmlMode::kServeVariants);
+  if (!configured) return 0;
   if (config_.grace_s >= 0) {
     return static_cast<uint32_t>(std::min<int64>(
         config_.grace_s, RewriteOptions::kDaemonHtmlCacheMaxAgeLimitS));
@@ -4075,9 +4088,9 @@ uint32_t DaemonHtmlEngine::MaxGraceS() const {
 
 uint32_t DaemonHtmlEngine::GraceFor(const RequestPolicy& policy,
                                     const PsHtmlStoredFacts& stored,
-                                    bool shadow) const {
+                                    bool shadow, bool cached_html) const {
   // The shadow sample asks what the scope all would answer today: fresh.
-  if (shadow) return 0;
+  if (shadow || !GraceAppliesTo(cached_html)) return 0;
   const uint32_t grace = MaxGraceS();
   if (grace == 0 || config_.grace_s >= 0) return grace;
   // Auto gives an agent-default entry no grace: its lifetime is this
@@ -4276,7 +4289,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // under the agents scope (ServeStamp).
     request.policy_stamp = ServeStamp(policy, stored, /*shadow=*/false);
     // The grace window for this entry (read only by a 1.18 library).
-    request.grace_s = GraceFor(policy, stored, /*shadow=*/false);
+    request.grace_s = GraceFor(policy, stored, /*shadow=*/false, cached_html);
     // Zeroed before each call: nothing of an earlier verdict is read as
     // this one's.
     memset(&verdict, 0, sizeof(verdict));
@@ -4347,7 +4360,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       result.reason = "other";
     }
     CountFallThrough(result.reason);
-    if (cached_html && result.reason == "stale") {
+    if (GraceAppliesTo(cached_html) && result.reason == "stale") {
       CountGraceVeto(facts, policy, stored, request.grace_s);
     }
     // The lost copy: a present, fresh page this module's store wrote, with
@@ -4522,8 +4535,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   // 1.18).  It is never a refresh: falling through would change the format
   // of the answer, so a page read only as Markdown is refreshed by its HTML
   // traffic, or when its window ends.
-  const bool stale_markdown = abi->HasHtmlServe18Set() &&
-                              (verdict.serve_flags & kPsHtmlServeFlagStale) != 0;
+  const bool stale_markdown =
+      abi->HasHtmlServe18Set() &&
+      (verdict.serve_flags & kPsHtmlServeFlagStale) != 0;
   result.kind = DaemonHtmlServeResult::kFinal;
   result.reason = stale_markdown ? "stale_grace" : "fresh";
   if (not_modified) {
@@ -4645,7 +4659,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
   request.policy_stamp = ServeStamp(s->policy, stored, shadow);
   // The grace window for this entry (read only by a 1.18 library); never
   // for the shadow sample, so would_serve keeps its meaning.
-  request.grace_s = GraceFor(s->policy, stored, shadow);
+  request.grace_s = GraceFor(s->policy, stored, shadow, /*cached_html=*/true);
   PsHtmlServeVerdict verdict = {};
   verdict.struct_size = HtmlServeVerdictSize(*abi);
   if (abi->HtmlServeClassify(&request, &stored, &verdict) != 0) {

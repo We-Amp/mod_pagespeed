@@ -3038,8 +3038,9 @@ class RewriteOptions {
   // kDaemonHtmlCacheGraceAuto (the default, which a configuration line
   // cannot set): how long past its lifetime a stored page may still be
   // served while a later request refreshes it, never past
-  // DaemonHtmlCacheMaxAge.  Auto resolves per scope and entry in the engine
-  // (DaemonHtmlEngine::Config::grace_s).
+  // DaemonHtmlCacheMaxAge.  Only under serve-cached-html (IIS: its Markdown
+  // copies under serve-variants too).  Auto resolves per scope and entry in
+  // the engine (DaemonHtmlEngine::Config::grace_s).
   int64 daemon_html_cache_grace_s() const {
     return daemon_html_cache_grace_.value();
   }

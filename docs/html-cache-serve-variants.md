@@ -421,10 +421,11 @@ Consequences to plan for:
 
 ## The grace window (`DaemonHtmlCacheGrace`)
 
-With an optimizer library that publishes C API 1.18, a stored page past its
-lifetime may still be answered for a while, inside a grace window, while a
-later request fetches it from the origin again. This is the cache's own
-`stale-while-revalidate`: nothing in the response says so.
+With an optimizer library that publishes C API 1.18, under `DaemonHtmlCache
+serve-cached-html`, a stored page past its lifetime may still be answered for
+a while, inside a grace window, while a later request fetches it from the
+origin again. This is the cache's own `stale-while-revalidate`: nothing in
+the response says so.
 
 ```apache
 ModPagespeedDaemonHtmlCacheGrace 600
@@ -437,8 +438,10 @@ pagespeed DaemonHtmlCacheGrace 600;
 - **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
   under `all`, and 0 for pages stored through
   `DaemonHtmlCacheAgentDefaultMaxAge`. A value you set (0 to 86400) applies
-  to every page. `DaemonHtmlCacheGrace 0` turns it off and keeps the earlier
-  behaviour: only fresh pages are answered.
+  to every page, and takes effect only under `serve-cached-html`: in any
+  other mode no page is answered stale, except Markdown copies on IIS (see
+  "Ports" below). `DaemonHtmlCacheGrace 0` turns it off and keeps the
+  earlier behaviour: only fresh pages are answered.
 - **Ceiling.** `DaemonHtmlCacheMaxAge` is a hard ceiling for grace: no
   page, nor its Markdown copy, is answered past its lifetime once its age
   reaches the cap. Grace adds time only for pages whose lifetime is shorter
@@ -467,27 +470,33 @@ pagespeed DaemonHtmlCacheGrace 600;
   background fetch: under Apache prefork, with many processes, a page can
   see up to one origin request per process per 30 seconds, never more than
   without grace.
-- **Markdown.** A Markdown copy is answered inside the window too, but a
+- **Markdown.** Under `serve-cached-html` (on IIS, under `serve-variants`
+  too) a Markdown copy is answered inside the window as well, but a
   Markdown request never refreshes the page (its answer would change
   format): a page read only as Markdown is refreshed by its HTML traffic, or
   when its window ends.
-- **Headers.** A stale HTML page keeps the headers it was stored with, its
-  `Cache-Control` byte for byte; a stale Markdown copy is sent with the
-  same fixed Markdown header set as a fresh one; `Age` is its true age, so a cache in front
-  does not add to the staleness. No `stale-*` directive and no `Warning` is
-  added. If a shared cache in front of the server ignores `Age`, an agent's
-  stale answer under the agents scope may reach other visitors through it.
+- **Headers.** A stale HTML page is sent with the same headers as a fresh
+  answer of that page, `Cache-Control` included; a `stale-*` directive
+  appears only if the origin sent it. A stale Markdown copy is sent with the
+  same fixed Markdown header set as a fresh one. `Age` is its true age, so a
+  cache in front does not add to the staleness. No `Warning` is added. If a
+  shared cache in front of the server ignores `Age`, an agent's stale answer
+  under the agents scope may reach other visitors through it.
 - **Purges and unsafe methods** end the window at once, as they end a fresh
-  page. The unsafe-method fence lasts the cap plus the grace window.
+  page. The unsafe-method fence lasts the cap plus the grace window, where
+  grace applies.
 - **Revocation.** A page past its lifetime is removed when its origin now
   answers a clean `GET` with something it would not store: a `200` the
   store refuses for a reason of the response (`private`, `no-store`,
   `Set-Cookie`, `Vary`, no lifetime, a content rule), or a `3xx` or `4xx`
   other than `304` and `429`. This applies only while a grace window is on
-  (`DaemonHtmlCacheGrace` not 0). A fresh page keeps the earlier rule
-  (`404`, `410` and the response refusals listed under "Limits").
-- **Ports.** Apache and nginx answer HTML and Markdown inside the window;
-  IIS answers Markdown only; Envoy has no HTML cache.
+  (`DaemonHtmlCacheGrace` not 0) and `DaemonHtmlCache` is
+  `serve-cached-html` (on IIS, `serve-variants` too). A fresh page, and
+  every page in another mode, keeps the earlier rule (`404`, `410` and the
+  response refusals listed under "Limits").
+- **Ports.** Apache and nginx answer HTML and Markdown inside the window
+  under `serve-cached-html`; IIS answers Markdown only, under
+  `serve-variants` or `serve-cached-html`; Envoy has no HTML cache.
 - **Access log.** Apache sets the note `pagespeed-html-cache` (use
   `%{pagespeed-html-cache}n` in a `LogFormat`) and nginx the variable
   `$pagespeed_html_cache`: `fresh`, `grace` (answered past its lifetime) or

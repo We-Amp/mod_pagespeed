@@ -71,8 +71,9 @@
     "worker restarted on the same volume with these levels and the server",
     "reloaded; the provider restores the defaults after the row). live expect",
     "keys: status,",
-    "content_type, headers_exact (name -> {count, value | contains | tokens: the",
-    "comma-separated list in order, names case-insensitive, spaces ignored}),",
+    "content_type, headers_exact (name -> {count, value | contains | lacks (a",
+    "substring no line may hold) | tokens: the comma-separated list in order,",
+    "names case-insensitive, spaces ignored}),",
     "headers_only (no header beyond headers_exact and the server core's",
     "transport lines Date, Server, Connection, Keep-Alive, Transfer-Encoding),",
     "headers_absent, stored (an original entry for the request URL is present",
@@ -68441,8 +68442,10 @@
     },
     {
       "id": "grace-one-token-per-client-request",
-      "runners": ["engine"],
-      "why": "grace window: a later pass of a leaked client request (a front-controller hop) reuses the decision: no second token, never served stale",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a later pass of a leaked client request reuses its decision: no second token, never served stale",
       "engine": {
         "config": {
           "mode": "serve-cached-html",
@@ -68475,7 +68478,12 @@
             "url": "https://www.example.test/page",
             "format": 3,
             "policy_stamp": "5a17c0de00000001",
-            "headers": [["Cache-Control", "max-age=300"]]
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
           }
         ],
         "verdicts": [
@@ -68517,7 +68525,9 @@
               "path": "/page",
               "url_agreed": true,
               "options_enabled_and_allowed": true,
-              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
               "agent_class": 3
             },
             "expect": {
@@ -68540,7 +68550,9 @@
               "path": "/page",
               "url_agreed": true,
               "options_enabled_and_allowed": true,
-              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
               "agent_class": 3
             },
             "expect": {
@@ -68548,7 +68560,9 @@
                 "kind": "fall_through",
                 "reason": "grace_refresh"
               },
-              "port_calls_exclude": ["EmitAsOrigin"],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
               "counters": {
                 "daemon_html_grace_refresh": 0,
                 "daemon_html_served_html": 0
@@ -68564,7 +68578,9 @@
               "path": "/page",
               "url_agreed": true,
               "options_enabled_and_allowed": true,
-              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
               "agent_class": 3
             },
             "expect": {
@@ -70139,10 +70155,10 @@
       "runners": [
         "engine"
       ],
-      "why": "grace window: a Markdown request is served stale and never takes the refresh token; MaxAge is sent as the ceiling; a 304 is not counted as served",
+      "why": "grace window: a stale Markdown copy is served, never refreshes, sends MaxAge as the ceiling; a 304 is not served",
       "engine": {
         "config": {
-          "mode": "serve-variants",
+          "mode": "serve-cached-html",
           "serve_scope": "agents",
           "max_age_s": 600,
           "credentialed": "anonymous-only",
@@ -70312,12 +70328,504 @@
       }
     },
     {
+      "id": "grace-serve-variants-markdown-sends-zero",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: serve-variants sends grace 0 for a Markdown copy even with an explicit DaemonHtmlCacheGrace",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 600
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "stale",
+            "wants_markdown": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "stale"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 0
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-serve-variants-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: serve-variants leaves a stale entry on a redirect even with an explicit DaemonHtmlCacheGrace",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 600
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-iis-serve-variants-markdown-served-stale",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: IIS keeps Markdown grace under serve-variants: a stale copy is served and never refreshes",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "markdown_grace_when_serving": true
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_if_none_match_matches_weak",
+            "match": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 3600,
+                    "request.html_max_lifetime_s": 600
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3,
+              "if_none_match": "W/\"psm-0123456789abcdef\""
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 304
+              },
+              "counters": {
+                "daemon_markdown_not_modified": 1,
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-iis-serve-variants-revokes-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: IIS under serve-variants removes a stale entry on a redirect, as serve-cached-html does",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "markdown_grace_when_serving": true
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 1,
+                "daemon_html_removed_stale_status": 1,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-grace-stale-serve-on-the-wire",
       "runners": [
         "live"
       ],
       "pending": "serve-cached-html",
-      "why": "grace window: a 502 refresh keeps the page; the next agent request is served stale with its true Age and no Warning",
+      "why": "grace window: a 502 refresh (Apache drops the connection after a 503) keeps the page; next is stale, true Age",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -70408,6 +70916,121 @@
                 },
                 "Cache-Control": {
                   "count": 1
+                }
+              },
+              "header_equals_step": {
+                "Cache-Control": 0
+              },
+              "headers_absent": [
+                "Warning"
+              ],
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-stale-hit-adds-no-stale-directive",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a stale hit of a page whose origin sent no stale-* carries none in its Cache-Control",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/short",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 9,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1,
+                  "lacks": "stale-"
                 }
               },
               "header_equals_step": {

@@ -7451,8 +7451,8 @@ ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
     v->not_found = 1;
     return NGX_OK;
   }
-  v->data = reinterpret_cast<u_char*>(
-      const_cast<char*>(slot->html_cache_answer));
+  v->data =
+      reinterpret_cast<u_char*>(const_cast<char*>(slot->html_cache_answer));
   v->len = strlen(slot->html_cache_answer);
   v->valid = 1;
   v->no_cacheable = 1;

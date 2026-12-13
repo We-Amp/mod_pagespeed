@@ -241,7 +241,8 @@ const char kDefaultPolicyStamp[] = "5a17c0de00000001";
 bool NamesServeCachedHtmlSettings(const Json::Value& config) {
   for (const char* key :
        {"serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-        "ignore_cookie", "policy_stamp", "grace_s"}) {
+        "ignore_cookie", "policy_stamp", "grace_s",
+        "markdown_grace_when_serving"}) {
     if (config.isMember(key)) return true;
   }
   return config.get("mode", "").asString() == "serve-cached-html";
@@ -2151,6 +2152,10 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     }
     if (c.isMember("max_age_s")) config_.max_age_s = c["max_age_s"].asUInt();
     if (c.isMember("grace_s")) config_.grace_s = c["grace_s"].asInt64();
+    if (c.isMember("markdown_grace_when_serving")) {
+      config_.markdown_grace_when_serving =
+          c["markdown_grace_when_serving"].asBool();
+    }
     if (c.isMember("credentialed")) {
       config_.credentialed = c["credentialed"].asString() == "explicit-public"
                                  ? kPsHtmlCredentialedExplicitPublic
@@ -3305,7 +3310,7 @@ class RunnerShape {
          {"mode", "agent_optimize", "max_bytes", "host_names", "budget_bytes",
           "sites", "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
           "ignore_cookie", "policy_stamp", "planted_forbidden_line",
-          "grace_s"});
+          "grace_s", "markdown_grace_when_serving"});
     Value("config planted_forbidden_line",
           e["config"]["planted_forbidden_line"], {"present", "absent"});
     Value("config mode", e["config"]["mode"],
@@ -3837,7 +3842,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(545, kRegisteredRows);
+  EXPECT_EQ(549, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);
