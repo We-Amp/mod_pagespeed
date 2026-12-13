@@ -70317,7 +70317,7 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "why": "grace window: past its lifetime, one agent request refreshes (here the origin answers 502, so the page is kept); the next agent request in that process is answered stale with its true Age, the Cache-Control line of the miss that stored it and no stale-* or Warning",
+      "why": "grace window: a 502 refresh keeps the page; the next agent request is served stale with its true Age and no Warning",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -70434,7 +70434,7 @@
       "ports": [
         "apache"
       ],
-      "why": "grace window: past its lifetime, a front-controller page is refreshed by one request that takes one token through the hop, and is stored again; the next request is a fresh hit",
+      "why": "grace window: a stale front-controller page is refreshed through the hop by one request and stored again",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -70544,7 +70544,7 @@
       "ports": [
         "nginx"
       ],
-      "why": "grace window: past its lifetime, a front-controller page is refreshed by one request that takes one token through the hop, and is stored again; the next request is a fresh hit",
+      "why": "grace window: a stale front-controller page is refreshed through the hop by one request and stored again",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
@@ -70651,7 +70651,7 @@
         "live"
       ],
       "pending": "serve-cached-html",
-      "why": "grace window: under the agents scope a browser's request for a stale page goes to the origin and stores the page again, taking no token; the next agent request is a fresh hit",
+      "why": "grace window: under the agents scope a browser's request for a stale page stores it again, taking no token",
       "live": {
         "mode": "serve-cached-html",
         "agent_optimize": true,
