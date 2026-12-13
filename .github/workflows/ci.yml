@@ -226,6 +226,8 @@ jobs:
         run: tools/ci/test_dnf_retry.sh
       - name: docker pull retry helper
         run: tools/ci/test_docker_pull_retry.sh
+      - name: SELinux policy check, missing recipe
+        run: tools/ci/test_check_selinux_policy_loads.sh
       - name: Full tier scope
         run: tools/ci/test_full_tier_scope.sh
       - name: Failing target extraction

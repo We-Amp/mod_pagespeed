@@ -22,18 +22,23 @@
 #   --target-image REF   image whose targeted store loads it
 #                        (default: almalinux:9)
 #   --arch ARCH          dev image arch (default: x64)
+#   --require-recipe     fail when install/rpm/selinux/build_policy.sh is
+#                        missing instead of skipping (the nightly passes it,
+#                        so a moved or renamed recipe cannot pass silently)
 # Run from the repository root. Needs docker.
 set -euo pipefail
 
 BUILDER_IMAGE=""
 TARGET_IMAGE="almalinux:9"
 ARCH="x64"
+REQUIRE_RECIPE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --builder-image) BUILDER_IMAGE="${2:?--builder-image needs a REF}"; shift 2 ;;
     --target-image) TARGET_IMAGE="${2:?--target-image needs a REF}"; shift 2 ;;
     --arch) ARCH="${2:?--arch needs a value}"; shift 2 ;;
-    -h|--help) sed -n '5,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --require-recipe) REQUIRE_RECIPE=1; shift ;;
+    -h|--help) sed -n '5,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -43,6 +48,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A branch from before the recipe moved into its own script has nothing
 # this check can build the same way the package build does.
 if [ ! -f "${ROOT}/install/rpm/selinux/build_policy.sh" ]; then
+  if [ "${REQUIRE_RECIPE}" = 1 ]; then
+    echo "::error::install/rpm/selinux/build_policy.sh not found, and --require-recipe is set: the policy module recipe was moved or renamed, so this check cannot build it" >&2
+    exit 1
+  fi
   echo "::notice::install/rpm/selinux/build_policy.sh is not on this branch: nothing to check"
   exit 0
 fi
