@@ -27,6 +27,7 @@
 /tools/ci/rehearsal_fulltier_gate.sh @oschaaf
 /tools/ci/pr_tier_scope.sh @oschaaf
 /tools/ci/docs_only.sh @oschaaf
+/tools/ci/serving_path.sh @oschaaf
 
 # Software bill of materials and vulnerability database pin
 /sbom/ @oschaaf

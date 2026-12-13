@@ -1236,6 +1236,33 @@ base commit) and the repository variable `DOCS_LANE`.
   Roll back with `gh variable delete DOCS_LANE --repo We-Amp/mod_pagespeed`; the next run
   takes it.
 
+## Serving-path filter (shadow)
+
+Today the `nginx_sys` and `apache_sys` path filters are positive lists, so a
+change to the engine that no listed path names runs no system test. The
+fail-closed rule replaces that: `tools/ci/serving_path.sh BASE [HEAD]` treats
+every path as serving unless an explicit not-serving allowlist names it
+(documentation, unit tests and corpora, packaging, the other port's sources
+and tests, and `.github/`). Under the rule a lane is needed when today's list
+matches or not every changed path is on that lane's allowlist, so it only ever
+widens today's filter. `tools/ci/` is serving except the release and sweep
+scripts named in the script, their `test_` twins and `tools/ci/testdata/`; a new
+script is serving until someone lists it. A missing or unknown base, a failed
+diff and an empty diff are all serving.
+
+The classifier is in shadow mode. On every pull request and merge group,
+`pr_tier_scope.sh` reads it from the default branch and logs one line (and
+appends it to the job summary):
+
+    serving path: serving=true nginx_sys: would_run=true today_runs=false(differs) apache_sys: would_run=true today_runs=false(differs) paths=3 first_serving=net/...
+
+Nothing reads the result: which jobs run is unchanged. The line marks a lane
+where the rule differs from today's filter with `(differs)`.
+`tools/ci/test_serving_path.sh` covers the rule with fixtures, keeps the copy of
+today's lists in sync with the `Diff against the base commit` step, checks that
+every docs-lane path is off the serving path, and asserts that no `tools/ci/`
+script the lanes reach (comment lines excepted) is on the not-serving list.
+
 ## Required checks
 
 A check from a called workflow is named `<caller job> / <job name>`, so after

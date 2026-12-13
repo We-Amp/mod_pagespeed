@@ -220,6 +220,8 @@ jobs:
         run: tools/ci/test_pr_tier_scope.sh
       - name: Docs lane classifier
         run: tools/ci/test_docs_only.sh
+      - name: Serving-path classifier (shadow)
+        run: tools/ci/test_serving_path.sh
       - name: Push range base
         run: tools/ci/test_push_range_base.sh
       - name: dnf retry helper
