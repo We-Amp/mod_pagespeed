@@ -900,6 +900,23 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
     return;
   }
 
+  // The combined element is a bare <script>, so any attribute other than
+  // src, type and charset would be lost. nomodule would make a legacy bundle
+  // run in modern browsers; id, data-* and crossorigin carry meaning the page
+  // depends on (document.currentScript, CORS mode). Like combine_css, treat
+  // any other attribute as a barrier.
+  for (const HtmlElement::Attribute& attr : element->attributes()) {
+    switch (attr.keyword()) {
+      case HtmlName::kSrc:
+      case HtmlName::kType:
+      case HtmlName::kCharset:
+        break;
+      default:
+        NextCombination();
+        return;
+    }
+  }
+
   // Now we see if policy permits us merging this element with previous ones.
   context_->AddElement(element, src);
 }

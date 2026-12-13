@@ -815,6 +815,48 @@ TEST_F(JsCombineFilterTest, IntegrityScriptsNeverCombined) {
   VerifyUse(scripts[3], kJsUrl3);
 }
 
+TEST_F(JsCombineFilterTest, ExtraAttributeScriptsNeverCombined) {
+  // The combined element is a bare <script>, so a script carrying any
+  // attribute other than src, type and charset must never enter a
+  // combination: nomodule would make a legacy bundle run in modern browsers,
+  // and data-*, id and crossorigin would vanish from the page. The two plain
+  // scripts after it still combine among themselves.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  for (const char* attribute :
+       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "id=s"}) {
+    SCOPED_TRACE(attribute);
+    scripts.clear();
+    ParseUrl(kTestDomain, StrCat("<script src=", kJsUrl1, " ", attribute,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl2,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl3, "></script>"));
+    ASSERT_EQ(4, scripts.size());
+    EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+    EXPECT_TRUE(scripts[0].text_content.empty());
+    VerifyCombined(scripts[1], MultiUrl(kJsUrl2, kJsUrl3));
+    VerifyUse(scripts[2], kJsUrl2);
+    VerifyUse(scripts[3], kJsUrl3);
+  }
+}
+
+TEST_F(JsCombineFilterTest, TypeAndCharsetScriptsCombined) {
+  // Control: type and charset do not block combining.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<script type=\"text/javascript\" src=", kJsUrl1,
+                               " charset=\"utf-8\"></script>"
+                               "<script src=",
+                               kJsUrl2, " charset=\"utf-8\"></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kJsUrl1, kJsUrl2));
+  VerifyUse(scripts[1], kJsUrl1);
+  VerifyUse(scripts[2], kJsUrl2);
+}
+
 TEST_F(JsCombineFilterTest, IntegrityBarrierPartitionsCombination) {
   // The barrier partitions the combination but does not disable it: the
   // two classic scripts before an integrity-bearing script still combine,
