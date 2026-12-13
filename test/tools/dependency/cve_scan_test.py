@@ -1326,5 +1326,19 @@ class SbomCpeTest(unittest.TestCase):
             self.assertEqual(len(refs[0].split(":")), 13, refs[0])
 
 
+class ProductHooksTest(unittest.TestCase):
+    """cve_scan.py is shared with other repositories; what is specific to this
+    one comes from generate-sbom.py's cpp_dep_pins() and CVE_SCAN_PRODUCT."""
+
+    def test_dep_list_is_every_cpp_dep_at_its_pin(self):
+        gen = cve_scan._gen
+        consts = gen.parse_bzl_constants()
+        want = [(d["name"], gen.resolve_version(d, consts)) for d in gen.CPP_DEPS]
+        self.assertEqual(cve_scan.load_cpp_deps(), want)
+
+    def test_product_name_and_user_agent(self):
+        self.assertEqual(cve_scan.PRODUCT, "mod_pagespeed")
+        self.assertEqual(cve_scan.USER_AGENT, "mod_pagespeed-cve-scan")
+
 if __name__ == "__main__":
     unittest.main()

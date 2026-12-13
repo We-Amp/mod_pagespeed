@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
-"""Vendored-C/C++ CVE matcher for mod_pagespeed 1.1.
+"""Vendored-C/C++ CVE matcher.
 
 Modeled on envoyproxy/envoy's tools/dependency/ CVE scanner: instead of feeding
 synthetic CPEs into grype (which cannot match source-built Bazel deps and lacks
 per-dep date filtering), we
 
-  1. take the dep list + pinned versions from generate-sbom.py's CPP_DEPS
-     (sourced from bazel/repositories.bzl — versions never drift),
+  1. take the dep list + pinned versions from generate-sbom.py's
+     cpp_dep_pins() (read from the build files — versions never drift),
   2. read each dep's curated CPE + release_date from cpe-map.yaml,
   3. query the NVD 2.0 CVE feed by `virtualMatchString` (CPE with wildcard
      version) and CACHE the raw response per CPE,
@@ -132,9 +132,11 @@ NVD_BACKOFF_BASE_SECONDS = 8.0
 SEVERITY_FLOOR = {"low": 0.1, "medium": 4.0, "high": 7.0, "critical": 9.0}
 
 # ---------------------------------------------------------------------------
-# Reuse generate-sbom.py's enumeration + repositories.bzl version resolution so
-# the matcher and the SBOM can never disagree about which deps exist or what
-# version is pinned.
+# Reuse generate-sbom.py's enumeration + version resolution so the matcher and
+# the SBOM can never disagree about which deps exist or what version is
+# pinned. This file is shared, byte for byte, with other repositories; what is
+# specific to a repository comes from its generate-sbom.py: cpp_dep_pins()
+# and CVE_SCAN_PRODUCT.
 # ---------------------------------------------------------------------------
 sys.path.insert(0, TOOLS_DIR)
 import importlib.util  # noqa: E402
@@ -146,13 +148,13 @@ _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
 
+PRODUCT = _gen.CVE_SCAN_PRODUCT
+USER_AGENT = f"{PRODUCT}-cve-scan"
+
+
 def load_cpp_deps():
     """Return [(name, version)] for every C++ dep, from generate-sbom.py."""
-    consts = _gen.parse_bzl_constants()
-    out = []
-    for dep in _gen.CPP_DEPS:
-        out.append((dep["name"], _gen.resolve_version(dep, consts)))
-    return out
+    return list(_gen.cpp_dep_pins())
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +603,7 @@ def fetch_osv_feed(url, refresh=False, offline=False):
         if offline:
             raise OsvFeedError(f"--offline and no cache for {url}")
         req = urllib.request.Request(
-            url, headers={"User-Agent": "mod_pagespeed-cve-scan"})
+            url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = json.loads(resp.read().decode())
@@ -677,7 +679,7 @@ def osv_ref_for(meta, version):
 
 def _http_json(url, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"User-Agent": "mod_pagespeed-cve-scan",
+    headers = {"User-Agent": USER_AGENT,
                "Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -1473,7 +1475,7 @@ def _osv_records(name, version, meta, from_snapshot, snapshot_osv,
 def print_table(results, severity, fail_on=None):
     width = 88
     print("=" * width)
-    print(f"  Vendored C/C++ CVE scan (mod_pagespeed 1.15) — severity >= {severity}")
+    print(f"  Vendored C/C++ CVE scan ({PRODUCT}) — severity >= {severity}")
     print(f"  CVEs filtered to those published after each dep's pinned release_date")
     print("=" * width)
     total_findings = 0

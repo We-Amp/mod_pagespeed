@@ -78,9 +78,12 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    `scan_exempt` in `cpe-map.yaml`. See [Scanner identities](#scanner-identities).
 
 The dep enumeration and version resolution are **reused from
-`tools/generate-sbom.py`** (its `CPP_DEPS` list + `parse_bzl_constants()`), so
-the SBOM and this matcher can never disagree about which deps exist or what
-version is pinned.
+`tools/generate-sbom.py`** (its `cpp_dep_pins()`, built on the `CPP_DEPS` list
+and `parse_bzl_constants()`), so the SBOM and this matcher can never disagree
+about which deps exist or what version is pinned. `cve_scan.py` reads only
+`cpp_dep_pins()` and `CVE_SCAN_PRODUCT` (the product name in its report) from
+that file, so other repositories can carry the same `cve_scan.py` byte for
+byte and provide the two names from their own generator.
 
 ## Upstream OSV feeds (fixed in pin)
 

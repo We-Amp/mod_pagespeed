@@ -282,6 +282,21 @@ def parse_bzl_constants():
     return consts
 
 
+# The interface tools/dependency/cve_scan.py reads from this file. The scanner
+# is shared, byte for byte, with other repositories, each of which provides the
+# same two names from its own generate-sbom.py.
+#
+# CVE_SCAN_PRODUCT: the product name in the scan report and its HTTP User-Agent.
+CVE_SCAN_PRODUCT = "mod_pagespeed"
+
+
+def cpp_dep_pins():
+    """[(name, version)] for every CPP_DEPS entry: the dependencies the CVE
+    scan covers, each at its pinned version."""
+    consts = parse_bzl_constants()
+    return [(dep["name"], resolve_version(dep, consts)) for dep in CPP_DEPS]
+
+
 def resolved_module_version(module, resolved):
     if module not in resolved:
         print(f"ERROR: {bzlmod_versions.MODULE_LOCK} selects no registry version "
