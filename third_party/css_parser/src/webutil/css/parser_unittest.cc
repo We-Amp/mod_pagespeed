@@ -3445,6 +3445,41 @@ TEST_F(ParserTest, ImportWithMQ4Media) {
                 t->import(0).media_queries()[0]->expression(0).value()));
 }
 
+TEST_F(ParserTest, ImportLayerAndSupportsConditionsAreNotMedia) {
+  // Cascade-layer and supports() conditions are not media queries. Reading
+  // the bare "layer" keyword as a media type would scope the import to a
+  // medium that never matches, so such imports fail to parse instead.
+  const char* kImports[] = {
+      "@import url(x.css) layer;",
+      "@import url(x.css) LAYER;",
+      "@import url(x.css) layer(base);",
+      "@import url(x.css) layer screen;",
+      "@import 'x.css' supports(display: grid);",
+  };
+  for (const char* css : kImports) {
+    SCOPED_TRACE(css);
+    Parser p(css);
+    p.set_preservation_mode(true);
+    std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+    EXPECT_TRUE(Parser::kImportError & p.errors_seen_mask());
+    EXPECT_EQ(0, t->imports().size());
+    ASSERT_EQ(1, t->rulesets().size());
+    EXPECT_EQ(Ruleset::UNPARSED_REGION, t->ruleset(0).type());
+
+    Parser single(css);
+    std::unique_ptr<Import> import(single.ParseAsSingleImport());
+    EXPECT_TRUE(import.get() == nullptr);
+  }
+
+  // A media type that merely starts with those words is still media.
+  Parser p("@import url(x.css) layered, supports;");
+  p.set_preservation_mode(true);
+  std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
+  EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+  ASSERT_EQ(1, t->imports().size());
+  EXPECT_EQ(2, t->import(0).media_queries().size());
+}
+
 TEST_F(ParserTest, CalcInMediaValue) {
   // Regression: the ':'-value capture used the error-reporting skip, so a
   // balanced calc() in a media value set kBlockError and (in preservation
