@@ -22,6 +22,7 @@ Two ways of producing a relayed request are used:
 
 import http.client
 import os
+import socket
 import subprocess
 import time
 import http.server
@@ -145,6 +146,97 @@ class TestDirectLocalRequests:
     ):
         response = client.get(path, headers={"Host": OTHER_HOST})
         assert _served(response), f"{path}: got {response.status}"
+
+
+def _own_address_forms() -> list:
+    """Names and addresses this machine answers to, besides loopback.
+
+    A request to one of these comes from the machine itself, so the client
+    address equals the server address.  Entries that do not resolve are left
+    out.
+    """
+    forms = []
+    for name in {socket.gethostname(), socket.getfqdn()}:
+        if name and name != "localhost":
+            forms.append(name)
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            address = info[4][0].split("%")[0]
+            if address.startswith(("127.", "::1", "fe80:")):
+                continue
+            forms.append(f"[{address}]" if ":" in address else address)
+    except OSError:
+        pass
+    return sorted(set(forms))
+
+
+LOOPBACK_FORMS = ["127.0.0.1", "[::1]", "localhost"]
+ALL_LOCAL_FORMS = LOOPBACK_FORMS + _own_address_forms()
+
+
+def _client_for(server_config, host: str) -> PageSpeedClient:
+    """A client that connects to the site through the given address form.
+
+    Skips when the form cannot be reached at all (for example the site has no
+    IPv6 binding): that is a missing binding, not an access decision.
+    """
+    candidate = PageSpeedClient(host=host, port=server_config.port, timeout=10.0)
+    try:
+        candidate.get("/", headers={"Host": OTHER_HOST})
+    except (OSError, http.client.HTTPException) as error:
+        pytest.skip(f"site not reachable through {host}: {error}")
+    return candidate
+
+
+class TestLocalRequestForms:
+    """The same decision for every way a local client can reach the site."""
+
+    @pytest.mark.iis_only
+    @pytest.mark.parametrize("form", ALL_LOCAL_FORMS)
+    @pytest.mark.parametrize("path,host", PAGES)
+    def test_request_through_the_address_form_is_served(
+        self, server_config, form, path, host
+    ):
+        form_client = _client_for(server_config, form)
+        response = form_client.get(path, headers={"Host": OTHER_HOST})
+        assert _served(response), f"{path} via {form}: got {response.status}"
+
+    @pytest.mark.iis_only
+    @pytest.mark.parametrize("form", ALL_LOCAL_FORMS)
+    @pytest.mark.parametrize("path,host", PAGES)
+    def test_request_with_the_form_as_host_header_is_served(
+        self, server_config, form, path, host
+    ):
+        form_client = _client_for(server_config, form)
+        response = form_client.get(path, headers={"Host": form})
+        assert _served(response), f"{path} via {form}: got {response.status}"
+
+    @pytest.mark.iis_only
+    @pytest.mark.parametrize("form", ALL_LOCAL_FORMS)
+    @pytest.mark.parametrize("forwarding", FORWARDING_HEADERS)
+    @pytest.mark.parametrize("path,host", PAGES)
+    def test_relayed_request_through_the_form_is_refused(
+        self, server_config, form, path, host, forwarding
+    ):
+        form_client = _client_for(server_config, form)
+        headers = dict(forwarding)
+        headers["Host"] = OTHER_HOST
+        response = form_client.get(path, headers=headers)
+        assert _refused(response), (
+            f"{path} via {form} with {list(forwarding)}: got {response.status} "
+            f"({response.headers.get('Content-Type', '')})"
+        )
+
+    @pytest.mark.iis_only
+    @pytest.mark.parametrize("form", ALL_LOCAL_FORMS)
+    @pytest.mark.parametrize("path,host", [p for p in PAGES if p[1]])
+    def test_relayed_request_for_a_configured_domain_through_the_form_is_served(
+        self, server_config, form, path, host
+    ):
+        form_client = _client_for(server_config, form)
+        headers = {"Host": host, "X-Forwarded-For": "203.0.113.9"}
+        response = form_client.get(path, headers=headers)
+        assert _served(response), f"{path} via {form} for {host}: got {response.status}"
 
 
 class TestRelayedRequests:
