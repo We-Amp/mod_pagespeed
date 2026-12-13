@@ -5,5 +5,5 @@
   screens). The Savings page lists images over `ImageResolutionLimitBytes`
   as their own reason. Chart grid lines are dotted in forced-colours mode and
   keep their weight when you zoom the browser. The console's version stamp
-  now shows the module release, for example `v2.12.0-53-g6c600e3ad`, rather
-  than an optimizer tag.
+  always reads `vX.Y.Z` (or `vX.Y.Z-N-gSHA` between releases); it could show
+  `module-vX.Y.Z`.
