@@ -32,14 +32,19 @@ This checks that every component HAS an identity a scanner can match, not
 that it is scanned: no scanner here queries OSV yet, so a component with only
 a repository (cpe: "N/A") is not scanned until an OSV source is added.
 
-Nothing declared escapes the list: every repository declared in
-bazel/repositories.bzl (http_archive, git_repository, new_* and other
-repository rules) and every bazel_dep in MODULE.bazel must be covered by a
-CPP_DEPS entry or be listed in cpe-map.yaml `not_bundled:` with a reason. A
-repository is covered when its declaration uses the entry's version constant
-(or literal); a bazel_dep when the entry is named after it, resolves its
-version from it, or names it in `bazel_module`. Modules that come in only
-through other modules (Envoy's graph) are outside this check; see the README.
+Nothing declared escapes the list. Every tracked MODULE.bazel and .bzl file
+is parsed with comments and strings masked, and every bazel_dep, http_file,
+http_jar and *_archive / *_repository call (anywhere on a line, inside
+maybe(), arguments in any order, either quote style), every call of a rule
+bound with use_repo_rule / repository_rule, and every use_repo name must be
+covered by a CPP_DEPS entry or be listed in cpe-map.yaml `not_bundled:` with a
+reason. The parser fails closed: a missing or non-literal name, unbalanced
+parentheses, or a load() that renames a rule is an error. A repository is
+covered when its name is the entry's name or module, or its call uses the
+entry's version constant (or literal); a bazel_dep when the entry is named
+after it, resolves its version from it, or names it in `bazel_module`.
+Modules that come in only through other modules (Envoy's graph) are outside
+this check; see the README.
 
 It also checks the version-scoped parts of the scan inputs:
 
@@ -76,6 +81,7 @@ Exit 0 if complete and consistent; exit 1 (with ::error annotations) otherwise.
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -86,8 +92,6 @@ sys.path.insert(0, TOOLS_DIR)
 sys.path.insert(0, os.path.join(TOOLS_DIR, "dependency"))
 
 import importlib.util  # noqa: E402
-
-import bzlmod_versions  # noqa: E402  (tools/; MODULE.bazel call parser)
 
 _spec = importlib.util.spec_from_file_location(
     "generate_sbom", os.path.join(TOOLS_DIR, "generate-sbom.py")
@@ -200,25 +204,395 @@ def check_ignores(ignores, pins, cpe_map, snapshot_path):
     return ok
 
 
-REPOSITORIES_BZL = os.path.join(REPO_ROOT, "bazel", "repositories.bzl")
 MODULE_BAZEL = os.path.join(REPO_ROOT, "MODULE.bazel")
-# A call to a repository rule: http_archive, git_repository, new_git_repository,
-# new_local_repository, http_file, http_jar, or any other *_archive /
-# *_repository rule.
-REPO_RULE_RE = re.compile(
-    r"(?m)^[ \t]*((?:\w+_)?(?:archive|repository)|http_file|http_jar)\(")
+
+# A call of a repository rule: bazel_dep, http_file, http_jar, or any rule
+# named *_archive / *_repository (http_archive, new_git_repository, ...), and
+# maybe(), which calls the rule given as its first argument. A rule bound to
+# another name (x = use_repo_rule(...) / repository_rule(...)) is added to
+# this pattern, so its calls are checked as well.
+RULE_NAME = r"(?:bazel_dep|http_file|http_jar|\w*_archive|\w*_repository)"
+BINDING_RE = re.compile(
+    r"^[ \t]*(\w+)\s*=\s*(?:use_repo_rule|repository_rule)\s*\(", re.M)
+LOAD_RE = re.compile(r"\bload\s*\(")
+USE_REPO_RE = re.compile(r"\buse_repo\s*\(")
 
 
-def declared_repositories(text):
-    """{name: call body} for every repository-rule call in a .bzl text."""
-    text = re.sub(r"(?m)#.*$", "", text)
-    out = {}
-    for func in sorted(set(REPO_RULE_RE.findall(text))):
-        for body in bzlmod_versions._calls(text, func):
-            name = bzlmod_versions._kwarg(body, "name")
-            if name:
-                out[name] = body
+def build_files(root=REPO_ROOT):
+    """Every tracked MODULE.bazel and .bzl file, relative to `root`."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", root, "ls-files", "*.bzl", "MODULE.bazel",
+             "*/MODULE.bazel"],
+            capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        out = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = [x for x in dirs
+                       if not x.startswith((".", "bazel-")) and x != "node_modules"]
+            for f in files:
+                if f.endswith(".bzl") or f == "MODULE.bazel":
+                    out.append(os.path.relpath(os.path.join(d, f), root))
+    return sorted(set(out))
+
+
+def load_build_texts(root=REPO_ROOT):
+    texts = {}
+    for rel in build_files(root):
+        with open(os.path.join(root, rel)) as f:
+            texts[rel] = f.read()
+    return texts
+
+
+def mask(text):
+    """Blank out comments and the contents of string literals (quotes kept),
+    so offsets still line up with `text` and nothing inside a string or a
+    comment is read as code. Handles ' " and triple-quoted strings."""
+    out = list(text)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#":
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if c in "\"'":
+            q = text[i:i + 3] if text[i:i + 3] in ('"' * 3, "'" * 3) else c
+            i += len(q)
+            while i < n and not text.startswith(q, i):
+                if text[i] == "\\":
+                    out[i] = " "
+                    i += 1
+                if i < n and text[i] != "\n":
+                    out[i] = " "
+                i += 1
+            i += len(q)
+            continue
+        i += 1
+    return "".join(out)
+
+
+def call_span(masked, open_paren):
+    """(start, end) of the argument text of the call whose "(" is at
+    open_paren, or None when the parentheses do not balance."""
+    depth = 0
+    for k in range(open_paren, len(masked)):
+        if masked[k] in "([{":
+            depth += 1
+        elif masked[k] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return open_paren + 1, k
+    return None
+
+
+def top_level_kwargs(text, masked, start, end):
+    """{keyword: value text} of the call arguments in [start, end)."""
+    kwargs = {}
+    depth = 0
+    arg_start = start
+    for k in range(start, end + 1):
+        ch = masked[k] if k < end else ","
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            m = re.match(r"\s*(\w+)\s*=(?!=)", masked[arg_start:k])
+            if m:
+                kwargs[m.group(1)] = text[arg_start + m.end():k].strip()
+            arg_start = k + 1
+    return kwargs
+
+
+def string_literal(value):
+    """The string a value text holds, or None when it is not one literal."""
+    m = re.fullmatch(r"(\"|')([^\"'\\]*)\1", value)
+    return m.group(2) if m else None
+
+
+# Top-level MODULE.bazel statements that change where code comes from. Each
+# must be acknowledged here, with the reason, so a new extension, repository
+# rule, include or override fails this check until someone looks at what it
+# brings in. Keys: "use_extension <file> <name>", "use_repo_rule <file>
+# <rule>", "include <label>", "<kind>_override <module>".
+MODULE_ACKNOWLEDGED = {
+    "use_extension @rules_python//python/extensions:python.bzl python":
+        "the Python toolchain for build and test tooling; nothing shipped",
+    "use_extension @envoy//bazel:extensions.bzl envoy_build_config_ext":
+        "Envoy's extension-list repository, overridden by "
+        "pagespeed_envoy_build_config",
+    "use_extension //bazel:extensions.bzl non_bcr_deps":
+        "our own extension; the files it loads are parsed by this check",
+    "use_repo_rule @envoy//bazel:envoy_build_config.bzl "
+    "default_envoy_build_config":
+        "generates Envoy's extension list from "
+        "bazel/envoy/extensions_build_config.bzl",
+    "single_version_override rules_foreign_cc": "pins a build rule set",
+    "single_version_override abseil-cpp": "abseil-cpp is listed",
+    "single_version_override boringssl": "boringssl is listed (patched)",
+    "single_version_override proxy-wasm-cpp-sdk":
+        "Envoy's root-only override, copied; part of Envoy's graph",
+    "single_version_override openssl":
+        "Envoy's root-only override, copied; part of Envoy's graph",
+    "local_path_override zlib":
+        "the zlib alias module onto zlib-ng (third_party/zlib_alias_module)",
+    "archive_override googleurl": "googleurl is listed (gurl)",
+    "archive_override envoy": "Envoy is listed",
+    "archive_override envoy_api": "the API protos from the same Envoy archive",
+}
+# Top-level MODULE.bazel calls that declare nothing by themselves.
+MODULE_PLAIN_CALLS = {"module", "bazel_dep", "use_repo", "override_repo",
+                      "register_toolchains", "register_execution_platforms"}
+OVERRIDE_RE = re.compile(r"\w+_override")
+
+
+def _literal_args(text, masked, span):
+    """The positional string-literal arguments of a call, in order."""
+    out, depth, arg_start = [], 0, span[0]
+    for k in range(span[0], span[1] + 1):
+        ch = masked[k] if k < span[1] else ","
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            arg = text[arg_start:k].strip()
+            if arg and not re.match(r"\w+\s*=(?!=)", arg):
+                out.append(string_literal(arg))
+            arg_start = k + 1
     return out
+
+
+def _load_closure(texts, roots):
+    """The .bzl files reachable through load() from `roots` (paths)."""
+    seen, todo = set(), [r for r in roots if r in texts]
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        text, masked = texts[path], mask(texts[path])
+        for m in LOAD_RE.finditer(masked):  # real load() calls, not comments
+            label = re.match(r'\s*"(//|:)([^"]+)"', text[m.end():])
+            if not label:
+                continue
+            if label.group(1) == "//":
+                pkg, _, f = label.group(2).partition(":")
+                target = os.path.join(pkg, f)
+            else:
+                target = os.path.join(os.path.dirname(path), label.group(2))
+            target = os.path.normpath(target)
+            if target in texts and target not in seen:
+                todo.append(target)
+    return seen
+
+
+def _module_statements(text, masked, bound_ext, bound_rules, errors, acks):
+    """Check every top-level MODULE.bazel statement against the allow-list."""
+    pos = 0
+    for m in re.finditer(r"(?m)^(?=\S)", masked):
+        if m.start() < pos:
+            continue
+        line = f"MODULE.bazel:{text.count(chr(10), 0, m.start()) + 1}"
+        stmt = re.match(
+            r"(?:(\w+)\s*=\s*)?([\w.]+)\s*\(", masked[m.start():])
+        if not stmt:
+            errors.append(f"{line}: unrecognised top-level statement "
+                          f"{text[m.start():m.start() + 40]!r}")
+            pos = masked.find("\n", m.start()) + 1 or len(masked)
+            continue
+        target, func = stmt.group(1), stmt.group(2)
+        open_paren = m.start() + stmt.end() - 1
+        span = call_span(masked, open_paren)
+        if span is None:
+            errors.append(f"{line}: unbalanced {func}(")
+            return
+        pos = span[1] + 1
+        args = _literal_args(text, masked, span)
+        kwargs = top_level_kwargs(text, masked, *span)
+        key = None
+        if func in ("use_extension", "use_repo_rule"):
+            if not target or len(args) < 2 or None in args[:2]:
+                errors.append(f"{line}: {func}() must be assigned and name its "
+                              f"file and symbol as string literals")
+                continue
+            key = f"{func} {args[0]} {args[1]}"
+            (bound_ext if func == "use_extension" else bound_rules).add(target)
+        elif target:
+            errors.append(f"{line}: unrecognised top-level assignment "
+                          f"'{target} = {func}(...)'")
+            continue
+        elif func == "include":
+            key = f"include {args[0] if args else kwargs.get('label')}"
+        elif OVERRIDE_RE.fullmatch(func):
+            module = string_literal(kwargs.get("module_name", ""))
+            if module is None:
+                errors.append(f"{line}: {func}() module_name is not a string "
+                              f"literal")
+                continue
+            key = f"{func} {module}"
+        elif func in MODULE_PLAIN_CALLS or func in bound_rules:
+            continue
+        elif "." in func and func.split(".", 1)[0] in bound_ext:
+            continue
+        else:
+            errors.append(f"{line}: unrecognised top-level call {func}()")
+            continue
+        acks.add(key)
+        if key not in MODULE_ACKNOWLEDGED:
+            errors.append(
+                f"{line}: '{key}' is not acknowledged: a new extension, "
+                f"repository rule, include or override can bring in code "
+                f"this check does not see. Review it, then add it to "
+                f"MODULE_ACKNOWLEDGED in validate-deps.py with the reason.")
+
+
+def declarations(texts):
+    """(decls, errors) for {path: text} of MODULE.bazel and .bzl files.
+
+    decls is a list of {kind, name, where, body}: kind "bazel_dep",
+    "repository" (a repository-rule call, maybe() included) or "use_repo" (a
+    repository an extension makes visible). The parser fails closed; it is an
+    error when:
+      * a rule call's name is missing or not a string literal, or its
+        parentheses do not balance;
+      * a repository-rule token appears anywhere other than a parsed call,
+        maybe()'s first argument, a binding or a def (an alias, a
+        comprehension, a **kwargs call: anything the parser cannot name);
+      * a load() renames a rule;
+      * in a file the module extension loads, a call with a name argument is
+        not a recognised repository rule (a custom or aliased rule);
+      * a top-level MODULE.bazel statement is not allow-listed, or a
+        use_extension / use_repo_rule / include / *_override is not in
+        MODULE_ACKNOWLEDGED (or an acknowledged one is gone).
+    """
+    decls, errors = [], []
+    masked = {path: mask(text) for path, text in texts.items()}
+    bound = set()
+    for path, m_text in masked.items():
+        for m in BINDING_RE.finditer(m_text):
+            if not re.fullmatch(RULE_NAME, m.group(1)):
+                bound.add(m.group(1))
+    names = RULE_NAME + "".join("|" + re.escape(b) for b in sorted(bound))
+    call_re = re.compile(r"(?<![\w.])(?:native\.)?(" + names + r"|maybe)\s*\(")
+    token_re = re.compile(r"(?<![\w.])(?:native\.)?(" + names + r")\b")
+    ext_files = _load_closure(
+        texts, [p for p in texts if p.endswith("/extensions.bzl")
+                or p == "bazel/extensions.bzl"])
+    any_call_re = re.compile(r"(?<![\w.])([A-Za-z_][\w.]*)\s*\(")
+
+    for path, text in sorted(texts.items()):
+        m_text = masked[path]
+        accounted = set()
+
+        def line_of(pos):
+            return f"{path}:{text.count(chr(10), 0, pos) + 1}"
+
+        for m in BINDING_RE.finditer(m_text):
+            accounted.add(m.start(1))
+        for m in re.finditer(r"\bdef\s+(\w+)", m_text):
+            accounted.add(m.start(1))
+        for m in call_re.finditer(m_text):
+            func = m.group(1)
+            line_start = m_text.rfind("\n", 0, m.start()) + 1
+            if re.match(r"\s*def\s", m_text[line_start:m.start()] + " "):
+                continue  # a function definition, not a call
+            accounted.add(m.start(1))
+            span = call_span(m_text, m.end() - 1)
+            if span is None:
+                errors.append(f"{line_of(m.start())}: unbalanced {func}(")
+                continue
+            if func == "maybe":
+                first = re.match(r"\s*(?:native\.)?(\w+)", m_text[span[0]:span[1]])
+                if not first or not re.fullmatch(names, first.group(1)):
+                    errors.append(f"{line_of(m.start())}: maybe() whose first "
+                                  f"argument is not a known repository rule")
+                    continue
+                accounted.add(span[0] + first.start(1))
+            if "**" in m_text[span[0]:span[1]]:
+                errors.append(f"{line_of(m.start())}: {func}() with **kwargs; "
+                              f"the check cannot tell what it declares")
+                continue
+            kwargs = top_level_kwargs(text, m_text, *span)
+            if "name" not in kwargs:
+                errors.append(f"{line_of(m.start())}: {func}() with no "
+                              f"name = argument")
+                continue
+            value = string_literal(kwargs["name"])
+            if value is None:
+                errors.append(
+                    f"{line_of(m.start())}: {func}() name is not a "
+                    f"string literal ({kwargs['name']}); the check cannot "
+                    f"tell what it declares")
+                continue
+            decls.append({
+                "kind": "bazel_dep" if func == "bazel_dep" else "repository",
+                "name": value, "where": line_of(m.start()),
+                "body": text[span[0]:span[1]]})
+        # Every rule token must be one of the occurrences read above.
+        for m in token_re.finditer(m_text):
+            if re.match(r"\s*=(?!=)", m_text[m.end():]) and \
+                    re.search(r"[(,]\s*$", m_text[:m.start()]):
+                continue  # a keyword-argument name: f(..., rule = "x")
+            if m.start(1) not in accounted:
+                errors.append(
+                    f"{line_of(m.start())}: '{m.group(1)}' used other than as "
+                    f"a call with a literal name (an alias, a comprehension, "
+                    f"a reference passed elsewhere); the check cannot tell "
+                    f"what it declares")
+        rule_targets = re.compile(names + "|maybe")
+        for m in LOAD_RE.finditer(m_text):
+            span = call_span(m_text, m.end() - 1)
+            if span is None:
+                errors.append(f"{line_of(m.start())}: unbalanced load(")
+                continue
+            for key, value in top_level_kwargs(text, m_text, *span).items():
+                target = string_literal(value) or ""
+                if rule_targets.fullmatch(target) and key != target:
+                    errors.append(f"{line_of(m.start())}: load() renames "
+                                  f"{target} to '{key}'; its calls would not "
+                                  f"be checked")
+        if path in ext_files:
+            for m in any_call_re.finditer(m_text):
+                func = m.group(1)
+                if func in ("def", "load", "maybe") or \
+                        re.fullmatch(r"(?:native\.)?(?:" + names + ")", func):
+                    continue
+                line_start = m_text.rfind("\n", 0, m.start()) + 1
+                if re.match(r"\s*def\s", m_text[line_start:m.start()] + " "):
+                    continue
+                span = call_span(m_text, m.end() - 1)
+                if span is None:
+                    continue
+                inner = m_text[span[0]:span[1]]
+                if "**" in inner or "name" in top_level_kwargs(
+                        text, m_text, *span):
+                    errors.append(
+                        f"{line_of(m.start())}: {func}() with a name argument "
+                        f"in {path}, which the module extension loads, is not "
+                        f"a recognised repository rule (bazel_dep, http_file, "
+                        f"http_jar, *_archive, *_repository, maybe, or a rule "
+                        f"bound with repository_rule/use_repo_rule)")
+        for m in USE_REPO_RE.finditer(m_text):
+            span = call_span(m_text, m.end() - 1)
+            if span is None:
+                errors.append(f"{line_of(m.start())}: unbalanced use_repo(")
+                continue
+            # use_repo(ext, "a", "b", alias = "c"): the string arguments.
+            for dq, sq in re.findall(r'"([^"]*)"|\'([^\']*)\'',
+                                     text[span[0]:span[1]]):
+                decls.append({"kind": "use_repo", "name": dq or sq,
+                              "where": line_of(m.start()), "body": ""})
+    if "MODULE.bazel" in texts:
+        acks = set()
+        _module_statements(texts["MODULE.bazel"], masked["MODULE.bazel"],
+                           set(), set(bound), errors, acks)
+        for key in sorted(set(MODULE_ACKNOWLEDGED) - acks):
+            errors.append(f"MODULE_ACKNOWLEDGED entry '{key}' matches nothing "
+                          f"in MODULE.bazel (stale). Prune it.")
+    return decls, errors
 
 
 def load_not_bundled(path=CPE_MAP_PATH):
@@ -238,58 +612,86 @@ def load_not_bundled(path=CPE_MAP_PATH):
     return out
 
 
-def check_declared(repos, modules, cpp_deps, not_bundled):
+def check_declared(decls, cpp_deps, not_bundled):
     """Every declared repository and bazel_dep is in CPP_DEPS or not_bundled.
 
-    `repos` is {name: call body} from bazel/repositories.bzl, `modules` the
-    MODULE.bazel bazel_dep names. Returns True if all pass.
+    `decls` comes from declarations(). A repository is covered when its name
+    is a CPP_DEPS entry's name or module, or its call uses the entry's version
+    constant as an identifier (never a bare version string, which another
+    archive could contain); each entry may be claimed by one repository only.
+    A bazel_dep is covered when the entry is named after it, resolves its
+    version from it, or names it in `bazel_module`. A use_repo name must be a
+    repository a scanned file declares, or be listed in not_bundled. Returns
+    True if all pass.
     """
     ok = True
-    keys = []
-    for dep in cpp_deps:
-        spec = dep["version"]
-        if "key" in spec:
-            keys.append((dep["name"], r"\b" + re.escape(spec["key"]) + r"\b"))
-        elif "literal" in spec:
-            keys.append((dep["name"], re.escape(spec["literal"])))
+    keys = [(dep["name"], r"(?<![\w.\"'])" + re.escape(dep["version"]["key"])
+             + r"(?![\w\"'])") for dep in cpp_deps if "key" in dep["version"]]
     module_names = {}
     for dep in cpp_deps:
         for m in (dep["name"], dep["version"].get("module"),
                   dep.get("purl_module"), dep.get("bazel_module")):
             if m:
                 module_names.setdefault(m, dep["name"])
-    covered = set()
-    for kind, names in (("repository", sorted(repos)), ("bazel_dep", modules)):
-        for name in names:
-            if kind == "repository":
-                hit = next((d for d, rx in keys if re.search(rx, repos[name])), None)
-            else:
-                hit = module_names.get(name)
-            reason = not_bundled.get(name)
-            if hit and reason is not None:
-                err(f"cpe-map.yaml not_bundled lists {kind} '{name}', but it "
-                    f"is the CPP_DEPS dependency '{hit}'. Drop the "
-                    f"not_bundled entry.")
+    declared_repos = {d["name"] for d in decls if d["kind"] == "repository"}
+    claimed = {}
+    seen = set()
+    for d in decls:
+        kind, name = d["kind"], d["name"]
+        if kind == "use_repo" and name in declared_repos:
+            continue
+        if (kind, name) in seen:
+            continue
+        seen.add((kind, name))
+        hit = module_names.get(name) if kind != "use_repo" else None
+        if hit is None and kind == "repository":
+            body = mask(d["body"])
+            hits = [dn for dn, rx in keys if re.search(rx, body)]
+            hit = hits[0] if len(hits) == 1 else None
+            if len(hits) > 1:
+                err(f"{d['where']}: repository '{name}' uses the version "
+                    f"constants of {', '.join(hits)}; the check cannot tell "
+                    f"which dependency it is.")
                 ok = False
-            elif hit:
-                covered.add(name)
-            elif reason is None:
-                where = ("bazel/repositories.bzl" if kind == "repository"
-                         else "MODULE.bazel")
-                err(f"{where} declares {kind} '{name}', which is neither a "
-                    f"C/C++ dependency in generate-sbom.py CPP_DEPS (so it is "
-                    f"not in the SBOM or the CVE scan) nor listed in "
-                    f"cpe-map.yaml not_bundled: with a reason. Add it to "
-                    f"CPP_DEPS and cpe-map.yaml, or list it as not bundled.")
+                continue
+        if kind == "repository" and hit:
+            other = claimed.setdefault(hit, name)
+            if other != name:
+                err(f"{d['where']}: repository '{name}' and repository "
+                    f"'{other}' both claim the CPP_DEPS dependency '{hit}' "
+                    f"(its name or version constant); one of them is not in "
+                    f"the SBOM. Give it its own CPP_DEPS entry or list it as "
+                    f"not bundled.")
                 ok = False
-            elif not reason.strip():
-                err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
-                ok = False
-    declared = set(repos) | set(modules)
-    for name in sorted(set(not_bundled) - declared):
+                continue
+        reason = not_bundled.get(name)
+        label = {"bazel_dep": "bazel_dep", "repository": "repository",
+                 "use_repo": "extension repository"}[kind]
+        if hit and reason is not None:
+            err(f"cpe-map.yaml not_bundled lists {label} '{name}', but it "
+                f"is the CPP_DEPS dependency '{hit}'. Drop the "
+                f"not_bundled entry.")
+            ok = False
+        elif hit:
+            continue
+        elif reason is None:
+            what = ("is not declared by any scanned MODULE.bazel or .bzl file "
+                    "(an extension this check does not parse provides it) and "
+                    "is not" if kind == "use_repo" else "is neither a C/C++ "
+                    "dependency in generate-sbom.py CPP_DEPS (so it is not in "
+                    "the SBOM or the CVE scan) nor")
+            err(f"{d['where']} declares {label} '{name}', which {what} "
+                f"listed in cpe-map.yaml not_bundled: with a reason. Add it to "
+                f"CPP_DEPS and cpe-map.yaml, or list it as not bundled.")
+            ok = False
+        elif not reason.strip():
+            err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
+            ok = False
+    names = {d["name"] for d in decls}
+    for name in sorted(set(not_bundled) - names):
         err(f"cpe-map.yaml not_bundled entry '{name}' matches no repository "
-            f"in bazel/repositories.bzl and no bazel_dep in MODULE.bazel "
-            f"(stale). Prune it.")
+            f"or bazel_dep declared in MODULE.bazel or a .bzl file (stale). "
+            f"Prune it.")
         ok = False
     return ok
 
@@ -411,11 +813,13 @@ def main():
         ok = False
 
     # 1d. Every declared repository and bazel_dep is listed or not bundled.
-    with open(REPOSITORIES_BZL) as f:
-        repos = declared_repositories(f.read())
-    modules = list(bzlmod_versions.load_declared(MODULE_BAZEL)[0])
+    texts = load_build_texts()
+    decls, parse_errors = declarations(texts)
+    for e in parse_errors:
+        err(f"cannot read a dependency declaration: {e}")
+        ok = False
     not_bundled = load_not_bundled()
-    if not check_declared(repos, modules, _gen.CPP_DEPS, not_bundled):
+    if not check_declared(decls, _gen.CPP_DEPS, not_bundled):
         ok = False
 
     # 2. No stale cpe-map entries for deps no longer declared.
@@ -443,8 +847,8 @@ def main():
               f"({real} with CPE, {na} N/A + justification; {git_only} of "
               f"those identified by source repository only, NOT scanned "
               f"until an OSV source exists; {exempt} scan_exempt); "
-              f"{len(repos)} repositories.bzl repositories and "
-              f"{len(modules)} bazel_deps listed or not bundled "
+              f"{len({d['name'] for d in decls})} declarations in "
+              f"{len(texts)} MODULE.bazel/.bzl files listed or not bundled "
               f"({len(not_bundled)} not bundled); "
               f"{len(ignores)} cve-ignore.yaml entr"
               f"{'y' if len(ignores) == 1 else 'ies'} consistent and live.")
