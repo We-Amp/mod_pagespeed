@@ -28,6 +28,10 @@ on, so a component cannot sit in the SBOM unseen:
   * an explicit `scan_exempt: "<reason>"` in cpe-map.yaml, for a component
     that truly has neither.
 
+This checks that every component HAS an identity a scanner can match, not
+that it is scanned: no scanner here queries OSV yet, so a component with only
+a repository (cpe: "N/A") is not scanned until an OSV source is added.
+
 It also checks the version-scoped parts of the scan inputs:
 
   * a cpe-map.yaml `osv_feed` must be an https:// URL;
@@ -92,6 +96,8 @@ from cve_scan import (  # noqa: E402  (shared parsers + matcher)
 # A `cpe:2.3:a:vendor:product` prefix (version part intentionally omitted).
 CPE_RE = re.compile(r"^cpe:2\.3:[aoh]:[^:]+:[^:]+$")
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A GitHub `owner/name` (generate-sbom.py CPP_DEPS `repo`).
+GITHUB_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
 
 
 def err(msg):
@@ -176,6 +182,9 @@ def check_ignores(ignores, pins, cpe_map, snapshot_path):
 def check_identities(cpp_deps, cpe_map):
     """Every dep has a CPE, a GitHub repository (OSV GIT) or an exemption.
 
+    An identity check only: a repository-only dep is not scanned until an
+    OSV source exists.
+
     `cpp_deps` is generate-sbom.py's CPP_DEPS list. Returns True if all pass.
     """
     ok = True
@@ -185,7 +194,7 @@ def check_identities(cpp_deps, cpe_map):
         if meta is None:
             continue  # reported by the cpe-map coverage check
         has_cpe = bool(CPE_RE.match(meta.get("cpe") or ""))
-        has_git = bool(dep.get("repo"))
+        has_git = bool(GITHUB_REPO_RE.match(dep.get("repo") or ""))
         exempt = meta.get("scan_exempt")
         if exempt is not None and not exempt.strip():
             err(f"dependency '{name}' has an empty scan_exempt; give the "
@@ -200,8 +209,9 @@ def check_identities(cpp_deps, cpe_map):
         elif not (has_cpe or has_git or exempt):
             err(f"dependency '{name}' has no identity a vulnerability scanner "
                 f"can match: no NVD CPE in cpe-map.yaml and no GitHub "
-                f"repository in generate-sbom.py CPP_DEPS (OSV matches C/C++ "
-                f"sources by repository and commit). Add one, or add "
+                f"repository (owner/name) in generate-sbom.py CPP_DEPS (OSV "
+                f"matches C/C++ sources by repository and commit). Add one, "
+                f"or add "
                 f"scan_exempt: \"<reason>\" to its cpe-map.yaml entry.")
             ok = False
     return ok
@@ -280,11 +290,12 @@ def main():
         na = len(cpp_deps) - real
         git_only = sum(1 for d in _gen.CPP_DEPS
                        if cpe_map[d["name"]].get("cpe") in (None, "N/A")
-                       and d.get("repo"))
+                       and GITHUB_REPO_RE.match(d.get("repo") or ""))
         exempt = sum(1 for n in cpp_deps if cpe_map[n].get("scan_exempt"))
         print(f"OK: all {len(cpp_deps)} vendored C/C++ deps annotated "
               f"({real} with CPE, {na} N/A + justification; {git_only} of "
-              f"those matched by source repository, {exempt} scan_exempt); "
+              f"those identified by source repository only, NOT scanned "
+              f"until an OSV source exists; {exempt} scan_exempt); "
               f"{len(ignores)} cve-ignore.yaml entr"
               f"{'y' if len(ignores) == 1 else 'ies'} consistent and live.")
         return 0

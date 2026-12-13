@@ -784,6 +784,14 @@ class ValidateIdentityTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("'brotli' has no identity a vulnerability scanner", err)
 
+    def test_malformed_repo_does_not_count(self):
+        for repo in ("garbage", "https://github.com/google/brotli", "a/b/c",
+                     "/brotli", "google/"):
+            ok, err = self.check([{"name": "x", "repo": repo}],
+                                 {"x": {"cpe": "N/A", "justification": "x"}})
+            self.assertFalse(ok, repo)
+            self.assertIn("no identity", err)
+
     def test_generic_purl_does_not_count(self):
         ok, err = self.check(
             [{"name": "x", "repo": None, "purl": "pkg:generic/x@1.0"}],

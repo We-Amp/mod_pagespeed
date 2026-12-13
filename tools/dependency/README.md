@@ -262,8 +262,11 @@ What does not count: a `pkg:github` or `pkg:generic` purl as such. Checked on
 2026-12-13, neither OSV's purl query nor grype matches either form for a C/C++
 library (both returned nothing for brotli 1.1.0, which OSV lists as affected
 by commit and by repository + tag). The repository is the usable part.
-NOTE: no scanner in this directory queries OSV's GIT ecosystem yet, so a dep
-with `cpe: "N/A"` is recorded for OSV but not yet scanned.
+**A component identified only by its repository is not scanned yet.** No
+scanner in this directory queries OSV, so the seven `cpe: "N/A"` deps carry an
+identity OSV could match but nothing scans them until the OSV source lands.
+The gate checks that every component has a matchable identity; it does not
+check that the component is scanned.
 
 The CPE version in the SBOM is the upstream **release** the pin corresponds
 to, because grype compares that version, not `versionInfo`, against NVD's
