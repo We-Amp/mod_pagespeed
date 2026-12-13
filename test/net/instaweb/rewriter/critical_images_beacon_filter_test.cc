@@ -384,6 +384,9 @@ TEST_F(CriticalImagesBeaconFilterTest, ScriptInjectionWithImageInlining) {
           rewrite_driver());
   crit_img_set->insert(hash_str);
   options()->set_image_inline_max_bytes(10000);
+  // Resized to its displayed size the image is small enough to inline; at
+  // the default high-density size it would not be.
+  options()->set_image_resize_target_density_percent(100);
   options()->EnableFilter(RewriteOptions::kResizeImages);
   options()->EnableFilter(RewriteOptions::kResizeToRenderedImageDimensions);
   options()->EnableFilter(RewriteOptions::kInlineImages);
