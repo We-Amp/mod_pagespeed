@@ -569,7 +569,8 @@ An unconditional Markdown request is a `GET` that prefers Markdown and sends
 neither `If-None-Match` nor `If-Modified-Since`. Every such request that is
 counted in `daemon_markdown_served` or a `daemon_markdown_fallthrough_<reason>`
 counter is also counted in one `daemon_markdown_unconditional_*` bucket, so
-the buckets add up to all of them. `HEAD` and conditional requests are in none.
+the buckets add up to the requests that reach those counters. `HEAD` and
+conditional requests are in none.
 This is not a count of first fetches: an agent that sends no validator is
 counted again on each request.
 
@@ -589,12 +590,12 @@ in `miss_no_page`. A request whose reads a server could not queue (nginx,
 | `miss_no_copy` | A fresh, servable page is stored but no Markdown copy is bound to it yet (`absent` with the page stored, `binding_stale`). |
 | `miss_no_page` | No servable stored page: `absent` with no page, `purged`, `sidecar_missing`, `sidecar_unpaired`, or an entry recorded for a request with credentials or under another policy (`credentialed`, `legacy_entry`, `policy_mismatch`). |
 | `miss_stale_page` | The stored page is past its lifetime (`parent_stale`). |
-| `excluded` | The request or the configuration rules a Markdown answer out: request rules (cookies, credentials, `Cache-Control: no-cache`, range, CORS), the mode, scope, a withheld copy, no acceptable coding, and the module's own refusals. Also `parent_stale` when the stored page must always be validated (origin `no-cache` or a lifetime of 0), or when the request sent any `Cache-Control` line (its `max-age` or `min-fresh` ruled a fresh page out). |
+| `excluded` | The request or the configuration rules a Markdown answer out: request rules (cookies, credentials, `Cache-Control: no-cache`, range, CORS), the mode, scope, a withheld copy, no acceptable coding, and the module's own refusals. Also `parent_stale` when the stored page must always be validated (origin `no-cache` or a lifetime of 0), or when the request sent any `Cache-Control` line (a `max-age` or `min-fresh` in it can rule a fresh page out). |
 
 `needs_validation` and `stale` are reasons of an HTML lookup and do not occur
 for Markdown requests; a Markdown lookup reports them as `parent_stale`.
-`miss_no_copy` per 1000 unconditional requests is the measure of how often an
-agent gets HTML for a page that could have had a Markdown copy.
+`miss_no_copy` per 1000 unconditional requests shows how often an agent got
+HTML for a stored, fresh page that had no Markdown copy yet.
 
 ## IIS
 
