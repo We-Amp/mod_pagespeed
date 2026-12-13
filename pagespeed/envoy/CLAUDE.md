@@ -98,9 +98,14 @@ every other request the filter's destructor releases it too
 (`base_fetch_handed_to_pagespeed_`). The `decoder_` pointer is also atomic
 to guard against races between DetachDecoder and HandleDone; the fetch
 posts to the `Dispatcher*` it cached at construction, never through the
-filter. The destructor finishes an unfinished `ProxyFetch` with
-`Done(false)`, and `EnvoyAsyncFetch` hands its last self-reference to a
-dispatcher callback rather than dropping it under its own mutex.
+filter. `onDestroy()` detaches every fetch (base, admin, async) as soon as
+the stream ends; the destructor does it again for a filter destroyed
+without it. The destructor finishes an unfinished `ProxyFetch` with
+`Done(false)` and closes the active-rewrite gauge. `EnvoyAsyncFetch::OnDone`
+runs under the base class mutex, so it moves its self-reference into the
+posted callback, which takes that mutex once (`WaitForHandleDone`) before
+sending or releasing anything: the release is ordered after `HandleDone`
+unlocks even when the dispatcher runs the callback first.
 
 ## Why libcurl for Fetching
 

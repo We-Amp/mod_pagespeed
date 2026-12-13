@@ -58,25 +58,28 @@ void EnvoyAsyncFetch::HandleHeadersComplete() {
 }
 
 void EnvoyAsyncFetch::OnDone(bool success) {
-  // Note: mutex() is already held by BufferingAsyncFetch::HandleDone()
-  // when this is called.
-  //
-  // Clear the self-reference now that HTML rewriting is complete.  Once the
-  // filter is gone it may be the last reference, and this fetch must not be
-  // destroyed while HandleDone() still holds its mutex: the reference is
-  // handed to a callback on the dispatcher, which releases it after
-  // HandleDone() has returned.
-  std::shared_ptr<EnvoyAsyncFetch> self = shared_from_this();
-  self_reference_.reset();
-
-  if (!IsFilterValid()) {
-    // The filter is gone; only release the reference.
-    dispatcher_.post([self]() {});
-    return;
+  // BufferingAsyncFetch::HandleDone() holds mutex() across this call and
+  // unlocks it only after this returns.  Once the filter is gone the
+  // self-reference may be the last one, so it is never dropped here: it moves
+  // into a dispatcher callback, which first waits for HandleDone() to unlock
+  // the mutex (by taking it once) and only then lets the reference go.  The
+  // callback may run on the dispatcher before this returns; taking the mutex
+  // orders the release after the unlock either way.
+  std::shared_ptr<EnvoyAsyncFetch> self = std::move(self_reference_);
+  if (self == nullptr) {
+    self = shared_from_this();
   }
+  const bool filter_valid = IsFilterValid();
+  dispatcher_.post([self = std::move(self), success, filter_valid]() {
+    self->WaitForHandleDone();
+    if (filter_valid) {
+      self->SendFinalResponse(success);
+    }
+  });
+}
 
-  // Post the response sending to the dispatcher thread.
-  dispatcher_.post([self, success]() { self->SendFinalResponse(success); });
+void EnvoyAsyncFetch::WaitForHandleDone() {
+  std::lock_guard<std::mutex> lock(mutex());
 }
 
 void EnvoyAsyncFetch::PostToDispatcher(std::function<void()> fn) {

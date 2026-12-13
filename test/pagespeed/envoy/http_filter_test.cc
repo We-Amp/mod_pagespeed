@@ -23,6 +23,8 @@
 #include "pagespeed/envoy/http_filter.h"
 
 #include <chrono>
+#include <functional>
+#include <future>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -976,9 +978,9 @@ TEST_F(HttpFilterTest, BaseFetchIsReleasedOnEveryExitThatKeepsIt) {
   }
 }
 
-// A fetch handed to PageSpeed (an in-place lookup here) is released by
-// PageSpeed when it completes, and by the filter when it is gone; neither
-// releases the other's reference.
+// A fetch handed to PageSpeed (an in-place lookup, or a .pagespeed.
+// resource) is released by PageSpeed when it completes, and by the filter
+// when it is gone; neither releases the other's reference.
 TEST_F(HttpFilterTest, BaseFetchHandedToPageSpeedIsReleasedOnce) {
   InitializeServerContext(factory_.get(), server_context_);
   RewriteOptions* options = server_context_->global_options();
@@ -995,40 +997,58 @@ TEST_F(HttpFilterTest, BaseFetchHandedToPageSpeedIsReleasedOnce) {
       .Times(::testing::AnyNumber());
   EXPECT_CALL(decoder_callbacks_, continueDecoding())
       .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_,
+              sendLocalReply(::testing::_, ::testing::_, ::testing::_,
+                             ::testing::_, ::testing::_))
+      .Times(::testing::AnyNumber());
 
-  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
-      config_, server_context_, nullptr /* proxy_fetch_factory */);
-  filter->setDecoderFilterCallbacks(decoder_callbacks_);
-  Envoy::Http::TestRequestHeaderMapImpl request{
-      {":method", "GET"}, {":path", "/a.css"}, {":authority", "example.com"}};
-  EXPECT_EQ(FilterHeadersStatus::StopIteration,
-            filter->decodeHeaders(request, true));
-  EnvoyBaseFetch* fetch = filter->base_fetch_for_testing();
-  ASSERT_NE(nullptr, fetch);
-  fetch->IncrementRefCount();  // The probe.
-  // The cache miss is reported through the dispatcher.
-  for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0; ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  struct Case {
+    const char* name;
+    const char* authority;
+    const char* path;
+  };
+  // The resource's origin refuses connections, so its fetch fails at once.
+  const Case kCases[] = {
+      {"in-place lookup", "example.com", "/a.css"},
+      {"pagespeed resource", "127.0.0.1:1", "/a.css.pagespeed.ce.0.css"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.name);
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"}, {":path", c.path}, {":authority", c.authority}};
+    EXPECT_EQ(FilterHeadersStatus::StopIteration,
+              filter->decodeHeaders(request, true));
+    EnvoyBaseFetch* fetch = filter->base_fetch_for_testing();
+    ASSERT_NE(nullptr, fetch);
+    fetch->IncrementRefCount();  // The probe.
+    // The fetch reports its outcome through the dispatcher.
+    ASSERT_TRUE(
+        fake_dispatcher.waitForPendingCallback(std::chrono::seconds(10)));
+    fake_dispatcher.runAllPendingCallbacks();
+    filter->onDestroy();
+    filter.reset();
+    // PageSpeed completes the fetch on its own thread and signals nothing
+    // the test could wait on; once it has, the probe is the only reference
+    // left.
+    int references = -1;
+    for (int i = 0; i < 1000; ++i) {
+      fake_dispatcher.runAllPendingCallbacks();
+      references = fetch->IncrementRefCount() - 1;
+      fetch->DecrementRefCount();
+      if (references == 1) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(1, references);
+    EXPECT_EQ(0, fetch->DecrementRefCount());
   }
-  ASSERT_EQ(1u, fake_dispatcher.pendingCallbackCount());
-  fake_dispatcher.runAllPendingCallbacks();
-  filter.reset();
-  // PageSpeed completes the lookup on its own thread; once it has, the
-  // probe is the only reference left.
-  int references = -1;
-  for (int i = 0; i < 500; ++i) {
-    references = fetch->IncrementRefCount() - 1;
-    fetch->DecrementRefCount();
-    if (references == 1) break;
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-  EXPECT_EQ(1, references);
-  EXPECT_EQ(0, fetch->DecrementRefCount());
 }
 
-// A stream that ends before the HTML response body did (a reset, or a
-// response with trailers) still finishes its rewrite: the fetch that
-// receives the rewritten page is released, and nothing is sent.
+// A stream that ends before the HTML response body did (the client went
+// away) still finishes its rewrite: the fetch that receives the rewritten
+// page is released, and nothing is sent.
 TEST_F(HttpFilterTest, HtmlRewriteIsFinishedWhenTheStreamEndsEarly) {
   InitializeServerContext(factory_.get(), server_context_);
   RewriteOptions* options = server_context_->global_options();
@@ -1073,16 +1093,102 @@ TEST_F(HttpFilterTest, HtmlRewriteIsFinishedWhenTheStreamEndsEarly) {
             filter->encodeData(body, false));
 
   // The stream ends here; the rest of the body never arrives.
+  filter->onDestroy();
   filter.reset();
-  for (int i = 0; i < 500 && !async_fetch.expired(); ++i) {
-    fake_dispatcher.runAllPendingCallbacks();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
+  // The rewrite completes on a PageSpeed thread and posts the release of
+  // the fetch that received it.
+  EXPECT_TRUE(fake_dispatcher.waitForPendingCallback(std::chrono::seconds(10)));
+  fake_dispatcher.runAllPendingCallbacks();
   EXPECT_TRUE(async_fetch.expired());
   if (!async_fetch.expired()) {
     // The rewrite is still outstanding; the factory must outlive it.
     [[maybe_unused]] ProxyFetchFactory* outstanding =
         proxy_fetch_factory.release();
+  }
+}
+
+// Runs each posted callback at once on a thread of its own, the way a
+// worker's dispatcher may run it before the posting thread has returned.
+// post() waits a little for the callback to finish, so a callback that does
+// not wait for the poster finishes first.
+class ThreadedDispatcher : public Envoy::Event::MockDispatcher {
+ public:
+  ThreadedDispatcher() {
+    ON_CALL(*this, post(::testing::_))
+        .WillByDefault([this](Envoy::Event::PostCb callback) {
+          if (before_run_) before_run_();
+          auto finished = std::make_shared<std::promise<void>>();
+          std::future<void> done = finished->get_future();
+          threads_.emplace_back(
+              [callback = std::move(callback), finished]() mutable {
+                callback();
+                callback = nullptr;  // Release what it holds on this thread.
+                finished->set_value();
+              });
+          if (done.wait_for(std::chrono::milliseconds(200)) ==
+              std::future_status::ready) {
+            ++finished_inside_post_;
+          }
+        });
+  }
+  ~ThreadedDispatcher() override { JoinAll(); }
+
+  void JoinAll() {
+    for (std::thread& thread : threads_) thread.join();
+    threads_.clear();
+  }
+  // Runs in post(), before the callback starts.
+  void set_before_run(std::function<void()> fn) { before_run_ = std::move(fn); }
+  // How many callbacks finished before the post() that queued them returned.
+  int finished_inside_post() const { return finished_inside_post_; }
+
+ private:
+  std::function<void()> before_run_;
+  int finished_inside_post_ = 0;
+  std::vector<std::thread> threads_;
+};
+
+// The fetch that receives a rewritten page may hold the last reference to
+// itself when it completes.  The callback it posts may run on the
+// dispatcher before HandleDone() has returned and released the fetch's
+// mutex; the fetch must still be freed only after that.  Covers the filter
+// gone before the rewrite completed, and the filter going away between the
+// completion and the callback.  Meant to be run under ASan and TSan too.
+TEST_F(HttpFilterTest, AsyncFetchIsReleasedAfterHandleDoneReturns) {
+  for (bool filter_gone_before_done : {true, false}) {
+    SCOPED_TRACE(filter_gone_before_done ? "filter gone before completion"
+                                         : "filter gone after completion");
+    ThreadedDispatcher dispatcher;
+    EXPECT_CALL(dispatcher, post(::testing::_)).Times(1);
+    RequestContextPtr request_context(server_context_->NewRequestContext());
+    request_context->set_options(
+        server_context_->global_options()->ComputeHttpOptions());
+    auto fetch = std::make_shared<EnvoyAsyncFetch>(
+        request_context, nullptr /* filter: never used once marked */,
+        dispatcher);
+    fetch->StartHtmlRewriting();
+    EnvoyAsyncFetch* raw = fetch.get();
+    if (filter_gone_before_done) {
+      fetch->MarkFilterDestroyed();
+    } else {
+      dispatcher.set_before_run([raw]() { raw->MarkFilterDestroyed(); });
+    }
+    std::weak_ptr<EnvoyAsyncFetch> watch = fetch;
+    fetch.reset();  // The filter's reference; the fetch now holds the last.
+    ASSERT_FALSE(watch.expired());
+
+    std::thread completer([raw]() {
+      NullMessageHandler handler;
+      raw->response_headers()->SetStatusAndReason(HttpStatus::kOK);
+      raw->Write("<html></html>", &handler);
+      raw->Done(true);
+    });
+    completer.join();
+    dispatcher.JoinAll();
+    // The callback waited for HandleDone(), which posted it from inside its
+    // locked section, so it cannot have finished before post() returned.
+    EXPECT_EQ(0, dispatcher.finished_inside_post());
+    EXPECT_TRUE(watch.expired());
   }
 }
 

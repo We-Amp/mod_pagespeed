@@ -3,7 +3,7 @@
   Envoy filter, including requests with PageSpeed turned off, could leave
   memory behind that was never freed, so a long-running Envoy kept growing
   until it was restarted. The filter now releases that memory when the
-  request ends. Two related lifetime issues are fixed with it: an HTML
-  rewrite is now finished and released when its stream ends before the
-  response did, and request completions no longer touch the filter after it
-  is gone. Other servers are not affected.
+  request ends. Two related issues are fixed with it: memory held by an HTML
+  rewrite when the client disconnects before the response is complete, and
+  a rare stability issue when a client disconnects mid-response. Other
+  servers are not affected. Affects releases 2.5.0 through 2.12.0.

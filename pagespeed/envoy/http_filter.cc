@@ -147,18 +147,36 @@ HttpPageSpeedDecoderFilter::~HttpPageSpeedDecoderFilter() {
     envoy_async_fetch_->MarkFilterDestroyed();
   }
   // proxy_fetch_ is owned by ProxyFetchFactory and deletes itself once Done()
-  // is called.  A stream that ends before the response body did (a reset, or
-  // a response with trailers) never reached that call: finish the rewrite
-  // here as failed, so the fetch, its driver and the async fetch it writes
-  // to are released.  The async fetch was marked above, so nothing is sent.
+  // is called.  A stream that ends before encodeData() saw the end of the
+  // body never reached that call: finish the rewrite here as failed, so the
+  // fetch, its driver and the async fetch it writes to are released.  The
+  // async fetch was marked above, so nothing is sent.
   if (proxy_fetch_ != nullptr) {
     proxy_fetch_->Done(false);
     proxy_fetch_ = nullptr;
   }
   envoy_async_fetch_.reset();
+  // A rewrite that was started but whose reply was never sent (cut short
+  // above, or finished after the stream ended) leaves the active-rewrite
+  // gauge here; nothing else will.
+  RecordHtmlRewriteComplete(/* success= */ false, /* timeout= */ false);
 }
 
-void HttpPageSpeedDecoderFilter::onDestroy() {}
+void HttpPageSpeedDecoderFilter::onDestroy() {
+  // Envoy calls this when the stream ends; the filter itself is deleted
+  // later.  From here on no fetch may reach the stream through this filter,
+  // so every fetch is detached now.  The destructor detaches them again
+  // (that is harmless) for a filter destroyed without onDestroy().
+  if (base_fetch_ != nullptr) {
+    base_fetch_->DetachDecoder();
+  }
+  if (admin_fetch_ != nullptr) {
+    admin_fetch_->DetachDecoder();
+  }
+  if (envoy_async_fetch_ != nullptr) {
+    envoy_async_fetch_->MarkFilterDestroyed();
+  }
+}
 
 void HttpPageSpeedDecoderFilter::AttachAdminFetch(
     net_instaweb::EnvoyAdminFetch* fetch) {

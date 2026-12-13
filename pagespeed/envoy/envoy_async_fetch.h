@@ -45,6 +45,11 @@
 // When the filter is destroyed, it calls MarkFilterDestroyed(). After that:
 // - Any pending worker callbacks will check the flag and no-op
 // - HandleDone() will clean up without sending to Envoy
+//
+// HandleDone() holds the base class mutex while OnDone() runs, so OnDone()
+// never drops what may be the last reference: it moves the self-reference
+// into the posted callback, which takes the mutex once (WaitForHandleDone)
+// before it sends anything or lets the reference go.
 
 #ifndef PAGESPEED_ENVOY_ENVOY_ASYNC_FETCH_H_
 #define PAGESPEED_ENVOY_ENVOY_ASYNC_FETCH_H_
@@ -110,6 +115,11 @@ class EnvoyAsyncFetch : public BufferingAsyncFetch,
   // Called on dispatcher thread to send the final response.
   void SendFinalResponse(bool success);
 
+  // Returns once BufferingAsyncFetch::HandleDone() has released mutex(), so
+  // that dropping a reference afterwards cannot free the fetch under it.
+  // Called on the dispatcher thread, never with mutex() held.
+  void WaitForHandleDone();
+
   // Check if the filter is still valid (not destroyed).
   bool IsFilterValid() const {
     return !filter_destroyed_.load(std::memory_order_acquire);
@@ -124,7 +134,7 @@ class EnvoyAsyncFetch : public BufferingAsyncFetch,
   std::atomic<bool> headers_complete_{false};
 
   // Self-reference that keeps this object alive during HTML rewriting.
-  // Set by StartHtmlRewriting(), cleared in OnDone().
+  // Set by StartHtmlRewriting(); OnDone() moves it into the posted callback.
   // This prevents use-after-free when the filter is destroyed while
   // worker threads are still processing HTML via ProxyFetch.
   std::shared_ptr<EnvoyAsyncFetch> self_reference_;
