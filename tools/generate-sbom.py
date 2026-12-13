@@ -93,7 +93,10 @@ def read_product_version():
 #                resolved version the hand-written tag was verified for. When
 #                the pin moves, generate-sbom.py fails until both are updated,
 #                so the purl (and with it every VEX statement naming it, see
-#                tools/ci/validate-vex.py) cannot silently stay on the old tag
+#                tools/ci/validate-vex.py) cannot silently stay on the old tag.
+#                Reviewers: when an envoy or aom pin moves, check that the purl
+#                tag was re-verified; challenge a pin record that moves
+#                without its tag.
 #   pin_record   optional; a JSON pin record (tools/sbom/ada-pin.json) whose
 #                `patches` list the patches applied on top of the upstream
 #                release. A dep with patches is marked as modified in its
