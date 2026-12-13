@@ -21,6 +21,7 @@
 
 #include "pagespeed/automatic/proxy_fetch.h"
 
+#include <atomic>
 #include <memory>
 
 #include "base/logging.h"
@@ -33,6 +34,7 @@
 #include "pagespeed/kernel/base/function.h"
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
+#include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -803,8 +805,8 @@ const char kXPageSpeed[] = "X-Page-Speed";
 
 bool HasCharset(const ResponseHeaders& headers) {
   const char* type = headers.Lookup1(HttpAttributes::kContentType);
-  return type != nullptr && StringPiece(type).find(kHeldPageCharset) !=
-                                StringPiece::npos;
+  return type != nullptr &&
+         StringPiece(type).find(kHeldPageCharset) != StringPiece::npos;
 }
 
 }  // namespace
@@ -823,8 +825,7 @@ class ProxyFetchHoldTest : public ProxyFetchTest {
 
   MockProxyFetch* NewHtmlProxyFetch(AsyncFetch* fetch,
                                     ProxyFetchFactory* factory) {
-    fetch->response_headers()->Add(HttpAttributes::kContentType,
-                                   "text/html");
+    fetch->response_headers()->Add(HttpAttributes::kContentType, "text/html");
     MockProxyFetch* proxy_fetch =
         new MockProxyFetch(fetch, factory, server_context());
     proxy_fetch->response_headers()->ComputeCaching();
@@ -922,9 +923,8 @@ TEST_F(ProxyFetchHoldTest, SmallPageVarySaveDataInBeforeRelease) {
 
   ResponseHeaders copy;
   copy.CopyFrom(*fetch.response_headers());
-  EXPECT_TRUE(
-      copy.HasValueCaseInsensitive(HttpAttributes::kVary,
-                                   HttpAttributes::kSaveData));
+  EXPECT_TRUE(copy.HasValueCaseInsensitive(HttpAttributes::kVary,
+                                           HttpAttributes::kSaveData));
   ConstStringStarVector vary_before;
   copy.Lookup(HttpAttributes::kVary, &vary_before);
 
@@ -949,9 +949,9 @@ TEST_F(ProxyFetchHoldTest, LookupCompletesWhileHeld) {
   ProxyFetchFactory factory(server_context_);
   MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
   ProxyFetchPropertyCallbackCollector* collector =
-      new ProxyFetchPropertyCallbackCollector(
-          server_context(), kTestDomain, NewRequestContext(), options(),
-          UserAgentMatcher::kDesktop);
+      new ProxyFetchPropertyCallbackCollector(server_context(), kTestDomain,
+                                              NewRequestContext(), options(),
+                                              UserAgentMatcher::kDesktop);
 
   proxy_fetch->HoldHtmlWorker();
   proxy_fetch->Write(kHeldPage, &handler_);
@@ -979,9 +979,9 @@ TEST_F(ProxyFetchHoldTest, ReleaseWhileLookupPending) {
   ProxyFetchFactory factory(server_context_);
   MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
   ProxyFetchPropertyCallbackCollector* collector =
-      new ProxyFetchPropertyCallbackCollector(
-          server_context(), kTestDomain, NewRequestContext(), options(),
-          UserAgentMatcher::kDesktop);
+      new ProxyFetchPropertyCallbackCollector(server_context(), kTestDomain,
+                                              NewRequestContext(), options(),
+                                              UserAgentMatcher::kDesktop);
 
   proxy_fetch->HoldHtmlWorker();
   proxy_fetch->Write(kHeldPage, &handler_);
@@ -1136,10 +1136,42 @@ TEST_F(ProxyFetchTest, HoldIsInertForNonHtml) {
   EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
 }
 
-// Race witness for the TSAN build: this thread copies the response headers,
-// as the IIS port does, while the HTML worker would otherwise be flushing and
-// editing them on its own thread. With the hold there is no conflicting
-// access; without it TSAN reports the copy against the worker's edits.
+// Copies the response headers on its own thread, the way the IIS request
+// thread does in the send that carries them, until told to stop.
+class HeaderCopyThread : public ThreadSystem::Thread {
+ public:
+  HeaderCopyThread(ThreadSystem* thread_system, const ResponseHeaders* headers)
+      : Thread(thread_system, "header_copy", ThreadSystem::kJoinable),
+        headers_(headers),
+        stop_(false),
+        rounds_(0) {}
+
+  void Run() override {
+    // At least a few rounds, then until the test thread is done driving the
+    // rewriter.
+    while (rounds_ < 50 || !stop_.load()) {
+      copied_.clear();
+      for (int i = 0, n = headers_->NumAttributes(); i < n; ++i) {
+        StrAppend(&copied_, headers_->Name(i), ": ", headers_->Value(i), "\n");
+      }
+      ++rounds_;
+    }
+  }
+
+  void Stop() { stop_.store(true); }
+  const GoogleString& copied() const { return copied_; }
+
+ private:
+  const ResponseHeaders* headers_;
+  std::atomic<bool> stop_;
+  int rounds_;
+  GoogleString copied_;
+};
+
+// Race witness for the TSAN build: one thread copies the response headers, as
+// the IIS port does, while this thread drives the HTML rewriter, which would
+// otherwise flush and edit them. With the hold there is no conflicting
+// access; without it TSAN reports the copy against the rewriter's edits.
 TEST_F(ProxyFetchHoldTest, HeaderCopyRacesNothingWhileHeld) {
   SetUpFlushingOptions();
   HoldRecordingFetch fetch(NewRequestContext());
@@ -1148,15 +1180,14 @@ TEST_F(ProxyFetchHoldTest, HeaderCopyRacesNothingWhileHeld) {
 
   proxy_fetch->HoldHtmlWorker();
   proxy_fetch->Write(kHeldPage, &handler_);
-  GoogleString copied;
-  for (int round = 0; round < 50; ++round) {
-    copied.clear();
-    const ResponseHeaders* headers = fetch.response_headers();
-    for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
-      StrAppend(&copied, headers->Name(i), ": ", headers->Value(i), "\n");
-    }
-  }
-  EXPECT_NE(GoogleString::npos, copied.find(kXPageSpeed));
+  HeaderCopyThread copier(server_context()->thread_system(),
+                          fetch.response_headers());
+  ASSERT_TRUE(copier.Start());
+  mock_scheduler()->AwaitQuiescence();
+  copier.Stop();
+  copier.Join();
+  EXPECT_NE(GoogleString::npos, copier.copied().find(kXPageSpeed));
+
   proxy_fetch->ReleaseHtmlWorker();
   proxy_fetch->Done(true);
   mock_scheduler()->AwaitQuiescence();
