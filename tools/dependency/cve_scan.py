@@ -91,6 +91,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -128,6 +129,10 @@ SNAPSHOT_FUTURE_SKEW_DAYS = 1
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 OSV_QUERY_API = "https://api.osv.dev/v1/query"
 OSV_SLEEP_SECONDS = 0.5
+# An OSV.dev query is retried on a transient error (HTTP 429 or 5xx, a
+# timeout, a network error) this many times in all, with exponential backoff.
+OSV_QUERY_ATTEMPTS = 4
+OSV_BACKOFF_BASE_SECONDS = 2.0
 GITHUB_API = "https://api.github.com"
 # NVD asks unauthenticated callers to keep to ~5 requests per rolling 30s.
 NVD_SLEEP_SECONDS = 7.0
@@ -785,6 +790,34 @@ def verify_commit(repo_url, sha, github_slug=None):
                                f"({err[0]})")
 
 
+def _osv_transient(exc):
+    """True for an error worth retrying: HTTP 429 or 5xx, a timeout, or a
+    network error. Any other HTTP status (a 4xx) is final."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 429 or 500 <= exc.code < 600
+    # socket.timeout is TimeoutError from Python 3.10 on, not before.
+    return isinstance(exc, (urllib.error.URLError, TimeoutError,
+                            socket.timeout))
+
+
+def _osv_query(body):
+    """POST one OSV.dev query, retrying transient errors.
+
+    After OSV_QUERY_ATTEMPTS the last error is raised unchanged, so the
+    caller handles it exactly as it would a single failed attempt.
+    """
+    for attempt in range(OSV_QUERY_ATTEMPTS):
+        try:
+            return _http_json(OSV_QUERY_API, body)
+        except (urllib.error.URLError, TimeoutError, socket.timeout) as exc:
+            if not _osv_transient(exc) or attempt + 1 == OSV_QUERY_ATTEMPTS:
+                raise
+            delay = OSV_BACKOFF_BASE_SECONDS * (2 ** attempt)
+            print(f"  OSV query error ({exc}): retry {attempt + 1}/"
+                  f"{OSV_QUERY_ATTEMPTS - 1} in {delay:.0f}s", file=sys.stderr)
+            time.sleep(delay)
+
+
 def fetch_osv_commit(sha, refresh=False, offline=False):
     """All OSV.dev records that list commit `sha` as affected (raw), cached."""
     path = os.path.join(CACHE_DIR, f"osv-commit-{sha}.json")
@@ -800,7 +833,7 @@ def fetch_osv_commit(sha, refresh=False, offline=False):
         if token:
             body["page_token"] = token
         try:
-            page = _http_json(OSV_QUERY_API, body)
+            page = _osv_query(body)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             raise OsvUnreachable(f"OSV query for commit {sha}: {exc}")
         vulns.extend(page.get("vulns", []))
