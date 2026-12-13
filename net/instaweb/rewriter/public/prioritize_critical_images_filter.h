@@ -56,6 +56,14 @@ class PrioritizeCriticalImagesFilter : public CommonFilter {
 
   static void InitStats(Statistics* statistics);
 
+  // True when this filter adds "Vary: Save-Data" to the driver's HTML
+  // response: the filter is on, the Save-Data qualities are in effect, and
+  // the critical-image finder is not disabled by configuration. Reads the
+  // configuration only, so a thread that hands the parse to another one can
+  // call it before the property-cache lookup has completed
+  // (HtmlVaryFilter::AddVaryTokens does).
+  static bool AddsSaveDataVary(const RewriteDriver* driver);
+
   void DetermineEnabled(GoogleString* disabled_reason) override;
 
   void StartDocumentImpl() override;

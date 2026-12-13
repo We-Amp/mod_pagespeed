@@ -19,6 +19,9 @@
 
 #include "net/instaweb/rewriter/public/html_vary_filter.h"
 
+#include <algorithm>
+
+#include "net/instaweb/rewriter/public/prioritize_critical_images_filter.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "pagespeed/kernel/base/string.h"
@@ -90,6 +93,15 @@ void HtmlVaryFilter::AddVaryTokens(RewriteDriver* driver) {
   }
   StringVector tokens;
   HtmlVaryTokens(*driver->options(), &tokens);
+  // prioritize_critical_images adds Save-Data from its DetermineEnabled, which
+  // runs on the first ParseText, on the thread that runs the parse. Add it
+  // here as well, so a caller that hands the parse to another thread has the
+  // token in the headers before the hand-off; the filter then finds it.
+  if (PrioritizeCriticalImagesFilter::AddsSaveDataVary(driver) &&
+      std::find(tokens.begin(), tokens.end(), HttpAttributes::kSaveData) ==
+          tokens.end()) {
+    tokens.push_back(HttpAttributes::kSaveData);
+  }
   bool added_token = false;
   for (const GoogleString& token : tokens) {
     if (!headers->HasValueCaseInsensitive(HttpAttributes::kVary, token)) {

@@ -21,6 +21,7 @@
 
 #include <vector>
 
+#include "base/logging.h"
 #include "net/instaweb/rewriter/public/critical_images_finder.h"
 #include "net/instaweb/rewriter/public/request_properties.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
@@ -58,6 +59,18 @@ void PrioritizeCriticalImagesFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kPrioritizeCriticalImagesApplied);
 }
 
+bool PrioritizeCriticalImagesFilter::AddsSaveDataVary(
+    const RewriteDriver* driver) {
+  const RewriteOptions* options = driver->options();
+  if (!options->Enabled(RewriteOptions::kPrioritizeCriticalImages) ||
+      !options->SupportSaveData()) {
+    return false;
+  }
+  CriticalImagesFinder* finder =
+      driver->server_context()->critical_images_finder();
+  return finder != nullptr && !finder->DisabledByConfiguration(driver);
+}
+
 void PrioritizeCriticalImagesFilter::DetermineEnabled(
     GoogleString* disabled_reason) {
   RewriterHtmlApplication::Status status = RewriterHtmlApplication::ACTIVE;
@@ -78,8 +91,16 @@ void PrioritizeCriticalImagesFilter::DetermineEnabled(
   // header; the beacon data below still decides whether the filter acts.
   // DetermineEnabled runs before the first flush, so the response headers
   // are still mutable; they may be unwired entirely for non-HTML rewrites.
-  if (availability != CriticalImagesFinder::kDisabled &&
-      driver()->options()->SupportSaveData()) {
+  const bool adds_save_data_vary =
+      availability != CriticalImagesFinder::kDisabled &&
+      driver()->options()->SupportSaveData();
+  // HtmlVaryFilter::AddVaryTokens decides the same from the configuration
+  // alone, before the parse; the two must agree whenever the option put this
+  // filter in the chain.
+  DCHECK(!driver()->options()->Enabled(
+             RewriteOptions::kPrioritizeCriticalImages) ||
+         adds_save_data_vary == AddsSaveDataVary(driver()));
+  if (adds_save_data_vary) {
     ResponseHeaders* headers = driver()->mutable_response_headers();
     if (headers != nullptr &&
         !headers->HasValueCaseInsensitive(HttpAttributes::kVary,

@@ -730,6 +730,7 @@ private:
 	  SystemRewriteDriverFactory::InitStats(statistics);
 	  IisServerContext::InitStats(statistics);
 	  IisServerContext::InitDaemonHtmlStats(statistics);
+	  IisServerContext::InitHtmlRewriteStats(statistics);
 	}
 	QueuedWorkerPool* IisRewriteDriverFactory::CreateWorkerPool(
 		WorkerPoolCategory pool, StringPiece name) {

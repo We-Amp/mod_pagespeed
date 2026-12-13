@@ -583,6 +583,19 @@ pagespeed_cc_test(
 # The stage the module takes up a request at: after IIS authentication and
 # authorization, so nothing is served before IIS has admitted the request.
 # Reads the port source as data, so it builds and runs on every platform.
+# The IIS port holds the HTML rewriter off the shared response headers until
+# it has copied them into IIS (#430). Reads the port source as data, so it
+# builds and runs on every platform.
+pagespeed_cc_test(
+    name = "iis_html_worker_hold_pin_test",
+    srcs = ["iis_html_worker_hold_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 pagespeed_cc_test(
     name = "iis_request_stage_pin_test",
     srcs = ["iis_request_stage_pin_test.cc"],

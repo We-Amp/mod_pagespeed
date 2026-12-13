@@ -201,6 +201,17 @@ namespace net_instaweb {
 		statistics()->GetVariable(kDaemonHtmlCommitsFinished)->Add(1);
 	}
 
+	const char IisServerContext::kHtmlHeadersCollectedUnheld[] =
+		"iis_html_headers_collected_unheld";
+
+	void IisServerContext::InitHtmlRewriteStats(Statistics* statistics) {
+		statistics->AddVariable(kHtmlHeadersCollectedUnheld);
+	}
+
+	void IisServerContext::NoteHtmlHeadersCollectedUnheld() {
+		statistics()->GetVariable(kHtmlHeadersCollectedUnheld)->Add(1);
+	}
+
 	namespace {
 
 	const std::string& DaemonHtmlTraceFile() {

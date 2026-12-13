@@ -88,6 +88,19 @@ class MockProxyFetch : public ProxyFetch {
 
   RewriteDriver* driver() const { return driver_; }
 
+  // Puts a property-cache lookup in flight, as InitiatePropertyCacheLookup
+  // does for a real request.
+  void SetPendingLookup(ProxyFetchPropertyCallbackCollector* collector) {
+    ScopedMutex lock(mutex_.get());
+    property_cache_callback_ = collector;
+  }
+
+  // Completes that lookup through ProxyFetch's own PropertyCacheComplete
+  // (the override above only records the call). Takes ownership.
+  void CompleteLookup(ProxyFetchPropertyCallbackCollector* collector) {
+    ProxyFetch::PropertyCacheComplete(collector);
+  }
+
  private:
   bool complete_;
   MockProxyFetch(const MockProxyFetch&) = delete;
@@ -746,6 +759,408 @@ TEST_F(ProxyFetchTest, TestStickyPageSpeedOptions) {
         &response_cookies));
     EXPECT_STREQ(expired_cookies, response_cookies);
   }
+}
+
+namespace {
+
+// Records what the HTML worker hands the server port: the body, flush
+// markers and how often HeadersComplete was called.
+class HoldRecordingFetch : public StringAsyncFetch {
+ public:
+  explicit HoldRecordingFetch(const RequestContextPtr& request_context)
+      : StringAsyncFetch(request_context), headers_complete_calls_(0) {}
+  ~HoldRecordingFetch() override {}
+
+  int headers_complete_calls() const { return headers_complete_calls_; }
+
+ protected:
+  void HandleHeadersComplete() override { ++headers_complete_calls_; }
+  bool HandleFlush(MessageHandler* handler) override {
+    HandleWrite("|Flush|", handler);
+    return true;
+  }
+
+ private:
+  int headers_complete_calls_;
+  HoldRecordingFetch(const HoldRecordingFetch&) = delete;
+  HoldRecordingFetch& operator=(const HoldRecordingFetch&) = delete;
+};
+
+// Longer than the 64-byte flush limit the tests set, so the HTML worker
+// flushes before the document ends when it is allowed to run. The meta
+// charset sits inside the first flush window and is merged into
+// Content-Type by convert_meta_tags, a header edit the worker makes during
+// that flush (after it, the headers are no longer editable).
+const char kHeldPage[] =
+    "<html><head><meta charset=\"iso-8859-1\"><title>held</title></head>"
+    "<body><p>The response headers belong to the server port until the "
+    "hold is released.</p></body></html>";
+
+const char kHeldPageCharset[] = "iso-8859-1";
+
+// The header ProxyFetch::AddPagespeedHeader adds on the request thread.
+const char kXPageSpeed[] = "X-Page-Speed";
+
+bool HasCharset(const ResponseHeaders& headers) {
+  const char* type = headers.Lookup1(HttpAttributes::kContentType);
+  return type != nullptr && StringPiece(type).find(kHeldPageCharset) !=
+                                StringPiece::npos;
+}
+
+}  // namespace
+
+class ProxyFetchHoldTest : public ProxyFetchTest {
+ protected:
+  // HTML that flushes after 64 bytes, with a filter that edits the response
+  // headers during that flush.
+  void SetUpFlushingOptions() {
+    RewriteOptions* options = server_context()->global_options();
+    options->ClearSignatureForTesting();
+    options->EnableFilter(RewriteOptions::kConvertMetaTags);
+    options->set_flush_buffer_limit_bytes(64);
+    options->ComputeSignature();
+  }
+
+  MockProxyFetch* NewHtmlProxyFetch(AsyncFetch* fetch,
+                                    ProxyFetchFactory* factory) {
+    fetch->response_headers()->Add(HttpAttributes::kContentType,
+                                   "text/html");
+    MockProxyFetch* proxy_fetch =
+        new MockProxyFetch(fetch, factory, server_context());
+    proxy_fetch->response_headers()->ComputeCaching();
+    return proxy_fetch;
+  }
+
+  RequestContextPtr NewRequestContext() {
+    return RequestContext::NewTestRequestContext(
+        server_context()->thread_system());
+  }
+
+  NullMessageHandler handler_;
+};
+
+// While held, the HTML worker runs nothing: no output, no HeadersComplete, no
+// header edit. The copy the server port takes then is the state after
+// ProxyFetch's own header pass; the worker's edits come after the release.
+TEST_F(ProxyFetchHoldTest, HoldKeepsHtmlWorkerOffHeaders) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  mock_scheduler()->AwaitQuiescence();
+
+  EXPECT_EQ(0, fetch.headers_complete_calls());
+  EXPECT_EQ("", fetch.buffer());
+  EXPECT_FALSE(HasCharset(*fetch.response_headers()));
+  // ProxyFetch's header pass, done on this thread, is in.
+  EXPECT_TRUE(fetch.response_headers()->Has(kXPageSpeed));
+  EXPECT_FALSE(fetch.response_headers()->Has(HttpAttributes::kEtag));
+
+  // What the server port copies before it releases the worker.
+  ResponseHeaders copy;
+  copy.CopyFrom(*fetch.response_headers());
+
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_NE("", fetch.buffer());
+  EXPECT_TRUE(HasCharset(*fetch.response_headers()));
+  EXPECT_FALSE(HasCharset(copy));
+
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+}
+
+// Without a hold the same page reaches the worker at once (the behaviour
+// every other server port keeps).
+TEST_F(ProxyFetchHoldTest, UnheldWorkerRunsAtOnce) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->Write(kHeldPage, &handler_);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_NE("", fetch.buffer());
+  EXPECT_TRUE(HasCharset(*fetch.response_headers()));
+
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+}
+
+// prioritize_critical_images adds "Vary: Save-Data" on the first ParseText,
+// whatever the page size. The token is put in before the hand-off, so the
+// copy the server port takes while the worker is held already carries it,
+// and the Vary set does not change after the release.
+TEST_F(ProxyFetchHoldTest, SmallPageVarySaveDataInBeforeRelease) {
+  factory()->set_use_beacon_results_in_filters(true);
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->EnableFilter(RewriteOptions::kPrioritizeCriticalImages);
+  options->set_critical_images_beacon_enabled(true);
+  options->set_image_recompress_quality(85);
+  options->set_image_jpeg_quality_for_save_data(30);
+  options->set_flush_html(false);
+  options->ComputeSignature();
+  ASSERT_TRUE(options->SupportSaveData());
+
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  // Well under the default 100 KB flush limit.
+  proxy_fetch->Write("<html><body><p>small</p></body></html>", &handler_);
+  mock_scheduler()->AwaitQuiescence();
+
+  ResponseHeaders copy;
+  copy.CopyFrom(*fetch.response_headers());
+  EXPECT_TRUE(
+      copy.HasValueCaseInsensitive(HttpAttributes::kVary,
+                                   HttpAttributes::kSaveData));
+  ConstStringStarVector vary_before;
+  copy.Lookup(HttpAttributes::kVary, &vary_before);
+
+  proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+
+  ConstStringStarVector vary_after;
+  fetch.response_headers()->Lookup(HttpAttributes::kVary, &vary_after);
+  ASSERT_EQ(vary_before.size(), vary_after.size());
+  for (size_t i = 0; i < vary_before.size(); ++i) {
+    EXPECT_EQ(*vary_before[i], *vary_after[i]);
+  }
+}
+
+// A property-cache lookup that completes while the worker is held schedules
+// nothing; the release does.
+TEST_F(ProxyFetchHoldTest, LookupCompletesWhileHeld) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+  ProxyFetchPropertyCallbackCollector* collector =
+      new ProxyFetchPropertyCallbackCollector(
+          server_context(), kTestDomain, NewRequestContext(), options(),
+          UserAgentMatcher::kDesktop);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  proxy_fetch->SetPendingLookup(collector);
+  proxy_fetch->CompleteLookup(collector);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, fetch.headers_complete_calls());
+  EXPECT_EQ("", fetch.buffer());
+
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_NE("", fetch.buffer());
+
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+}
+
+// A release while the lookup is still in flight schedules nothing; the
+// lookup's completion does.
+TEST_F(ProxyFetchHoldTest, ReleaseWhileLookupPending) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+  ProxyFetchPropertyCallbackCollector* collector =
+      new ProxyFetchPropertyCallbackCollector(
+          server_context(), kTestDomain, NewRequestContext(), options(),
+          UserAgentMatcher::kDesktop);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  proxy_fetch->SetPendingLookup(collector);
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, fetch.headers_complete_calls());
+  EXPECT_EQ("", fetch.buffer());
+
+  proxy_fetch->CompleteLookup(collector);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_NE("", fetch.buffer());
+
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+}
+
+// Done ends the hold: a missed release cannot stall the fetch.
+TEST_F(ProxyFetchHoldTest, DoneReleasesHold) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_TRUE(fetch.done());
+  EXPECT_TRUE(fetch.success());
+}
+
+TEST_F(ProxyFetchHoldTest, FailedDoneWhileHeld) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  proxy_fetch->Done(false);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_TRUE(fetch.done());
+  EXPECT_FALSE(fetch.success());
+}
+
+// A release before anything was written leaves later writes on the normal
+// path; a second release does nothing.
+TEST_F(ProxyFetchHoldTest, ReleaseWithNothingQueuedThenWrite) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ("", fetch.buffer());
+
+  proxy_fetch->Write(kHeldPage, &handler_);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+  EXPECT_NE("", fetch.buffer());
+
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+}
+
+// A network flush (follow_flushes) while held is kept, not dropped, and runs
+// after the release.
+TEST_F(ProxyFetchHoldTest, FollowedFlushWhileHeld) {
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->DisableFilter(RewriteOptions::kAddHead);
+  options->set_follow_flushes(true);
+  options->ComputeSignature();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write("<html><d>1</d>", &handler_);
+  proxy_fetch->Flush(&handler_);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ("", fetch.buffer());
+
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ("<html><d>1</d>|Flush|", fetch.buffer());
+
+  proxy_fetch->Write("<d>2</d></html>", &handler_);
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_EQ("<html><d>1</d>|Flush|<d>2</d></html>|Flush|", fetch.buffer());
+}
+
+// With flush_html the idle alarm is armed only once the worker has run, so
+// time passing while held flushes nothing.
+TEST_F(ProxyFetchHoldTest, IdleTimeWhileHeldFlushesNothing) {
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->EnableFilter(RewriteOptions::kConvertMetaTags);
+  options->set_flush_html(true);
+  options->set_idle_flush_time_ms(10);
+  options->ComputeSignature();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  AdvanceTimeMs(100);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, fetch.headers_complete_calls());
+  EXPECT_EQ("", fetch.buffer());
+  EXPECT_FALSE(HasCharset(*fetch.response_headers()));
+
+  proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+}
+
+// The hold gates the HTML parse only: a response that is not HTML passes
+// straight through.
+TEST_F(ProxyFetchTest, HoldIsInertForNonHtml) {
+  NullMessageHandler handler;
+  StringAsyncFetch fetch(
+      RequestContext::NewTestRequestContext(server_context()->thread_system()));
+  fetch.response_headers()->Add(HttpAttributes::kContentType, "text/plain");
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch =
+      new MockProxyFetch(&fetch, &factory, server_context());
+  proxy_fetch->response_headers()->ComputeCaching();
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write("plain text", &handler);
+  EXPECT_FALSE(proxy_fetch->started_parse_);
+  EXPECT_EQ("plain text", fetch.buffer());
+  proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+}
+
+// Race witness for the TSAN build: this thread copies the response headers,
+// as the IIS port does, while the HTML worker would otherwise be flushing and
+// editing them on its own thread. With the hold there is no conflicting
+// access; without it TSAN reports the copy against the worker's edits.
+TEST_F(ProxyFetchHoldTest, HeaderCopyRacesNothingWhileHeld) {
+  SetUpFlushingOptions();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  GoogleString copied;
+  for (int round = 0; round < 50; ++round) {
+    copied.clear();
+    const ResponseHeaders* headers = fetch.response_headers();
+    for (int i = 0, n = headers->NumAttributes(); i < n; ++i) {
+      StrAppend(&copied, headers->Name(i), ": ", headers->Value(i), "\n");
+    }
+  }
+  EXPECT_NE(GoogleString::npos, copied.find(kXPageSpeed));
+  proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
 }
 
 // Verify that ProxyFetchFactory can be destroyed without crashing.
