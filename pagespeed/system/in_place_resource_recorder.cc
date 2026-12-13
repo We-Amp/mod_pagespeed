@@ -450,6 +450,15 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
         kWarning, "IPRO: failed to record %s: incomplete/truncated response",
         url_.c_str());
     Fail();
+  } else if (!failure_ && inflating_fetch_.InflatedBodyIncomplete()) {
+    // The whole response arrived, but its compressed body stops before the
+    // end of the compressed stream: what was inflated may be only part of
+    // the resource. Counted as failed, like a truncated response.
+    handler_->Message(kWarning,
+                      "IPRO: failed to record %s: compressed body ends "
+                      "before the end of its stream",
+                      url_.c_str());
+    Fail();
   }
 
   if (!failure_ && !full_response_headers_considered_) {
