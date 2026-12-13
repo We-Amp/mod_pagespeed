@@ -247,7 +247,7 @@ would fail on the same condition anyway; everything else is a warning
 | Class | Script | Fails on | Warns on |
 |---|---|---|---|
 | `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar` missing; `zstd` missing when `CI_VENDOR_DIR` or a hub target is set; `ssh` or `rsync` missing when a hub target is set; `CI_SLOT_CPUS` or `CI_SLOT_MEM_GB` set but not a positive integer; with `--docker` no answer from the container daemon within 60 s (attempts about 2 s apart, each limited to 10 s); with `--bazel` none of `bazel`, `bazelisk`, `npm` | free space on the workspace file system below the floor; a `light-native` runner in a WSL guest |
-| `fleet-windows` build and unit-test jobs, full-tier ASan build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | no `bazelisk` or `bazel` after `CI_WIN_TOOLS_DIR`; Bazel's bash is not MSYS2's (see below); no `clang-cl`; no NASM 2.16.03; no Visual Studio 2022 with `vcvars64.bat` | `clang-cl` not LLVM 19 or not starting; `CI_SLOT_CPUS` invalid; free space on the workspace or `CI_WIN_BAZEL_OUTPUT_ROOT` drive below the floor |
+| `fleet-windows` build and unit-test jobs, full-tier ASan build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | no `bazelisk` or `bazel` after `CI_WIN_TOOLS_DIR`; no `gperf.exe` beside Bazel's bash nor on the job's `PATH` (see below); no `clang-cl`; no NASM 2.16.03; no Visual Studio 2022 with `vcvars64.bat` | Bazel's bash is not MSYS2's but the job's `PATH` finds `gperf.exe`; `clang-cl` not LLVM 19 or not starting; `CI_SLOT_CPUS` invalid; free space on the workspace or `CI_WIN_BAZEL_OUTPUT_ROOT` drive below the floor |
 | `fleet-iis`, IIS system tests | `-Class iis` | no Bazel launcher, or the optimizer pin build's bash is not MSYS2's (see below); no usable `python`; no `git` | no Visual Studio; `CI_SLOT_CPUS`; free space |
 | `fleet-iis`, jobs that only run a downloaded module | `-Class iis-run` | no usable `python` | `CI_SLOT_CPUS`; free space |
 | `fleet-iis`, nightly jobs that build the module in a bash step | `-Class iis-build` | no NASM 2.16.03 | no Bazel launcher (the job falls back to npm); the bash pick has no `gperf.exe` (these jobs leave the pick to Bazel); `clang-cl` missing, not LLVM 19 or not starting; no Visual Studio; `CI_SLOT_CPUS`; free space |
@@ -256,9 +256,15 @@ Bazel's bash on Windows: the build jobs take `BAZEL_SH`, then a `bash.exe` in
 `CI_WIN_TOOLS_DIR`, then MSYS2's, then Git for Windows' bash (class `build`);
 the optimizer pin build of the IIS system tests takes `BAZEL_SH`, then MSYS2's,
 and puts that bash's directory on the build `PATH` (class `iis`). The genrules
-run `gperf`, which only MSYS2 provides, so the gate requires `gperf.exe` next
-to the bash that class's order picks. A runner whose `BAZEL_SH` names Git for Windows' bash, or whose
-`CI_WIN_TOOLS_DIR` lists Git's `usr\bin` before MSYS2's, fails the gate.
+run a plain `gperf`, which only MSYS2 provides. Bazel passes the job's `PATH`
+to the genrules (`--action_env=PATH`), so in class `build` `gperf` resolves
+when it sits next to the picked bash or in a directory on that `PATH` (the
+`CI_WIN_TOOLS_DIR` entries, the runner's `PATH`, and MSYS2's `usr\bin`, which
+the pull request tier puts first). The gate fails only when neither holds; a
+`BAZEL_SH` that names Git for Windows' bash while the `PATH` still finds MSYS2's
+`gperf.exe` is a warning, to be fixed on the host. Class `iis` still requires
+`gperf.exe` next to the picked bash: the pin build puts that bash's directory
+on the build `PATH` instead.
 
 | Variable | Meaning | Without it |
 |---|---|---|
