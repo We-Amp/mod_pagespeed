@@ -328,6 +328,24 @@ TEST_F(GzipInflaterTest, OneShotMultiMember) {
       OneShotGunzip(StrCat(CompressedBasic(), CompressedBasic()), &inflated));
 }
 
+// Bytes after the end of a gzip member that cannot start another member are
+// ignored, as before: the member is complete and its trailer checked.
+TEST_F(GzipInflaterTest, OneShotTrailingNonMemberBytesIgnored) {
+  for (const GoogleString& trailing :
+       {GoogleString(4, '\0'), GoogleString("abc")}) {
+    GoogleString inflated;
+    EXPECT_TRUE(OneShotGunzip(StrCat(CompressedBasic(), trailing), &inflated))
+        << trailing.size();
+    EXPECT_EQ(kBasic, inflated) << trailing.size();
+  }
+}
+
+// A lone 0x1f after a member may be the start of another one: refused.
+TEST_F(GzipInflaterTest, OneShotTrailingLoneMagicByteRefused) {
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(StrCat(CompressedBasic(), "\x1f"), &inflated));
+}
+
 TEST_F(GzipInflaterTest, OneShotTruncatedZlibStream) {
   GoogleString in(reinterpret_cast<const char*>(kCompressedZlibStream),
                   sizeof(kCompressedZlibStream) - 4);  // No Adler-32.
@@ -382,6 +400,27 @@ TEST_F(GzipInflaterTest, StreamingBadCrcIsAnError) {
 
 TEST_F(GzipInflaterTest, StreamingMultiMemberIsReported) {
   GoogleString in = StrCat(CompressedBasic(), CompressedBasic());
+  GzipInflater inflater(GzipInflater::kGzip);
+  EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater));
+  EXPECT_TRUE(inflater.finished());
+  EXPECT_TRUE(inflater.AnotherGzipMemberFollows());
+}
+
+TEST_F(GzipInflaterTest, StreamingTrailingNonMemberBytesInSameWrite) {
+  for (const GoogleString& trailing :
+       {GoogleString(4, '\0'), GoogleString("abc")}) {
+    GoogleString in = StrCat(CompressedBasic(), trailing);
+    GzipInflater inflater(GzipInflater::kGzip);
+    EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater))
+        << trailing.size();
+    EXPECT_TRUE(inflater.finished()) << trailing.size();
+    EXPECT_FALSE(inflater.error()) << trailing.size();
+    EXPECT_FALSE(inflater.AnotherGzipMemberFollows()) << trailing.size();
+  }
+}
+
+TEST_F(GzipInflaterTest, StreamingTrailingLoneMagicByteInSameWrite) {
+  GoogleString in = StrCat(CompressedBasic(), "\x1f");
   GzipInflater inflater(GzipInflater::kGzip);
   EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater));
   EXPECT_TRUE(inflater.finished());
