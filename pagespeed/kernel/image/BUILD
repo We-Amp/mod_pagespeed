@@ -1,7 +1,7 @@
 load("//bazel:libaom.bzl", "libaom_from_source")
 load("//bazel:libavif.bzl", "libavif_from_source")
 load("@protobuf//bazel:cc_proto_library.bzl", "cc_proto_library")
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("@rules_proto//proto:defs.bzl", "proto_library")
 
 # load("//bazel:libdav1d.bzl", "libdav1d_from_source")  # Stream A: enable for accelerated decode
@@ -163,6 +163,28 @@ cc_library(
         ":image_base",
         "//pagespeed/kernel/base:pagespeed_base",
         "@giflib//:egiflib",
+    ],
+)
+
+# Memory-safety harness for GIF decoding (gif_reader.cc on the bundled
+# giflib), which runs on untrusted image bytes. Two build modes, as the other
+# harnesses: a replay main() by default, LLVMFuzzerTestOneInput with
+# -DGIF_DECODE_LIBFUZZER. DEFAULT-OFF via the `manual` tag. The GIF test
+# images are its seeds:
+#   bazel run --config=clang-asan -c opt //pagespeed/kernel/image:gif_decode_fuzz -- \
+#       test/pagespeed/kernel/image/testdata/gif/*.gif \
+#       test/pagespeed/kernel/image/testdata/pngsuite/gif/*.gif
+exports_files(["gif_decode_fuzz.cc"])
+
+cc_binary(
+    name = "gif_decode_fuzz",
+    srcs = ["gif_decode_fuzz.cc"],
+    tags = ["manual"],
+    deps = [
+        ":gif",
+        ":image_base",
+        ":png",
+        "//pagespeed/kernel/base:pagespeed_base",
     ],
 )
 
