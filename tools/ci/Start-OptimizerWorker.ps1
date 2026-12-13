@@ -29,9 +29,17 @@
                                         next to the module)
     A fetch or start failure fails the step; nothing is skipped silently.
 
-    stop: stops the worker this script started (the process is checked to still
-    be a factory_worker.exe from -Root before it is signalled) and removes the
-    pagespeed.dll that setup_iis_full.ps1 placed beside the IIS module.
+    Before it starts one, a worker still running from -Root is stopped only
+    when this runner started it (left over from an earlier job of this
+    runner); one that another runner started, or that no owner record
+    describes, fails the start and is not signalled (OptimizerWorkerOwner.ps1
+    has the rule). So does a management port that is already in use.
+
+    stop: stops the worker this job started (the process is checked to still
+    be that factory_worker.exe from -Root, by its start time, before it is
+    signalled) and removes the pagespeed.dll that setup_iis_full.ps1 placed
+    beside the IIS module. A worker of another job is left running, and its
+    pagespeed.dll in place.
 
 .PARAMETER BuildDir
     A build directory of tools\ci\Build-OptimizerPin.ps1 for the pinned commit.
@@ -63,6 +71,7 @@ $ProgressPreference = "SilentlyContinue"
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $PidFile = Join-Path $Root "worker.pid"
+$OwnerFile = Join-Path $Root "worker.owner.json"
 $WorkerDir = Join-Path $Root "release"
 $VolumeDir = Join-Path $Root "volume"
 $Volume = Join-Path $VolumeDir "cache"
@@ -75,28 +84,60 @@ function Set-JobEnv([string]$Name, [string]$Value) {
     Set-Item -Path "Env:$Name" -Value $Value
 }
 
+. (Join-Path $PSScriptRoot "OptimizerWorkerOwner.ps1")
+
+# What runs from -Root, judged by the owner rule (OptimizerWorkerOwner.ps1).
+function Get-RunningWorkerVerdict([string]$Mode) {
+    $owner = Read-WorkerOwner $OwnerFile
+    $recorded = if ($owner) { Get-WorkerProcessInfo $owner.Pid } else { $null }
+    $running = @(Get-Process -Name factory_worker -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and $_.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { Get-WorkerProcessInfo $_.Id } | Where-Object { $_ })
+    $verdict = Get-WorkerVerdict -Mode $Mode -Owner $owner -Recorded $recorded -Running $running `
+        -PidFilePresent (Test-Path -LiteralPath $PidFile) -Root $Root `
+        -Runner (Get-WorkerRunnerId) -Job (Get-WorkerJobId)
+    return @{ Verdict = $verdict; Owner = $owner }
+}
+
+function Remove-WorkerRecord {
+    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $OwnerFile -Force -ErrorAction SilentlyContinue
+}
+
+# Stops the recorded worker after checking, right before the signal, that the
+# number still names it (name, path under -Root, start time).
+function Stop-RecordedWorker($Owner) {
+    $info = Get-WorkerProcessInfo $Owner.Pid
+    if (Test-WorkerIsRecorded $Owner $info $Root) {
+        Stop-Process -Id $Owner.Pid -Force -ErrorAction SilentlyContinue
+        $proc = Get-Process -Id $Owner.Pid -ErrorAction SilentlyContinue
+        if ($proc) { [void]$proc.WaitForExit(15000) }
+        Write-Host "stopped the optimizer worker (pid $($Owner.Pid))"
+    } else {
+        Write-Host "the optimizer worker (pid $($Owner.Pid)) was already gone"
+    }
+    Remove-WorkerRecord
+}
+
+# This job's worker, for the stop action and for a start that failed after
+# the worker was launched. Any other worker is left alone.
 function Stop-Worker {
-    if (Test-Path -LiteralPath $PidFile) {
-        $workerPid = 0
-        try { $workerPid = [int](Get-Content -LiteralPath $PidFile -TotalCount 1) } catch { }
-        $proc = if ($workerPid -gt 0) { Get-Process -Id $workerPid -ErrorAction SilentlyContinue } else { $null }
-        if ($workerPid -gt 0 -and -not $proc) {
-            Write-Host "the optimizer worker (pid $workerPid) was already gone"
+    $state = Get-RunningWorkerVerdict 'stop'
+    switch ($state.Verdict) {
+        'ours' { Stop-RecordedWorker $state.Owner; return $true }
+        'gone' { Write-Host "the optimizer worker was already gone"; Remove-WorkerRecord; return $true }
+        'none' { return $true }
+        default {
+            Write-Host "::warning::an optimizer worker that this job did not start is running from $Root ($($state.Verdict)); it is left running"
+            return $false
         }
-        # Only a worker of this lane: the number may have been reused since.
-        if ($proc -and $proc.ProcessName -eq 'factory_worker' -and
-            $proc.Path -and $proc.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Stop-Process -Id $workerPid -Force -ErrorAction SilentlyContinue
-            [void]$proc.WaitForExit(15000)
-            Write-Host "stopped the optimizer worker (pid $workerPid)"
-        }
-        Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
     }
 }
 
 if ($Action -eq 'stop') {
-    Stop-Worker
-    Remove-Item -LiteralPath $ModuleDll -Force -ErrorAction SilentlyContinue
+    if (Stop-Worker) {
+        Remove-Item -LiteralPath $ModuleDll -Force -ErrorAction SilentlyContinue
+    }
     exit 0
 }
 
@@ -125,7 +166,26 @@ if ($LocalRelease) {
 }
 
 # --- start ---
-Stop-Worker
+# A worker still running from -Root: stopped only when this runner started it
+# (an earlier job of this runner that ended before its stop step); any other
+# fails the start and is not signalled. See OptimizerWorkerOwner.ps1.
+$state = Get-RunningWorkerVerdict 'start'
+switch ($state.Verdict) {
+    'stale' {
+        Write-Host "::warning::stopping the optimizer worker (pid $($state.Owner.Pid)) left over from an earlier job of this runner ($($state.Owner.Job))"
+        Stop-RecordedWorker $state.Owner
+    }
+    'gone' { Remove-WorkerRecord }
+    'none' { }
+    'foreign' {
+        Write-Host "::error::an optimizer worker that another runner started ($($state.Owner.Job), pid $($state.Owner.Pid)) is running from $Root; it is not stopped. Only one runner per host may take IIS jobs (docs/ci/runner-environment.md)."
+        exit 1
+    }
+    default {
+        Write-Host "::error::an optimizer worker that no owner record of this script describes is running from $Root; it is not stopped. Only one runner per host may take IIS jobs (docs/ci/runner-environment.md); a worker left by an older version of this script has to be stopped by hand once."
+        exit 1
+    }
+}
 if (Get-NetTCPConnection -State Listen -LocalPort $ApiPort -ErrorAction SilentlyContinue) {
     Write-Host "::error::port $ApiPort is already in use on this host; the optimizer worker needs it for its management API"
     exit 1
@@ -255,6 +315,9 @@ try {
     Remove-Item Env:PAGESPEED_API_TOKEN -ErrorAction SilentlyContinue
 }
 $proc.Id | Out-File -FilePath $PidFile -Encoding ascii
+$startTicks = 0
+try { $startTicks = $proc.StartTime.ToUniversalTime().Ticks } catch { }
+Write-WorkerOwner $OwnerFile $proc.Id $startTicks
 
 # Wait for the management API.
 $healthy = $false
@@ -273,7 +336,13 @@ if (-not $healthy) {
     foreach ($f in @($outLog, $errLog)) {
         if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Tail 40 }
     }
-    Stop-Worker
+    # The process this run just started, held by its handle: no lookup by
+    # number is involved.
+    if (-not $proc.HasExited) {
+        try { $proc.Kill() } catch { }
+        [void]$proc.WaitForExit(15000)
+    }
+    Remove-WorkerRecord
     exit 1
 }
 Write-Host "optimizer worker up (pid $($proc.Id)), management API on 127.0.0.1:$ApiPort"
