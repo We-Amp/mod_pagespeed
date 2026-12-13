@@ -301,7 +301,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
     "/ssi-include-empty", "/mirror-target"})
-UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow")
+UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow", "/swr")
 # A front controller's scripts (AdversarialHandler._front_controller).
 FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
               "/fc/short.php", "/fc/ssi.php", "/fc/plain.php")
@@ -415,7 +415,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                               _html("Method not allowed", "", _new_token(),
                                     self._cred()))
         self.state.count("%s %s" % (self.command, path))
-        if path in ("/fresh", "/slow"):
+        if path in ("/fresh", "/slow", "/swr"):
             if self.command == "DELETE":
                 return self._send(204, [("Cache-Control", "no-store")], None)
             return self._page(200, "no-store", "Updated",
