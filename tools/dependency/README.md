@@ -44,13 +44,24 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    that the pinned version already contains the fix for (e.g. 47 of 54 high+ curl
    CVEs are pre-8.20.0 and filtered out). A CVE published after the release
    date is then checked against NVD's own affected configurations for the
-   dep's CPE (exact versions and versionStart/End bounds, compared as dotted
-   numerics): one whose configurations exclude the pin is listed in an
-   "outside NVD's affected range" section instead of as a finding. The check
-   fails closed: when an entry or the pin is not comparable (a commit pin, a
-   date-shaped bound), the CVE stays a finding with a note; a CVE with no
-   configuration for the CPE (not yet analysed by NVD) is decided by the
-   release date alone.
+   dep's CPE (versionStart/End bounds, compared as dotted numerics): one
+   whose version ranges exclude the pin is listed, with the excluding
+   bounds, in an "outside NVD's affected range" section instead of as a
+   finding. Only a range can exclude the pin. The CVE stays a finding, with
+   a note, when NVD lists only exact versions (often just the version the
+   bug was reported against), when the pin or a bound cannot be compared (a
+   commit pin, a date-shaped bound), when the CPE is in a negated node, and
+   when the dep's upstream feed lists the pin as affected or cannot be
+   ordered against it. A CVE with no configuration for the CPE (not yet
+   analysed by NVD) is decided by the release date alone.
+
+   "Fails closed" covers versions the check cannot compare. It does not
+   cover NVD data that is wrong or incomplete: a range NVD drew too narrow
+   still excludes the pin unless the upstream feed or the OSV-by-commit
+   source says otherwise. grype reads the same NVD ranges, so the two
+   scanners share that blind spot; the upstream feeds and OSV are the
+   defence in depth. The weekly refresh lists every CVE newly classified
+   outside the range in its pull request, for a reviewer to check.
 
 3. **Retire fixed-in-pin findings from the upstream feed** (`osv_feed` in
    `cpe-map.yaml`): see [Upstream OSV feeds](#upstream-osv-feeds-fixed-in-pin)
