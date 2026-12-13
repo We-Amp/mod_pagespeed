@@ -18,11 +18,13 @@
 //                                      with -fsanitize=fuzzer.
 //
 // Input layout: byte 0 picks the page path (and so the rules that apply),
-// byte 1 seeds the chunk sizes, the rest is the HTML. Every input is parsed
-// with a fixed pack, cut into chunks with a Flush() after each, three times:
-// enforcing, report-only, and without the filter. Beyond not crashing, the
-// report-only output must be byte-identical to the output without the filter
-// (report mode never changes a page).
+// byte 1 seeds the chunk sizes and, for a quarter of the inputs, a small
+// offset after which the rest of the page is passed through unparsed; the
+// rest is the HTML. Every input is parsed with a fixed pack, cut into chunks
+// with a Flush() after each, three times: enforcing, report-only, and without
+// the filter. Beyond not crashing, the report-only output must be
+// byte-identical to the output without the filter (report mode never changes
+// a page).
 
 #include <algorithm>
 #include <cstddef>
@@ -35,9 +37,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/html/empty_html_filter.h"
+#include "pagespeed/kernel/html/html_element.h"
 #include "pagespeed/kernel/html/html_keywords.h"
 #include "pagespeed/kernel/html/html_parse.h"
 #include "pagespeed/kernel/html/html_writer_filter.h"
@@ -137,6 +142,32 @@ class NullHost : public PackHost {
   bool debug_;
 };
 
+// Records the end tags the writer writes for elements left open at the end of
+// the input, when more output follows them: "</name>" in the order the parser
+// closes them.
+class EofEndTags : public net_instaweb::EmptyHtmlFilter {
+ public:
+  void EndElement(net_instaweb::HtmlElement* element) override {
+    if (element->close_style() == net_instaweb::HtmlElement::UNCLOSED_AT_EOF) {
+      const auto name = element->name_str();
+      tags_.push_back("</" + std::string(name.data(), name.size()) + ">");
+    }
+  }
+  const char* Name() const override { return "EofEndTags"; }
+  const std::vector<std::string>& tags() const { return tags_; }
+
+ private:
+  std::vector<std::string> tags_;
+};
+
+// Where the rest of the page is passed through unparsed: for a quarter of
+// the seeds a small offset, so short inputs reach that mode too; otherwise
+// the parser's default.
+std::optional<int64_t> PassThroughAfter(uint8_t seed) {
+  if ((seed & 0x0c) != 0x0c) return std::nullopt;
+  return 8 + 32 * (seed >> 4);
+}
+
 std::shared_ptr<const Pack> FixedPack() {
   static std::shared_ptr<const Pack>* pack = [] {
     auto loaded = pagespeed::packs::LoadPack(kPack, "", "fuzz-pack.json");
@@ -152,11 +183,16 @@ std::shared_ptr<const Pack> FixedPack() {
 }
 
 // Parses `html` in chunks whose sizes come from `seed`, with a Flush() after
-// each, through the filter (unless `mode` is empty) and a writer.
+// each, through the filter (unless `mode` is empty) and a writer. With
+// `eof_tags`, records the end tags of the elements left open at the end.
 std::string Run(std::string_view url, std::string_view html, uint8_t seed,
-                std::optional<Mode> mode, bool debug) {
+                std::optional<Mode> mode, bool debug,
+                std::vector<std::string>* eof_tags = nullptr) {
   net_instaweb::NullMessageHandler handler;
   net_instaweb::HtmlParse parser(&handler);
+  if (const std::optional<int64_t> after = PassThroughAfter(seed)) {
+    parser.set_pass_through_after(*after);
+  }
   NullHost host(debug);
   std::unique_ptr<RulePackFilter> filter;
   if (mode.has_value()) {
@@ -164,6 +200,8 @@ std::string Run(std::string_view url, std::string_view html, uint8_t seed,
         std::make_unique<RulePackFilter>(&parser, FixedPack(), *mode, &host);
     parser.AddFilter(filter.get());
   }
+  EofEndTags eof_recorder;
+  if (eof_tags != nullptr) parser.AddFilter(&eof_recorder);
   std::string out;
   net_instaweb::StringWriter writer(&out);
   net_instaweb::HtmlWriterFilter writer_filter(&parser);
@@ -183,24 +221,8 @@ std::string Run(std::string_view url, std::string_view html, uint8_t seed,
     at += n;
   }
   parser.FinishParse();
+  if (eof_tags != nullptr) *eof_tags = eof_recorder.tags();
   return out;
-}
-
-// The start of the end tag ("</name>") that ends at `end`, if it starts at
-// or after `begin`; npos otherwise.
-size_t EndTagStart(std::string_view html, size_t begin, size_t end) {
-  if (end <= begin || html[end - 1] != '>') return std::string_view::npos;
-  // A tag name can hold '<' but never '/', so the last "</" starts the tag.
-  const size_t lt = html.rfind("</", end - 1);
-  if (lt == std::string_view::npos || lt < begin || lt + 3 > end - 1 ||
-      html[lt + 1] != '/') {
-    return std::string_view::npos;
-  }
-  const std::string_view name = html.substr(lt + 2, end - 1 - (lt + 2));
-  if (name.find_first_of(" \t\n\r\f/>") != std::string_view::npos) {
-    return std::string_view::npos;
-  }
-  return lt;
 }
 
 // `html` without the filter's debug comments. With debug comments on, report
@@ -211,18 +233,22 @@ size_t EndTagStart(std::string_view html, size_t begin, size_t end) {
 // filter's, and stays: otherwise a later real comment would close it and the
 // strip would eat the page text in between on one side only.
 //
-// With `reference` (the stripped page without the filter), end tags directly
-// before a debug comment are stripped too when what is left is the whole
-// reference: an element left open at the end of the input has no end tag in
-// the page, and the writer writes it only when more output, such as a debug
-// comment, follows. Extra end tags anywhere before the end still differ.
+// With `reference` (the stripped page without the filter) and `eof_tags`
+// (the end tags of the elements that parse left open at the end of the
+// input, in closing order), end tags directly before a debug comment are
+// stripped too when they are exactly the next of `eof_tags` and what is left
+// is the whole reference: such an element has no end tag in the page, and
+// the writer writes it only when more output, such as a debug comment,
+// follows. Any other end tag, and one too many, still differs.
 std::string StripPackComments(
     std::string_view html,
-    std::optional<std::string_view> reference = std::nullopt) {
+    std::optional<std::string_view> reference = std::nullopt,
+    const std::vector<std::string>& eof_tags = {}) {
   static constexpr std::string_view kOpen = "<!-- pagespeed-pack ";
   std::string out;
   size_t at = 0;
   size_t from = 0;
+  size_t next_eof_tag = 0;
   while (true) {
     const size_t start = html.find(kOpen, from);
     if (start == std::string_view::npos) break;
@@ -235,16 +261,24 @@ std::string StripPackComments(
     }
     const size_t begin = out.size();
     out.append(html.substr(at, start - at));
-    if (reference.has_value() && !reference->starts_with(out)) {
-      // Only end tags that the reference lacks at its very end: elsewhere an
-      // extra end tag is a change to the page.
-      std::string trimmed = out;
-      while (trimmed != *reference) {
-        const size_t tag = EndTagStart(trimmed, begin, trimmed.size());
-        if (tag == std::string_view::npos) break;
-        trimmed.resize(tag);
+    if (reference.has_value() && reference->size() >= begin &&
+        out.size() > reference->size() && out.starts_with(*reference)) {
+      // Only end tags that the reference lacks at its very end, and only
+      // those of elements left open there, in order: elsewhere an extra end
+      // tag is a change to the page.
+      const std::string_view extra =
+          std::string_view(out).substr(reference->size());
+      std::string expected;
+      for (size_t i = next_eof_tag; i < eof_tags.size(); ++i) {
+        expected += eof_tags[i];
+        if (expected.size() >= extra.size()) {
+          if (expected == extra) {
+            out.resize(reference->size());
+            next_eof_tag = i + 1;
+          }
+          break;
+        }
       }
-      if (trimmed == *reference) out = std::move(trimmed);
     }
     at = stop + 1;
     from = at;
@@ -262,13 +296,16 @@ void RunOne(const uint8_t* data, size_t size) {
                               size - 2);
   Run(url, html, seed, Mode::kEnforce, debug);
   const std::string report = Run(url, html, seed, Mode::kReport, debug);
-  const std::string plain = Run(url, html, seed, std::nullopt, debug);
+  std::vector<std::string> eof_tags;
+  const std::string plain =
+      Run(url, html, seed, std::nullopt, debug, &eof_tags);
   // Byte-identical without debug comments. With them, the only difference
   // allowed is the would= comments (stripped from both sides, so a page
   // that carries such a comment itself compares equal too), with the end
   // tags of elements open at the end of the input written before them.
   const std::string stripped_plain = debug ? StripPackComments(plain) : "";
-  if (debug ? StripPackComments(report, stripped_plain) != stripped_plain
+  if (debug ? StripPackComments(report, stripped_plain, eof_tags) !=
+                  stripped_plain
             : report != plain) {
     std::fprintf(stderr,
                  "report mode changed the page\n--- without the filter\n%s\n"
