@@ -44,7 +44,7 @@ $t0 = [long]638700000000000000
 $me = 'runner:fleet-iis-1@C:\actions-runner-1\_work\_temp'
 $twin = 'runner:fleet-iis-1@C:\actions-runner-2\_work\_temp'
 $myJob = "$me|100|1|iis-tests"
-$worker = @{ Name = 'factory_worker'; Path = "$root\release\factory_worker.exe"; StartTicks = $t0 }
+$worker = @{ Name = 'factory_worker'; Path = "$root\release\factory_worker.exe"; StartTicks = $t0; Pinned = $true }
 
 function Owner([string]$Runner, [string]$Job, [long]$Ticks = $t0) {
     return @{ Pid = 4242; StartTicks = $Ticks; Runner = $Runner; Job = $Job }
@@ -102,6 +102,32 @@ Check 'root: a path inside' $true (Test-PathUnderRoot "$root\release\factory_wor
 Check 'root: a path inside, root with a trailing backslash' $true (Test-PathUnderRoot "$root\release\factory_worker.exe" "$root\")
 Check 'root: a sibling directory' $false (Test-PathUnderRoot "$($root)2\release\factory_worker.exe" $root)
 Check 'root: the root itself is not inside' $false (Test-PathUnderRoot $root $root)
+
+# The handle is pinned before the checks; a process whose handle cannot be
+# had is never taken for the recorded worker.
+$unpinned = @{ Name = 'factory_worker'; Path = "$root\release\factory_worker.exe"; StartTicks = $t0; Pinned = $false }
+Check 'signal: a worker whose handle could not be had' $false (Test-WorkerIsRecorded (Owner $me $myJob) $unpinned $root)
+function New-InfoProcess([bool]$HandleReadable) {
+    $p = [pscustomobject]@{ ProcessName = 'factory_worker'; Path = "$root\release\factory_worker.exe"; Readable = $HandleReadable; Asked = @() }
+    $p | Add-Member -MemberType ScriptProperty -Name Handle -Value {
+        $this.Asked += 'Handle'
+        if (-not $this.Readable) { throw 'access denied' }
+        [IntPtr]1234
+    }
+    $p | Add-Member -MemberType ScriptProperty -Name StartTime -Value {
+        $this.Asked += 'StartTime'
+        [datetime]::new($t0, [System.DateTimeKind]::Utc)
+    }
+    return $p
+}
+$p = New-InfoProcess $true
+$info = Get-WorkerProcessInfoOf $p
+Check 'pin: the handle is read' $true $info.Pinned
+Check 'pin: before the start time' 'Handle' $p.Asked[0]
+Check 'pin: a pinned worker matches its record' $true (Test-WorkerIsRecorded (Owner $me $myJob) $info $root)
+$info = Get-WorkerProcessInfoOf (New-InfoProcess $false)
+Check 'pin: a handle that cannot be had' $false $info.Pinned
+Check 'pin: that process does not match its record' $false (Test-WorkerIsRecorded (Owner $me $myJob) $info $root)
 
 # --- a worker just launched ---
 function New-FakeProcess([bool]$StartTimeReadable = $true) {

@@ -34,7 +34,9 @@
 # with no record) never block a start: with no live worker the start goes on.
 #
 # A process is ended only through the Process object that was just verified,
-# never by looking its number up again.
+# and that object pins the process's handle before anything is checked (see
+# Get-WorkerProcessInfoOf), so the signal reaches the process that was
+# checked even if its number is reused in between.
 #
 # Compatible with Windows PowerShell 5.1.
 
@@ -53,12 +55,22 @@ function Get-WorkerJobId {
 
 # What is known about a process object: its name, executable path and start
 # time (UTC ticks); the object itself rides along as Process, so a verified
-# process is ended through it.
+# process is ended through it. A Process object opens the process only when
+# first asked for something that needs a handle, and then keeps that handle:
+# reading .Handle first pins it, so the checks and a later Kill() all act on
+# the one process the handle names. When the handle cannot be had (access
+# denied, the process has exited), Pinned is false and the process is never
+# taken for a recorded worker, so it is never signalled.
 function Get-WorkerProcessInfoOf($Proc) {
     if (-not $Proc) { return $null }
+    $pinned = $false
+    try { $pinned = [bool]$Proc.Handle } catch { }
     $started = 0
     try { $started = $Proc.StartTime.ToUniversalTime().Ticks } catch { }
-    return @{ Name = $Proc.ProcessName; Path = "$($Proc.Path)"; StartTicks = [long]$started; Process = $Proc }
+    return @{
+        Name = $Proc.ProcessName; Path = "$($Proc.Path)"; StartTicks = [long]$started
+        Pinned = $pinned; Process = $Proc
+    }
 }
 
 # The same for a process number, or $null when there is no such process.
@@ -103,6 +115,7 @@ function Write-WorkerOwner([string]$Path, [int]$ProcessId, [long]$StartTicks) {
 # under $Root that started when the record says (to the second).
 function Test-WorkerIsRecorded($Owner, $Info, [string]$Root) {
     if (-not $Owner -or -not $Info) { return $false }
+    if (-not $Info.Pinned) { return $false }
     if ($Info.Name -ne 'factory_worker') { return $false }
     if (-not (Test-PathUnderRoot $Info.Path $Root)) { return $false }
     if ($Owner.StartTicks -le 0) { return $false }
