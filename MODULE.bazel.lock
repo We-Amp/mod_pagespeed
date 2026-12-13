@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "DAicGoPqeWdIiJqh5vrY5b0tEd99b8XktjQjzpfybNU=",
+        "bzlTransitiveDigest": "1CrKsfOGRH1nfdWT4rDwkS3dDzX0TfFokysaLPnI2k0=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -912,11 +912,11 @@
           "giflib": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "giflib-5.2.2",
-              "url": "https://sourceforge.net/projects/giflib/files/giflib-5.x/giflib-5.2.2.tar.gz/download",
+              "strip_prefix": "giflib-6.1.3",
+              "url": "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-6.1.3.tar.gz/download",
               "type": "tar.gz",
               "build_file_content": "\ncc_library(\n    name = \"giflib_core\",\n    srcs = [\n        'gifalloc.c',\n        'gif_err.c',\n        'openbsd-reallocarray.c'\n    ],\n    hdrs = [\n        'gif_lib.h',\n        'gif_lib_private.h',\n        'gif_hash.h',\n    ],\n    # Our sources include these headers as \"external/giflib/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/giflib\",\n    visibility = [\"//visibility:public\"],\n)\n\ncc_library(\n    name = \"dgiflib\",\n    srcs = [\n        'dgif_lib.c',\n    ],\n    defines = select({\n        \"@platforms//os:windows\": [\n            '_GBA_NO_FILEIO',\n        ],\n        \"//conditions:default\": [\n            'UINT32=\\\"unsigned int\\\"',\n            '_GBA_NO_FILEIO',\n        ],\n    }),\n    copts = select({\n        \"@platforms//os:windows\": ['/DUINT32=unsigned'],\n        \"//conditions:default\": ['-Wno-pointer-sign'],\n    }),\n    deps = ['@giflib//:giflib_core',],\n    visibility = [\"//visibility:public\"],\n)\n\ncc_library(\n    name = \"egiflib\",\n    srcs = [\n        'egif_lib.c',\n        'gif_hash.c'\n    ],\n    defines = select({\n        \"@platforms//os:windows\": [\n            '_GBA_NO_FILEIO',\n            'HAVE_FCNTL_H',\n        ],\n        \"//conditions:default\": [\n            'UINT32=\\\"unsigned int\\\"',\n            '_GBA_NO_FILEIO',\n            'HAVE_FCNTL_H',\n        ],\n    }),\n    copts = select({\n        \"@platforms//os:windows\": ['/DUINT32=unsigned'],\n        \"//conditions:default\": ['-Wno-pointer-sign'],\n    }),\n    deps = ['@giflib//:giflib_core',],\n    visibility = [\"//visibility:public\"],\n)\n",
-              "sha256": "be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb"
+              "sha256": "b65b66b99f0424b93525f987386f22fc5efb9da2bfc92ad4a532249aaffbab0e"
             }
           },
           "optipng": {
