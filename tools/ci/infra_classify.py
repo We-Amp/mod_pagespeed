@@ -3,7 +3,8 @@
 # Copyright (c) 2024-2026 We-Amp B.V.
 """Classify a failed CI run: did a build runner drop out, or did the change fail?
 
-Runs in the hosted jobs of pipeline-infra-classify.yml, which infra-classify.yml
+Runs in the hosted jobs of pipeline-infra-classify.yml and
+pipeline-infra-rerun.yml, which infra-classify.yml
 calls when a `CI` run completes with conclusion `failure`. It reads the run,
 its jobs and their annotations through the REST API and never runs code from
 the pull request.
