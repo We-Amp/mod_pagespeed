@@ -42,7 +42,15 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    threshold** (default: CVSS ≥ 4.0, i.e. medium+), minus the ignore-list. The
    release-date filter is what makes the output actionable — it drops the CVEs
    that the pinned version already contains the fix for (e.g. 47 of 54 high+ curl
-   CVEs are pre-8.20.0 and filtered out).
+   CVEs are pre-8.20.0 and filtered out). A CVE published after the release
+   date is then checked against NVD's own affected configurations for the
+   dep's CPE (exact versions and versionStart/End bounds, compared as dotted
+   numerics): one whose configurations exclude the pin is listed in an
+   "outside NVD's affected range" section instead of as a finding. The check
+   fails closed: when an entry or the pin is not comparable (a commit pin, a
+   date-shaped bound), the CVE stays a finding with a note; a CVE with no
+   configuration for the CPE (not yet analysed by NVD) is decided by the
+   release date alone.
 
 3. **Retire fixed-in-pin findings from the upstream feed** (`osv_feed` in
    `cpe-map.yaml`): see [Upstream OSV feeds](#upstream-osv-feeds-fixed-in-pin)
@@ -185,7 +193,10 @@ seconds**:
 > upstream OSV feed named in `cpe-map.yaml`, pruned to record id, CVE aliases
 > and SEMVER range events (a schema-1 file still loads, without feeds). Since
 > schema 3 it carries the [OSV by commit](#osv-by-commit) records
-> (`osv_pins`, `osv_commits`). ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
+> (`osv_pins`, `osv_commits`). Each CVE also keeps `nvd_affected`: its
+> vulnerable NVD configuration entries for the CPE it was fetched for, as an
+> exact version string or a dict of version bounds; a snapshot built before
+> that has none, and the matcher then uses the release date alone. ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
 > (sorted CPE keys, CVEs sorted by id, `sort_keys`, trailing newline) so the
 > daily refresh produces a clean diff and a re-run reproduces byte-for-byte.
 

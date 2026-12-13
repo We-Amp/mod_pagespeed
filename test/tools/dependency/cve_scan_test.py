@@ -1326,6 +1326,178 @@ class SbomCpeTest(unittest.TestCase):
             self.assertEqual(len(refs[0].split(":")), 13, refs[0])
 
 
+JT = "cpe:2.3:a:libjpeg-turbo:libjpeg-turbo"
+
+
+def match(version="*", **bounds):
+    """One NVD 2.0 cpeMatch entry for JT."""
+    return dict({"vulnerable": True,
+                 "criteria": f"{JT}:{version}:*:*:*:*:*:*:*"}, **bounds)
+
+
+def with_config(rec, *matches):
+    rec["cve"]["configurations"] = [{"nodes": [{"cpeMatch": list(matches)}]}]
+    return rec
+
+
+class NvdRangeTest(unittest.TestCase):
+    """NVD's own configurations decide whether a post-release-date record
+    affects the pin; the publish-date filter alone decides only when the
+    record carries no configuration for the dependency's CPE."""
+
+    def verdict(self, version, *matches):
+        rec = with_config(nvd("CVE-2026-1"), *matches)["cve"]
+        return cve_scan.nvd_range_verdict(rec, JT, version)
+
+    def test_exact_version(self):
+        self.assertEqual(self.verdict("2.0.90", match("2.0.90"))[0], "affected")
+        self.assertEqual(self.verdict("2.1.5.1", match("2.0.90"))[0], "outside")
+        self.assertEqual(self.verdict("2.1.5.1", match("2.1.90"))[0], "outside")
+
+    def test_four_part_against_three_part(self):
+        # Numeric, not lexical: 2.1.5.1 < 2.1.90.
+        self.assertEqual(
+            self.verdict("2.1.5.1", match(versionEndExcluding="2.1.90"))[0],
+            "affected")
+        self.assertEqual(
+            self.verdict("2.1.5.1", match(versionStartIncluding="2.1.90"))[0],
+            "outside")
+        self.assertEqual(self.verdict("1.2.1", match("1.2.1.0"))[0], "affected")
+
+    def test_end_excluding_boundary(self):
+        rng = match(versionStartIncluding="1.2.0", versionEndExcluding="1.2.1")
+        self.assertEqual(self.verdict("1.2.1", rng)[0], "outside")
+        self.assertEqual(self.verdict("1.2.0", rng)[0], "affected")
+        self.assertEqual(self.verdict("1.1.9", rng)[0], "outside")
+        self.assertEqual(
+            self.verdict("1.2.1", match(versionEndIncluding="1.2.1"))[0],
+            "affected")
+        self.assertEqual(
+            self.verdict("1.2.1", match(versionStartExcluding="1.2.1"))[0],
+            "outside")
+
+    def test_any_of_several_entries(self):
+        self.assertEqual(self.verdict(
+            "1.1.0", match(versionStartIncluding="1.0.3", versionEndExcluding="1.0.10"),
+            match(versionStartIncluding="1.1.0", versionEndExcluding="1.1.1"))[0],
+            "affected")
+
+    def test_any_version(self):
+        self.assertEqual(self.verdict("9.9", match("*"))[0], "affected")
+
+    def test_not_comparable_fails_closed(self):
+        v, note = self.verdict("bc19ca2393f79bfe0a4a9518f77e4ad33ce1ab7a",
+                               match(versionEndExcluding="2.0"))
+        self.assertEqual(v, "unknown")
+        self.assertIn("pinned version", note)
+        v, note = self.verdict("3.13.3", match(versionEndExcluding="2021-03-24"))
+        self.assertEqual(v, "unknown")
+        self.assertEqual(self.verdict("1.0", match("-"))[0], "unknown")
+        # A comparable entry that includes the pin still wins.
+        self.assertEqual(self.verdict(
+            "1.0", match(versionEndExcluding="2021-03-24"),
+            match(versionEndExcluding="2.0"))[0], "affected")
+
+    def test_other_products_and_platforms_ignored(self):
+        rec = nvd("CVE-2026-1")["cve"]
+        rec["configurations"] = [{"nodes": [{"cpeMatch": [
+            {"vulnerable": True,
+             "criteria": "cpe:2.3:o:fedoraproject:fedora:38:*:*:*:*:*:*:*"},
+            dict(match("2.0.90"), vulnerable=False)]}]}]
+        self.assertEqual(cve_scan.nvd_range_verdict(rec, JT, "2.1.5.1"),
+                         (None, None))
+
+    def evaluate(self, version, recs, ignores=None):
+        outside = []
+        out = cve_scan.evaluate_dep("libjpeg-turbo", version, REL_8_22, recs,
+                                    4.0, ignores or {}, cpe=JT, outside=outside)
+        return out, outside
+
+    def test_evaluate_dep_outside_is_not_a_finding(self):
+        (findings, _, _, _), outside = self.evaluate(
+            "2.1.5.1", [with_config(nvd("CVE-2023-2804"), match("2.1.90"))])
+        self.assertEqual(findings, [])
+        self.assertEqual([f["cve"] for f in outside], ["CVE-2023-2804"])
+
+    def test_evaluate_dep_unknown_stays_a_finding(self):
+        (findings, _, _, _), outside = self.evaluate(
+            "2.1.5.1", [with_config(nvd("CVE-2026-2"), match("-"))])
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2026-2"])
+        self.assertIn("not comparable", findings[0]["range_note"])
+        self.assertEqual(outside, [])
+
+    def test_date_fallback_without_configurations(self):
+        # No configuration for the CPE: the publish date alone decides.
+        (findings, _, _, _), outside = self.evaluate(
+            "2.1.5.1", [nvd("CVE-2026-3"),
+                        nvd("CVE-2019-4", published="2019-01-01T00:00:00.000")])
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2026-3"])
+        self.assertEqual(outside, [])
+        # Without a cpe the range check is off, as before.
+        findings = cve_scan.evaluate_dep(
+            "x", "2.1.5.1", REL_8_22,
+            [with_config(nvd("CVE-2023-2804"), match("2.1.90"))], 4.0, {})[0]
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2023-2804"])
+
+    def test_ignore_entry_applies_first(self):
+        ign = {("CVE-2023-2804", "libjpeg-turbo"): {
+            "cve": "CVE-2023-2804", "dep": "libjpeg-turbo", "justification": "j"}}
+        (findings, _, used, _), outside = self.evaluate(
+            "2.1.5.1", [with_config(nvd("CVE-2023-2804"), match("2.1.90"))], ign)
+        self.assertEqual((findings, used, outside), ([], ["CVE-2023-2804"], []))
+
+    def test_snapshot_keeps_the_product_configuration(self):
+        raw = with_config(nvd("CVE-2023-2804"), match("2.1.90"))
+        raw["cve"]["configurations"][0]["nodes"][0]["cpeMatch"].append(
+            {"vulnerable": True, "matchCriteriaId": "x",
+             "criteria": "cpe:2.3:a:other:thing:*:*:*:*:*:*:*:*",
+             "versionEndExcluding": "9"})
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "snap.json")
+            cve_scan.build_snapshot({JT: [raw]}, path)
+            got = cve_scan.load_snapshot(path)[JT][0]["cve"]
+        self.assertEqual(got["nvd_affected"], ["2.1.90"])
+        self.assertNotIn("configurations", got)
+        self.assertEqual(cve_scan.nvd_range_verdict(got, JT, "2.1.5.1")[0],
+                         "outside")
+        # A record minimized without the cpe (an older snapshot) has none.
+        self.assertNotIn("nvd_affected", cve_scan.minimize_vuln(raw)["cve"])
+
+    def test_compact_form_round_trips(self):
+        raw = with_config(
+            nvd("CVE-2026-5"), match("2.0.90"), match("2.0.90"),
+            match(versionStartIncluding="1.2.0", versionEndExcluding="1.2.1"),
+            match("1.5", versionEndIncluding="1.5.3"))
+        got = cve_scan.minimize_vuln(raw, JT)["cve"]
+        self.assertEqual(got["nvd_affected"], [
+            "2.0.90",
+            {"version": "1.5", "versionEndIncluding": "1.5.3"},
+            {"versionEndExcluding": "1.2.1", "versionStartIncluding": "1.2.0"}])
+        for pin in ("2.0.90", "1.2.0", "1.2.1", "1.5", "3"):
+            self.assertEqual(cve_scan.nvd_range_verdict(got, JT, pin),
+                             cve_scan.nvd_range_verdict(raw["cve"], JT, pin), pin)
+        # An empty list means NVD lists no entry for the CPE: date alone.
+        self.assertEqual(cve_scan.nvd_range_verdict(
+            {"nvd_affected": []}, JT, "1.0"), (None, None))
+
+    def test_scan_reports_outside_rows(self):
+        cpes = {JT: [with_config(nvd("CVE-2023-2804"), match("2.1.90"))]}
+        cpe_map = {"libjpeg-turbo": {"cpe": JT, "release_date": "2026-09-02"}}
+        with mock.patch.object(cve_scan, "load_cpe_map", lambda *a, **k: cpe_map), \
+                mock.patch.object(cve_scan, "load_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_osv_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_cpp_deps",
+                                  lambda: [("libjpeg-turbo", "2.1.5.1")]):
+            r = cve_scan.scan(snapshot=cpes)[0][0]
+        self.assertEqual(r["findings"], [])
+        self.assertEqual([f["cve"] for f in r["outside_nvd_range"]],
+                         ["CVE-2023-2804"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            total = cve_scan.print_table([r], "medium", fail_on="medium")
+        self.assertEqual(total, 0)
+        self.assertIn("Outside NVD's affected range (1)", buf.getvalue())
+
 class ProductHooksTest(unittest.TestCase):
     """cve_scan.py is shared with other repositories; what is specific to this
     one comes from generate-sbom.py's cpp_dep_pins() and CVE_SCAN_PRODUCT."""
