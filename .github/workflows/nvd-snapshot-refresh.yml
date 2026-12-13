@@ -65,7 +65,11 @@ jobs:
 
       # Starts from master's snapshot (the matcher's no-shrink guard compares
       # against it) and writes the new one to the runner temp directory.
+      # GITHUB_TOKEN raises the GitHub API limit for the OSV pass (commit
+      # checks and short-commit lookups); the job's token is read-only.
       - name: Rebuild the snapshot from the live feeds
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           mkdir -p "${RUNNER_TEMP}/nvd"

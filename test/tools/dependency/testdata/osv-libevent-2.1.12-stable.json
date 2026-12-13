@@ -1,0 +1,68 @@
+[
+ {
+  "aliases": [
+   "GHSA-2gmv-p5m7-98p6"
+  ],
+  "id": "CVE-2026-63379",
+  "published": "2026-08-20T17:55:00.789Z",
+  "summary": "Libevent: HTTP Header smuggling"
+ },
+ {
+  "aliases": [
+   "GHSA-c2pj-cg4r-88c8"
+  ],
+  "id": "CVE-2026-63381",
+  "published": "2026-08-20T17:50:09.322Z",
+  "summary": "Libevent: Dangling Pointer in `evbuffer_add_buffer_reference`"
+ },
+ {
+  "aliases": [
+   "GHSA-q39v-w2g7-gr8j"
+  ],
+  "id": "CVE-2026-63382",
+  "published": "2026-08-20T17:51:15.156Z",
+  "summary": "libevent evhttp: Multiple HTTP Parser Bugs Enable Request Smuggling"
+ },
+ {
+  "aliases": [
+   "GHSA-fj29-64w6-73h6"
+  ],
+  "id": "CVE-2026-63383",
+  "published": "2026-08-20T17:48:24.568Z",
+  "summary": "Libevent: decode_tag_internal() can lead to out-of-bounds read"
+ },
+ {
+  "aliases": [
+   "GHSA-45c6-qx49-89m8"
+  ],
+  "id": "CVE-2026-63384",
+  "published": "2026-08-20T17:53:08.417Z",
+  "summary": "Libevent: `evtag_unmarshal_header()` decodes a wire `uint32` length into a signed `int` return value."
+ },
+ {
+  "aliases": [
+   "GHSA-jcwh-pvf2-73p2"
+  ],
+  "id": "CVE-2026-63385",
+  "published": "2026-08-20T17:55:36.214Z",
+  "summary": "Libevent: HTTP header handling bugs create risk of access control bypass."
+ },
+ {
+  "aliases": [
+   "GHSA-58rx-7448-jw47"
+  ],
+  "cvss_v3": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H",
+  "id": "CVE-2026-63387",
+  "published": "2026-08-20T17:53:41.863Z",
+  "summary": "Libevent: Off-by-one stack buffer overflow in dnsname_to_labels via crafted DNS server response"
+ },
+ {
+  "aliases": [
+   "GHSA-cvq5-vrvr-j338"
+  ],
+  "cvss_v3": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+  "id": "CVE-2026-63388",
+  "published": "2026-08-20T17:44:18.435Z",
+  "summary": "Libevent: Heap out-of-bounds write in bufferevent_socket_set_conn_address_ reachable via AF_UNIX accept"
+ }
+]

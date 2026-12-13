@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 We-Amp B.V.
+#
+# OSV ignore-list for the vendored-C/C++ CVE matcher
+# (tools/dependency/cve_scan.py): the OSV.dev records found by commit
+# (cpe-map.yaml `osv_git`) that do not apply to the product. The companion of
+# cve-ignore.yaml, which suppresses NVD CVEs; a record with a CVE alias can
+# also be suppressed there, by its CVE id. Keep it in lockstep with
+# sbom/pagespeed-1.1.vex.json.
+#
+# Format:
+#   ignores:
+#     - id: "OSV-YYYY-NNNN"                     # the OSV record id (or an alias)
+#       dep: "<dep name from cpe-map.yaml>"
+#       pinned_version: "<exact pin>"           # MANDATORY
+#       justification: "<why the product is not affected>"   # MANDATORY
+#       # optional:
+#       # reference: "<URL>"
+#       # expires: "YYYY-MM-DD"                  # re-review date (advisory only)
+#
+# `pinned_version` is MANDATORY: an entry applies only while the dep's pinned
+# version (bazel/repositories.bzl, as the SBOM reports it) is exactly this
+# string. When the pin moves, the record is reported again (if the new commit
+# is still affected) and validate-deps.py fails until it is re-triaged.
+#
+# Stale entries: validate-deps.py fails on an entry that suppresses nothing in
+# the committed snapshot (nvd-snapshot.json `osv_commits`), the same rule as
+# cve-ignore.yaml. Prune it; the justification stays in git history.
+
+ignores:
+  - id: "OSV-2026-1068"
+    dep: "libjpeg-turbo"
+    pinned_version: "3.1.4.1"
+    justification: "The affected TurboJPEG API is not compiled; the module builds only the core libjpeg library."
+    reference: "https://osv.dev/vulnerability/OSV-2026-1068"
+
+  - id: "OSV-2026-343"
+    dep: "pcre2"
+    pinned_version: "10.49"
+    justification: "Fixed in the pinned release (the fix is in 10.48); in addition, only the 8-bit library is built."
+    reference: "https://github.com/PCRE2Project/pcre2/security/advisories/GHSA-fmgr-6ggq-9859"

@@ -4246,6 +4246,8 @@ jobs:
       # anonymous one: a slow run, and a rate-limited one soft-skips.
       - name: Run the vendored-dependency CVE matcher against NVD (rebuild the snapshot)
         id: refresh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           mkdir -p "${RUNNER_TEMP}/nvd"

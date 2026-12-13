@@ -15,7 +15,10 @@ has an id, and it loses nothing CURRENT has:
     rejected CVE as an entry with vulnStatus Rejected, so a rejection is not
     a loss);
   * every OSV feed of CURRENT is present, with no fewer entries and no lost
-    entry id.
+    entry id;
+  * every dep CURRENT lists in `osv_pins` is present; where its pin and
+    commit are unchanged, the commit's OSV records lose no id, and every
+    pinned commit has its records in `osv_commits`.
 
 There is no tolerance. When NVD legitimately moves a CVE off a CPE (or drops
 it from the CPE's results), the refresh fails with the ids listed; a person
@@ -33,7 +36,7 @@ import os
 import sys
 from datetime import datetime, timezone
 
-SCHEMAS = (1, 2)
+SCHEMAS = (1, 2, 3)
 MAX_STAMP_AGE_SECONDS = 2 * 86400
 FUTURE_SKEW_SECONDS = 3600
 
@@ -120,6 +123,43 @@ def check(new_doc, cur_doc, now=None):
         if lost:
             problems.append(f"feed {url}: {len(lost)} entr(y/ies) dropped: "
                             f"{', '.join(lost)}")
+
+    new_pins = new_doc.get("osv_pins") or {}
+    new_commits = new_doc.get("osv_commits") or {}
+    cur_pins = cur_doc.get("osv_pins") or {}
+    cur_commits = cur_doc.get("osv_commits") or {}
+    if not isinstance(new_pins, dict) or not isinstance(new_commits, dict):
+        problems.append("osv_pins or osv_commits is not a map")
+        new_pins, new_commits = {}, {}
+    for dep in sorted(new_pins):
+        sha = (new_pins[dep] or {}).get("commit") \
+            if isinstance(new_pins[dep], dict) else None
+        if not isinstance(sha, str) or sha not in new_commits:
+            problems.append(f"OSV {dep}: no records for its commit {sha!r}")
+            continue
+        _, missing = _feed_ids(new_commits[sha])
+        if missing:
+            problems.append(f"OSV {dep}: {missing} record(s) without an id")
+    for dep in sorted(cur_pins):
+        if dep not in new_pins:
+            problems.append(f"OSV {dep}: pin dropped")
+            continue
+        old, new = cur_pins[dep] or {}, new_pins[dep] or {}
+        if (old.get("pin"), old.get("commit")) != (new.get("pin"),
+                                                   new.get("commit")):
+            # The pin (or the commit its tag names) changed on master since
+            # the committed snapshot. The records are then those of another
+            # commit: a fixed issue legitimately drops out, so a "lost" record
+            # says nothing about the refresh. The new commit's records still
+            # have to be present (checked above), and the per-PR scan reads
+            # them with the new pin.
+            continue
+        sha = old.get("commit")
+        lost = sorted(_feed_ids(cur_commits.get(sha))[0]
+                      - _feed_ids(new_commits.get(sha))[0])
+        if lost:
+            problems.append(f"OSV {dep}: {len(lost)} record(s) dropped: "
+                            f"{', '.join(lost)}")
     return problems
 
 
@@ -157,7 +197,8 @@ def main(argv=None):
         return 1
     n = sum(len(v) for v in new_doc["cpes"].values())
     print(f"accepted: {len(new_doc['cpes'])} CPEs, {n} CVEs, "
-          f"{len(new_doc.get('osv_feeds') or {})} feed(s), generated "
+          f"{len(new_doc.get('osv_feeds') or {})} feed(s), "
+          f"{len(new_doc.get('osv_pins') or {})} OSV pin(s), generated "
           f"{new_doc['generated']}")
     return 0
 
