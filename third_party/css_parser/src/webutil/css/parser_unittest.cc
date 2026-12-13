@@ -3461,7 +3461,10 @@ TEST_F(ParserTest, ImportLayerAndSupportsConditionsAreNotMedia) {
     Parser p(css);
     p.set_preservation_mode(true);
     std::unique_ptr<Stylesheet> t(p.ParseStylesheet());
-    EXPECT_TRUE(Parser::kImportError & p.errors_seen_mask());
+    // Preservation mode keeps the @import verbatim and demotes its error to
+    // an unparseable section.
+    EXPECT_EQ(Parser::kNoError, p.errors_seen_mask());
+    EXPECT_TRUE(Parser::kImportError & p.unparseable_sections_seen_mask());
     EXPECT_EQ(0, t->imports().size());
     ASSERT_EQ(1, t->rulesets().size());
     EXPECT_EQ(Ruleset::UNPARSED_REGION, t->ruleset(0).type());
@@ -3469,6 +3472,7 @@ TEST_F(ParserTest, ImportLayerAndSupportsConditionsAreNotMedia) {
     Parser single(css);
     std::unique_ptr<Import> import(single.ParseAsSingleImport());
     EXPECT_TRUE(import.get() == nullptr);
+    EXPECT_TRUE(Parser::kImportError & single.errors_seen_mask());
   }
 
   // A media type that merely starts with those words is still media.
