@@ -2641,6 +2641,31 @@ TEST_F(ResponseHeadersTest, OverflowedResponseIsNotCacheable) {
   }
 }
 
+// UpdateFrom (a 304's headers merged into a stored response) carries the
+// overflow mark of its source.
+TEST_F(ResponseHeadersTest, UpdateFromOverflowedSourceIsNotCacheable) {
+  ResponseHeaders stored;
+  stored.SetStatusAndReason(HttpStatus::kOK);
+  stored.SetDate(MockTimer::kApr_5_2010_ms);
+  stored.Add(HttpAttributes::kContentType, "text/css");
+  stored.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  stored.ComputeCaching();
+  ASSERT_TRUE(stored.IsProxyCacheable());
+
+  ResponseHeaders update;
+  update.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  for (int i = update.NumAttributes(); i <= ResponseHeaders::kMaxHeaders; ++i) {
+    update.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+  ASSERT_TRUE(update.HeadersOverflowed());
+
+  stored.UpdateFrom(update);
+  EXPECT_TRUE(stored.HeadersOverflowed());
+  stored.ComputeCaching();
+  EXPECT_FALSE(stored.IsBrowserCacheable());
+  EXPECT_FALSE(stored.IsProxyCacheable());
+}
+
 // A request whose lines did not all fit is never answered from, or with,
 // something shared: not even a response the origin marked public.
 TEST_F(ResponseHeadersTest, OverflowedRequestIsNeverProxyCacheable) {

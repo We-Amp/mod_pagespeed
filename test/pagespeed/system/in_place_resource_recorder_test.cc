@@ -1336,6 +1336,48 @@ TEST_F(InPlaceResourceRecorderCookieTest,
   }
 }
 
+// The origin's own header lines (SetOriginCachingHeaders) did not all fit:
+// the response is not stored, though the final headers are whole and allow
+// it.  With the origin's lines whole, it is.
+TEST_F(InPlaceResourceRecorderTest, OriginWithTooManyHeadersIsNotStored) {
+  for (bool overflow : {false, true}) {
+    SCOPED_TRACE(overflow ? "origin overflowed" : "origin whole");
+    lru_cache()->Clear();
+    ClearStats();
+    ResponseHeaders origin;
+    origin.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+    if (overflow) {
+      for (int i = origin.NumAttributes(); i <= ResponseHeaders::kMaxHeaders;
+           ++i) {
+        origin.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+      }
+    }
+    ASSERT_EQ(overflow, origin.HeadersOverflowed());
+
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.SetDate(timer()->NowMs());
+    headers.Add(HttpAttributes::kContentType, "text/css");
+    headers.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+    headers.ComputeCaching();
+    ASSERT_FALSE(headers.HeadersOverflowed());
+
+    std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+    recorder->SetOriginCachingHeaders(origin);
+    recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                      &headers);
+    recorder->Write(kHello, message_handler());
+    recorder.release()->DoneAndSetHeaders(&headers,
+                                          true /* complete response */);
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    EXPECT_EQ(!overflow,
+              kFoundResult == HttpBlockingFind(kTestUrl, http_cache(),
+                                               &value_out, &headers_out));
+    EXPECT_EQ(overflow ? 0 : 1, IproVar("ipro_recorder_inserted_into_cache"));
+  }
+}
+
 // A response with more header lines than ResponseHeaders keeps is not
 // stored either: a lost line may have been one that limits its caching.
 TEST_F(InPlaceResourceRecorderTest, ResponseWithTooManyHeadersIsNotStored) {
