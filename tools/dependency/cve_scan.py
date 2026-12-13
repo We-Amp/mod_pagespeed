@@ -221,6 +221,22 @@ def load_cpe_map(path=CPE_MAP_PATH):
     return deps
 
 
+def cpe_names(meta):
+    """The CPE names a cpe-map.yaml entry is queried under: `cpe` first, then
+    each of `cpe_aliases` (a comma- or space-separated list of further
+    `cpe:2.3:a:vendor:product` names NVD files the same library under), in
+    order, without repeats. Empty for "N/A" or no cpe."""
+    meta = meta or {}
+    out = []
+    primary = meta.get("cpe") or ""
+    if primary and primary != "N/A":
+        out.append(primary)
+    for alias in re.split(r"[,\s]+", meta.get("cpe_aliases") or ""):
+        if alias and alias not in out:
+            out.append(alias)
+    return out
+
+
 def load_ignores(path=IGNORE_PATH):
     """Parse cve-ignore.yaml -> {(cve, dep): entry}.
 
@@ -1068,13 +1084,24 @@ def _product_matches(cve, cpe):
     return out
 
 
+def _outside(pin, bounds):
+    """Whether `pin` falls outside a range; values are mutually comparable."""
+    return (("versionStartIncluding" in bounds and pin < bounds["versionStartIncluding"])
+            or ("versionStartExcluding" in bounds and pin <= bounds["versionStartExcluding"])
+            or ("versionEndIncluding" in bounds and pin > bounds["versionEndIncluding"])
+            or ("versionEndExcluding" in bounds and pin >= bounds["versionEndExcluding"]))
+
+
 def _describe_bounds(bounds):
     ops = (("versionStartIncluding", ">="), ("versionStartExcluding", ">"),
            ("versionEndIncluding", "<="), ("versionEndExcluding", "<"))
     return " ".join(f"{op} {bounds[k]}" for k, op in ops if k in bounds)
 
 
-def nvd_range_verdict(cve, cpe, version):
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def nvd_range_verdict(cve, cpe, version, release_date=None):
     """Whether NVD's own configurations put the pinned `version` of `cpe` in
     the affected range of this record. Returns (verdict, note):
 
@@ -1096,6 +1123,12 @@ def nvd_range_verdict(cve, cpe, version):
     are all exact versions other than the pin is "unknown", not "outside".
     An entry in a negated node, an entry with both a version and bounds, and
     a version or bound that does not parse are "unknown" too.
+
+    A range whose bounds are all dates (YYYY-MM-DD: NVD's form for a project
+    without release numbers, such as the 2021 libaom records) is decided by
+    the dep's `release_date` (cpe-map.yaml), compared as a date with the same
+    inclusive/exclusive rules; without a release_date it is "unknown". Such a
+    range is decided this way even when the pin itself is a commit.
     """
     matches = _product_matches(cve, cpe)
     if not matches:
@@ -1103,9 +1136,13 @@ def nvd_range_verdict(cve, cpe, version):
     pin = parse_version(version)
     # A short commit hash can be all digits; a real version that long has
     # dots (dates are written 20260107.1 or 2025-11-05).
+    pin_note = None
     if pin is None or (str(version).isdigit() and len(str(version)) >= 7):
-        return "unknown", (f"pinned version {version!r} is not comparable "
-                           f"with NVD's ranges")
+        pin = None
+        pin_note = (f"pinned version {version!r} is not comparable with "
+                    f"NVD's ranges")
+    release = release_date if isinstance(release_date, str) \
+        and _ISO_DATE.match(release_date) else None
     unknown, exact_other, excluded = None, [], []
     for m in matches:
         fields = m["criteria"].split(":")
@@ -1113,6 +1150,21 @@ def nvd_range_verdict(cve, cpe, version):
         bounds = {k: m[k] for k in NVD_BOUND_KEYS if m.get(k)}
         if m.get("negate"):
             unknown = "NVD lists the CPE in a negated configuration node"
+            continue
+        if bounds and exact == "*" and all(
+                isinstance(v, str) and _ISO_DATE.match(v)
+                for v in bounds.values()):
+            if release is None:
+                unknown = (f"NVD range {bounds} is a date range and the dep "
+                           f"has no release_date")
+                continue
+            if _outside(release, bounds):
+                excluded.append(f"{_describe_bounds(bounds)} (date bound vs "
+                                f"release_date {release})")
+                continue
+            return "affected", None
+        if pin is None:
+            unknown = pin_note
             continue
         if not bounds:
             if exact == "*":
@@ -1132,10 +1184,7 @@ def nvd_range_verdict(cve, cpe, version):
         if any(v is None for v in parsed.values()):
             unknown = f"NVD range {bounds} is not comparable"
             continue
-        if ("versionStartIncluding" in parsed and pin < parsed["versionStartIncluding"]) \
-                or ("versionStartExcluding" in parsed and pin <= parsed["versionStartExcluding"]) \
-                or ("versionEndIncluding" in parsed and pin > parsed["versionEndIncluding"]) \
-                or ("versionEndExcluding" in parsed and pin >= parsed["versionEndExcluding"]):
+        if _outside(pin, parsed):
             excluded.append(_describe_bounds(bounds))
             continue
         return "affected", None
@@ -1420,7 +1469,8 @@ def ignore_applies(entry, version):
 
 
 def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
-                 feed_url=None, cpe=None, outside=None):
+                 feed_url=None, cpe=None, outside=None, cpe_of=None,
+                 release_date=None):
     """Filter one dep's candidate CVEs. Pure: no I/O.
 
     Order: Rejected -> severity floor -> publish-date filter -> upstream OSV
@@ -1430,7 +1480,10 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
     bounds in `nvd_excluded_by`) instead of being a finding, unless the dep's
     upstream feed lists the pin as affected or cannot be ordered; a record
     the range check cannot use stays a finding with a `range_note`, and one
-    without configurations is decided by the date alone.
+    without configurations is decided by the date alone. `cpe_of` maps a CVE
+    id to the CPE name its record was found under (a dep with cpe_aliases);
+    the range check reads that name's configurations, `cpe` otherwise.
+    `release_date` (YYYY-MM-DD) decides a range NVD bounds with dates.
     Returns (findings, fixed_in_pin, ignores_used, ignores_inapplicable).
     """
     findings, fixed, used, inapplicable = [], [], [], []
@@ -1463,8 +1516,10 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
                 used.append(cid)
                 continue
             inapplicable.append(cid)
-        if cpe:
-            verdict, note = nvd_range_verdict(cve, cpe, version)
+        rec_cpe = (cpe_of or {}).get(cid) or cpe
+        if rec_cpe:
+            verdict, note = nvd_range_verdict(cve, rec_cpe, version,
+                                              release_date)
             if verdict == "outside" and feed_index is not None \
                     and cid in feed_index:
                 upstream = osv_feed_affects(feed_index[cid], version)
@@ -1536,6 +1591,7 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
                             "error": "no cpe-map.yaml entry", "findings": []})
             continue
         cpe = meta.get("cpe", "")
+        names = cpe_names(meta)
         rel = meta.get("release_date", "")
         osv_git = meta.get("osv_git") or None
         if cpe == "N/A" and not osv_git:
@@ -1551,18 +1607,29 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             rel_dt = None
 
         try:
-            if cpe == "N/A":
-                vulns = []
-            elif snapshot is not None:
-                if cpe not in snapshot:
-                    raise RuntimeError(
-                        f"CPE {cpe} not in snapshot — rebuild with "
-                        f"--refresh --build-snapshot")
-                vulns = snapshot[cpe]
-            else:
-                vulns = fetch_nvd(cpe, refresh=refresh, offline=offline)
-                if collect is not None:
-                    collect[cpe] = vulns
+            # Each CPE name is queried (or read from the snapshot) on its own;
+            # a record NVD files under more than one of them counts once, and
+            # is checked against the configurations of the first name it was
+            # found under.
+            vulns, cpe_of = [], {}
+            for cname in names:
+                if snapshot is not None:
+                    if cname not in snapshot:
+                        raise RuntimeError(
+                            f"CPE {cname} not in snapshot — rebuild with "
+                            f"--refresh --build-snapshot")
+                    got = snapshot[cname]
+                else:
+                    got = fetch_nvd(cname, refresh=refresh, offline=offline)
+                    if collect is not None:
+                        collect[cname] = got
+                for v in got:
+                    cid = v.get("cve", {}).get("id", "")
+                    if cid and cid in cpe_of:
+                        continue
+                    if cid:
+                        cpe_of[cid] = cname
+                    vulns.append(v)
         except NvdUnreachable:
             # Upstream outage (rate-limit/503/network): abandon the live refresh
             # immediately rather than burning the full backoff budget on every
@@ -1599,7 +1666,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
         outside = []
         findings, fixed, used, inapplicable = evaluate_dep(
             name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url,
-            cpe=cpe if cpe != "N/A" else None, outside=outside)
+            cpe=cpe if cpe != "N/A" else None, outside=outside, cpe_of=cpe_of,
+            release_date=rel)
         res = {
             "dep": name, "version": version, "cpe": cpe,
             "release_date": rel, "candidate_cves": len(vulns),
@@ -1607,6 +1675,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             "fixed_in_pin": fixed,
             "ignores_used": used,
         }
+        if len(names) > 1:
+            res["cpe_aliases"] = names[1:]
         if outside:
             res["outside_nvd_range"] = outside
         if inapplicable:
@@ -1706,7 +1776,8 @@ def print_table(results, severity, fail_on=None):
         tag = "OK " if not fs else "!! "
         osv = (f"  osv={r['osv_records']}@{r['osv_commit'][:12]}"
                if "osv_commit" in r else "")
-        print(f"\n[{tag}] {dep} {ver}  ({r['cpe']})  "
+        cpes = ", ".join([r["cpe"]] + r.get("cpe_aliases", []))
+        print(f"\n[{tag}] {dep} {ver}  ({cpes})  "
               f"candidates={r.get('candidate_cves', 0)}{osv}  "
               f"post-release-findings={len(fs)}")
         status = r.get("osv_feed_status")

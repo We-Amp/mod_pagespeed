@@ -15,6 +15,12 @@
 #                 the matcher appends `:*:*:...` and queries NVD by
 #                 virtualMatchString, then date-filters). Set to "N/A" for deps
 #                 with no applicable CPE in the NVD dictionary.
+#   cpe_aliases   OPTIONAL, with a real cpe. Further `cpe:2.3:a:vendor:product`
+#                 names NVD files the same library under (a project known
+#                 under several vendor names), comma-separated. cve_scan.py
+#                 queries each name, keeps each in nvd-snapshot.json, and
+#                 counts a record filed under more than one name once; the
+#                 SBOM carries a versioned cpe23Type reference for each.
 #   release_date  ISO date (YYYY-MM-DD) of the pinned version's upstream release
 #                 (or, for commit pins, the commit/branch-tag date). CVEs
 #                 published BEFORE this date are pre-fix and filtered out, which

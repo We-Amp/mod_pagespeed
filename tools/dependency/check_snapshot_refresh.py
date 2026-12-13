@@ -3,7 +3,7 @@
 # Copyright (c) 2024-2026 We-Amp B.V.
 """Check a rebuilt NVD snapshot before it may replace the committed one.
 
-    check_snapshot_refresh.py NEW CURRENT [--max-bytes N]
+    check_snapshot_refresh.py NEW CURRENT [--max-bytes N] [--pr]
 
 NEW is the rebuilt snapshot, CURRENT the committed one on master. NEW is
 accepted only if it is a regular file within the size limit, valid JSON of a
@@ -24,6 +24,12 @@ There is no tolerance. When NVD legitimately moves a CVE off a CPE (or drops
 it from the CPE's results), the refresh fails with the ids listed; a person
 then rebuilds the snapshot by hand and the removal is reviewed in that pull
 request. An emptied or shrunk list can therefore never reach master unseen.
+
+--pr is the pull-request mode: NEW is the snapshot a pull request commits,
+CURRENT the one on its base. Every rule above applies except the age of the
+`generated` stamp (a pull request can stay open for days; the stamp must still
+be well-formed). The pull-request pipeline runs it when a pull request changes
+the snapshot, so a hand edit cannot drop an entry without that being listed.
 
 Stdlib only, and it imports nothing from the tree: the write job of
 nvd-snapshot-refresh.yml runs it with `python3 -I`. Exit 0 = accepted,
@@ -64,8 +70,9 @@ def _feed_ids(entries):
     return ids, missing
 
 
-def check(new_doc, cur_doc, now=None):
-    """Compare two parsed snapshots -> list of problems (empty = accepted)."""
+def check(new_doc, cur_doc, now=None, pr=False):
+    """Compare two parsed snapshots -> list of problems (empty = accepted).
+    `pr` skips the age window of the `generated` stamp (see --pr)."""
     problems = []
     now = now or datetime.now(timezone.utc)
     if new_doc.get("schema") not in SCHEMAS:
@@ -74,7 +81,7 @@ def check(new_doc, cur_doc, now=None):
         when = datetime.strptime(new_doc.get("generated", ""),
                                  "%Y-%m-%dT%H:%M:%SZ")
         age = (now - when.replace(tzinfo=timezone.utc)).total_seconds()
-        if not -FUTURE_SKEW_SECONDS <= age <= MAX_STAMP_AGE_SECONDS:
+        if not pr and not -FUTURE_SKEW_SECONDS <= age <= MAX_STAMP_AGE_SECONDS:
             problems.append(f"generated stamp {new_doc['generated']} is not "
                             f"from this run")
     except (TypeError, ValueError):
@@ -168,6 +175,8 @@ def main(argv=None):
     ap.add_argument("new")
     ap.add_argument("current")
     ap.add_argument("--max-bytes", type=int, default=1500000)
+    ap.add_argument("--pr", action="store_true",
+                    help="pull-request mode: no age limit on the stamp")
     args = ap.parse_args(argv)
     if not os.path.isfile(args.new) or os.path.islink(args.new):
         print("rejected: the new snapshot is missing or not a regular file",
@@ -189,7 +198,7 @@ def main(argv=None):
     if not isinstance(new_doc, dict) or not isinstance(cur_doc, dict):
         print("rejected: a snapshot is not a JSON object", file=sys.stderr)
         return 1
-    problems = check(new_doc, cur_doc)
+    problems = check(new_doc, cur_doc, pr=args.pr)
     if problems:
         print("rejected:", file=sys.stderr)
         for p in problems:

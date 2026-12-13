@@ -53,7 +53,16 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    commit pin, a date-shaped bound), when the CPE is in a negated node, and
    when the dep's upstream feed lists the pin as affected or cannot be
    ordered against it. A CVE with no configuration for the CPE (not yet
-   analysed by NVD) is decided by the release date alone.
+   analysed by NVD) is decided by the release date alone. A range whose
+   bounds are all dates (NVD's form for a project without release numbers,
+   such as some older libaom records) is compared with the dep's
+   `release_date`, even for a commit pin.
+
+   A library NVD files under more than one vendor name lists the further
+   names in `cpe_aliases`. Each name is queried and kept in the snapshot, a
+   record filed under several names counts once, its range is read from the
+   name it was found under, and the SBOM carries a versioned `cpe23Type`
+   reference for every name.
 
    "Fails closed" covers versions the check cannot compare. It does not
    cover NVD data that is wrong or incomplete: a range NVD drew too narrow
@@ -244,6 +253,12 @@ stamp: older than `SNAPSHOT_WARN_AGE_DAYS` (14) it warns, older than
 `SNAPSHOT_MAX_AGE_DAYS` (30), or with no readable stamp, it exits 2 without
 scanning. An old mirror misses every CVE published after it was built, so it
 must not pass the gate silently.
+
+**Hand edits.** A pull request that changes the snapshot gets the same
+no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
+skips only the age limit on the stamp): a dropped CPE, CVE id, feed entry or
+OSV pin record fails it, with the ids listed. A reviewed removal passes with
+the label `nvd-snapshot-removal-reviewed` (re-run the job after labelling).
 
 **Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:
 a larger snapshot goes to a release asset, or is compressed and filtered

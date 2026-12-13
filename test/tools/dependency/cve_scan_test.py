@@ -536,6 +536,26 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         new["cpes"] = {}
         self.assertTrue(self.problems(new))
 
+    def test_pr_mode_skips_only_the_stamp_age(self):
+        old = self.doc(generated="2026-11-01T00:00:00Z")
+        self.assertTrue(self.problems(old))
+        self.assertEqual(check_snapshot_refresh.check(
+            old, self.doc(), now=self.NOW, pr=True), [])
+        # Every no-loss rule and the stamp's form still apply.
+        for new in (self.doc(curl=("CVE-1",), generated="2026-11-01T00:00:00Z"),
+                    self.doc(feed=("A",)), self.doc(generated="")):
+            self.assertTrue(check_snapshot_refresh.check(
+                new, self.doc(), now=self.NOW, pr=True), new)
+        new = self.doc()
+        del new["cpes"][self.ZLIB]
+        self.assertIn(f"{self.ZLIB}: CPE dropped", check_snapshot_refresh.check(
+            new, self.doc(), now=self.NOW, pr=True))
+
+    def test_added_cpe_name_accepted(self):
+        new = self.doc()
+        new["cpes"]["cpe:2.3:a:zlib_project:zlib"] = [nvd("CVE-7")]
+        self.assertEqual(self.problems(new), [])
+
     def test_main_file_checks(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -553,6 +573,11 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
                 check_snapshot_refresh.main([new, cur, "--max-bytes", "10"]), 1)
             self.assertEqual(check_snapshot_refresh.main(
                 [os.path.join(tmp.name, "missing.json"), cur]), 1)
+            stale = os.path.join(tmp.name, "stale.json")
+            with open(stale, "w") as f:
+                json.dump(self.doc(generated="2020-01-01T00:00:00Z"), f)
+            self.assertEqual(check_snapshot_refresh.main([stale, cur]), 1)
+            self.assertEqual(check_snapshot_refresh.main([stale, cur, "--pr"]), 0)
             link = os.path.join(tmp.name, "link.json")
             os.symlink(new, link)
             self.assertEqual(check_snapshot_refresh.main([link, cur]), 1)
@@ -1642,9 +1667,11 @@ class SbomCpeTest(unittest.TestCase):
             if meta.get("cpe") in (None, "N/A"):
                 self.assertEqual(refs, [], name)
                 continue
-            self.assertEqual(len(refs), 1, name)
-            self.assertTrue(refs[0].startswith(meta["cpe"] + ":"), refs[0])
-            self.assertEqual(len(refs[0].split(":")), 13, refs[0])
+            names = cve_scan.cpe_names(meta)
+            self.assertEqual(len(refs), len(names), name)
+            for cpe, ref in zip(names, refs):
+                self.assertTrue(ref.startswith(cpe + ":"), ref)
+                self.assertEqual(len(ref.split(":")), 13, ref)
 
 
 JT = "cpe:2.3:a:libjpeg-turbo:libjpeg-turbo"
@@ -1729,6 +1756,56 @@ class NvdRangeTest(unittest.TestCase):
         self.assertIn("pinned version", note)
         self.assertEqual(self.verdict("123456", match(versionEndExcluding="2.0"))[0],
                          "outside")
+
+    def test_date_range_decided_by_release_date(self):
+        def verdict(version, release, **bounds):
+            rec = with_config(nvd("CVE-2021-30475"), match(**bounds))["cve"]
+            return cve_scan.nvd_range_verdict(rec, JT, version, release)
+        commit = "3b624af45b86646a20b11a9ff803aeae588cdee6"
+        v, note = verdict(commit, "2025-02-10", versionEndExcluding="2021-03-24")
+        self.assertEqual(v, "outside")
+        self.assertIn("date bound vs release_date 2025-02-10", note)
+        self.assertEqual(verdict(commit, "2021-03-23",
+                                 versionEndExcluding="2021-03-24")[0], "affected")
+        # Exclusive and inclusive ends at the boundary.
+        self.assertEqual(verdict("3.13.3", "2021-03-24",
+                                 versionEndExcluding="2021-03-24")[0], "outside")
+        self.assertEqual(verdict("3.13.3", "2021-03-24",
+                                 versionEndIncluding="2021-03-24")[0], "affected")
+        self.assertEqual(verdict("3.13.3", "2020-01-01",
+                                 versionStartIncluding="2021-01-01",
+                                 versionEndExcluding="2021-03-24")[0], "outside")
+        # No (or no usable) release_date: not decided.
+        for rel in (None, "", "2025-02"):
+            v, note = verdict(commit, rel, versionEndExcluding="2021-03-24")
+            self.assertEqual(v, "unknown", rel)
+            self.assertIn("no release_date", note)
+        # A range mixing a date with a release number is not a date range.
+        v, _ = verdict("3.13.3", "2025-02-10", versionStartIncluding="1.0",
+                       versionEndExcluding="2021-03-24")
+        self.assertEqual(v, "unknown")
+        # A commit pin still cannot be decided against release numbers, and
+        # the date range does not hide that.
+        rec = with_config(nvd("CVE-2026-1"),
+                          match(versionEndExcluding="2021-03-24"),
+                          match(versionEndExcluding="4.0"))["cve"]
+        v, note = cve_scan.nvd_range_verdict(rec, JT, commit, "2025-02-10")
+        self.assertEqual(v, "unknown")
+        self.assertIn("pinned version", note)
+
+    def test_date_range_through_evaluate_dep(self):
+        rec = with_config(nvd("CVE-2026-5"),
+                          match(versionEndExcluding="2026-03-24"))
+        outside = []
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "aom", "3b624af45b86646a20b11a9ff803aeae588cdee6", None, [rec], 4.0,
+            {}, cpe=JT, outside=outside, release_date="2026-09-01")
+        self.assertEqual((f, [o["cve"] for o in outside]), ([], ["CVE-2026-5"]))
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "aom", "3b624af45b86646a20b11a9ff803aeae588cdee6", None, [rec], 4.0,
+            {}, cpe=JT, outside=[])
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-5"])
+        self.assertIn("no release_date", f[0]["range_note"])
 
     def test_negated_node_is_not_comparable(self):
         rec = nvd("CVE-2026-1")["cve"]
@@ -1849,6 +1926,101 @@ class NvdRangeTest(unittest.TestCase):
         self.assertEqual(total, 0)
         self.assertIn("Outside NVD's affected range (1)", buf.getvalue())
         self.assertIn("NVD: >= 2.1.90", buf.getvalue())
+
+class CpeAliasTest(unittest.TestCase):
+    """A dep NVD files under more than one CPE name (cpe_aliases)."""
+
+    A = "cpe:2.3:a:optipng_project:optipng"
+    B = "cpe:2.3:a:optipng:optipng"
+
+    def test_cpe_names(self):
+        self.assertEqual(cve_scan.cpe_names({"cpe": self.A}), [self.A])
+        self.assertEqual(cve_scan.cpe_names(
+            {"cpe": self.A, "cpe_aliases": f"{self.B}, {self.A} {self.B}"}),
+            [self.A, self.B])
+        self.assertEqual(cve_scan.cpe_names({"cpe": "N/A"}), [])
+        self.assertEqual(cve_scan.cpe_names(None), [])
+
+    def run_scan(self, cpes, meta=None):
+        meta = meta or {"cpe": self.A, "cpe_aliases": self.B,
+                        "release_date": "2026-01-01"}
+        with mock.patch.object(cve_scan, "load_cpe_map",
+                               lambda *a, **k: {"optipng": meta}), \
+                mock.patch.object(cve_scan, "load_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_osv_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_cpp_deps",
+                                  lambda: [("optipng", "0.7.8")]):
+            return cve_scan.scan(snapshot=cpes)[0][0]
+
+    def rec(self, cid, cpe, **bounds):
+        r = nvd(cid)
+        r["cve"]["configurations"] = [{"nodes": [{"cpeMatch": [dict(
+            {"vulnerable": True, "criteria": f"{cpe}:*:*:*:*:*:*:*:*:*"},
+            **bounds)]}]}]
+        return r
+
+    def test_records_under_each_name_merged_by_id(self):
+        cpes = {self.A: [nvd("CVE-2026-1"), nvd("CVE-2026-2")],
+                self.B: [nvd("CVE-2026-2"), nvd("CVE-2026-3")]}
+        r = self.run_scan(cpes)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["candidate_cves"], 3)
+        self.assertEqual(sorted(f["cve"] for f in r["findings"]),
+                         ["CVE-2026-1", "CVE-2026-2", "CVE-2026-3"])
+        self.assertEqual(r["cpe_aliases"], [self.B])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cve_scan.print_table([r], "medium")
+        self.assertIn(f"({self.A}, {self.B})", buf.getvalue())
+        # Negative control: without the alias the third record is not seen.
+        r = self.run_scan(cpes, {"cpe": self.A, "release_date": "2026-01-01"})
+        self.assertEqual(r["candidate_cves"], 2)
+        self.assertNotIn("cpe_aliases", r)
+
+    def test_alias_missing_from_snapshot_fails_closed(self):
+        r = self.run_scan({self.A: [nvd("CVE-2026-1")]})
+        self.assertIn(f"CPE {self.B} not in snapshot", r["error"])
+
+    def test_range_read_under_the_name_the_record_came_from(self):
+        # Filed under B only, with B's range excluding the pin: outside. The
+        # range is read from B's configurations, which A's name would miss
+        # (then decided by date alone: a finding).
+        cpes = {self.A: [],
+                self.B: [self.rec("CVE-2026-4", self.B, versionEndExcluding="0.7.8")]}
+        r = self.run_scan(cpes)
+        self.assertEqual(r["findings"], [])
+        self.assertEqual([o["cve"] for o in r["outside_nvd_range"]], ["CVE-2026-4"])
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "optipng", "0.7.8", None, cpes[self.B], 4.0, {}, cpe=self.A,
+            outside=[])
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-4"])
+
+    def test_validate_deps_alias_rules(self):
+        good = {"cpe": self.A, "cpe_aliases": self.B}
+        cases = [
+            (good, True),
+            ({"cpe": self.A}, True),
+            ({"cpe": self.A, "cpe_aliases": ""}, False),
+            ({"cpe": self.A, "cpe_aliases": "optipng:optipng"}, False),
+            ({"cpe": self.A, "cpe_aliases": f"{self.B}:0.7.8"}, False),
+            ({"cpe": self.A, "cpe_aliases": self.A}, False),
+            ({"cpe": self.A, "cpe_aliases": f"{self.B},{self.B}"}, False),
+            ({"cpe": "N/A", "cpe_aliases": self.B}, False),
+        ]
+        for meta, want in cases:
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(validate_deps.check_cpe_aliases("x", meta),
+                                 want, meta)
+
+    def test_sbom_carries_each_name(self):
+        pkg = validate_deps._gen.make_package(
+            "optipng", "0.7.8", "Zlib", "x", "x", "NOASSERTION",
+            cpe23=[f"{c}:0.7.8:*:*:*:*:*:*:*" for c in (self.A, self.B)])
+        refs = [r["referenceLocator"] for r in pkg["externalRefs"]
+                if r["referenceType"] == "cpe23Type"]
+        self.assertEqual(refs, [f"{self.A}:0.7.8:*:*:*:*:*:*:*",
+                                f"{self.B}:0.7.8:*:*:*:*:*:*:*"])
+
 
 CURL = "cpe:2.3:a:haxx:curl"
 
