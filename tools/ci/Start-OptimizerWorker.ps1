@@ -88,35 +88,7 @@ function Set-JobEnv([string]$Name, [string]$Value) {
 
 # What runs from -Root, judged by the owner rule (OptimizerWorkerOwner.ps1).
 function Get-RunningWorkerVerdict([string]$Mode) {
-    $owner = Read-WorkerOwner $OwnerFile
-    $recorded = if ($owner) { Get-WorkerProcessInfo $owner.Pid } else { $null }
-    $running = @(Get-Process -Name factory_worker -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -and $_.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase) } |
-        ForEach-Object { Get-WorkerProcessInfo $_.Id } | Where-Object { $_ })
-    $verdict = Get-WorkerVerdict -Mode $Mode -Owner $owner -Recorded $recorded -Running $running `
-        -PidFilePresent (Test-Path -LiteralPath $PidFile) -Root $Root `
-        -Runner (Get-WorkerRunnerId) -Job (Get-WorkerJobId)
-    return @{ Verdict = $verdict; Owner = $owner }
-}
-
-function Remove-WorkerRecord {
-    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $OwnerFile -Force -ErrorAction SilentlyContinue
-}
-
-# Stops the recorded worker after checking, right before the signal, that the
-# number still names it (name, path under -Root, start time).
-function Stop-RecordedWorker($Owner) {
-    $info = Get-WorkerProcessInfo $Owner.Pid
-    if (Test-WorkerIsRecorded $Owner $info $Root) {
-        Stop-Process -Id $Owner.Pid -Force -ErrorAction SilentlyContinue
-        $proc = Get-Process -Id $Owner.Pid -ErrorAction SilentlyContinue
-        if ($proc) { [void]$proc.WaitForExit(15000) }
-        Write-Host "stopped the optimizer worker (pid $($Owner.Pid))"
-    } else {
-        Write-Host "the optimizer worker (pid $($Owner.Pid)) was already gone"
-    }
-    Remove-WorkerRecord
+    return Get-RootWorkerVerdict $Mode $Root $PidFile $OwnerFile
 }
 
 # This job's worker, for the stop action and for a start that failed after
@@ -124,8 +96,8 @@ function Stop-RecordedWorker($Owner) {
 function Stop-Worker {
     $state = Get-RunningWorkerVerdict 'stop'
     switch ($state.Verdict) {
-        'ours' { Stop-RecordedWorker $state.Owner; return $true }
-        'gone' { Write-Host "the optimizer worker was already gone"; Remove-WorkerRecord; return $true }
+        'ours' { Stop-RecordedWorker $state.Owner $Root $PidFile $OwnerFile; return $true }
+        'gone' { Write-Host "the optimizer worker was already gone"; Remove-WorkerRecord $PidFile $OwnerFile; return $true }
         'none' { return $true }
         default {
             Write-Host "::warning::an optimizer worker that this job did not start is running from $Root ($($state.Verdict)); it is left running"
@@ -173,9 +145,9 @@ $state = Get-RunningWorkerVerdict 'start'
 switch ($state.Verdict) {
     'stale' {
         Write-Host "::warning::stopping the optimizer worker (pid $($state.Owner.Pid)) left over from an earlier job of this runner ($($state.Owner.Job))"
-        Stop-RecordedWorker $state.Owner
+        Stop-RecordedWorker $state.Owner $Root $PidFile $OwnerFile
     }
-    'gone' { Remove-WorkerRecord }
+    'gone' { Remove-WorkerRecord $PidFile $OwnerFile }
     'none' { }
     'foreign' {
         Write-Host "::error::an optimizer worker that another runner started ($($state.Owner.Job), pid $($state.Owner.Pid)) is running from $Root; it is not stopped. Only one runner per host may take IIS jobs (docs/ci/runner-environment.md)."
@@ -314,10 +286,11 @@ try {
 } finally {
     Remove-Item Env:PAGESPEED_API_TOKEN -ErrorAction SilentlyContinue
 }
-$proc.Id | Out-File -FilePath $PidFile -Encoding ascii
-$startTicks = 0
-try { $startTicks = $proc.StartTime.ToUniversalTime().Ticks } catch { }
-Write-WorkerOwner $OwnerFile $proc.Id $startTicks
+# Recorded right away; a worker that cannot be recorded is ended through its
+# handle, so none runs unrecorded.
+if (-not (Register-LaunchedWorker $proc $PidFile $OwnerFile)) {
+    exit 1
+}
 
 # Wait for the management API.
 $healthy = $false
@@ -338,11 +311,8 @@ if (-not $healthy) {
     }
     # The process this run just started, held by its handle: no lookup by
     # number is involved.
-    if (-not $proc.HasExited) {
-        try { $proc.Kill() } catch { }
-        [void]$proc.WaitForExit(15000)
-    }
-    Remove-WorkerRecord
+    Stop-WorkerProcess $proc
+    Remove-WorkerRecord $PidFile $OwnerFile
     exit 1
 }
 Write-Host "optimizer worker up (pid $($proc.Id)), management API on 127.0.0.1:$ApiPort"

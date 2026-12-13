@@ -23,15 +23,26 @@
 #     The start fails and signals nothing. Two runners that take IIS jobs on
 #     one host are not supported (docs/ci/runner-environment.md); this makes
 #     such a setup fail loudly instead of stopping the other job's worker.
+#   * a worker that has run from the root for longer than any job lasts is
+#     NOT treated as stale on age alone: nothing else says whose it is.
 # On stop, only the worker of this very job (runner, run, attempt and job) is
 # stopped; any other is left running.
 #
+# The decision keys only on the owner record and a live process verified
+# against it (or any live factory_worker run from the root). Files an earlier
+# run left there (logs, the release and volume directories, an old pid file
+# with no record) never block a start: with no live worker the start goes on.
+#
+# A process is ended only through the Process object that was just verified,
+# never by looking its number up again.
+#
 # Compatible with Windows PowerShell 5.1.
 
-# The runner this script runs on: the Actions runner's name, or the account
-# on the computer when run by hand.
+# The runner this script runs on: the Actions runner's name and its own
+# temporary directory (two runners registered under one name on one host
+# still differ there), or the account on the computer when run by hand.
 function Get-WorkerRunnerId {
-    if ($env:RUNNER_NAME) { return "runner:$($env:RUNNER_NAME)" }
+    if ($env:RUNNER_NAME) { return "runner:$($env:RUNNER_NAME)@$($env:RUNNER_TEMP)" }
     return "local:$($env:COMPUTERNAME)\$($env:USERNAME)"
 }
 
@@ -40,15 +51,28 @@ function Get-WorkerJobId {
     return "$(Get-WorkerRunnerId)|$($env:GITHUB_RUN_ID)|$($env:GITHUB_RUN_ATTEMPT)|$($env:GITHUB_JOB)"
 }
 
-# What is known about a process: its name, executable path and start time
-# (UTC ticks), or $null when there is no such process or it cannot be read.
+# What is known about a process object: its name, executable path and start
+# time (UTC ticks); the object itself rides along as Process, so a verified
+# process is ended through it.
+function Get-WorkerProcessInfoOf($Proc) {
+    if (-not $Proc) { return $null }
+    $started = 0
+    try { $started = $Proc.StartTime.ToUniversalTime().Ticks } catch { }
+    return @{ Name = $Proc.ProcessName; Path = "$($Proc.Path)"; StartTicks = [long]$started; Process = $Proc }
+}
+
+# The same for a process number, or $null when there is no such process.
 function Get-WorkerProcessInfo([int]$ProcessId) {
     if ($ProcessId -le 0) { return $null }
-    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-    if (-not $proc) { return $null }
-    $started = 0
-    try { $started = $proc.StartTime.ToUniversalTime().Ticks } catch { }
-    return @{ Name = $proc.ProcessName; Path = "$($proc.Path)"; StartTicks = [long]$started }
+    return Get-WorkerProcessInfoOf (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)
+}
+
+# Whether $Path is inside the directory $Root (not a sibling that merely
+# starts with the same characters, such as C:\pagespeed_optimizer2).
+function Test-PathUnderRoot([string]$Path, [string]$Root) {
+    if (-not $Path -or -not $Root) { return $false }
+    $prefix = $Root.TrimEnd('\') + '\'
+    return $Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)
 }
 
 # The owner record, or $null when it is missing or does not parse.
@@ -72,7 +96,7 @@ function Write-WorkerOwner([string]$Path, [int]$ProcessId, [long]$StartTicks) {
         runner = (Get-WorkerRunnerId)
         job = (Get-WorkerJobId)
     }
-    ($record | ConvertTo-Json -Compress) | Out-File -FilePath $Path -Encoding ascii
+    ($record | ConvertTo-Json -Compress) | Out-File -FilePath $Path -Encoding ascii -ErrorAction Stop
 }
 
 # Whether $Info is the worker $Owner describes: a factory_worker run from
@@ -80,9 +104,8 @@ function Write-WorkerOwner([string]$Path, [int]$ProcessId, [long]$StartTicks) {
 function Test-WorkerIsRecorded($Owner, $Info, [string]$Root) {
     if (-not $Owner -or -not $Info) { return $false }
     if ($Info.Name -ne 'factory_worker') { return $false }
-    if (-not $Info.Path -or -not $Info.Path.StartsWith($Root, [System.StringComparison]::OrdinalIgnoreCase)) {
-        return $false
-    }
+    if (-not (Test-PathUnderRoot $Info.Path $Root)) { return $false }
+    if ($Owner.StartTicks -le 0) { return $false }
     return [Math]::Abs($Info.StartTicks - $Owner.StartTicks) -lt 10000000
 }
 
@@ -129,4 +152,66 @@ function Get-WorkerVerdict {
     }
     if ($Owner.Runner -eq $Runner) { return 'stale' }
     return 'foreign'
+}
+
+# --- the files and processes under one root ---
+
+function Remove-WorkerRecord([string]$PidFile, [string]$OwnerFile) {
+    Remove-Item -LiteralPath $PidFile -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $OwnerFile -Force -ErrorAction SilentlyContinue
+}
+
+# The verdict on what runs from $Root now, from the owner record and the live
+# processes only (see the rule above). Returns @{ Verdict; Owner }.
+function Get-RootWorkerVerdict([string]$Mode, [string]$Root, [string]$PidFile, [string]$OwnerFile) {
+    $owner = Read-WorkerOwner $OwnerFile
+    $recorded = if ($owner) { Get-WorkerProcessInfo $owner.Pid } else { $null }
+    $running = @(Get-Process -Name factory_worker -ErrorAction SilentlyContinue |
+        Where-Object { Test-PathUnderRoot "$($_.Path)" $Root } |
+        ForEach-Object { Get-WorkerProcessInfoOf $_ } | Where-Object { $_ })
+    $verdict = Get-WorkerVerdict -Mode $Mode -Owner $owner -Recorded $recorded -Running $running `
+        -PidFilePresent (Test-Path -LiteralPath $PidFile) -Root $Root `
+        -Runner (Get-WorkerRunnerId) -Job (Get-WorkerJobId)
+    return @{ Verdict = $verdict; Owner = $owner }
+}
+
+# Ends a process through its own object, and waits for it.
+function Stop-WorkerProcess($Proc) {
+    if (-not $Proc -or $Proc.HasExited) { return }
+    try { $Proc.Kill() } catch { }
+    [void]$Proc.WaitForExit(15000)
+}
+
+# Stops the recorded worker after checking, right before the signal, that the
+# number still names it (name, path under $Root, start time); the process is
+# ended through the very object that was checked.
+function Stop-RecordedWorker($Owner, [string]$Root, [string]$PidFile, [string]$OwnerFile) {
+    $info = Get-WorkerProcessInfo $Owner.Pid
+    if (Test-WorkerIsRecorded $Owner $info $Root) {
+        Stop-WorkerProcess $info.Process
+        Write-Host "stopped the optimizer worker (pid $($Owner.Pid))"
+    } else {
+        Write-Host "the optimizer worker (pid $($Owner.Pid)) was already gone"
+    }
+    Remove-WorkerRecord $PidFile $OwnerFile
+}
+
+# Writes the pid file and the owner record of a worker just launched, as
+# $Proc (the object Start-Process returned). When either cannot be written,
+# or the start time cannot be read, the worker would run unrecorded: it is
+# ended through $Proc, the files are removed, and $false is returned.
+function Register-LaunchedWorker($Proc, [string]$PidFile, [string]$OwnerFile) {
+    try {
+        $ticks = [long]0
+        try { $ticks = [long]$Proc.StartTime.ToUniversalTime().Ticks } catch { }
+        if ($ticks -le 0) { throw "its start time cannot be read" }
+        "$($Proc.Id)" | Out-File -FilePath $PidFile -Encoding ascii -ErrorAction Stop
+        Write-WorkerOwner $OwnerFile $Proc.Id $ticks
+        return $true
+    } catch {
+        Write-Host "::error::could not record the optimizer worker (pid $($Proc.Id)): $($_.Exception.Message); it is stopped"
+        Stop-WorkerProcess $Proc
+        Remove-WorkerRecord $PidFile $OwnerFile
+        return $false
+    }
 }
