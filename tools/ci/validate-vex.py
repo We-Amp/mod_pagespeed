@@ -236,6 +236,9 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
         if not isinstance(products, list) or not products:
             fail(path, f"statements[{i}].products must be a non-empty array")
             return False
+        # Every status, `fixed` included: apply-vex.py suppresses findings
+        # for both `not_affected` and `fixed`, so both must stop applying
+        # when the package moves.
         for prod in products:
             pid = prod.get("@id") if isinstance(prod, dict) else prod
             if not product_has_version(pid):
@@ -417,6 +420,30 @@ def self_test() -> int:
          _vex_doc("x", product="pkg:npm/%40nuxt/schema@3.21.12"), False, _SBOM),
         ("product the SBOM does not list is not checked",
          _vex_doc("x", product="pkg:npm/example@1.0.0"), True, _SBOM),
+        # `fixed` suppresses a finding in apply-vex.py just like
+        # `not_affected`, so its products are held to the same two checks:
+        # a version, and exactly the SBOM purl for a package the SBOM lists.
+        ("fixed at the SBOM purl passes",
+         _vex_doc("x", status="fixed",
+                  product="pkg:github/PCRE2Project/pcre2@pcre2-10.49"), True,
+         _SBOM),
+        ("fixed at the SBOM versionInfo fails",
+         _vex_doc("x", status="fixed",
+                  product="pkg:github/PCRE2Project/pcre2@10.49"), False, _SBOM),
+        ("fixed without a version fails",
+         _vex_doc("x", status="fixed", product="pkg:generic/aom"), False,
+         _SBOM),
+        # A package the SBOM does not list: only the version check sees it.
+        ("fixed without a version, not in the SBOM, fails",
+         _vex_doc("x", status="fixed", product="pkg:npm/example"), False,
+         _SBOM),
+        ("fixed at another version fails",
+         _vex_doc("x", status="fixed", product="pkg:generic/aom@v3.11.0"),
+         False, _SBOM),
+        ("fixed at the commit versionInfo fails",
+         _vex_doc("x", status="fixed",
+                  product="pkg:generic/aom@3b624af45b86646a20b11a9ff803aeae588cdee6"),
+         False, _SBOM),
     ]
     failed = []
     with tempfile.TemporaryDirectory() as d:
