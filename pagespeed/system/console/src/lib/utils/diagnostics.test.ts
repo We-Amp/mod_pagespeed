@@ -278,6 +278,25 @@ describe("diagnosticsText", () => {
 });
 
 describe("redactConfig", () => {
+  it("leaves no DaemonHtmlCachePolicy pattern in a bundle, on any line", () => {
+    const patterns = ["/cart*", "/account/private-orders/*", "/members-only*", "/secret-launch/*"];
+    const config = [
+      "Options",
+      "  DaemonHtmlCache (dhc)  serve-cached-html",
+      `  DaemonHtmlCachePolicy (dhcp)  ${patterns[0]} off ${patterns[1]} off ${patterns[2]} off`,
+      `  DaemonHtmlCachePolicyRefused (dhcpr)  ${patterns[3]} of: unknown key of`,
+      "  FileCachePath (afcp)  /var/cache/x",
+    ].join("\n");
+    const redacted = redactConfig(config);
+    expect(redacted).toContain("  DaemonHtmlCachePolicy (dhcp)  [redacted]");
+    expect(redacted).toContain("  DaemonHtmlCachePolicyRefused (dhcpr)  [redacted]");
+    expect(redacted).toContain("  FileCachePath (afcp)  /var/cache/x");
+    const bundle = diagnosticsText(data({ configText: config }), WHOLE, { queryStrings: false, configText: true });
+    for (const p of patterns) {
+      expect(redacted.includes(p), p).toBe(false);
+      expect(bundle.includes(p), p).toBe(false);
+    }
+  });
   it("keeps only the values of options known to be safe to share, in the module's option list", () => {
     expect(redactConfig("  FileCachePath (afcp)  /var/cache/x\n  SslCertDirectory (assld)  /etc/ssl")).toBe(
       "  FileCachePath (afcp)  /var/cache/x\n  SslCertDirectory (assld)  /etc/ssl",

@@ -342,6 +342,39 @@ cc_library(
     visibility = ["//visibility:public"],
 )
 
+# DaemonHtmlCachePolicy: the parser and matcher of the HTML cache's per-path
+# rules.  Pure, so RewriteOptions can check a line when it reads it.
+cc_library(
+    name = "daemon_html_path_rules",
+    srcs = ["daemon_html_path_rules.cc"],
+    hdrs = ["daemon_html_path_rules.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "@boringssl//:crypto",
+    ],
+)
+
+# Memory-safety harness for the DaemonHtmlCachePolicy parser and matcher.
+# Default build: deterministic main() that replays the files named on the
+# command line; -DDAEMON_HTML_PATH_RULES_LIBFUZZER exposes
+# LLVMFuzzerTestOneInput for -fsanitize=fuzzer. DEFAULT-OFF via the `manual`
+# tag, like the other fuzz harnesses; the seed replay also runs as
+# //test/pagespeed/system:daemon_html_path_rules_fuzz_replay_test.
+#   bazel run --config=clang-asan -c opt //pagespeed/system:daemon_html_path_rules_fuzz -- \
+#       test/pagespeed/system/testdata/path_rules_seeds/*
+exports_files(["daemon_html_path_rules_fuzz.cc"])
+
+cc_binary(
+    name = "daemon_html_path_rules_fuzz",
+    srcs = ["daemon_html_path_rules_fuzz.cc"],
+    tags = ["manual"],
+    deps = [
+        ":daemon_html_path_rules",
+        "//pagespeed/kernel/base:pagespeed_base",
+    ],
+)
+
 # The HTML cache engine: store, Markdown serve and purge fence for every port,
 # with every policy verdict from the library through the run-time binding.
 # The same LICENSING BOUNDARY as :daemon_adapter applies.
@@ -355,6 +388,7 @@ cc_library(
         ":daemon_html_agent_class",
         ":daemon_html_breaker",
         ":daemon_html_decision_log",
+        ":daemon_html_path_rules",
         ":daemon_html_purge_observer",
         ":daemon_html_serve_gaps",
         ":daemon_markdown_reasons",

@@ -499,6 +499,8 @@ class RewriteOptions {
   static const char kDaemonHtmlCacheIgnoreCookie[];
   static const char kDaemonHtmlCacheIgnoreCookies[];
   static const char kDaemonHtmlCacheMaxAge[];
+  static const char kDaemonHtmlCachePolicy[];
+  static const char kDaemonHtmlCachePolicyRefused[];
   static const char kDaemonHtmlCacheServeScope[];
   static const char kDaemonHtmlMaxBytes[];
   static const char kRulePackRequireSigned[];
@@ -3073,6 +3075,28 @@ class RewriteOptions {
   const GoogleString& daemon_html_cache_ignore_cookie() const {
     return daemon_html_cache_ignore_cookie_.value();
   }
+  // The DaemonHtmlCachePolicy rules of the scope that set them, in
+  // configuration order, on one line: pattern and canonical key list
+  // alternating, separated by single spaces (daemon_html_path_rules.h).  A
+  // scope that sets any rule replaces the inherited list, whole.
+  const GoogleString& daemon_html_cache_policy() const {
+    return daemon_html_cache_policy_.value();
+  }
+  bool daemon_html_cache_policy_was_set() const {
+    return daemon_html_cache_policy_.was_set();
+  }
+  // The first DaemonHtmlCachePolicy line refused in this configuration, with
+  // the reason; empty when none was.  Every refusal sets it, so a server
+  // that logs and skips a refused line (IIS) still knows the list is not
+  // the one written: the HTML cache engine then stores and serves nothing.
+  // Apache and nginx refuse the configuration itself instead.
+  const GoogleString& daemon_html_cache_policy_refused() const {
+    return daemon_html_cache_policy_refused_.value();
+  }
+  // Records a refused DaemonHtmlCachePolicy line (`line` and `reason`) unless
+  // one is recorded already, for a server that refuses such a line before
+  // it reaches these options (an IIS match block, too many arguments).
+  void RefuseDaemonHtmlCachePolicy(StringPiece line, StringPiece reason);
   int64 daemon_html_max_bytes() const { return daemon_html_max_bytes_.value(); }
   void set_daemon_html_max_bytes(int64 x) {
     set_option(x, &daemon_html_max_bytes_);
@@ -3451,6 +3475,10 @@ class RewriteOptions {
   // Whether a DaemonHtmlCacheIgnoreCookie value is one cookie name, or a
   // prefix of one followed by '*'.
   static bool IsValidDaemonHtmlCacheIgnoreCookie(StringPiece value);
+  // One DaemonHtmlCachePolicy line: false, with *msg, when it is refused
+  // (and the refusal recorded, see daemon_html_cache_policy_refused()).
+  bool AddDaemonHtmlCachePolicy(StringPiece pattern, StringPiece keys,
+                                GoogleString* msg);
 
   // An option name that is no longer accepted at all (a configuration that
   // sets it fails to load), with what to do instead.
@@ -4699,6 +4727,8 @@ class RewriteOptions {
   Option<DaemonHtmlCacheCredentialed> daemon_html_cache_credentialed_;
   Option<bool> daemon_html_cache_ignore_cookies_;
   Option<GoogleString> daemon_html_cache_ignore_cookie_;
+  Option<GoogleString> daemon_html_cache_policy_;
+  Option<GoogleString> daemon_html_cache_policy_refused_;
   Option<int64> daemon_html_max_bytes_;
   Option<bool> rule_pack_require_signed_;
   // Sorted by key id. Not an Option: merged key by key, not part of the

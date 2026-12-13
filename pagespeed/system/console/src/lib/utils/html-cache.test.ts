@@ -297,6 +297,8 @@ describe("serve-variants", () => {
       "internal_refused", "internal_stored", "internal_served_html", "restored_stamp_mismatch",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
+      "fallthrough_rule_off", "fallthrough_rule_noncanonical", "refused_rule_off", "refused_rule_noncanonical",
+      "removed_rule_off",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
     ].map((n) => `daemon_html_${n}`);
     const markdown = [
@@ -692,6 +694,12 @@ describe("htmlCacheGaps", () => {
     const gaps = htmlCacheGaps(gauges({ module_report_only: NOW_S, logdir_unset: NOW_S }), NOW_MS);
     expect(gaps.blocking).toEqual([]);
     expect(gaps.notes.map((g) => g.code)).toEqual(["module_report_only", "logdir_unset"]);
+  });
+
+  it("names a refused DaemonHtmlCachePolicy line as blocking", () => {
+    const gaps = htmlCacheGaps(gauges({ policy_rule_refused: NOW_S }), NOW_MS);
+    expect(gaps.blocking.map((g) => g.code)).toEqual(["policy_rule_refused"]);
+    expect(gaps.blocking[0]!.fix).toContain("DaemonHtmlCachePolicy");
   });
 
   it("reads a malformed gauge as not set", () => {

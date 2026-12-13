@@ -128,6 +128,7 @@ VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSo
 # worker_agent_optimize_off|blocking|the optimizer runs with agent optimization off|Start the optimizer with --agent-optimize (Docker: PAGESPEED_AGENT_OPTIMIZE=true) and restart it.
 # worker_html_mode|blocking|the optimizer does not derive Markdown copies of stored pages|Upgrade pagespeed-optimizer (C API 1.17 derives them in html_mode full), or set html_mode to markdown-static on the optimizer.
 # logdir_unset|advisory|LogDir is not set, so the decision log is off|Set LogDir to a directory the web server user can write, for the decision log.
+# policy_rule_refused|blocking|a DaemonHtmlCachePolicy line was refused, so the HTML cache stores and serves nothing|Correct or remove the refused DaemonHtmlCachePolicy line named in the server's log, then restart the web server.
 # restart_order|advisory|the web server still uses an optimizer library that was replaced|Restart pagespeed-optimizer, then restart (not reload) the web server.
 # END SERVE GAP TABLE
 SERVE_GAPS=$(sed -n '/^# BEGIN SERVE GAP TABLE$/,/^# END SERVE GAP TABLE$/p' "$0" 2>/dev/null | sed -n 's/^# \([a-z_0-9]*|.*\)$/\1/p') || SERVE_GAPS=""
@@ -2112,10 +2113,10 @@ exit "$EXIT"
 #: CustomFetchHeader CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
 #: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
-#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
-#: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
-#: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
-#: DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
+#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCachePolicy
+#: DaemonHtmlCachePolicyRefused DaemonHtmlCacheServeScope DaemonHtmlMaxBytes
+#: DaemonServeHonorRequestFreshness DaemonServeStoredEncodings DaemonSocketPath
+#: DaemonVolumePath DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
 #: DisableBackgroundFetchesForBots DisableFilters DisableRewriteOnNoTransform
 #: Disallow DocumentImageInlineMaxBytes Domain DomainRewriteCookies
 #: DomainRewriteHyperlinks DomainShardCount DownstreamCachePurgeLocationPrefix
@@ -2233,17 +2234,17 @@ exit "$EXIT"
 #: ConsolePath CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
 #: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
-#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
-#: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
-#: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
-#: FetcherTimeoutMs FetchHttps FetchProxy FileCachePath FileCacheSizeKb
-#: FileCacheSmallTierPercent FlushHtml ForceCaching GeneratedFilePrefix
-#: HonorCsp HttpCacheCompressionLevel ImgMaxRewritesAtOnce InheritVHostConfig
-#: InPlaceSMaxAgeSec LoadFromFile LoadFromFileMatch LoadFromFileRule
-#: LoadFromFileRuleMatch LogBackgroundRewrite LogDir LRUCacheByteLimit
-#: LRUCacheKbPerProcess MaxCacheableContentLength MemcachedServers
-#: MemcachedThreads MemcachedTimeoutUs MessageBufferSize MessagesPath
-#: NegativeDeadlineFetchWaitMs ProactiveResourceFreshening
+#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCachePolicy
+#: DaemonHtmlCachePolicyRefused DaemonHtmlCacheServeScope DaemonHtmlMaxBytes
+#: DaemonServeHonorRequestFreshness DaemonServeStoredEncodings DaemonSocketPath
+#: DaemonVolumePath FetcherTimeoutMs FetchHttps FetchProxy FileCachePath
+#: FileCacheSizeKb FileCacheSmallTierPercent FlushHtml ForceCaching
+#: GeneratedFilePrefix HonorCsp HttpCacheCompressionLevel ImgMaxRewritesAtOnce
+#: InheritVHostConfig InPlaceSMaxAgeSec LoadFromFile LoadFromFileMatch
+#: LoadFromFileRule LoadFromFileRuleMatch LogBackgroundRewrite LogDir
+#: LRUCacheByteLimit LRUCacheKbPerProcess MaxCacheableContentLength
+#: MemcachedServers MemcachedThreads MemcachedTimeoutUs MessageBufferSize
+#: MessagesPath NegativeDeadlineFetchWaitMs ProactiveResourceFreshening
 #: RateLimitBackgroundFetches RedisDatabaseIndex RedisPassword
 #: RedisReconnectionDelayMs RedisServer RedisTimeoutUs RedisTTLSec RedisUser
 #: RemoteConfigurationTimeoutMs RewriteUncacheableResources RslCapDirectoryHost

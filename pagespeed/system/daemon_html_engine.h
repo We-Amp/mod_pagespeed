@@ -94,6 +94,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
+#include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_markdown_reasons.h"
@@ -477,6 +478,11 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   // page again).  Apache: the note pagespeed-html-cache; nginx: the variable
   // $pagespeed_html_cache.  Never sent to the client.
   virtual void NoteHtmlCacheAnswer(const char* /*answer*/) {}
+  // Which DaemonHtmlCachePolicy rule matched this request's path, for the
+  // server's access log: "<index>:<id>" (DaemonHtmlRuleLogValue), never the
+  // pattern.  Apache: the note pagespeed-html-cache-rule; nginx: the
+  // variable $pagespeed_html_cache_rule.  Not called when no rule matched.
+  virtual void NoteHtmlCacheRule(const GoogleString& /*rule*/) {}
 };
 
 // The optimizer's shared volume, through the run-time binding.
@@ -943,6 +949,15 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // configuration (not from the engines created so far): the global purge
     // epoch is written for each of them.  Empty means `site` alone.
     std::vector<GoogleString> epoch_sites;
+    // DaemonHtmlCachePolicy (FillDaemonHtmlPathRules): the virtual host's
+    // rules, first match decides.  With any rule, a path that is not in
+    // canonical form is kept out of the cache too (rule_noncanonical).
+    std::vector<DaemonHtmlPathRule> path_rules;
+    // The first refused DaemonHtmlCachePolicy line and its reason, or empty
+    // (RewriteOptions::daemon_html_cache_policy_refused).  When set, the
+    // engine runs report-only whatever `mode` says, and names the gap
+    // policy_rule_refused: the rules in force are not the ones written.
+    GoogleString policy_rule_refused;
   };
 
   struct Deps {
@@ -1189,6 +1204,31 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   struct Counters;
   struct StoreVerdict;
   struct RequestPolicy;
+
+  // What the DaemonHtmlCachePolicy rules say about one request's path.
+  struct PagePolicy {
+    // The index of the rule that matched, or -1, and its id.
+    int rule = -1;
+    uint32_t rule_id = 0;
+    // "rule_off" or "rule_noncanonical" when the path is kept out of the
+    // HTML cache, nullptr otherwise.
+    const char* off_reason = nullptr;
+  };
+  PagePolicy ResolvePagePolicy(const DaemonHtmlRequestFacts& facts) const;
+  // Tells the port, for its access log, which rule matched (none: nothing).
+  static void NoteRule(const PagePolicy& page, DaemonHtmlPort* port);
+  // Counts and logs a store an off rule (or a non-canonical path) refused.
+  void NoteRuleRefused(const DaemonHtmlRequestFacts& facts,
+                       const PagePolicy& page, const char* mode);
+  // Removes the page stored for a path an off rule now covers, at a clean
+  // GET: the gates of MaybeRemoveOnRefusal, at most once a minute per key.
+  void RemoveForRule(const DaemonHtmlRequestFacts& facts, DaemonHtmlPort* port);
+  // The decision line's `rule` value for a request path: the rule that
+  // matched, only for a library whose grammar has the key; else empty.
+  GoogleString RuleLogField(const GoogleString& path) const;
+  // A plain GET nothing about the client changes the answer of: the only
+  // request whose response removes a stored page.
+  static bool CleanRequestForRemoval(const DaemonHtmlRequestFacts& facts);
 
   // The credentialed policy, the request guard and the cookie classes of one
   // request (C API 1.15 only; see RequestPolicy).
@@ -1511,9 +1551,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
 };
 
 // Copies the serve-cached-html settings (scope, cap, credentialed policy,
-// ignore list) from `options` into `config`.
+// ignore list) and the path rules (FillDaemonHtmlPathRules) from `options`
+// into `config`.
 void FillDaemonHtmlServeSettings(const RewriteOptions& options,
                                  DaemonHtmlEngine::Config* config);
+
+// Copies the DaemonHtmlCachePolicy rules, and the refusal of a line, from
+// `options` into `config`.  Stored rules that cannot be read again (never
+// expected: each line was checked as it was read) count as a refusal.
+void FillDaemonHtmlPathRules(const RewriteOptions& options,
+                             DaemonHtmlEngine::Config* config);
+
+// The decision-log value naming a rule: "<index>:<id as 8 hex digits>".
+GoogleString DaemonHtmlRuleLogValue(int index, uint32_t id);
 
 // A RewriteOptions::DaemonHtmlIgnoreCookieCheck backed by the optimizer
 // library under its default name, loaded for each check and released after
@@ -1565,7 +1615,10 @@ bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
-    Timer* timer, MessageHandler* handler, bool agent_optimize = false);
+    Timer* timer, MessageHandler* handler, bool agent_optimize = false,
+    // The configuration, for its DaemonHtmlCachePolicy rules, so that an
+    // off rule shapes the report too; none: no rules.
+    const RewriteOptions* options = nullptr);
 
 }  // namespace net_instaweb
 

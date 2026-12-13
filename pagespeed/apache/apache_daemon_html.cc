@@ -48,6 +48,9 @@ const char kUnsafeReportedNote[] = "mod_pagespeed_daemon_html_unsafe";
 // "stale"), on the client request's notes, and the access-log note.
 const char kGraceDecisionNote[] = "mod_pagespeed_daemon_html_grace";
 const char kHtmlCacheAnswerNote[] = "pagespeed-html-cache";
+// Which DaemonHtmlCachePolicy rule matched, "<index>:<id>", for a LogFormat
+// (%{pagespeed-html-cache-rule}n).
+const char kHtmlCacheRuleNote[] = "pagespeed-html-cache-rule";
 // On the request that reported it: the request that answers.
 const char kUnsafeReporterNote[] = "mod_pagespeed_daemon_html_unsafe_reporter";
 // mod_ssl's variable lookup, as it registers it (mod_ssl.h).
@@ -874,6 +877,13 @@ void ApacheDaemonHtmlPort::NoteHtmlCacheAnswer(const char* answer) {
   apr_table_setn(const_cast<request_rec*>(ClientRequest(r_))->notes,
                  kHtmlCacheAnswerNote, value);
   apr_table_setn(r_->notes, kHtmlCacheAnswerNote, value);
+}
+
+void ApacheDaemonHtmlPort::NoteHtmlCacheRule(const GoogleString& rule) {
+  // Copied: the value outlives this call in the tables.
+  apr_table_set(const_cast<request_rec*>(ClientRequest(r_))->notes,
+                kHtmlCacheRuleNote, rule.c_str());
+  apr_table_set(r_->notes, kHtmlCacheRuleNote, rule.c_str());
 }
 
 void ApacheRemoveContentFilters(request_rec* r) {

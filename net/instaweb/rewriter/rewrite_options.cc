@@ -53,6 +53,7 @@
 #include "pagespeed/kernel/http/request_headers.h"
 #include "pagespeed/kernel/http/semantic_type.h"
 #include "pagespeed/kernel/http/user_agent_matcher.h"
+#include "pagespeed/system/daemon_html_path_rules.h"
 
 namespace net_instaweb {
 
@@ -308,6 +309,9 @@ const char RewriteOptions::kDaemonHtmlCacheIgnoreCookie[] =
 const char RewriteOptions::kDaemonHtmlCacheIgnoreCookies[] =
     "DaemonHtmlCacheIgnoreCookies";
 const char RewriteOptions::kDaemonHtmlCacheMaxAge[] = "DaemonHtmlCacheMaxAge";
+const char RewriteOptions::kDaemonHtmlCachePolicy[] = "DaemonHtmlCachePolicy";
+const char RewriteOptions::kDaemonHtmlCachePolicyRefused[] =
+    "DaemonHtmlCachePolicyRefused";
 const char RewriteOptions::kDaemonHtmlCacheServeScope[] =
     "DaemonHtmlCacheServeScope";
 const char RewriteOptions::kDaemonHtmlMaxBytes[] = "DaemonHtmlMaxBytes";
@@ -1609,6 +1613,24 @@ void RewriteOptions::AddProperties() {
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
+  // Not safe to print: a rule's pattern names a path the operator may keep
+  // to themselves, so it never goes into a page's debug output.  No help
+  // text here: a rule takes two arguments (ParseAndSetOptionFromName2), so
+  // Apache registers it from its hand-written table
+  // (apache_directive_table.h), which carries the help, and not as the
+  // one-argument directive every option with help text becomes.
+  AddBaseProperty(GoogleString(), &RewriteOptions::daemon_html_cache_policy_,
+                  "dhcp", kDaemonHtmlCachePolicy, kServerScope, nullptr, false);
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
+  // No help text, so no server registers it as a directive: set by the
+  // DaemonHtmlCachePolicy lines that are refused (see
+  // daemon_html_cache_policy_refused()).  Its value quotes the refused line.
+  AddBaseProperty(GoogleString(),
+                  &RewriteOptions::daemon_html_cache_policy_refused_, "dhcpr",
+                  kDaemonHtmlCachePolicyRefused, kServerScope, nullptr, false);
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
   AddBaseProperty(int64{5} * 1024 * 1024,
                   &RewriteOptions::daemon_html_max_bytes_, "dhmb",
                   kDaemonHtmlMaxBytes, kServerScope,
@@ -2819,6 +2841,41 @@ void RewriteOptions::SetDaemonHtmlIgnoreCookieCheck(
   daemon_html_ignore_cookie_check.store(check, std::memory_order_release);
 }
 
+void RewriteOptions::RefuseDaemonHtmlCachePolicy(StringPiece line,
+                                                 StringPiece reason) {
+  if (!daemon_html_cache_policy_refused_.value().empty()) return;
+  set_option(StrCat(line, ": ", reason), &daemon_html_cache_policy_refused_);
+}
+
+bool RewriteOptions::AddDaemonHtmlCachePolicy(StringPiece pattern,
+                                              StringPiece keys,
+                                              GoogleString* msg) {
+  const GoogleString line = StrCat(pattern, " ", keys);
+  // Each line adds a rule; the first line of a scope replaces the inherited
+  // list, as DaemonHtmlCacheIgnoreCookie does.
+  const GoogleString rules = daemon_html_cache_policy_.was_set()
+                                 ? daemon_html_cache_policy_.value()
+                                 : GoogleString();
+  GoogleString reason;
+  DaemonHtmlPathRule rule;
+  if (DaemonHtmlPathRuleCount(rules) >= DaemonHtmlPathRule::kMaxRules) {
+    reason =
+        StrCat("at most ",
+               IntegerToString(static_cast<int>(DaemonHtmlPathRule::kMaxRules)),
+               " rules per server or virtual host");
+  } else if (!ParseDaemonHtmlPathRule(pattern, keys, &rule, &reason)) {
+    // The reason is set.
+  } else {
+    set_option(
+        StrCat(rules, rules.empty() ? "" : " ", rule.pattern, " ", rule.keys),
+        &daemon_html_cache_policy_);
+    return true;
+  }
+  RefuseDaemonHtmlCachePolicy(line, reason);
+  *msg = StrCat(kDaemonHtmlCachePolicy, " ", line, ": ", reason);
+  return false;
+}
+
 bool RewriteOptions::IsValidDaemonHtmlCacheIgnoreCookie(StringPiece value) {
   if (value.empty()) return false;
   if (value.ends_with("*")) value.remove_suffix(1);
@@ -2972,6 +3029,10 @@ RewriteOptions::OptionSettingResult RewriteOptions::ParseAndSetOptionFromName2(
     if (!AddRulePackTrustKey(arg1, arg2, msg)) {
       result = RewriteOptions::kOptionValueInvalid;
     }
+  } else if (StringCaseEqual(name, kDaemonHtmlCachePolicy)) {
+    if (!AddDaemonHtmlCachePolicy(arg1, arg2, msg)) {
+      result = RewriteOptions::kOptionValueInvalid;
+    }
   } else if (StringCaseEqual(name, kLoadFromFile)) {
     file_load_policy()->Associate(arg1, arg2);
   } else if (StringCaseEqual(name, kLoadFromFileMatch)) {
@@ -3032,6 +3093,15 @@ RewriteOptions::OptionSettingResult RewriteOptions::ParseAndSetOptionFromName3(
     } else {
       AddUrlValuedAttribute(arg1, arg2, category);
     }
+  } else if (StringCaseEqual(name, kDaemonHtmlCachePolicy)) {
+    // An unquoted key list with a space in it: one spelling only.
+    const GoogleString line = StrCat(arg1, " ", arg2, " ", arg3);
+    const GoogleString reason =
+        "separate keys with commas and no spaces, for example "
+        "default-max-age=600,grace=86400";
+    RefuseDaemonHtmlCachePolicy(line, reason);
+    *msg = StrCat(kDaemonHtmlCachePolicy, ": ", reason);
+    result = RewriteOptions::kOptionValueInvalid;
   } else if (StringCaseEqual(name, kLibrary)) {
     // Library bytes md5 canonical_url
     // Examples:
@@ -3121,6 +3191,14 @@ RewriteOptions::OptionSettingResult RewriteOptions::SetOptionFromNameInternal(
         }
         set_option(seconds, &daemon_html_cache_grace_);
         return kOptionOk;
+      } else if (option == &daemon_html_cache_policy_) {
+        // A rule is two arguments (ParseAndSetOptionFromName2).
+        const GoogleString reason =
+            StrCat("takes a path pattern and a key list, for example ",
+                   kDaemonHtmlCachePolicy, " /cart* off");
+        RefuseDaemonHtmlCachePolicy(value, reason);
+        StrAppend(error_detail, kDaemonHtmlCachePolicy, " ", reason);
+        return kOptionValueInvalid;
       } else if (option == &daemon_html_cache_ignore_cookie_) {
         if (!IsValidDaemonHtmlCacheIgnoreCookie(value)) {
           StrAppend(error_detail, kDaemonHtmlCacheIgnoreCookie,
