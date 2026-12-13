@@ -3323,6 +3323,11 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\fetch-vendor-tarball_test.ps1"
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::fetch-vendor-tarball self-test failed (exit $LASTEXITCODE)"; exit 1 }
 
+      - name: Zero-copy gate verdict script - self-test
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Test-ZeroCopyGateResult_test.ps1"
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Test-ZeroCopyGateResult self-test failed (exit $LASTEXITCODE)"; exit 1 }
+
       - name: Prune the vendor download directory
         if: needs.vendor.outputs.channel == 'hub'
         continue-on-error: true
