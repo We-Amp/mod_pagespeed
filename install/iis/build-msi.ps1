@@ -172,9 +172,11 @@ if ($LASTEXITCODE -ne 0) {
 # --- Check the licence files in the package ---
 # The File table names each installed file "short|long" (or just the name);
 # a lost notice file fails the build rather than shipping.
-# Direct method calls with plain typed arguments: Windows PowerShell 5.1 passes
-# a PSObject-wrapped value through InvokeMember as a VARIANT the installer
-# object cannot coerce (DISP_E_TYPEMISMATCH), and OpenDatabase wants a full path.
+# Direct method calls with typed arguments: under Windows PowerShell 5.1 the
+# InvokeMember form failed here with DISP_E_TYPEMISMATCH at OpenDatabase, and
+# these calls work. The likely mechanism is the path from Join-Path reaching
+# InvokeMember's object[] without being unwrapped to a plain string. The path
+# is resolved to a full one because OpenDatabase wants that.
 $msiFullPath = [string](Resolve-Path -LiteralPath $MsiPath).ProviderPath
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase($msiFullPath, [int]0)
