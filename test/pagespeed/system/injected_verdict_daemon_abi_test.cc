@@ -107,7 +107,10 @@ TEST_F(InjectedVerdictDaemonAbiTest, EveryServeVerdictCanBeInjected) {
   EXPECT_STREQ("path", fake_->HtmlServeReasonName(26));
   // And the 1.16 one.
   EXPECT_STREQ("no_acceptable_encoding", fake_->HtmlServeReasonName(27));
-  EXPECT_EQ(nullptr, fake_->HtmlServeReasonName(28));
+  // And the 1.18 ones.
+  EXPECT_STREQ("stale_grace", fake_->HtmlServeReasonName(28));
+  EXPECT_STREQ("stale_if_error", fake_->HtmlServeReasonName(29));
+  EXPECT_EQ(nullptr, fake_->HtmlServeReasonName(30));
   EXPECT_EQ(nullptr, fake_->HtmlServeReasonName(-1));
 
   // A malformed-call answer is injectable too, and then nothing is written.

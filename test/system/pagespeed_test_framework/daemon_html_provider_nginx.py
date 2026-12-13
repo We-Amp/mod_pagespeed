@@ -142,6 +142,8 @@ HASH_BYTES = 32
 # FastCGI responder (fastcgi_pass), in the named shape:
 #   wordpress                 location / { try_files $uri $uri/
 #                             /fc/index.php?$args; } and location ~ \.php$
+#   wordpress-short           the same, falling back to /fc/short.php (fresh
+#                             9 s)
 #   wordpress-target-denied   the same, with deny all in the .php location
 #   wordpress-target-auth     the same, with auth_basic in the .php location
 #   client-denied             the same, with location /blog/ denying all
@@ -179,7 +181,7 @@ HASH_BYTES = 32
 #                             try_files
 #   rewrite-break-hop         rewrite ... break in the .php location
 FRONT_CONTROLLER_SHAPES = frozenset([
-    "wordpress", "wordpress-target-denied", "wordpress-target-auth",
+    "wordpress", "wordpress-short", "wordpress-target-denied", "wordpress-target-auth",
     "client-denied", "drupal", "index", "header-keyed", "ua-keyed",
     "residual-env", "first-pass-remap", "second-pass-remap",
     "recursive-error-page", "error-page", "named-location",
@@ -1395,7 +1397,7 @@ class NginxProvider(conf.Provider):
         os.makedirs(os.path.join(root, "fc"), exist_ok=True)
         # The script files try_files and index look for; their content is
         # never read (the gateway asks the responder).
-        for name in ("index.php", "alt.php"):
+        for name in ("index.php", "alt.php", "short.php"):
             with open(os.path.join(root, "fc", name), "w") as f:
                 f.write("")
         http = ""
@@ -1406,7 +1408,9 @@ class NginxProvider(conf.Provider):
         # The row's own map variable (each row's configuration is new).
         var = "$fc_target_" + self.fragment.split("-")[1]
         own_php = False
-        if shape == "wordpress-target-denied":
+        if shape == "wordpress-short":
+            client = "try_files $uri $uri/ /fc/short.php?$args;"
+        elif shape == "wordpress-target-denied":
             php_extra = "deny all;"
         elif shape == "wordpress-target-auth":
             php_extra = ('auth_basic "lane";\n            '
@@ -1605,6 +1609,7 @@ class NginxProvider(conf.Provider):
         lines: List[str] = []
         directives = (("serve_scope", "DaemonHtmlCacheServeScope", str),
                       ("max_age_s", "DaemonHtmlCacheMaxAge", int),
+                      ("grace_s", "DaemonHtmlCacheGrace", int),
                       ("agent_default_max_age_s",
                        "DaemonHtmlCacheAgentDefaultMaxAge", int),
                       ("max_bytes", "DaemonHtmlMaxBytes", int),

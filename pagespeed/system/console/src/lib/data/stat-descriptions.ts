@@ -158,6 +158,28 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Times the circuit breaker's record could not be read, so the site ran report-only. Expected to stay at zero; shown as a warning.",
   daemon_html_trip_write_failed:
     "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
+  daemon_html_served_stale_grace_html:
+    "Stored pages answered past their lifetime, inside the DaemonHtmlCacheGrace window, while a later request refreshes them. Part of the stored pages served.",
+  daemon_html_served_stale_grace_markdown:
+    "Markdown copies answered past their page's lifetime, inside the DaemonHtmlCacheGrace window. Part of the Markdown copies served.",
+  daemon_html_grace_refresh:
+    "Requests sent to the origin to store a page again that the grace window would have answered stale: at most one per page per 30 seconds in each server process.",
+  daemon_html_removed_stale_refused:
+    "Stored pages past their lifetime removed because the origin's new answer could not be stored (private, no-store, Set-Cookie and similar).",
+  daemon_html_removed_stale_status:
+    "Stored pages past their lifetime removed because the origin now answers with another final status (a redirect or a 4xx other than 429).",
+  daemon_html_grace_vetoed_no_stale:
+    "Lookups of a page past its lifetime that got no grace window because the origin said must-revalidate or proxy-revalidate. A no-cache page on the HTML path falls through as needing validation instead.",
+  daemon_html_grace_vetoed_s_maxage:
+    "Lookups of a page past its lifetime that got no grace window because the origin sent s-maxage without stale-while-revalidate.",
+  daemon_html_grace_vetoed_client:
+    "Lookups of a page past its lifetime that got no grace window because the request sent max-age or min-fresh.",
+  daemon_html_grace_vetoed_cookie:
+    "Lookups of a page past its lifetime that got no grace window because the request carried a cookie that keeps it from the cache.",
+  daemon_html_grace_vetoed_agent_default:
+    "Lookups of a page past its lifetime that got no grace window because the page was stored under DaemonHtmlCacheAgentDefaultMaxAge, which gets no automatic grace.",
+  daemon_html_grace_vetoed_unparsed:
+    "Lookups of a page past its lifetime that got no grace window because its stored header block predates C API 1.15 (no policy stamp); it gets grace once stored again.",
   daemon_html_serve_unavailable:
     "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.15, not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:

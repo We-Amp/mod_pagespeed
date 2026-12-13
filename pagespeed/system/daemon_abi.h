@@ -769,6 +769,18 @@ inline constexpr int kHtmlServe16SetMinor = 16;
 // exact for such a worker.
 inline constexpr int kHtmlServe17SetMinor = 17;
 
+// The 1.18 set: the grace window.  The serve request carries grace_s (and
+// stale_if_error_s, which the library reads as 0 in this release), the
+// stored facts the origin's stale-while-revalidate and the PS_HTML_STALE_*
+// bits the two block-taking facts fillers set, and the verdict serve_flags
+// and stale_s, with the serve reason stale_grace.  No new entry point: the
+// set is the minor alone.
+//
+// BOUND OPTIONALLY AND ONLY ON TOP OF THE 1.17 SET.  Without it every serve
+// struct goes out at its 1.17 size, so the library never reads grace_s and
+// serves fresh entries only, exactly as before.
+inline constexpr int kHtmlServe18SetMinor = 18;
+
 // Sentinel-shaped alternate ids the HTML cache reads by exact id.  The
 // content-hash record (0x3C) and the Markdown copy (0x7C) are the
 // optimizer's; the withheld marker (0xCC, published at 1.13) is its record
@@ -843,6 +855,9 @@ inline constexpr uint32_t kPsHtmlServeRequestExplicitPublic = 512u;
 // acceptable": the Markdown path falls through).
 inline constexpr uint32_t kPsHtmlServeRequestIdentityOk = 1024u;
 inline constexpr uint32_t kPsHtmlServeRequestEncodingNone = 2048u;
+// 1.18, reserved: the origin failed this request (stale-if-error).  Never
+// sent by this module yet.
+inline constexpr uint32_t kPsHtmlServeRequestOriginError = 4096u;
 
 // The codings a stored Markdown copy exists in (1.16): the plain copy and
 // its gzip and brotli copies.  PsHtmlServeRequest::markdown_encoding,
@@ -882,6 +897,18 @@ inline constexpr uint32_t kPsHtmlFactsGzipCopyBound = 0x4000u;
 inline constexpr uint32_t kPsHtmlFactsBrCopyBound = 0x8000u;
 inline constexpr uint32_t kPsHtmlFactsGzipNotSmaller = 0x10000u;
 inline constexpr uint32_t kPsHtmlFactsBrNotSmaller = 0x20000u;
+
+// PsHtmlStoredFacts::stale_flags (1.18), set only by the block-taking facts
+// fillers.  Without EVALUATED no stale verdict is ever given.
+inline constexpr uint32_t kPsHtmlStaleEvaluated = 0x1u;
+inline constexpr uint32_t kPsHtmlStaleOriginSwr = 0x2u;
+inline constexpr uint32_t kPsHtmlStaleOriginSie = 0x4u;
+inline constexpr uint32_t kPsHtmlStaleNoStale = 0x8u;
+inline constexpr uint32_t kPsHtmlStaleSMaxage = 0x10u;
+
+// PsHtmlServeVerdict::serve_flags (1.18).
+inline constexpr uint32_t kPsHtmlServeFlagStale = 0x1u;
+inline constexpr uint32_t kPsHtmlServeFlagSieEligible = 0x2u;
 
 // PsHtmlStoredFacts::withheld_reason, with kPsHtmlFactsWithheld.
 inline constexpr int kPsHtmlWithheldBelowFloor = 1;
@@ -976,6 +1003,10 @@ struct PsHtmlServeRequest {
     uint32_t reserved;
   };
   uint64_t policy_stamp;  // 0 = none
+  // 1.18: the grace window in seconds (0 = none) and the stale-if-error
+  // window (reserved: always 0 from this module).
+  uint32_t grace_s;
+  uint32_t stale_if_error_s;
 };
 
 struct PsHtmlStoredFacts {
@@ -990,6 +1021,12 @@ struct PsHtmlStoredFacts {
   uint8_t markdown_hash[kPsHtmlHashBytes];
   // 1.15: the stamp the entry's header block carries; 0 = none.
   uint64_t entry_policy_stamp;
+  // 1.18: the origin's stale-while-revalidate and stale-if-error values,
+  // and the kPsHtmlStale* bits.
+  uint32_t origin_swr_s;
+  uint32_t origin_sie_s;
+  uint32_t stale_flags;
+  uint32_t reserved_1_18;  // zero
 };
 
 // The request policy's results (1.15), stamped by this module.
@@ -1042,11 +1079,23 @@ struct PsHtmlServeVerdict {
   // copy to send; written only into a verdict of the 1.16 size.
   int markdown_encoding;
   int reserved_1_16;  // zero
+  // 1.18: kPsHtmlServeFlag* and, with kPsHtmlServeFlagStale, how far past
+  // its lifetime the served entry is.  Written only into a 1.18-size verdict.
+  uint32_t serve_flags;
+  uint32_t stale_s;
 };
 
 // The verdict size a library below 1.16 knows: where the 1.16 field starts.
 inline constexpr size_t kPsHtmlServeVerdictSize15 =
     offsetof(PsHtmlServeVerdict, markdown_encoding);
+// The sizes a library below 1.18 knows: where each 1.18 field starts (88,
+// 104 and 72 on a 64-bit build, the 1.17 struct sizes).
+inline constexpr size_t kPsHtmlServeRequestSize17 =
+    offsetof(PsHtmlServeRequest, grace_s);
+inline constexpr size_t kPsHtmlStoredFactsSize17 =
+    offsetof(PsHtmlStoredFacts, origin_swr_s);
+inline constexpr size_t kPsHtmlServeVerdictSize17 =
+    offsetof(PsHtmlServeVerdict, serve_flags);
 
 #if defined(__LP64__) || defined(_LP64) || defined(_WIN64)
 static_assert(sizeof(PsSidecarWriteParams) == 64,
@@ -1059,7 +1108,7 @@ static_assert(kPsSidecarWriteParamsSize13 == 48,
 static_assert(offsetof(PsSidecarWriteParams, write_flags) == 56,
               "the sidecar write parameter layout no longer matches the "
               "published one");
-static_assert(sizeof(PsHtmlServeRequest) == 88,
+static_assert(sizeof(PsHtmlServeRequest) == 96,
               "the serve request layout no longer matches the published one; "
               "a request short of it is a malformed call to the peer");
 static_assert(offsetof(PsHtmlServeRequest, if_none_match) == 48,
@@ -1070,7 +1119,7 @@ static_assert(kPsHtmlServeRequestSize14 == 64,
               "the 1.15 request fields must start where the 1.14 size ends");
 static_assert(offsetof(PsHtmlServeRequest, policy_stamp) == 80,
               "the serve request layout no longer matches the published one");
-static_assert(sizeof(PsHtmlStoredFacts) == 104,
+static_assert(sizeof(PsHtmlStoredFacts) == 120,
               "the stored-facts layout no longer matches the published one");
 static_assert(offsetof(PsHtmlStoredFacts, binding_hash) == 32,
               "the stored-facts layout no longer matches the published one");
@@ -1083,7 +1132,7 @@ static_assert(sizeof(PsHtmlCookieSpan) == 24,
 static_assert(sizeof(PsHtmlCookieClass) == 48 &&
                   offsetof(PsHtmlCookieClass, first_blocking) == 16,
               "the cookie class layout no longer matches the published one");
-static_assert(sizeof(PsHtmlServeVerdict) == 72,
+static_assert(sizeof(PsHtmlServeVerdict) == 80,
               "the serve verdict layout no longer matches the published one");
 static_assert(kPsHtmlServeVerdictSize15 == 64,
               "the 1.16 verdict field must start where the 1.15 size ends");
@@ -1092,6 +1141,15 @@ static_assert(offsetof(PsHtmlServeVerdict, reserved_1_16) == 68,
 static_assert(offsetof(PsHtmlServeRequest, markdown_encoding) ==
                   offsetof(PsHtmlServeRequest, reserved),
               "markdown_encoding is the word 1.15 reserved");
+static_assert(kPsHtmlServeRequestSize17 == 88 &&
+                  offsetof(PsHtmlServeRequest, stale_if_error_s) == 92,
+              "the 1.18 request fields must start where the 1.17 size ends");
+static_assert(kPsHtmlStoredFactsSize17 == 104 &&
+                  offsetof(PsHtmlStoredFacts, stale_flags) == 112,
+              "the 1.18 facts fields must start where the 1.17 size ends");
+static_assert(kPsHtmlServeVerdictSize17 == 72 &&
+                  offsetof(PsHtmlServeVerdict, stale_s) == 76,
+              "the 1.18 verdict fields must start where the 1.17 size ends");
 static_assert(offsetof(PsHtmlServeVerdict, etag) == 32,
               "the serve verdict layout no longer matches the published one");
 #endif
@@ -1524,6 +1582,15 @@ class DaemonAbi {
     return -1;
   }
 
+  // ---------------------------------------------------------------------
+  // The 1.18 set (see kHtmlServe18SetMinor): the grace window.
+  //
+  // True only when HasHtmlServe17Set() is and the library reports minor
+  // kHtmlServe18SetMinor or later.  When false every serve struct goes out
+  // at its 1.17 size (HtmlServeRequestSize and its siblings), so the library
+  // reads no grace_s and serves fresh entries only.
+  virtual bool HasHtmlServe18Set() const { return false; }
+
   // Returns kPsOk and stores an opaque cache handle in *out_cache, or an
   // error code.  A successful open must be matched with CacheClose.
   virtual int CacheOpen(const PsCacheConfig* config,
@@ -1811,19 +1878,24 @@ class DaemonAbi {
 // The struct_size a caller stamps on a serve-set struct for `abi`: the size
 // this build knows when the library binds the 1.15 set, and otherwise the
 // size a 1.14 library knows, so no field it cannot read is ever sent to it.
+// The 1.18 fields go only to a library that binds the 1.18 set.
 inline size_t HtmlServeRequestSize(const DaemonAbi& abi) {
-  return abi.HasHtmlServe15Set() ? sizeof(PsHtmlServeRequest)
-                                 : kPsHtmlServeRequestSize14;
+  return abi.HasHtmlServe18Set()   ? sizeof(PsHtmlServeRequest)
+         : abi.HasHtmlServe15Set() ? kPsHtmlServeRequestSize17
+                                   : kPsHtmlServeRequestSize14;
 }
 inline size_t HtmlStoredFactsSize(const DaemonAbi& abi) {
-  return abi.HasHtmlServe15Set() ? sizeof(PsHtmlStoredFacts)
-                                 : kPsHtmlStoredFactsSize14;
+  return abi.HasHtmlServe18Set()   ? sizeof(PsHtmlStoredFacts)
+         : abi.HasHtmlServe15Set() ? kPsHtmlStoredFactsSize17
+                                   : kPsHtmlStoredFactsSize14;
 }
-// The verdict's struct_size: the full size only for a library that binds
-// the 1.16 set, which is the only one that writes markdown_encoding.
+// The verdict's struct_size: the 1.16 size only for a library that binds
+// the 1.16 set, which is the only one that writes markdown_encoding, and
+// the full size only for one that binds the 1.18 set.
 inline size_t HtmlServeVerdictSize(const DaemonAbi& abi) {
-  return abi.HasHtmlServe16Set() ? sizeof(PsHtmlServeVerdict)
-                                 : kPsHtmlServeVerdictSize15;
+  return abi.HasHtmlServe18Set()   ? sizeof(PsHtmlServeVerdict)
+         : abi.HasHtmlServe16Set() ? kPsHtmlServeVerdictSize17
+                                   : kPsHtmlServeVerdictSize15;
 }
 inline size_t SidecarWriteParamsSize(const DaemonAbi& abi) {
   return abi.HasHtmlServe15Set() ? sizeof(PsSidecarWriteParams)

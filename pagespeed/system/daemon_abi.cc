@@ -542,20 +542,33 @@ class LibraryDaemonAbi : public DaemonAbi {
                         const PsHtmlStoredFacts* facts,
                         PsHtmlServeVerdict* out) const override {
     if (!HasHtmlServeSet()) return -1;
-    if (HasHtmlServe16Set() || request == nullptr || facts == nullptr ||
+    if (HasHtmlServe18Set() || request == nullptr || facts == nullptr ||
         out == nullptr) {
       return html_serve_.serve_classify(request, facts, out);
+    }
+    if (HasHtmlServe16Set()) {
+      // A library below 1.18 is sent nothing past the 1.17 sizes: no
+      // grace_s, so it serves fresh entries only, and its verdict ends
+      // before serve_flags, which reads zero.
+      return ServeClassifyAtSize17(request, facts, out);
     }
     if (HasHtmlServe15Set()) {
       // A library below 1.16 is sent the 1.15 verdict size, and nothing it
       // could read as a coding: the plain copy, exactly as before.
       PsHtmlServeRequest plain_request = *request;
-      if (plain_request.struct_size >= sizeof(PsHtmlServeRequest)) {
+      if (plain_request.struct_size > kPsHtmlServeRequestSize17) {
+        plain_request.struct_size = kPsHtmlServeRequestSize17;
+      }
+      if (plain_request.struct_size >= kPsHtmlServeRequestSize17) {
         plain_request.markdown_encoding = 0;
+      }
+      PsHtmlStoredFacts short_facts = *facts;
+      if (short_facts.struct_size > kPsHtmlStoredFactsSize17) {
+        short_facts.struct_size = kPsHtmlStoredFactsSize17;
       }
       plain_request.request_flags &=
           ~(kPsHtmlServeRequestIdentityOk | kPsHtmlServeRequestEncodingNone);
-      return ServeClassifyAtVerdictSize15(&plain_request, facts, out);
+      return ServeClassifyAtVerdictSize15(&plain_request, &short_facts, out);
     }
     // A library below 1.15 reads only the 1.14 prefix of a larger request:
     // it would serve HTML in serve-cached-html with no scope, no cap and no
@@ -573,6 +586,34 @@ class LibraryDaemonAbi : public DaemonAbi {
       short_facts.struct_size = kPsHtmlStoredFactsSize14;
     }
     return ServeClassifyAtVerdictSize15(&short_request, &short_facts, out);
+  }
+
+  // A 1.16 or 1.17 library: the request and the facts at no more than their
+  // 1.17 sizes, the verdict at no more than its 1.17 size, and the caller's
+  // struct_size and 1.18 fields (zero) restored after.
+  int ServeClassifyAtSize17(const PsHtmlServeRequest* request,
+                            const PsHtmlStoredFacts* facts,
+                            PsHtmlServeVerdict* out) const {
+    PsHtmlServeRequest short_request = *request;
+    if (short_request.struct_size > kPsHtmlServeRequestSize17) {
+      short_request.struct_size = kPsHtmlServeRequestSize17;
+    }
+    PsHtmlStoredFacts short_facts = *facts;
+    if (short_facts.struct_size > kPsHtmlStoredFactsSize17) {
+      short_facts.struct_size = kPsHtmlStoredFactsSize17;
+    }
+    const size_t size = out->struct_size;
+    if (size <= kPsHtmlServeVerdictSize17) {
+      return html_serve_.serve_classify(&short_request, &short_facts, out);
+    }
+    out->struct_size = kPsHtmlServeVerdictSize17;
+    const int rc =
+        html_serve_.serve_classify(&short_request, &short_facts, out);
+    out->struct_size = size;
+    memset(
+        reinterpret_cast<char*>(out) + kPsHtmlServeVerdictSize17, 0,
+        std::min(size, sizeof(PsHtmlServeVerdict)) - kPsHtmlServeVerdictSize17);
+    return rc;
   }
 
   // The verdict at no more than the 1.15 size, and the caller's struct_size
@@ -631,7 +672,10 @@ class LibraryDaemonAbi : public DaemonAbi {
         original, markdown, withheld_marker, sidecar_present, out);
     out->struct_size = size;
     // Zeroed only when the caller's struct reaches it.
-    if (size >= sizeof(PsHtmlStoredFacts)) out->entry_policy_stamp = 0;
+    if (size >=
+        offsetof(PsHtmlStoredFacts, entry_policy_stamp) + sizeof(uint64_t)) {
+      out->entry_policy_stamp = 0;
+    }
     return rc;
   }
 
@@ -749,6 +793,8 @@ class LibraryDaemonAbi : public DaemonAbi {
     if (!HasHtmlServe17Set()) return -1;
     return html_serve17_.read_shared_config_module_markdown(cache_path);
   }
+
+  bool HasHtmlServe18Set() const override { return html_serve18_; }
 
   int HtmlMarkdownEtag(const uint8_t* binding_hash,
                        const uint8_t* markdown_hash, char* buf, size_t capacity,
@@ -1378,6 +1424,8 @@ class LibraryDaemonAbi : public DaemonAbi {
     }
     html_serve17_ = fns;
     html_serve17_unavailable_.clear();
+    // The 1.18 set publishes no entry point: the minor alone binds it.
+    html_serve18_ = minor >= kHtmlServe18SetMinor;
   }
 
  private:
@@ -1418,6 +1466,7 @@ class LibraryDaemonAbi : public DaemonAbi {
   HtmlServe17SetFns html_serve17_;
   GoogleString html_serve17_unavailable_ =
       "the C API 1.16 set was not bound, so neither is the C API 1.17 set";
+  bool html_serve18_ = false;
   WriteParamsInitSizedFn write_params_init_sized_ = nullptr;
   NotifyParamsInitSizedFn notify_params_init_sized_ = nullptr;
   CacheWriteOriginalSiteFn cache_write_original_site_ = nullptr;

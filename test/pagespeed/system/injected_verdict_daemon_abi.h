@@ -72,6 +72,8 @@ struct RecordedServeRequest {
   uint64_t policy_stamp = 0;
   // The 1.16 coding word, recorded from a request of the 1.15 size.
   uint32_t markdown_encoding = 0;
+  // 1.18, recorded only from a request of the full size.
+  uint32_t grace_s = 0;
   // The verdict's struct_size as the engine stamped it, and whether every
   // byte of the buffer past it was zero when the call came in (a stale
   // verdict must be zeroed before each call).
@@ -114,7 +116,7 @@ struct HtmlServeInjection {
       "scope", "capped", "conditional", "credentialed", "legacy_entry",
       "policy_mismatch", "request_header", "path",
       // 1.16
-      "no_acceptable_encoding"};
+      "no_acceptable_encoding", "stale_grace", "stale_if_error"};
 
   // The 1.16 set.  Off by default, like the 1.15 one.
   bool has_set_16 = false;
@@ -139,6 +141,7 @@ struct HtmlServeInjection {
   // -1 for a worker that states nothing).
   bool has_set_17 = false;
   int module_markdown = -1;
+  bool has_set_18 = false;
   // ps_html_serve_classify: the verdicts of successive calls; once used up,
   // `verdict` answers every further call.
   std::vector<PsHtmlServeVerdict> verdicts;
@@ -275,12 +278,15 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
       r.if_none_match_null = request->if_none_match == nullptr;
       r.request_flags = request->request_flags;
       r.now_seconds = request->now_seconds;
-      if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+      if (request->struct_size >= kPsHtmlServeRequestSize17) {
         r.serve_scope = request->serve_scope;
         r.agent_class = request->agent_class;
         r.html_max_lifetime_s = request->html_max_lifetime_s;
         r.policy_stamp = request->policy_stamp;
         r.markdown_encoding = request->markdown_encoding;
+      }
+      if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+        r.grace_s = request->grace_s;
       }
     }
     if (out != nullptr) {
@@ -454,6 +460,11 @@ class InjectedVerdictDaemonAbi : public RecordingDaemonAbi {
     return HasHtmlServe17Set() ? GoogleString()
                                : "the fake library reports C API 1.16";
   }
+  // The 1.18 set.
+  bool HasHtmlServe18Set() const override {
+    return HasHtmlServe17Set() && injection_.has_set_18;
+  }
+
   int ReadSharedConfigModuleMarkdown(const char* cache_path) const override {
     Record("ps_read_shared_config_module_markdown", {Str(cache_path)});
     if (!HasHtmlServe17Set()) return -1;

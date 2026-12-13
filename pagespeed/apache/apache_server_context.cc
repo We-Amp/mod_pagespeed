@@ -239,6 +239,7 @@ DaemonHtmlEngine* ApacheServerContext::daemon_html_engine() {
     deps.timer = timer();
     deps.handler = message_handler();
     deps.limiter = ProcessDaemonHealNotifyLimiter();
+    deps.grace_leak = ProcessDaemonHtmlGraceLeak();
     deps.budget = ProcessDaemonHtmlByteBudget();
     // The admin path's volume I/O runs inline on its request thread; the
     // ticks, which run on the tick thread (TickDaemonHtmlEngine), run their

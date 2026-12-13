@@ -147,6 +147,15 @@ DEFINES = {
     "kPsHtmlFactsBrCopyBound": "PS_HTML_FACTS_BR_COPY_BOUND",
     "kPsHtmlFactsGzipNotSmaller": "PS_HTML_FACTS_GZIP_NOT_SMALLER",
     "kPsHtmlFactsBrNotSmaller": "PS_HTML_FACTS_BR_NOT_SMALLER",
+    # C API 1.18.
+    "kPsHtmlServeRequestOriginError": "PS_HTML_SERVE_REQUEST_ORIGIN_ERROR",
+    "kPsHtmlStaleEvaluated": "PS_HTML_STALE_EVALUATED",
+    "kPsHtmlStaleOriginSwr": "PS_HTML_STALE_ORIGIN_SWR",
+    "kPsHtmlStaleOriginSie": "PS_HTML_STALE_ORIGIN_SIE",
+    "kPsHtmlStaleNoStale": "PS_HTML_STALE_NO_STALE",
+    "kPsHtmlStaleSMaxage": "PS_HTML_STALE_SMAXAGE",
+    "kPsHtmlServeFlagStale": "PS_HTML_SERVE_FLAG_STALE",
+    "kPsHtmlServeFlagSieEligible": "PS_HTML_SERVE_FLAG_SIE_ELIGIBLE",
 }
 
 # Module constant -> optimizer enumerator in the ps_html_cache_mode_t enum.
