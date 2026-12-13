@@ -14,6 +14,7 @@ export const SAFE_OPTION_NAMES: ReadonlySet<string> = new Set([
   "AcceptInvalidSignatures",
   "AccessControlAllowOrigins",
   "AddOptionsToUrls",
+  "AgentClassCounters",
   "AgentOptimize",
   "AllowLoggingUrlsInLogRecord",
   "AllowOptionsToBeSetByCookies",

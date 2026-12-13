@@ -1208,15 +1208,21 @@ EOF
     # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
     # off) and daemon-html-nolib.example.com sets neither the mode nor the
     # optimizer, so it has no library: both must stay quiet.
+    # daemon-html-nocount.example.com is nolib with AgentClassCounters off,
+    # daemon-html-psoff.example.com nolib with pagespeed off
+    # (system/test_agent_class_counters.py).
     if [ -n "$DAEMON_READY" ]; then
-        local html_host html_mode html_daemon
-        for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do
+        local html_host html_mode html_daemon html_on
+        for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib daemon-html-nocount.example.com:nocount daemon-html-psoff.example.com:psoff; do
             html_mode=""
+            html_on="on"
             html_daemon="        pagespeed DaemonSocketPath $DAEMON_SOCKET;
         pagespeed DaemonVolumePath $DAEMON_VOLUME;"
             case "${html_host##*:}" in
                 default) ;;
                 nolib) html_daemon="" ;;
+                nocount) html_daemon=""; html_mode="        pagespeed AgentClassCounters off;" ;;
+                psoff) html_daemon=""; html_on="off" ;;
                 *) html_mode="        pagespeed DaemonHtmlCache ${html_host##*:};" ;;
             esac
             cat >> "$NGINX_CONFIG_FILE" << EOF
@@ -1225,13 +1231,14 @@ EOF
         server_name ${html_host%%:*};
         root $DOC_ROOT;
 
-        pagespeed on;
+        pagespeed $html_on;
         pagespeed RewriteLevel CoreFilters;
 $html_mode
 $html_daemon
 
         location ~ "^/pagespeed_admin" { }
         location /pagespeed_statistics { }
+        location /pagespeed_global_statistics { }
         # An upstream's 404 HTML page, which nginx passes on as it came.
         location = /daemon_html/upstream404.html {
             proxy_pass http://127.0.0.1:$NGINX_PORT/daemon_html/absent.html;

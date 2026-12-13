@@ -1015,7 +1015,9 @@ class IisProvider(conf.Provider):
             if form == "PURGE":
                 r = self._send("PURGE", path, host, [], tls=tls, conn=conn)
                 self.purge_ports.append(self._sent.window)
-                if r.status != 200:
+                # The module's purge confirmation, not just any 200: a PURGE
+                # the module refused or never saw is answered by the site.
+                if r.status != 200 or b"Purge successful" not in r.body:
                     raise conf.ProviderUnsupported(f"PURGE {url}: {r.status} {r.body[:200]!r}")
             elif form == "query":
                 self._admin_post(f"{ADMIN_PATH}/cache?purge={quote(absolute, safe='')}", conn)

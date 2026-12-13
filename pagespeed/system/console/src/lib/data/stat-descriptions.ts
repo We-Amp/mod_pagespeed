@@ -189,15 +189,15 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_serve_cached_html_unavailable:
     "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served. Counts since start; a warning.",
   daemon_html_agent_class_c1:
-    "Classified requests from a signed or verified agent (class 1).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx with Web Bot Auth only). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c3:
-    "Classified requests whose User-Agent names a known agent product token (class 3).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent (class 3). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c4:
-    "Classified requests that are neither signed nor a known agent (class 4).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to everything else: browsers, search engine crawlers and unknown clients (class 4). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c1_not_ready:
-    "Requests treated as unsigned because the signature check was not ready yet. Part of the class 3 or class 4 count.",
+    "HTML page responses counted as unsigned because the signature check had no verdict yet. Part of the class 3 or class 4 count.",
   daemon_html_agent_class_signature_failed:
-    "Requests that carried a signature which did not verify. Part of the class 3 or class 4 count.",
+    "HTML page responses whose request carried a signature that did not verify. Part of the class 3 or class 4 count.",
   daemon_html_served_html:
     "Stored pages answered to a request, after the page's own rewriting (serve-cached-html). The four counts by class add up to this.",
   daemon_html_served_html_c1:

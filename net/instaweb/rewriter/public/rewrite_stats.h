@@ -151,6 +151,10 @@ class RewriteStats {
   // its order, then the engine's own, then "other" for anything else.
   static const char* const kDaemonHtmlEngineCounters[];
   static const char* const kDaemonMarkdownFallthroughReasons[];
+  // daemon_html_serve_gap_<code> for each, nullptr-terminated; and the
+  // optimizer library's C API minor (0 = none loaded).
+  static const char* const kDaemonHtmlServeGapCodes[];
+  static const char kDaemonOptimizerApiMinor[];
   // The fall-throughs for the stored entry's own record (C API 1.15), both
   // bodies, and those of an HTML lookup in serve-cached-html:
   // daemon_html_fallthrough_<reason>.  nullptr-terminated.

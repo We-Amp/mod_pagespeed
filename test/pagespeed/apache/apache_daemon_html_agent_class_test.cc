@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 //
-// The HTML cache's agent class on Apache: computed and counted once per
-// client request, in the pool an internal redirect shares.
+// The agent class on Apache: computed once per client request, in the pool
+// an internal redirect shares, and counted once for its HTML page response.
 
 #include <cctype>
 #include <cstring>
@@ -72,7 +72,7 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, EverySharedVector) {
       apr_table_set(r.headers_in, HttpAttributes::kUserAgent,
                     v.user_agent.c_str());
     }
-    EXPECT_EQ(v.expected_class, ApacheDaemonHtmlAgentClass(&r, counters_.get()))
+    EXPECT_EQ(v.expected_class, ApacheDaemonHtmlAgentClass(&r, true))
         << "agent_vectors.txt:" << v.line << ": " << v.user_agent;
     MockApache::CleanupRequest(&r);
   }
@@ -82,27 +82,84 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, EverySharedVector) {
 TEST_F(ApacheDaemonHtmlAgentClassTest, TheFirstUserAgentLine) {
   apr_table_add(request_.headers_in, "User-Agent", "Mozilla/5.0");
   apr_table_add(request_.headers_in, "user-agent", kGptBot);
-  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, true));
 }
 
 TEST_F(ApacheDaemonHtmlAgentClassTest, NoUserAgentIsUnknown) {
-  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, true));
+  // Computing the class counts nothing; the page response does.
+  EXPECT_EQ(0, Classified());
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
   EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC4));
 }
 
-// With the cache off (no engine counters) nothing is computed, counted or
-// kept.
+// Without an HTML cache engine the request hook computes and keeps
+// nothing; counting off (null counters) neither.
 TEST_F(ApacheDaemonHtmlAgentClassTest, OffKeepsNothing) {
   apr_table_set(request_.headers_in, "User-Agent", kGptBot);
-  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, nullptr));
+  EXPECT_EQ(0, ApacheDaemonHtmlAgentClass(&request_, false));
+  ApacheCountDaemonHtmlAgentPage(&request_, nullptr);
   EXPECT_EQ(0, Classified());
   void* data = nullptr;
   apr_pool_userdata_get(&data, "mod_pagespeed_daemon_html_agent_class",
                         request_.pool);
   EXPECT_EQ(nullptr, data);
-  // A later pass with the cache on is the first computation.
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  // A later pass with the engine on is the first computation.
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, true));
+  EXPECT_EQ(0, Classified());
+}
+
+// Counting needs no engine and no request-time pass: the HTML page response
+// computes the class and counts it once.
+TEST_F(ApacheDaemonHtmlAgentClassTest, ThePageCountsWithoutAnEngine) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC3));
   EXPECT_EQ(1, Classified());
+  // The engine's reader, later, finds the same class.
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, true));
+}
+
+// A Markdown answer from the HTML cache counts once, as a page response:
+// a 200 kFinal to anything but a HEAD, with PageSpeed on; and never a
+// second time for the same client request.
+TEST_F(ApacheDaemonHtmlAgentClassTest, AMarkdownAnswerCountsOnce) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  DaemonHtmlRequestFacts facts;
+  facts.method = "GET";
+  facts.options_enabled_and_allowed = true;
+  DaemonHtmlServeResult result;
+  result.kind = DaemonHtmlServeResult::kFinal;
+  result.status = 200;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
+  EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC3));
+  EXPECT_EQ(1, Classified());
+}
+
+TEST_F(ApacheDaemonHtmlAgentClassTest, AMarkdownAnswerOnlyUnderTheGates) {
+  apr_table_set(request_.headers_in, "User-Agent", kGptBot);
+  DaemonHtmlRequestFacts facts;
+  facts.method = "GET";
+  facts.options_enabled_and_allowed = true;
+  DaemonHtmlServeResult result;
+  result.kind = DaemonHtmlServeResult::kFinal;
+  result.status = 304;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  result.status = 200;
+  result.kind = DaemonHtmlServeResult::kFallThrough;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  result.kind = DaemonHtmlServeResult::kFinal;
+  facts.method = "HEAD";
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  facts.method = "GET";
+  facts.options_enabled_and_allowed = false;  // PageSpeed off.
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, counters_.get());
+  facts.options_enabled_and_allowed = true;
+  ApacheCountDaemonHtmlAgentAnswer(&request_, facts, result, nullptr);
+  EXPECT_EQ(0, Classified());
 }
 
 // An internal redirect (ErrorDocument, a rewrite's internal redirect) is a
@@ -111,7 +168,7 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, OffKeepsNothing) {
 // own headers would say otherwise.
 TEST_F(ApacheDaemonHtmlAgentClassTest, AnInternalRedirectClassifiesOnce) {
   apr_table_set(request_.headers_in, "User-Agent", kGptBot);
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, true));
 
   request_rec redirected;
   memset(&redirected, 0, sizeof(redirected));
@@ -119,14 +176,16 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, AnInternalRedirectClassifiesOnce) {
   redirected.headers_in = apr_table_make(request_.pool, 4);
   apr_table_set(redirected.headers_in, "User-Agent", "Mozilla/5.0");
   redirected.prev = &request_;
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&redirected, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&redirected, true));
+  ApacheCountDaemonHtmlAgentPage(&redirected, counters_.get());
 
   request_rec again;
   memset(&again, 0, sizeof(again));
   again.pool = request_.pool;
   again.headers_in = redirected.headers_in;
   again.prev = &redirected;
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&again, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&again, true));
+  ApacheCountDaemonHtmlAgentPage(&again, counters_.get());
 
   EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC3));
   EXPECT_EQ(1, Classified());
@@ -135,7 +194,8 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, AnInternalRedirectClassifiesOnce) {
 // A subrequest has a pool of its own; it reads the main request's class.
 TEST_F(ApacheDaemonHtmlAgentClassTest, ASubrequestReadsTheMainRequests) {
   apr_table_set(request_.headers_in, "User-Agent", kGptBot);
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, true));
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
   apr_pool_t* sub_pool = nullptr;
   ASSERT_EQ(APR_SUCCESS, apr_pool_create(&sub_pool, request_.pool));
   request_rec sub;
@@ -143,7 +203,8 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, ASubrequestReadsTheMainRequests) {
   sub.pool = sub_pool;
   sub.headers_in = apr_table_make(sub_pool, 4);
   sub.main = &request_;
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&sub, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&sub, true));
+  ApacheCountDaemonHtmlAgentPage(&sub, counters_.get());
   EXPECT_EQ(1, Classified());
 }
 
@@ -158,39 +219,119 @@ TEST_F(ApacheDaemonHtmlAgentClassTest, ASubrequestFirstKeepsItForTheMain) {
   sub.pool = sub_pool;
   sub.headers_in = apr_table_make(sub_pool, 4);
   sub.main = &request_;
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&sub, counters_.get()));
-  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, counters_.get()));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&sub, true));
+  EXPECT_EQ(3, ApacheDaemonHtmlAgentClass(&request_, true));
+  ApacheCountDaemonHtmlAgentPage(&request_, counters_.get());
   EXPECT_EQ(1, Classified());
 }
 
-// The post_read_request hook (it runs for the client request and again
-// for each internal redirect) computes the class first, for a server whose
-// HTML cache is on.  The hook needs a live httpd, so the call is pinned by
-// reading mod_instaweb.cc.
-TEST(ApacheDaemonHtmlAgentClassPinTest, ThePostReadRequestHookComputesIt) {
+GoogleString StrippedSource(const char* file_name) {
   StdioFileSystem file_system;
   NullMessageHandler handler;
   GoogleString source;
   const GoogleString path =
-      StrCat(GTestSrcDir(), "/pagespeed/apache/mod_instaweb.cc");
+      StrCat(GTestSrcDir(), "/pagespeed/apache/", file_name);
   CHECK(file_system.ReadFile(path.c_str(), &source, &handler)) << path;
   GoogleString src;
   for (const char c : source) {
     if (!isspace(static_cast<unsigned char>(c))) src.push_back(c);
   }
+  return src;
+}
+
+GoogleString StrippedModInstaweb() { return StrippedSource("mod_instaweb.cc"); }
+
+// The post_read_request hook (it runs for the client request and again
+// for each internal redirect) computes the class first, for a server whose
+// HTML cache engine reads it, and counts nothing.  The hook needs a live
+// httpd, so the call is pinned by reading mod_instaweb.cc.
+TEST(ApacheDaemonHtmlAgentClassPinTest, ThePostReadRequestHookComputesIt) {
+  const GoogleString src = StrippedModInstaweb();
   const size_t hook = src.find("intpagespeed_modify_request(request_rec*r){");
   ASSERT_NE(GoogleString::npos, hook);
   const size_t end = src.find("voidmod_pagespeed_register_hooks(", hook);
   const size_t unplugged = src.find("unplugged()", hook);
   const size_t call = src.find(
-      "ApacheDaemonHtmlAgentClass(r,ApacheDaemonHtmlAgentClassCounters("
+      "ApacheDaemonHtmlAgentClass(r,ApacheDaemonHtmlAgentClassAtRequest("
       "server_context));",
       hook);
   ASSERT_NE(GoogleString::npos, call);
   EXPECT_LT(unplugged, call);
   EXPECT_LT(call, end);
+  EXPECT_EQ(
+      GoogleString::npos,
+      src.substr(hook, end - hook).find("ApacheCountDaemonHtmlAgentPage"));
   EXPECT_NE(GoogleString::npos,
             src.find("ap_hook_post_read_request(pagespeed_modify_request,"));
+}
+
+// The output filter counts once per filter (not per brigade), only after
+// build_context_for_request gave a context (PageSpeed on: `ModPagespeed off`,
+// unplugged and disallowed URLs count nothing), through the one helper, which
+// takes only a main request's 200 of an HTML type that is not a HEAD, with
+// the server context's counters.
+TEST(ApacheDaemonHtmlAgentClassPinTest, TheOutputFilterCountsThePage) {
+  const GoogleString src = StrippedModInstaweb();
+  const size_t helper = src.find(
+      "voidcount_agent_class_page(request_rec*request,"
+      "ApacheServerContext*server_context){");
+  ASSERT_NE(GoogleString::npos, helper);
+  const size_t helper_end = src.find(
+      "ApacheCountDaemonHtmlAgentPage(request,"
+      "server_context->agent_class_counters());",
+      helper);
+  ASSERT_NE(GoogleString::npos, helper_end);
+  const GoogleString body = src.substr(helper, helper_end - helper);
+  for (const char* gate :
+       {"request->main!=nullptr", "request->header_only",
+        "request->status!=HTTP_OK", "unplugged()", "!is_html_like(request)"}) {
+    EXPECT_NE(GoogleString::npos, body.find(gate)) << gate;
+  }
+  const size_t filter = src.find(
+      "apr_status_tinstaweb_out_filter(ap_filter_t*filter,"
+      "apr_bucket_brigade*bb){");
+  ASSERT_NE(GoogleString::npos, filter);
+  const size_t first = src.find("if(context==nullptr){", filter);
+  const size_t built = src.find(
+      "context=build_context_for_request(request,report?&facts:nullptr);"
+      "if(context==nullptr){",
+      filter);
+  const size_t kept = src.find("filter->ctx=context;", built);
+  const size_t call =
+      src.find("count_agent_class_page(request,report_context);", filter);
+  ASSERT_NE(GoogleString::npos, first);
+  ASSERT_NE(GoogleString::npos, built);
+  ASSERT_NE(GoogleString::npos, kept);
+  ASSERT_NE(GoogleString::npos, call);
+  EXPECT_LT(first, built);
+  EXPECT_LT(kept, call);
+  EXPECT_LT(call - kept, 300u);
+  // The only counting calls in the module: the output filter's and, for a
+  // Markdown answer, the handler's (instaweb_handler.cc).
+  size_t n = 0;
+  for (size_t at = src.find("ApacheCountDaemonHtmlAgentPage(");
+       at != GoogleString::npos;
+       at = src.find("ApacheCountDaemonHtmlAgentPage(", at + 1)) {
+    ++n;
+  }
+  EXPECT_EQ(1u, n);
+}
+
+// The HTML cache's serve point counts a Markdown answer through the one
+// helper, with the server context's counters, right after the engine
+// answered.
+TEST(ApacheDaemonHtmlAgentClassPinTest, TheServePointCountsAMarkdownAnswer) {
+  const GoogleString src = StrippedSource("instaweb_handler.cc");
+  const size_t serve = src.find(
+      "constDaemonHtmlServeResultresult=engine->Serve(facts,&port);"
+      "in_flight->Leave();");
+  const size_t call = src.find(
+      "ApacheCountDaemonHtmlAgentAnswer(request_,facts,result,"
+      "server_context_->agent_class_counters());");
+  ASSERT_NE(GoogleString::npos, serve);
+  ASSERT_NE(GoogleString::npos, call);
+  EXPECT_LT(serve, call);
+  EXPECT_LT(call - serve, 300u);
 }
 
 }  // namespace

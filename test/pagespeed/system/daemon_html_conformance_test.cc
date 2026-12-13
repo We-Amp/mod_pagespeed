@@ -2426,9 +2426,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         << kRunnerError << "unknown signature " << sig;
     const GoogleString ua = r.get("user_agent", "").asString();
     DaemonHtmlAgentClassSlot slot;
-    slot.Resolve(ua, signature, &engine_->agent_class_counters());
+    slot.Resolve(ua, signature);
+    slot.CountOnce(&engine_->agent_class_counters());
     if (r.get("internal_redirect", false).asBool()) {
-      slot.Resolve(ua, signature, &engine_->agent_class_counters());
+      slot.Resolve(ua, signature);
+      slot.CountOnce(&engine_->agent_class_counters());
     }
     return slot.agent_class();
   }

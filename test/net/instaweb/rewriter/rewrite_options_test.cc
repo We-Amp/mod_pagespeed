@@ -1184,6 +1184,43 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheOption) {
   EXPECT_EQ(signature_before, options_.signature());
 }
 
+// Agent-class counting is on by default, independent of DaemonHtmlCache (an
+// explicit DaemonHtmlCache off still counts), and turning it off does not
+// re-key cached work.
+TEST_F(RewriteOptionsTest, AgentClassCountersOption) {
+  GoogleString msg;
+  NullMessageHandler handler;
+  EXPECT_TRUE(options_.agent_class_counters());
+  const GoogleString signature_before = [this] {
+    RewriteOptions copy(&thread_system_);
+    copy.ComputeSignature();
+    return copy.signature();
+  }();
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName1("DaemonHtmlCache", "off", &msg,
+                                                &handler));
+  EXPECT_TRUE(options_.agent_class_counters());
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName1("AgentClassCounters", "off",
+                                                &msg, &handler));
+  EXPECT_FALSE(options_.agent_class_counters());
+  EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options_.daemon_html_cache());
+  options_.ComputeSignature();
+  EXPECT_EQ(signature_before, options_.signature());
+  RewriteOptions on(&thread_system_);
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            on.ParseAndSetOptionFromName1("AgentClassCounters", "on", &msg,
+                                          &handler));
+  EXPECT_TRUE(on.agent_class_counters());
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            on.ParseAndSetOptionFromName1("AgentClassCounters", "sometimes",
+                                          &msg, &handler));
+  EXPECT_EQ(
+      RewriteOptions::kServerScope,
+      RewriteOptions::LookupOptionByName(RewriteOptions::kAgentClassCounters)
+          ->scope());
+}
+
 // serve-cached-html is a mode of its own, on every path a port's
 // configuration takes, with no warning; it sorts after serve-variants, so
 // everything that accepts serve-variants accepts it.
@@ -1976,6 +2013,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kRewriteUncacheableResources,
       RewriteOptions::kRulePackFile,
       RewriteOptions::kRulePackMode,
+      RewriteOptions::kAgentClassCounters,
       RewriteOptions::kDaemonHtmlCache,
       RewriteOptions::kDaemonHtmlCacheAgentDefaultMaxAge,
       RewriteOptions::kDaemonHtmlCacheCredentialed,

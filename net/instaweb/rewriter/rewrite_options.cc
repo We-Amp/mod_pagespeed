@@ -296,6 +296,7 @@ const char RewriteOptions::kRewriteUncacheableResources[] =
     "RewriteUncacheableResources";
 const char RewriteOptions::kRulePackFile[] = "RulePackFile";
 const char RewriteOptions::kRulePackMode[] = "RulePackMode";
+const char RewriteOptions::kAgentClassCounters[] = "AgentClassCounters";
 const char RewriteOptions::kDaemonHtmlCache[] = "DaemonHtmlCache";
 const char RewriteOptions::kDaemonHtmlCacheAgentDefaultMaxAge[] =
     "DaemonHtmlCacheAgentDefaultMaxAge";
@@ -1614,6 +1615,17 @@ void RewriteOptions::AddProperties() {
                   "Largest HTML body DaemonHtmlCache (experimental) "
                   "considers storable, in bytes. Values above 16 MiB count "
                   "as 16 MiB.",
+                  true);
+  properties_->property(properties_->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
+  // Counting only, so it stays out of the signature like DaemonHtmlCache.
+  AddBaseProperty(true, &RewriteOptions::agent_class_counters_, "dhacc",
+                  kAgentClassCounters, kServerScope,
+                  "Count HTML page responses and Markdown answers by agent "
+                  "class (signed agent, known AI agent, other) in the "
+                  "daemon_html_agent_class_* statistics: on (default) or "
+                  "off. Independent of DaemonHtmlCache: counting needs no "
+                  "optimizer and copies no response.",
                   true);
   properties_->property(properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);

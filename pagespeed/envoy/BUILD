@@ -110,6 +110,7 @@ envoy_cc_library(
         "//pagespeed/system:circuit_breaker",
         "//pagespeed/system:circuit_breaker_fetcher",
         "//pagespeed/system:curl_fetcher",
+        "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:module_entity_tags",
         "//pagespeed/system:inplace_url_agreement",
         # Minimal Envoy deps - use filter_config_interface instead of main_common_lib

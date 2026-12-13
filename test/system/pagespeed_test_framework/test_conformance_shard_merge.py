@@ -100,16 +100,16 @@ def test_the_summary_is_the_lanes_line(tmp_path):
         write_run(tmp_path / name, port, 3)
     _, apache = run(tmp_path / "a", "apache", 3)
     _, nginx = run(tmp_path / "n", "nginx", 3)
-    # The Apache lane keeps 254 rows and leaves 89 out; it skips 24 audit
-    # copies. The nginx lane runs all 343 and skips 86, and 37 audit copies.
-    assert apache[0] == ("HTML cache conformance on the apache lane: 254 rows, 254 passed, "
+    # The Apache lane keeps 256 rows and leaves 89 out; it skips 24 audit
+    # copies. The nginx lane runs all 345 and skips 86, and 37 audit copies.
+    assert apache[0] == ("HTML cache conformance on the apache lane: 256 rows, 256 passed, "
                          "0 failed, 0 skipped, 89 for other ports deselected")
-    assert apache[1] == ("HTML cache conformance mode audit on the apache lane: 140 copies, "
-                         "116 passed, 0 failed, 24 skipped")
-    assert nginx[0] == ("HTML cache conformance on the nginx lane: 343 rows, 257 passed, "
+    assert apache[1] == ("HTML cache conformance mode audit on the apache lane: 142 copies, "
+                         "118 passed, 0 failed, 24 skipped")
+    assert nginx[0] == ("HTML cache conformance on the nginx lane: 345 rows, 259 passed, "
                         "0 failed, 86 skipped, 0 for other ports deselected")
-    assert nginx[1] == ("HTML cache conformance mode audit on the nginx lane: 140 copies, "
-                        "103 passed, 0 failed, 37 skipped")
+    assert nginx[1] == ("HTML cache conformance mode audit on the nginx lane: 142 copies, "
+                        "105 passed, 0 failed, 37 skipped")
 
 
 @pytest.mark.parametrize("kind", ["live", "audit"])

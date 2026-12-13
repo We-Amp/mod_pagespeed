@@ -2904,28 +2904,22 @@ void ps_daemon_html_agent_class_cleanup(void* data) {
   static_cast<DaemonHtmlAgentClassSlot*>(data)->~DaemonHtmlAgentClassSlot();
 }
 
-// The class, computed on the first call for the client request: the phase
-// handler calls it first, after the Web Bot Auth handler of the same phase
-// (same-phase handlers run in reverse registration order), so a signature
-// verdict is ready unless that handler did not run for this request.  A
-// server block without an HTML cache engine computes and keeps nothing (0).
-int ps_daemon_html_agent_class(ngx_http_request_t* r) {
+// The client request's slot, or null.  `create` adds and resolves it when the
+// request has none yet; resolving reads the User-Agent and the Web Bot Auth
+// verdict, so a verdict is ready unless that handler did not run for this
+// request.
+DaemonHtmlAgentClassSlot* ps_daemon_html_agent_class_slot(ngx_http_request_t* r,
+                                                          bool create) {
   ngx_http_request_t* main = r->main;
   for (ngx_pool_cleanup_t* c = main->pool->cleanup; c != nullptr; c = c->next) {
     if (c->handler == ps_daemon_html_agent_class_cleanup) {
-      return static_cast<const DaemonHtmlAgentClassSlot*>(c->data)
-          ->agent_class();
+      return static_cast<DaemonHtmlAgentClassSlot*>(c->data);
     }
   }
-  DaemonHtmlEngine* engine = ps_daemon_html_engine(main);
-  if (engine == nullptr) {
-    return kDaemonHtmlAgentClassUnknown;
-  }
+  if (!create) return nullptr;
   ngx_pool_cleanup_t* cln =
       ngx_pool_cleanup_add(main->pool, sizeof(DaemonHtmlAgentClassSlot));
-  if (cln == nullptr) {
-    return kDaemonHtmlAgentClassUnknown;
-  }
+  if (cln == nullptr) return nullptr;
   auto* slot = new (cln->data) DaemonHtmlAgentClassSlot();
   cln->handler = ps_daemon_html_agent_class_cleanup;
   // The first User-Agent line, as nginx keeps it.
@@ -2933,8 +2927,58 @@ int ps_daemon_html_agent_class(ngx_http_request_t* r) {
       main->headers_in.user_agent == nullptr
           ? StringPiece()
           : str_to_string_piece(main->headers_in.user_agent->value);
-  return slot->Resolve(user_agent, ps_webbotauth_agent_signature(main),
-                       &engine->agent_class_counters());
+  slot->Resolve(user_agent, ps_webbotauth_agent_signature(main));
+  return slot;
+}
+
+// The class, computed on the first call for the client request: the phase
+// handler calls it first, after the Web Bot Auth handler of the same phase
+// (same-phase handlers run in reverse registration order).  A server block
+// without an HTML cache engine computes and keeps nothing here (0).  Counts
+// nothing: ps_count_agent_class_page counts the page response.
+int ps_daemon_html_agent_class(ngx_http_request_t* r) {
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, false);
+  if (slot == nullptr && ps_daemon_html_engine(r->main) != nullptr) {
+    slot = ps_daemon_html_agent_class_slot(r, true);
+  }
+  return slot == nullptr ? kDaemonHtmlAgentClassUnknown : slot->agent_class();
+}
+
+ngx_uint_t ps_daemon_html_client_method(ngx_http_request_t* r,
+                                        GoogleString* name);
+
+// AgentClassCounters: counts the client request once by agent class when the
+// main request's response is an HTML page the module handles, a 200 to
+// anything but a HEAD: the header filter calls it once it has found an HTML
+// type on a response the module rewrites (its request context exists, so
+// PageSpeed is on for the request; an internal redirect's final response is
+// the one that gets there).  Computes the class first when the phase handler
+// did not (no HTML cache engine).  Counting only: no engine, copy or log.
+void ps_count_agent_class_page(ngx_http_request_t* r,
+                               NgxServerContext* context) {
+  const DaemonHtmlAgentClassCounters* counters =
+      context == nullptr ? nullptr : context->agent_class_counters();
+  if (counters == nullptr || r != r->main ||
+      r->headers_out.status != NGX_HTTP_OK ||
+      ps_daemon_html_client_method(r, nullptr) == NGX_HTTP_HEAD) {
+    return;
+  }
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, true);
+  if (slot != nullptr) slot->CountOnce(counters);
+}
+
+// AgentClassCounters: counts the client request once by agent class for a
+// Markdown answer the HTML cache sent it (a 200 to anything but a HEAD, with
+// PageSpeed on: ps_daemon_html_finish_serve asks DaemonHtmlAgentAnswerMayCount
+// and DaemonHtmlAgentAnswerCounts).  Once per client request, an HTML page
+// response included.
+void ps_count_agent_class_answer(ngx_http_request_t* r,
+                                 NgxServerContext* context) {
+  const DaemonHtmlAgentClassCounters* counters =
+      context == nullptr ? nullptr : context->agent_class_counters();
+  if (counters == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, true);
+  if (slot != nullptr) slot->CountOnce(counters);
 }
 
 // The host nginx itself answers for (the request line's for an absolute-form
@@ -3255,6 +3299,15 @@ void ps_daemon_html_request_facts(ngx_http_request_t* r,
   facts->scheme = DaemonHtmlKeyedScheme(
       facts->scheme, facts->request_headers,
       server_context->global_options()->respect_x_forwarded_proto());
+  // AgentOptimize for the location this pass runs in (its options were
+  // rebased on the server's when the configuration was read), read here so
+  // the serve point and the store always read the same value.  A visitor's
+  // request cannot set it: it is not a query-scope option.
+  const ps_loc_conf_t* cfg_l = ps_get_loc_config(r);
+  facts->agent_optimize =
+      cfg_l != nullptr && cfg_l->options != nullptr
+          ? cfg_l->options->agent_optimize()
+          : server_context->global_options()->agent_optimize();
   const SystemRewriteOptions* options =
       SystemRewriteOptions::DynamicCast(server_context->global_options());
   if (options != nullptr &&
@@ -3877,6 +3930,9 @@ struct PsDaemonHtmlServeWait {
   // The request's context was released while the read ran (the client went
   // away): the request is not resumed, only let go.  Event thread only.
   bool orphaned = false;
+  // DaemonHtmlAgentAnswerMayCount for the request's facts: a Markdown answer
+  // counts as an agent page (ps_count_agent_class_answer).
+  bool agent_answer_may_count = false;
 };
 
 // The serve's decision, on the event thread, once its reads are done (or
@@ -3890,6 +3946,9 @@ ngx_int_t ps_daemon_html_finish_serve(ngx_http_request_t* r,
   if (wait == nullptr) return NGX_DECLINED;
   const DaemonHtmlServeResult result =
       wait->engine->FinishServe(std::move(wait->pending));
+  if (wait->agent_answer_may_count && DaemonHtmlAgentAnswerCounts(result)) {
+    ps_count_agent_class_answer(r, ps_get_srv_config(r)->server_context);
+  }
   if (result.kind == DaemonHtmlServeResult::kFallThrough) {
     state->markdown = false;
     ps_daemon_html_undo_no_compress(r, state);
@@ -4032,6 +4091,7 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
       options->enabled() && options->IsAllowed(url.Spec());
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
   auto wait = std::make_unique<PsDaemonHtmlServeWait>(r, state, engine);
+  wait->agent_answer_may_count = DaemonHtmlAgentAnswerMayCount(facts);
   wait->pending = engine->PrepareServe(facts, &wait->port);
   if (!wait->pending.needs_read()) {
     // Decided without a read.
@@ -5888,6 +5948,8 @@ ngx_int_t ps_html_rewrite_header_filter(ngx_http_request_t* r) {
     ctx->html_rewrite = false;
     return ngx_http_next_header_filter(r);
   }
+
+  ps_count_agent_class_page(r, cfg_s->server_context);
 
   // As on Apache, the report covers a 200 that carries a body: nothing else,
   // a HEAD included, is recorded or counted.  serve-variants records the

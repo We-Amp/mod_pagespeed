@@ -41,6 +41,9 @@ FORWARDING_HEADERS = [
     {"X-ARR-ClientIP": "203.0.113.9"},
     {"Forwarded": "for=203.0.113.9;proto=http"},
     {"X-Real-IP": "203.0.113.9"},
+    # Sent by the client, so it counts; only the copy an inbound URL Rewrite
+    # rule on the site adds is not proxy evidence.
+    {"X-Original-URL": "/pagespeed_admin/statistics"},
 ]
 
 # (path, JSON or HTML) pages that follow the rule; the host list is the

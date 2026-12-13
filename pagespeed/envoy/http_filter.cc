@@ -670,10 +670,31 @@ bool HttpPageSpeedDecoderFilter::ShouldTryIpro(
   return false;
 }
 
+void HttpPageSpeedDecoderFilter::CountAgentClassPage(
+    int status_code, const net_instaweb::ResponseHeaders& headers) {
+  const net_instaweb::DaemonHtmlAgentClassCounters* counters =
+      server_context_ == nullptr ? nullptr
+                                 : server_context_->agent_class_counters();
+  if (counters == nullptr || status_code != 200 ||
+      agent_class_slot_.counted() || request_headers_ == nullptr) {
+    return;
+  }
+  const net_instaweb::ContentType* content_type =
+      headers.DetermineContentType();
+  if (content_type == nullptr || !content_type->IsHtmlLike()) return;
+  const Envoy::Http::HeaderEntry* user_agent = request_headers_->UserAgent();
+  agent_class_slot_.Resolve(
+      user_agent == nullptr ? StringPiece()
+                            : StringPiece(user_agent->value().getStringView()),
+      net_instaweb::DaemonHtmlAgentSignature::kNone);
+  agent_class_slot_.CountOnce(counters);
+}
+
 // decode = client side request
 FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     RequestHeaderMap& headers, bool end_response) {
   RELEASE_ASSERT(base_fetch_ == nullptr, "Base fetch not null");
+  request_headers_ = &headers;
 
   // Before anything else reads the request: a conditional carrying an entity
   // tag this module minted never reaches the router or another filter, on
@@ -1160,6 +1181,15 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
   auto* envoy_options =
       net_instaweb::EnvoyRewriteOptions::DynamicCast(options_);
   bool pagespeed_enabled = options_->enabled();
+  // Only where PageSpeed is on for the request (`pagespeed off` counts
+  // nothing), and only a page: never a HEAD.  A virtual host's
+  // `custom_options` can turn counting off for its requests
+  // (AgentClassCounters off), as the server's options do for all.
+  if (pagespeed_enabled && options_->agent_class_counters() &&
+      client_method_ != net_instaweb::RequestHeaders::kHead) {
+    CountAgentClassPage(ps_response_headers->status_code(),
+                        *ps_response_headers);
+  }
   bool html_rewriting_enabled =
       envoy_options != nullptr && envoy_options->enable_html_rewriting();
 

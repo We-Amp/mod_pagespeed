@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2024-2026 We-Amp B.V.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { STAT_DESCRIPTIONS, statDescriptionSource } from "../data/stat-descriptions";
 import {
@@ -11,7 +11,11 @@ import {
   CONFIG_RETRY_MAX_MS,
   configRetryDelayMs,
   HTML_CACHE_BREAKER_TEXT,
+  HTML_CACHE_GAPS,
+  SERVE_GAP_FRESH_S,
+  SERVE_GAP_PREFIX,
   breakerTime,
+  htmlCacheGaps,
   htmlCacheBreakerView,
   htmlCacheMode,
   htmlCacheSettings,
@@ -643,5 +647,87 @@ describe("serve-cached-html", () => {
     for (const word of ["body", "cookievalue", "address", "useragent", "clientip"]) {
       expect(keys.replace("bodychanged", "").replace("bodydiffers", "")).not.toContain(word);
     }
+  });
+});
+
+// The module's gap table source. Absent when only the console directory is
+// checked out (a CI job whose sparse checkout predates these files): the two
+// tests that compare against it are skipped then, as the message-template
+// drift test is; test/doctor/serve_gap_tables.py checks the rows as well.
+const SERVE_GAPS_H = new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.h", import.meta.url);
+const SERVE_GAPS_CC = new URL("../../../../../../pagespeed/system/daemon_html_serve_gaps.cc", import.meta.url);
+const SERVE_GAPS_PRESENT = existsSync(SERVE_GAPS_H) && existsSync(SERVE_GAPS_CC);
+
+describe("htmlCacheGaps", () => {
+  const NOW_MS = 1_800_000_000_000;
+  const NOW_S = NOW_MS / 1000;
+  const gauges = (seen: Record<string, number>) =>
+    Object.fromEntries(HTML_CACHE_GAPS.map((g) => [`${SERVE_GAP_PREFIX}${g.code}`, seen[g.code] ?? 0]));
+
+  it("knows nothing from a module without the gauges", () => {
+    expect(htmlCacheGaps({ daemon_html_evaluated: 3 }, NOW_MS)).toEqual({ known: false, blocking: [], notes: [] });
+  });
+
+  it("names every piece seen recently, in table order, each with its fix", () => {
+    const gaps = htmlCacheGaps(
+      gauges({ worker_html_mode: NOW_S - 20, module_agent_optimize_off: NOW_S, library_below_1_15: NOW_S - 600 }),
+      NOW_MS,
+    );
+    expect(gaps.known).toBe(true);
+    expect(gaps.blocking.map((g) => g.code)).toEqual([
+      "library_below_1_15",
+      "module_agent_optimize_off",
+      "worker_html_mode",
+    ]);
+    for (const gap of gaps.blocking) expect(gap.fix.endsWith(".")).toBe(true);
+    expect(gaps.notes).toEqual([]);
+  });
+
+  it("drops a piece not seen for longer than the window: it was fixed", () => {
+    const gaps = htmlCacheGaps(gauges({ worker_agent_optimize_off: NOW_S - SERVE_GAP_FRESH_S - 1, worker_html_mode: NOW_S }), NOW_MS);
+    expect(gaps.blocking.map((g) => g.code)).toEqual(["worker_html_mode"]);
+  });
+
+  it("keeps report-only by choice and a missing LogDir out of the blocking list", () => {
+    const gaps = htmlCacheGaps(gauges({ module_report_only: NOW_S, logdir_unset: NOW_S }), NOW_MS);
+    expect(gaps.blocking).toEqual([]);
+    expect(gaps.notes.map((g) => g.code)).toEqual(["module_report_only", "logdir_unset"]);
+  });
+
+  it("reads a malformed gauge as not set", () => {
+    const gaps = htmlCacheGaps({ ...gauges({}), [`${SERVE_GAP_PREFIX}library_missing`]: "1" }, NOW_MS);
+    expect(gaps.known).toBe(true);
+    expect(gaps.blocking).toEqual([]);
+  });
+
+  it.skipIf(!SERVE_GAPS_PRESENT)("uses the same window as the module (skipped without the module tree)", () => {
+    const src = readFileSync(SERVE_GAPS_H, "utf8");
+    expect(src).toContain(`kDaemonHtmlServeGapFreshS = ${SERVE_GAP_FRESH_S};`);
+  });
+
+  it.skipIf(!SERVE_GAPS_PRESENT)("carries exactly the module rows of the C++ table (skipped without the module tree)", () => {
+    const src = readFileSync(SERVE_GAPS_CC, "utf8");
+    const table = src.slice(src.indexOf("// BEGIN SERVE GAP TABLE"), src.indexOf("// END SERVE GAP TABLE"));
+    const rows = [...table.replace(/"\s*\n\s*"/g, "").matchAll(/\{DaemonHtmlServeGap::k\w+,\s*"(\w+)",\s*k(\w+),\s*(true|false)/g)]
+      .filter((m) => m[3] === "true")
+      .map((m) => [m[1], m[2]!.toLowerCase()]);
+    expect(rows.length).toBeGreaterThanOrEqual(8);
+    expect(HTML_CACHE_GAPS.map((g) => [g.code, g.severity])).toEqual(rows);
+  });
+});
+
+describe("HtmlCachePanel gap list", () => {
+  const panel = readFileSync(new URL("../HtmlCachePanel.svelte", import.meta.url), "utf8");
+
+  it("lists the blocking pieces under the heading, each with its fix", () => {
+    expect(HTML_CACHE_TEXT.gapsHeading).toBe("Serving is off because");
+    expect(panel).toContain("htmlCacheGaps(variables, stats.timestamp_ms");
+    expect(panel).toContain('data-testid="html-cache-gaps"');
+    expect(panel).toContain("{gap.what}. {text.gapFix}: {gap.fix}");
+  });
+
+  it("shows the generic unavailable text only when no piece is named", () => {
+    const unavailable = panel.slice(panel.indexOf('view.state === "unavailable"'));
+    expect(unavailable.indexOf("gaps.blocking.length > 0")).toBeLessThan(unavailable.indexOf("text.unavailable"));
   });
 });

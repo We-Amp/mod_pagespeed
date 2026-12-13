@@ -315,7 +315,7 @@ check "${CUR}" true "pipeline_change=true"
 
 # The proof covers the whole group, and a stacked group's own base is the
 # previous entry's commit, so the group is the union of the push range and the
-# last 10 first-parent commits: a fork two commits below the tip, with the push
+# last 100 first-parent commits: a fork two commits below the tip, with the push
 # range holding only the tip, is seen.
 make_repo
 add_commit "fork change (#551)"
@@ -333,6 +333,20 @@ if [ "${n}" = 4 ]; then pass "${CUR}: looked up 4 pull requests (union, no dupli
 CUR=push-before-sha-not-ancestor-runs
 run_scope CI_SCOPE=push BEFORE_SHA=1234567890123456789012345678901234567890
 check "${CUR}" true "proof=false"
+
+# A fork entry far ahead of the tip in a deep stacked queue: the group of the
+# last entry held all 13 commits, the push range only the tip, so the window
+# must reach back past 10 commits.
+make_repo
+add_commit "fork change (#551)"
+for k in 21 22 23 24 25 26 27 28 29 30 31 32; do add_commit "w${k} (#${k})"; done
+DEEP_BEFORE="$(git -C "${REPO}" rev-parse HEAD~1)"
+CUR=push-fork-twelve-below-tip-runs
+run_scope CI_SCOPE=push BEFORE_SHA="${DEEP_BEFORE}" FAKE_PR_OUT_551="${FORK_OUT}"
+check "${CUR}" true "proof=false"
+CUR=push-thirteen-deep-trusted-skips
+run_scope CI_SCOPE=push BEFORE_SHA="${DEEP_BEFORE}"
+check "${CUR}" false "proof=true"
 
 make_repo src/a.cc
 CUR=push-api-error-runs
@@ -441,6 +455,10 @@ lane_repo() {
   BEFORE_VAL="${LANE_BASE}"
   blob="$(git -C "${REPO}" hash-object -w "${LANE_CLASSIFIER:-${HERE}/docs_only.sh}")"
   GIT_INDEX_FILE="${idx}" git -C "${REPO}" update-index --add --cacheinfo "100755,${blob},tools/ci/docs_only.sh"
+  if [ -z "${LANE_NO_SERVING_PATH:-}" ]; then
+    blob="$(git -C "${REPO}" hash-object -w "${LANE_SERVING_CLASSIFIER:-${HERE}/serving_path.sh}")"
+    GIT_INDEX_FILE="${idx}" git -C "${REPO}" update-index --add --cacheinfo "100755,${blob},tools/ci/serving_path.sh"
+  fi
   tree="$(GIT_INDEX_FILE="${idx}" git -C "${REPO}" write-tree)"
   main="$(git -C "${REPO}" commit-tree "${tree}" -m "default branch")"
   git -C "${REPO}" update-ref refs/remotes/origin/main "${main}"
@@ -489,6 +507,34 @@ git -C "${REPO}" update-ref -d refs/remotes/origin/main
 CUR=lane-pr-docs-on-classifier-missing-runs
 run_lane DOCS_LANE=on
 check "${CUR}" true "classifier unreadable on origin/main" "would_skip=false"
+
+# The serving-path shadow: one `serving path:` line on a pull request and a
+# merge group, never a change of the output (the checks above prove the
+# outputs; here the line and the unreadable case).
+lane_repo add:net/instaweb/rewriter/x.cc
+CUR=serving-path-shadow-line-pr
+run_lane
+check "${CUR}" true "serving path: serving=true nginx_sys: would_run=true today_runs=false(differs)" "event=pull_request (shadow: nothing reads this)"
+CUR=serving-path-shadow-line-merge-group
+run_scope GITHUB_EVENT_NAME=merge_group CI_SCOPE=push DEFAULT_BRANCH=main BASE="${LANE_BASE}"
+check "${CUR}" true "serving path: serving=true" "event=merge_group"
+CUR=serving-path-shadow-docs-only
+lane_repo add:docs/b.md
+run_lane DOCS_LANE=on
+check "${CUR}" false "serving path: serving=false nginx_sys: would_run=false today_runs=false apache_sys: would_run=false today_runs=false" "reason=docs only"
+CUR=serving-path-shadow-garbage-classifier
+printf '#!/bin/sh\nexit 7\n' > "${WORK}/bad-serving.sh"
+LANE_SERVING_CLASSIFIER="${WORK}/bad-serving.sh" lane_repo add:docs/b.md
+run_lane
+check "${CUR}" true "serving path: classifier gave no line"
+CUR=serving-path-shadow-classifier-missing
+LANE_NO_SERVING_PATH=1 lane_repo add:docs/b.md
+run_lane
+check "${CUR}" true "serving path: classifier unreadable on origin/main"
+CUR=serving-path-shadow-push-silent
+lane_repo add:docs/b.md
+run_scope GITHUB_EVENT_NAME=push CI_SCOPE=full DEFAULT_BRANCH=main
+if lane_err_has 'serving path:'; then fail "${CUR}: a push printed a serving path line"; else pass "${CUR}"; fi
 
 for c in "add:src/b.cc" "add:docs/b.md add:src/b.cc" "mv:src/a.cc:docs/a.cc" "add:tools/ci/docs_only.sh" "add:.github/workflows/ci.yml"; do
   # shellcheck disable=SC2086  # the ops are separate words
