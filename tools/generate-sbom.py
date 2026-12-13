@@ -102,6 +102,10 @@ def read_product_version():
 #   bazel_module optional; the MODULE.bazel bazel_dep this entry stands for,
 #                when its name differs (gurl: googleurl). Read by
 #                tools/dependency/validate-deps.py's declared-deps check.
+#   bazel        optional; False for a dep that Bazel never fetches (pcre2:
+#                built by install/nginx/build_module_in_container.sh). Any
+#                Bazel repository named after it is then an error in
+#                tools/dependency/validate-deps.py's declared-deps check.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -224,7 +228,7 @@ CPP_DEPS = [
     # install/nginx/build_module_in_container.sh (the pin the binary is built from).
     {"name": "pcre2", "version": {"literal": "10.49"}, "license": "BSD-3-Clause",
      "holder": "Philip Hazel; University of Cambridge; Zoltan Herczeg", "repo": "PCRE2Project/pcre2",
-     "purl_version": "pcre2-10.49"},
+     "purl_version": "pcre2-10.49", "bazel": False},
 ]
 
 # Source-only package standing for the Envoy filter port (pagespeed/envoy/).
