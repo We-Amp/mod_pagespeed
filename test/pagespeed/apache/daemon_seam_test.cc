@@ -1263,5 +1263,37 @@ TEST_F(DaemonSeamTest, NoDirectiveIsRegisteredByBothCommandTables) {
   ApacheConfig::Terminate();
 }
 
+// A path rule inside <ModPagespeedIf> would hold only for that branch's
+// requests, leaving the path cacheable on the other: the directive is
+// refused there (at every nesting depth, since the walk recurses), with an
+// error naming where to write it.
+TEST_F(DaemonSeamTest, PolicyRuleIsRefusedInsideModPagespeedIf) {
+  EXPECT_STREQ(apache_directive::kConditionalPolicyError,
+               apache_directive::ConditionalDirectiveRefusal(
+                   "ModPagespeedDaemonHtmlCachePolicy"));
+  EXPECT_STREQ(apache_directive::kConditionalPolicyError,
+               apache_directive::ConditionalDirectiveRefusal(
+                   "modpagespeeddaemonhtmlcachepolicy"));
+  EXPECT_EQ(nullptr, apache_directive::ConditionalDirectiveRefusal(
+                         "ModPagespeedEnableFilters"));
+  EXPECT_EQ(nullptr, apache_directive::ConditionalDirectiveRefusal(
+                         "ModPagespeedDaemonHtmlCacheServeScope"));
+
+  const GoogleString mod = ReadSource("pagespeed/apache/mod_instaweb.cc");
+  const size_t walk = mod.find("static const char* ProcessParsedScope(");
+  ASSERT_NE(GoogleString::npos, walk)
+      << "the <ModPagespeedIf> walk has been renamed; this pin needs updating";
+  const size_t loop = mod.find("for (ap_directive_t* cur = root;", walk);
+  const size_t refusal =
+      mod.find("ConditionalDirectiveRefusal(directive)", walk);
+  const size_t recurse = mod.find("ProcessParsedScope(server_context", loop);
+  ASSERT_NE(GoogleString::npos, loop);
+  ASSERT_NE(GoogleString::npos, refusal)
+      << "the <ModPagespeedIf> walk no longer refuses path rules";
+  ASSERT_NE(GoogleString::npos, recurse);
+  EXPECT_LT(loop, refusal);
+  EXPECT_LT(refusal, recurse);
+}
+
 }  // namespace
 }  // namespace net_instaweb

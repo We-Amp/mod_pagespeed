@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <map>
 #include <memory>
 #include <new>
@@ -2253,6 +2254,14 @@ class NgxDaemonHtmlStorePort : public DaemonHtmlPort {
       g_daemon_html_store_runner->RunBlocking(std::move(commit));
     }
   }
+  // The rule the store decision matched, for $pagespeed_html_cache_rule: a
+  // request no lookup saw (a plain one under serve-variants) still names
+  // the rule that refused its store.
+  void NoteHtmlCacheRule(const GoogleString& rule) override {
+    if (note_rule) note_rule(rule);
+  }
+  // Set where the recording starts, which writes the request's slot.
+  std::function<void(const GoogleString&)> note_rule;
 };
 
 namespace {
@@ -5841,6 +5850,10 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   // the first header filter) the response is only reported, never stored:
   // the final view alone may lack what proxy_hide_header hid.
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
+  state->store_port.note_rule = [r](const GoogleString& rule) {
+    PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+    if (slot != nullptr) slot->html_cache_rule = rule;
+  };
   DaemonHtmlPort* store_port =
       state->has_origin_lines ? &state->store_port : nullptr;
 #if (nginx_version < NGINX_1_13_10)

@@ -2028,6 +2028,10 @@ static const char* ProcessParsedScope(ApacheServerContext* server_context,
     if (StringCaseStartsWith(directive, kModPagespeedIf)) {
       return kConditionalNestedError;
     }
+    const char* refusal = ConditionalDirectiveRefusal(directive);
+    if (refusal != nullptr) {
+      return refusal;
+    }
 
     if (cur->first_child != nullptr) {
       const char* kid_result =

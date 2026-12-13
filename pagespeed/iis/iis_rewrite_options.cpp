@@ -512,6 +512,20 @@ IisRewriteOptions::ParseAndSetOptions(
     return "unknown option";
   }
 
+  // A DaemonHtmlCachePolicy line refused for any reason, the bare name
+  // among them, closes the site's HTML cache (a refusal the option parser
+  // recorded already is kept: only the first is).
+  if (result != RewriteOptions::kOptionOk &&
+      StringCaseEqual(directive, kDaemonHtmlCachePolicy)) {
+    GoogleString rest;
+    for (int i = 1; i < n_args; ++i) {
+      StrAppend(&rest, i > 1 ? " " : "", args[i]);
+    }
+    RefuseDaemonHtmlCachePolicy(
+        rest, msg.empty() ? GoogleString("takes a path pattern and a key list")
+                          : msg);
+  }
+
   // A name that was once a valid option is accepted as a no-op, with the
   // same deprecation warning as nginx.
   if (result == RewriteOptions::kOptionNameUnknown &&
