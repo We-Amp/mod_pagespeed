@@ -752,6 +752,44 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
   EXPECT_EQ(input, output_buffer_);
 }
 
+// A parse-size limit that the input has passed when the rest is passed
+// through changes nothing: the passed-through text holds the end tags of the
+// elements that were open where it began, so none are added after it.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><script>var a = \"";
+  GoogleString rest(kTestMaxTokenSize + 2, 'A');
+  rest += "\";</script><div id=\"marker\">visible</div></body></html>";
+  // Exceeded with the second piece, inside the script.
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/huge_script_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
+// The same for an end tag that browsers read as the end of a noscript
+// element, met in a literal element after the size limit was exceeded.
+TEST_F(HtmlParseTestNoBodyNoHtml, HiddenEndTagPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><noscript><style>";
+  const GoogleString rest =
+      "a</noscript><img id=M></style></noscript></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/hidden_end_tag_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
   GoogleString input =
       "<html><body><p>before</p><img src=\"data:image/png;base64,";
