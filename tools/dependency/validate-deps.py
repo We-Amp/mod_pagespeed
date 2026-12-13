@@ -32,11 +32,21 @@ This checks that every component HAS an identity a scanner can match, not
 that it is scanned: no scanner here queries OSV yet, so a component with only
 a repository (cpe: "N/A") is not scanned until an OSV source is added.
 
+Nothing declared escapes the list: every repository declared in
+bazel/repositories.bzl (http_archive, git_repository, new_* and other
+repository rules) and every bazel_dep in MODULE.bazel must be covered by a
+CPP_DEPS entry or be listed in cpe-map.yaml `not_bundled:` with a reason. A
+repository is covered when its declaration uses the entry's version constant
+(or literal); a bazel_dep when the entry is named after it, resolves its
+version from it, or names it in `bazel_module`. Modules that come in only
+through other modules (Envoy's graph) are outside this check; see the README.
+
 It also checks the version-scoped parts of the scan inputs:
 
   * a cpe-map.yaml `osv_feed` must be an https:// URL;
   * every cve-ignore.yaml entry must name an annotated dep (one with a pin
     and a cpe-map.yaml entry);
+  * an entry with `pinned_version` must name the current pin exactly;
   * an entry with `fixed_in` must have a pinned version and fixed_in that are
     both dotted numerics, with pinned >= fixed_in (else INCONSISTENT: the
     entry claims a fix the pin does not carry, and the scanner is already
@@ -77,6 +87,8 @@ sys.path.insert(0, os.path.join(TOOLS_DIR, "dependency"))
 
 import importlib.util  # noqa: E402
 
+import bzlmod_versions  # noqa: E402  (tools/; MODULE.bazel call parser)
+
 _spec = importlib.util.spec_from_file_location(
     "generate_sbom", os.path.join(TOOLS_DIR, "generate-sbom.py")
 )
@@ -85,6 +97,7 @@ _spec.loader.exec_module(_gen)
 
 from cve_scan import (  # noqa: E402  (shared parsers + matcher)
     SNAPSHOT_PATH,
+    _strip,
     load_cpe_map,
     load_cpp_deps,
     load_ignores,
@@ -120,6 +133,14 @@ def check_ignores(ignores, pins, cpe_map, snapshot_path):
             err(f"cve-ignore.yaml: {cve} names dep '{dep}', which is not an "
                 f"annotated C/C++ dep, so the entry can never suppress a "
                 f"finding. Fix the dep name or prune the entry.")
+            ok = False
+            continue
+        pinned = entry.get("pinned_version")
+        if pinned and pinned != pin:
+            err(f"cve-ignore.yaml: {cve} ({dep}) is INCONSISTENT: it holds "
+                f"only for pinned_version {pinned}, but the pin is now {pin}, "
+                f"so the entry is not applied. Re-triage the CVE at the new "
+                f"pin and update or prune the entry.")
             ok = False
             continue
         if fixed_in:
@@ -175,6 +196,120 @@ def check_ignores(ignores, pins, cpe_map, snapshot_path):
                 f"or upstream feed drops it. Prune it; the justification "
                 f"stays in git history, and if NVD re-lists the CVE the scan "
                 f"reports it again for re-triage.")
+            ok = False
+    return ok
+
+
+REPOSITORIES_BZL = os.path.join(REPO_ROOT, "bazel", "repositories.bzl")
+MODULE_BAZEL = os.path.join(REPO_ROOT, "MODULE.bazel")
+# A call to a repository rule: http_archive, git_repository, new_git_repository,
+# new_local_repository, http_file, http_jar, or any other *_archive /
+# *_repository rule.
+REPO_RULE_RE = re.compile(
+    r"(?m)^[ \t]*((?:\w+_)?(?:archive|repository)|http_file|http_jar)\(")
+
+
+def declared_repositories(text):
+    """{name: call body} for every repository-rule call in a .bzl text."""
+    text = re.sub(r"(?m)#.*$", "", text)
+    out = {}
+    for func in sorted(set(REPO_RULE_RE.findall(text))):
+        for body in bzlmod_versions._calls(text, func):
+            name = bzlmod_versions._kwarg(body, "name")
+            if name:
+                out[name] = body
+    return out
+
+
+def load_not_bundled(path=CPE_MAP_PATH):
+    """cpe-map.yaml `not_bundled:` -> {name: reason}."""
+    out, inside = {}, False
+    with open(path) as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            if not line.startswith(" "):
+                inside = line.strip() == "not_bundled:"
+                continue
+            if inside and ":" in line:
+                key, _, value = line.strip().partition(":")
+                out[key.strip()] = _strip(value)
+    return out
+
+
+def check_declared(repos, modules, cpp_deps, not_bundled):
+    """Every declared repository and bazel_dep is in CPP_DEPS or not_bundled.
+
+    `repos` is {name: call body} from bazel/repositories.bzl, `modules` the
+    MODULE.bazel bazel_dep names. Returns True if all pass.
+    """
+    ok = True
+    keys = []
+    for dep in cpp_deps:
+        spec = dep["version"]
+        if "key" in spec:
+            keys.append((dep["name"], r"\b" + re.escape(spec["key"]) + r"\b"))
+        elif "literal" in spec:
+            keys.append((dep["name"], re.escape(spec["literal"])))
+    module_names = {}
+    for dep in cpp_deps:
+        for m in (dep["name"], dep["version"].get("module"),
+                  dep.get("purl_module"), dep.get("bazel_module")):
+            if m:
+                module_names.setdefault(m, dep["name"])
+    covered = set()
+    for kind, names in (("repository", sorted(repos)), ("bazel_dep", modules)):
+        for name in names:
+            if kind == "repository":
+                hit = next((d for d, rx in keys if re.search(rx, repos[name])), None)
+            else:
+                hit = module_names.get(name)
+            reason = not_bundled.get(name)
+            if hit and reason is not None:
+                err(f"cpe-map.yaml not_bundled lists {kind} '{name}', but it "
+                    f"is the CPP_DEPS dependency '{hit}'. Drop the "
+                    f"not_bundled entry.")
+                ok = False
+            elif hit:
+                covered.add(name)
+            elif reason is None:
+                where = ("bazel/repositories.bzl" if kind == "repository"
+                         else "MODULE.bazel")
+                err(f"{where} declares {kind} '{name}', which is neither a "
+                    f"C/C++ dependency in generate-sbom.py CPP_DEPS (so it is "
+                    f"not in the SBOM or the CVE scan) nor listed in "
+                    f"cpe-map.yaml not_bundled: with a reason. Add it to "
+                    f"CPP_DEPS and cpe-map.yaml, or list it as not bundled.")
+                ok = False
+            elif not reason.strip():
+                err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
+                ok = False
+    declared = set(repos) | set(modules)
+    for name in sorted(set(not_bundled) - declared):
+        err(f"cpe-map.yaml not_bundled entry '{name}' matches no repository "
+            f"in bazel/repositories.bzl and no bazel_dep in MODULE.bazel "
+            f"(stale). Prune it.")
+        ok = False
+    return ok
+
+
+def check_cpe_versions(cpp_deps, cpe_map, pins):
+    """A cpe-map.yaml `cpe_version` holds only for its `cpe_version_pin`.
+
+    `pins` is {dep: resolved version}. Fails when the pin has moved since the
+    release was verified, so the SBOM never claims a release for a commit
+    nobody checked. Returns True if all pass.
+    """
+    ok = True
+    for dep in cpp_deps:
+        meta = cpe_map.get(dep["name"]) or {}
+        if not (meta.get("cpe_version") or meta.get("cpe_version_pin")):
+            continue
+        try:
+            _gen.cpe_release(dep, pins.get(dep["name"], ""), "", meta)
+        except _gen.CpeVersionError as e:
+            err(f"cpe-map.yaml: {e}")
             ok = False
     return ok
 
@@ -271,6 +406,18 @@ def main():
     if not check_identities(_gen.CPP_DEPS, cpe_map):
         ok = False
 
+    # 1c. A recorded cpe_version still belongs to the pin.
+    if not check_cpe_versions(_gen.CPP_DEPS, cpe_map, dict(load_cpp_deps())):
+        ok = False
+
+    # 1d. Every declared repository and bazel_dep is listed or not bundled.
+    with open(REPOSITORIES_BZL) as f:
+        repos = declared_repositories(f.read())
+    modules = list(bzlmod_versions.load_declared(MODULE_BAZEL)[0])
+    not_bundled = load_not_bundled()
+    if not check_declared(repos, modules, _gen.CPP_DEPS, not_bundled):
+        ok = False
+
     # 2. No stale cpe-map entries for deps no longer declared.
     extra = set(cpe_map) - set(cpp_deps)
     if extra:
@@ -296,6 +443,9 @@ def main():
               f"({real} with CPE, {na} N/A + justification; {git_only} of "
               f"those identified by source repository only, NOT scanned "
               f"until an OSV source exists; {exempt} scan_exempt); "
+              f"{len(repos)} repositories.bzl repositories and "
+              f"{len(modules)} bazel_deps listed or not bundled "
+              f"({len(not_bundled)} not bundled); "
               f"{len(ignores)} cve-ignore.yaml entr"
               f"{'y' if len(ignores) == 1 else 'ies'} consistent and live.")
         return 0

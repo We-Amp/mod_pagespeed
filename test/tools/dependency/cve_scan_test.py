@@ -829,6 +829,119 @@ class ValidateIdentityTest(unittest.TestCase):
         self.assertTrue(ok, err)
 
 
+class PinnedVersionTest(unittest.TestCase):
+    """cve-ignore.yaml `pinned_version`: the entry holds for one exact pin."""
+
+    SNAP = "1.2.0-260930-42a2ed4.envoy"
+
+    def test_applies_at_its_pin(self):
+        self.assertTrue(cve_scan.ignore_applies(
+            {"pinned_version": self.SNAP}, self.SNAP))
+
+    def test_stops_when_the_pin_moves(self):
+        self.assertFalse(cve_scan.ignore_applies(
+            {"pinned_version": self.SNAP}, "1.2.0-261101-0123abc.envoy"))
+
+    def test_finding_returns_when_the_pin_moves(self):
+        ignores = {("CVE-2026-0001", "brotli"): {
+            "cve": "CVE-2026-0001", "dep": "brotli", "justification": "x",
+            "pinned_version": self.SNAP}}
+        vulns = [nvd("CVE-2026-0001")]
+        f, _, used, _ = cve_scan.evaluate_dep("brotli", self.SNAP, None, vulns,
+                                              4.0, ignores)
+        self.assertEqual((f, used), ([], ["CVE-2026-0001"]))
+        f, _, used, inapplicable = cve_scan.evaluate_dep(
+            "brotli", "1.2.0-261101-0123abc.envoy", None, vulns, 4.0, ignores)
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-0001"])
+        self.assertEqual(inapplicable, ["CVE-2026-0001"])
+
+    def test_validator_flags_a_moved_pin(self):
+        ignores = {("CVE-2026-0001", "brotli"): {
+            "cve": "CVE-2026-0001", "dep": "brotli", "justification": "x",
+            "pinned_version": self.SNAP}}
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_ignores(
+                ignores, {"brotli": "1.2.0-261101-0123abc.envoy"},
+                {"brotli": {"cpe": "cpe:2.3:a:google:brotli"}},
+                os.path.join(HERE, "missing.json"))
+        self.assertFalse(ok)
+        self.assertIn("holds only for pinned_version", buf.getvalue())
+
+
+class DeclaredDepsTest(unittest.TestCase):
+    """validate-deps.py check_declared: every repository in
+    bazel/repositories.bzl and every bazel_dep in MODULE.bazel is a CPP_DEPS
+    dependency or listed as not bundled."""
+
+    def committed(self):
+        with open(validate_deps.REPOSITORIES_BZL) as f:
+            bzl = f.read()
+        with open(validate_deps.MODULE_BAZEL) as f:
+            module = f.read()
+        return bzl, module
+
+    def check(self, bzl, module):
+        repos = validate_deps.declared_repositories(bzl)
+        modules = list(validate_deps.bzlmod_versions.parse_module_bazel(module)[0])
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_declared(
+                repos, modules, validate_deps._gen.CPP_DEPS,
+                validate_deps.load_not_bundled())
+        return ok, buf.getvalue()
+
+    def test_committed_tree_passes(self):
+        ok, err = self.check(*self.committed())
+        self.assertTrue(ok, err)
+
+    def test_fake_http_archive_fails(self):
+        # Negative control: a new repository nobody listed.
+        bzl, module = self.committed()
+        bzl += ('\ndef _extra():\n    http_archive(\n        name = "libfake",\n'
+                '        url = "https://example.invalid/libfake-1.0.tar.gz",\n    )\n')
+        ok, err = self.check(bzl, module)
+        self.assertFalse(ok)
+        self.assertIn("declares repository 'libfake'", err)
+
+    def test_fake_new_git_repository_fails(self):
+        bzl, module = self.committed()
+        bzl += '\n    new_git_repository(name = "libother", commit = "abc")\n'
+        ok, err = self.check(bzl, module)
+        self.assertFalse(ok)
+        self.assertIn("declares repository 'libother'", err)
+
+    def test_fake_bazel_dep_fails(self):
+        # Negative control: a new module nobody listed.
+        bzl, module = self.committed()
+        module += '\nbazel_dep(name = "libfake", version = "1.0")\n'
+        ok, err = self.check(bzl, module)
+        self.assertFalse(ok)
+        self.assertIn("declares bazel_dep 'libfake'", err)
+
+    def test_commented_out_declaration_is_ignored(self):
+        bzl, module = self.committed()
+        module += '\n# bazel_dep(name = "libfake", version = "1.0")\n'
+        ok, err = self.check(bzl, module)
+        self.assertTrue(ok, err)
+
+    def test_stale_not_bundled_entry_fails(self):
+        bzl, module = self.committed()
+        module = module.replace('bazel_dep(name = "bazel-compdb"', 'bazel_dep(name = "bazel-compdb-renamed"')
+        ok, err = self.check(bzl, module)
+        self.assertFalse(ok)
+        self.assertIn("not_bundled entry 'bazel-compdb' matches no", err)
+
+    def test_not_bundled_entry_for_a_listed_dep_fails(self):
+        repos = {"libpng": 'url = "x/%s" % LIBPNG_COMMIT'}
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_declared(
+                repos, [], validate_deps._gen.CPP_DEPS, {"libpng": "reason"})
+        self.assertFalse(ok)
+        self.assertIn("Drop the not_bundled entry", buf.getvalue())
+
+
 class SbomCpeTest(unittest.TestCase):
     """generate-sbom.py: the release number in the cpe23Type reference."""
 
@@ -856,9 +969,45 @@ class SbomCpeTest(unittest.TestCase):
         self.assertIsNone(self.release("brotli", "1.2.0-260930-42a2ed4.envoy",
                                        "42a2ed4"))
 
-    def test_explicit_cpe_version_wins(self):
-        self.assertEqual(self.release("apr", "d7a4f5be", "d7a4f5be",
-                                      cpe_version="1.7.6"), "1.7.6")
+    APR = "d7a4f5be56969ebb5d2f9d093e17eb39dd016693"
+
+    def meta_release(self, name, version, meta):
+        return self.gen.cpe_release({"name": name}, version, "", meta)
+
+    def test_cpe_version_for_its_pin(self):
+        self.assertEqual(self.meta_release(
+            "apr", self.APR, {"cpe_version": "1.7.6", "cpe_version_pin": self.APR}),
+            "1.7.6")
+
+    def test_cpe_version_moved_pin_fails(self):
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "pin is now"):
+            self.meta_release("apr", "0" * 40,
+                              {"cpe_version": "1.7.6", "cpe_version_pin": self.APR})
+
+    def test_cpe_version_needs_its_pin(self):
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "needs both"):
+            self.meta_release("apr", self.APR, {"cpe_version": "1.7.6"})
+
+    def test_snapshot_must_build_on_cpe_version(self):
+        snap = "1.2.0-260930-42a2ed4.envoy"
+        self.assertEqual(self.meta_release(
+            "brotli", snap, {"cpe_version": "1.2.0", "cpe_version_pin": snap}),
+            "1.2.0")
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "does not start"):
+            self.meta_release("brotli", snap,
+                              {"cpe_version": "1.1.0", "cpe_version_pin": snap})
+
+    def test_changed_apr_commit_fails_validation(self):
+        # Negative control: the committed cpe-map with APR_COMMIT moved.
+        pins = dict(cve_scan.load_cpp_deps())
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertTrue(validate_deps.check_cpe_versions(
+                self.gen.CPP_DEPS, cve_scan.load_cpe_map(), pins), buf.getvalue())
+            pins["apr"] = "1" * 40
+            self.assertFalse(validate_deps.check_cpe_versions(
+                self.gen.CPP_DEPS, cve_scan.load_cpe_map(), pins))
+        self.assertIn("apr: cpe_version 1.7.6 is recorded for pin", buf.getvalue())
 
     def test_sbom_carries_every_cpe(self):
         cpe_map = cve_scan.load_cpe_map()

@@ -11,6 +11,10 @@ Walks the given directory for ``*.vex.json`` files. For each file:
   * Each statement must carry ``vulnerability``, ``products``, ``status``,
     and ``status`` must be one of the four values OpenVEX 0.2 defines:
     ``not_affected``, ``affected``, ``fixed``, ``under_investigation``.
+  * Every product must name a version: its ``@id`` is a purl with a
+    non-empty ``@version``. tools/ci/apply-vex.py treats a product without
+    a version as covering every version of the package, so an unversioned
+    statement would keep suppressing the finding after a bump.
   * A ``not_affected`` statement whose ``impact_statement`` carries an
     ``Expires: YYYY-MM-DD`` marker is time-boxed: once that date is in the
     past the file fails validation, so a suppression nobody re-evaluates
@@ -67,6 +71,15 @@ def expiry_of(stmt: dict) -> "datetime.date | None":
     return datetime.date.fromisoformat(m.group(1))
 
 
+def product_has_version(pid) -> bool:
+    """True for a purl ``pkg:type/[ns/]name@version`` with a non-empty version."""
+    if not isinstance(pid, str) or not pid.startswith("pkg:"):
+        return False
+    body = re.split(r"[?#]", pid, maxsplit=1)[0]
+    name, sep, version = body.rpartition("@")
+    return bool(sep and version and "/" in name)
+
+
 def validate(path: str, today: "datetime.date | None" = None) -> bool:
     """Return True if `path` is a structurally valid OpenVEX document.
 
@@ -102,6 +115,21 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
             if required not in stmt:
                 fail(path, f"statements[{i}] missing required field '{required}'")
                 return False
+        products = stmt["products"]
+        if not isinstance(products, list) or not products:
+            fail(path, f"statements[{i}].products must be a non-empty array")
+            return False
+        for prod in products:
+            pid = prod.get("@id") if isinstance(prod, dict) else prod
+            if not product_has_version(pid):
+                fail(
+                    path,
+                    f"statements[{i}] product {pid!r} names no version: use a "
+                    "purl with @<version> equal to the version the scanned "
+                    "SBOM or lockfile reports, so the statement stops "
+                    "applying when the package moves",
+                )
+                return False
         status = stmt["status"]
         if status not in OPENVEX_STATUSES:
             fail(
@@ -136,13 +164,13 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
     return True
 
 
-def _vex_doc(impact_statement, status="not_affected"):
+def _vex_doc(impact_statement, status="not_affected", product="pkg:npm/example@1.0.0"):
     return {
         "@context": "https://openvex.dev/ns/v0.2.0",
         "statements": [
             {
                 "vulnerability": {"name": "GHSA-test-0000-0000"},
-                "products": [{"@id": "pkg:npm/example@1.0.0"}],
+                "products": [{"@id": product}],
                 "status": status,
                 "justification": "vulnerable_code_not_in_execute_path",
                 "impact_statement": impact_statement,
@@ -167,6 +195,12 @@ def self_test() -> int:
         ("marker ignored on non-not_affected", _vex_doc("Expires: 2025-01-01.", status="fixed"), True),
         ("absent impact_statement is fine", _vex_doc(None), True),
         ("bad status still fails", _vex_doc("x", status="maybe"), False),
+        ("unversioned purl fails", _vex_doc("x", product="pkg:generic/aom"), False),
+        ("empty version fails", _vex_doc("x", product="pkg:npm/example@"), False),
+        ("scoped npm without version fails", _vex_doc("x", product="pkg:npm/%40nuxt/schema"), False),
+        ("non-purl product fails", _vex_doc("x", product="example"), False),
+        ("scoped npm with version passes", _vex_doc("x", product="pkg:npm/%40nuxt/schema@3.21.11"), True),
+        ("qualifiers after the version pass", _vex_doc("x", product="pkg:generic/aom@3b624af?vcs_url=x"), True),
     ]
     failed = []
     with tempfile.TemporaryDirectory() as d:

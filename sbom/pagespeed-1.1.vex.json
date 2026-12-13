@@ -4,7 +4,7 @@
   "author": "We-Amp B.V.",
   "role": "vendor",
   "timestamp": "2026-12-13T12:00:00Z",
-  "version": 11,
+  "version": 12,
   "statements": [
     {
       "vulnerability": {
@@ -37,7 +37,7 @@
         "aliases": ["GHSA-5vff-j9p4-38j3"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -47,7 +47,7 @@
         "aliases": ["GHSA-q8wp-gf7q-m8cv"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -57,7 +57,7 @@
         "aliases": ["GHSA-m745-gh6x-349x"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -67,7 +67,7 @@
         "aliases": ["GHSA-r6j2-mrm5-72mg"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -77,7 +77,7 @@
         "aliases": ["GHSA-jjmm-fw8p-crpw"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -87,7 +87,7 @@
         "aliases": ["GHSA-pv9h-4fxf-7vrg"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -97,7 +97,7 @@
         "aliases": ["GHSA-87ph-jqwm-pg6r"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -107,7 +107,7 @@
         "aliases": ["GHSA-3vhp-c83q-jqc2"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -117,7 +117,7 @@
         "aliases": ["GHSA-jp5f-qr64-c9vw"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -127,7 +127,7 @@
         "aliases": ["GHSA-qgf6-qvhw-4hvh"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -137,7 +137,7 @@
         "aliases": ["GHSA-2w8w-rfw7-8gg4"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -147,7 +147,7 @@
         "aliases": ["GHSA-23xh-2qxr-3xv8"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -157,7 +157,7 @@
         "aliases": ["GHSA-77x5-xqjg-hprq"]
       },
       "timestamp": "2026-10-23T12:00:00Z",
-      "products": [ { "@id": "pkg:github/envoyproxy/envoy@v1.40.1" } ],
+      "products": [ { "@id": "pkg:github/envoyproxy/envoy@86af01fdec40c31d025c495a4aa303c4126b2fd0" } ],
       "status": "fixed",
       "impact_statement": "Fixed in Envoy 1.37.6. This source tree pins Envoy 1.40.1 for the experimental Envoy filter, which includes the fix. No binary artefact of mod_pagespeed 1.1 contains Envoy (Apache module, nginx module and tarball, IIS installer, deb/rpm packages). Listed as fixed because the scan gate matches on the dependency package and cannot compare the commit-pinned version."
     },
@@ -311,7 +311,7 @@
         }
       ],
       "status": "fixed",
-      "impact_statement": "NVD records BoringSSL through 2018-06-14 as affected (a date bound). The pinned BoringSSL is 0.20260929.0 (2026-09-29). Listed because grype compares the release number with NVD's date-style bound and cannot order them."
+      "impact_statement": "Fixed upstream by BoringSSL commit 7139f755b (\"Fix some timing leaks in the DSA code\", committed 2018-06-15); NVD records BoringSSL through 2018-06-14 as affected (a date bound). The pinned BoringSSL is 0.20260929.0 (2026-09-29), which contains that commit. Listed because grype compares the release number with NVD's date-style bound and cannot order them."
     },
     {
       "vulnerability": {
@@ -353,7 +353,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "The defect is a double-free in GifMakeSavedImage on an allocation failure in its copy path. Nothing in mod_pagespeed 1.1 calls that function, and in giflib 5.2.2 the decoder library (DGifSlurp included) does not call it either; only the giflib command-line tools do, and the build compiles none of them. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
+      "impact_statement": "Double free in GifMakeSavedImage; the product never calls it, and the giflib decoder library does not call it either. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
     },
     {
       "vulnerability": {

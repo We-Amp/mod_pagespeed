@@ -99,12 +99,9 @@ def read_product_version():
 #                registry: brotli 1.2.0-260930-42a2ed4.envoy). The purl then
 #                names that commit, which is a real ref of the repo, and
 #                tracks the resolved version.
-#   cpe_version  optional; the upstream RELEASE a commit pin corresponds to,
-#                for the cpe23Type reference (apr: the 1.7.x branch after the
-#                1.7.6 release). Without it the release is taken from the
-#                resolved version or the purl tag when either is a plain
-#                release number. Verify it against the upstream tags; a wrong
-#                one silently hides or invents scanner findings.
+#   bazel_module optional; the MODULE.bazel bazel_dep this entry stands for,
+#                when its name differs (gurl: googleurl). Read by
+#                tools/dependency/validate-deps.py's declared-deps check.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -139,13 +136,13 @@ CPP_DEPS = [
      "holder": "Gabi Melman", "repo": "gabime/spdlog", "purl_version": "v1.17.0"},
     # brotli is used only by the Envoy filter build (Envoy's own dependency, from
     # Envoy's registry as a snapshot of upstream master); no binary artefact
-    # contains it. The snapshot is no release, so its CPE names 1.2.0, the
-    # release it descends from; sbom/*.vex.json and cve-ignore.yaml record
-    # the 1.2.0 CVEs the snapshot already fixes. Re-check both when Envoy
-    # moves the snapshot.
+    # contains it. The snapshot is no release, so its CPE names the release
+    # it descends from (cpe_version in cpe-map.yaml); sbom/*.vex.json and
+    # cve-ignore.yaml record the CVEs of that release the snapshot already
+    # fixes. Re-check all three when Envoy moves the snapshot.
     {"name": "brotli", "version": {"module": "brotli"}, "license": "MIT",
      "holder": "The Brotli Authors", "repo": "google/brotli", "purl_version": None,
-     "purl_snapshot_commit": True, "cpe_version": "1.2.0", "source_only": True},
+     "purl_snapshot_commit": True, "source_only": True},
     {"name": "envoy", "version": {"key": "ENVOY_COMMIT"}, "license": "Apache-2.0",
      "holder": "The Envoy Project Authors", "repo": "envoyproxy/envoy", "purl_version": "v1.40.1",
      "source_only": True},
@@ -177,7 +174,7 @@ CPP_DEPS = [
     # --//pagespeed/kernel/http:url_backend=gurl, until it is removed.
     {"name": "gurl", "version": {"key": "GOOGLEURL_COMMIT"}, "license": "BSD-3-Clause",
      "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None,
-     "build_option": True},
+     "bazel_module": "googleurl", "build_option": True},
     # ada (WHATWG URL Standard parser), the URL parser behind GoogleUrl in
     # the default build (pagespeed/kernel/http). Built from the release
     # archive with the patches tools/sbom/ada-pin.json records.
@@ -194,14 +191,12 @@ CPP_DEPS = [
      "download": "https://optipng.sourceforge.net/", "purl_version": None},
     {"name": "libjpeg-turbo", "version": {"key": "LIBJPEG_TURBO_VERSION"}, "license": "BSD-3-Clause AND IJG",
      "holder": "D. R. Commander", "repo": "libjpeg-turbo/libjpeg-turbo", "purl_version": None},
-    # apr is commit-pinned on the 1.7.x branch after the 1.7.6 release (the
-    # branch carries every 1.7.6 change); apr-util's commit IS the 1.6.5 tag.
+    # apr and apr-util are commit-pinned; the release each commit carries
+    # (for the cpe23Type reference) is cpe_version in cpe-map.yaml.
     {"name": "apr", "version": {"key": "APR_COMMIT"}, "license": "Apache-2.0",
-     "holder": "The Apache Software Foundation", "repo": "apache/apr", "purl_version": None,
-     "cpe_version": "1.7.6"},
+     "holder": "The Apache Software Foundation", "repo": "apache/apr", "purl_version": None},
     {"name": "apr-util", "version": {"key": "APRUTIL_COMMIT"}, "license": "Apache-2.0",
-     "holder": "The Apache Software Foundation", "repo": "apache/apr-util", "purl_version": None,
-     "cpe_version": "1.6.5"},
+     "holder": "The Apache Software Foundation", "repo": "apache/apr-util", "purl_version": None},
     {"name": "curl", "version": {"key": "LIBCURL_VERSION"}, "license": "curl",
      "holder": "Daniel Stenberg and contributors", "repo": "curl/curl", "purl_version": "curl-8_24_0"},
     {"name": "libmemcached", "version": {"key": "LIBMEMCACHED_VERSION"}, "license": "BSD-3-Clause",
@@ -340,17 +335,46 @@ _RELEASE = re.compile(r"^\d+(?:\.\d+)+$")
 _SNAPSHOT_COMMIT = re.compile(r"-([0-9a-f]{7,40})(?:\.envoy)?$")
 
 
-def cpe_release(dep, version, purl_ref):
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+class CpeVersionError(Exception):
+    pass
+
+
+def cpe_release(dep, version, purl_ref, meta=None):
     """Upstream release number for the dep's cpe23Type reference, or None.
 
-    An explicit `cpe_version` wins. Otherwise the resolved version, then the
-    purl tag, counts when it is a plain release number once a `v`,
-    `release-` or `<name>-` prefix and a `-stable` suffix are dropped and
-    `_` reads as `.` (curl-8_24_0 -> 8.24.0, release-2.1.13-stable ->
-    2.1.13). A commit or a date is not a release: None.
+    A `cpe_version` in the dep's cpe-map.yaml entry (`meta`) wins, but only
+    for the exact pin recorded next to it in `cpe_version_pin`: a moved pin
+    raises CpeVersionError until someone verifies the release the new pin
+    carries and updates both fields. A pin that is not a commit (a registry
+    snapshot such as brotli's 1.2.0-260930-42a2ed4.envoy) must also start
+    with `<cpe_version>-`. Otherwise the resolved version, then the purl tag,
+    counts when it is a plain release number once a `v`, `release-` or
+    `<name>-` prefix and a `-stable` suffix are dropped and `_` reads as `.`
+    (curl-8_24_0 -> 8.24.0, release-2.1.13-stable -> 2.1.13). A commit or a
+    date is not a release: None.
     """
-    if dep.get("cpe_version"):
-        return dep["cpe_version"]
+    meta = meta or {}
+    cv, cv_pin = meta.get("cpe_version"), meta.get("cpe_version_pin")
+    if cv or cv_pin:
+        name = dep["name"]
+        if not (cv and cv_pin):
+            raise CpeVersionError(
+                f"{name}: cpe-map.yaml needs both cpe_version and "
+                f"cpe_version_pin (got {cv!r} / {cv_pin!r})")
+        if cv_pin != version:
+            raise CpeVersionError(
+                f"{name}: cpe_version {cv} is recorded for pin {cv_pin}, but "
+                f"the pin is now {version}. Verify which upstream release the "
+                f"new pin carries and update cpe_version and cpe_version_pin "
+                f"in cpe-map.yaml.")
+        if not _COMMIT.match(version) and not version.startswith(cv + "-"):
+            raise CpeVersionError(
+                f"{name}: pin {version} does not start with cpe_version "
+                f"{cv}-, so it does not build on that release.")
+        return cv
     for cand in (version, purl_ref):
         if not cand:
             continue
@@ -367,12 +391,12 @@ def cpe_release(dep, version, purl_ref):
 
 
 def load_cpe_map():
-    """{dep: cpe prefix} for the deps with a real CPE in cpe-map.yaml."""
+    """{dep: cpe-map.yaml entry} for the deps with a real CPE."""
     spec = importlib.util.spec_from_file_location(
         "cve_scan", os.path.join(REPO_ROOT, "tools", "dependency", "cve_scan.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return {name: meta["cpe"] for name, meta in mod.load_cpe_map().items()
+    return {name: meta for name, meta in mod.load_cpe_map().items()
             if meta.get("cpe") not in (None, "N/A")}
 
 
@@ -487,13 +511,20 @@ def generate_sbom():
             download = download or f"https://github.com/{repo}"
         cpe23 = ""
         if dep["name"] in cpe_map:
-            release = cpe_release(dep, version, purl.rsplit("@", 1)[-1] if purl else "")
+            meta = cpe_map[dep["name"]]
+            try:
+                release = cpe_release(dep, version,
+                                      purl.rsplit("@", 1)[-1] if purl else "", meta)
+            except CpeVersionError as e:
+                print(f"ERROR: {e}", file=sys.stderr)
+                sys.exit(1)
             if release is None:
                 print(f"ERROR: {dep['name']} has a CPE in cpe-map.yaml but no "
                       f"release number for it (version {version!r}); set "
-                      "cpe_version in CPP_DEPS", file=sys.stderr)
+                      "cpe_version and cpe_version_pin in cpe-map.yaml",
+                      file=sys.stderr)
                 sys.exit(1)
-            cpe23 = f"{cpe_map[dep['name']]}:{release}:*:*:*:*:*:*:*"
+            cpe23 = f"{meta['cpe']}:{release}:*:*:*:*:*:*:*"
         pkg = make_package(dep["name"], version, dep["license"], dep["holder"],
                            dep["holder"], download or "NOASSERTION", purl=purl,
                            cpe23=cpe23)

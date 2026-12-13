@@ -1041,9 +1041,13 @@ jobs:
           bash "$tool"
 
   # Vendored C/C++ CVE matcher, anti-drift half: offline and fast. Fails if a
-  # dependency in bazel/repositories.bzl lacks a cpe-map.yaml entry, a
-  # cve-ignore.yaml fixed_in entry is above the pin, or an ignore entry is
-  # stale (suppresses no finding in the committed snapshot). Pure python3.
+  # repository in bazel/repositories.bzl or a bazel_dep in MODULE.bazel is
+  # neither a listed C/C++ dependency nor marked not bundled, a listed
+  # dependency lacks a cpe-map.yaml entry or a scanner identity, a recorded
+  # CPE release no longer matches its pin, a cve-ignore.yaml entry no longer
+  # matches the pin, or an ignore entry is stale (suppresses no finding in
+  # the committed snapshot). Modules that come in only through Envoy's module
+  # graph are not checked. Pure python3.
   cpp-cve-completeness:
     permissions:
       contents: read
@@ -1055,7 +1059,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Validate cpe-map.yaml covers every repositories.bzl dep
+      - name: Validate declared deps are listed or not bundled, and annotated
         run: python3 tools/dependency/validate-deps.py
       - name: Unit tests (matcher, OSV feed rule, ignore-list checks)
         run: python3 test/tools/dependency/cve_scan_test.py -v
