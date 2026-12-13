@@ -45,6 +45,21 @@
 #                 upstream tags; a wrong one hides or invents grype findings.
 #                 Deps whose version or purl tag is already a plain release
 #                 number need neither.
+#   osv_git       The dep's upstream git repository (https URL). cve_scan.py
+#                 resolves the pin to a commit there and asks OSV.dev for the
+#                 records that list that commit as affected (OSV's GIT
+#                 ecosystem: affected commit ranges, so a fix the pin carries
+#                 is not reported). This is the only source for a dep with
+#                 cpe "N/A", and catches CVEs NVD has not analysed yet. The
+#                 daily refresh stores the records in nvd-snapshot.json keyed
+#                 by commit; the per-PR scan fails closed when the snapshot
+#                 has no entry for the current pin.
+#   osv_ref       The git tag of the pin, as a template: {version},
+#                 {version_us} (dots as underscores), {snapshot_commit} (the
+#                 short commit in a snapshot version). Omit it when the pin is
+#                 a full commit.
+#   osv_none      Instead of osv_git: why the dep cannot be queried by commit.
+#                 validate-deps.py requires one of the two.
 #   scan_exempt   OPTIONAL. One-line reason a dep has NEITHER a CPE nor a
 #                 GitHub source repository (CPP_DEPS `repo`, which OSV's GIT
 #                 ecosystem matches). validate-deps.py fails on a dep with no
@@ -70,10 +85,14 @@
 
 deps:
   abseil-cpp:
+    osv_git: "https://github.com/abseil/abseil-cpp"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:abseil:common_libraries"   # NVD: 1 CVE
     release_date: "2026-08-18"                  # 20260817.0 (the version Envoy 1.40 uses) - GitHub release published 2026-08-18
 
   zlib-ng:
+    osv_git: "https://github.com/zlib-ng/zlib-ng"
+    osv_ref: "{version}"
     cpe: "N/A"
     # NVD has no product-level CPE for the zlib-ng *library* — only
     # `zlib-ng:minizip-ng` (the bundled minizip component, which we do not
@@ -86,6 +105,8 @@ deps:
     release_date: "2025-04-14"                  # 2.3.2 release
 
   boringssl:
+    osv_git: "https://github.com/google/boringssl"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:google:boringssl"           # NVD: 1 CVE
     # BoringSSL rarely gets its own CVEs (Google fixes in-tree, no advisories);
     # OpenSSL CVEs do NOT apply (forked, divergent). The single NVD entry is
@@ -93,14 +114,19 @@ deps:
     release_date: "2026-09-29"                  # 0.20260929.0 (Envoy 1.40's pin) - GitHub release published 2026-09-29
 
   libevent:
+    osv_git: "https://github.com/libevent/libevent"
+    osv_ref: "release-{version}"
     cpe: "cpe:2.3:a:libevent_project:libevent"  # NVD: 5 CVEs
     release_date: "2026-07-01"                  # release-2.1.13-stable — GitHub release published 2026-07-01
 
   protobuf:
+    osv_git: "https://github.com/protocolbuffers/protobuf"
     cpe: "cpe:2.3:a:google:protobuf"          # NVD: 5 CVEs (was previously pulled transitively via gRPC)
     release_date: "2026-06-11"                  # v35.1 release commit (35cd01f), as Envoy 1.40's 35.1.bcr.envoy - tag commit and GitHub release 2026-06-11
 
   re2:
+    osv_git: "https://github.com/google/re2"
+    osv_ref: "{version}"
     cpe: "N/A"
     # NVD has no CPE for Google's re2. Keyword search surfaces only the
     # unrelated `re2c:re2c` lexer generator (a different project). Asserting
@@ -109,14 +135,20 @@ deps:
     release_date: "2025-11-05"                  # 2025-11-05 tag
 
   fmt:
+    osv_git: "https://github.com/fmtlib/fmt"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:fmt:fmt"                    # NVD: 1 CVE
     release_date: "2026-06-16"                  # 12.2.0 (the BCR module Envoy 1.40 uses) - GitHub release published 2026-06-16
 
   spdlog:
+    osv_git: "https://github.com/gabime/spdlog"
+    osv_ref: "v{version}"
     cpe: "cpe:2.3:a:gabime:spdlog"             # NVD: 1 CVE
     release_date: "2026-01-04"                  # v1.17.0 — GitHub release published 2026-01-04
 
   brotli:
+    osv_git: "https://github.com/google/brotli"
+    osv_ref: "{snapshot_commit}"
     cpe: "cpe:2.3:a:google:brotli"             # NVD: CPE dictionary has google:brotli 0.1.0 .. 1.2.1 (verified 2026-12-13)
     # A dependency of Envoy, used only by the source-only Envoy filter. Envoy's
     # registry pins a snapshot of upstream master (1.2.0-260930-42a2ed4), not a
@@ -126,22 +158,31 @@ deps:
     cpe_version_pin: "1.2.0-260930-42a2ed4.envoy"
 
   envoy:
+    osv_git: "https://github.com/envoyproxy/envoy"
     cpe: "cpe:2.3:a:envoyproxy:envoy"          # NVD: 95 CVEs
     release_date: "2026-10-23"                  # commit 86af01fd == v1.40.1 tag (GitHub release published 2026-10-23). Bumped from v1.40.0.
 
   hiredis:
+    osv_git: "https://github.com/redis/hiredis"
+    osv_ref: "v{version}"
     cpe: "cpe:2.3:a:redislabs:hiredis"         # NVD: 1 CVE
     release_date: "2026-08-06"                  # v1.3.1 — GitHub release published 2026-08-06
 
   jsoncpp:
+    osv_git: "https://github.com/open-source-parsers/jsoncpp"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:jsoncpp_project:jsoncpp"   # NVD: CPE exists, 0 CVEs at recent versions
     release_date: "2024-09-11"                  # 1.9.6 — GitHub release published 2024-09-11 (was over-stated as 2024-12-19)
 
   libpng:
+    osv_git: "https://github.com/glennrp/libpng"
+    osv_ref: "v{version}"
     cpe: "cpe:2.3:a:libpng:libpng"             # NVD: 57 CVEs
     release_date: "2026-09-28"                  # v1.6.59 — annotated tag date 2026-09-28 (glennrp/libpng publishes no GitHub Releases; tag is authoritative)
 
   libwebp:
+    osv_git: "https://github.com/webmproject/libwebp"
+    osv_ref: "v{version}"
     cpe: "cpe:2.3:a:webmproject:libwebp"       # NVD: 15 CVEs
     release_date: "2024-12-20"                  # v1.5.0 — annotated tag date 2024-12-20 (webmproject/libwebp publishes no GitHub Releases; tag is authoritative)
 
@@ -151,6 +192,7 @@ deps:
   # Each release_date is the PINNED version's real upstream ship date, per the
   # release_date INVARIANT above — NOT a later bump/comment date.
   aom:
+    osv_git: "https://aomedia.googlesource.com/aom"
     cpe: "cpe:2.3:a:aomedia:aomedia"           # NVD: 11 CVEs (libaom is tracked under aomedia:aomedia, e.g. the 2021-04 CVE-2021-3047x batch)
     # v3.12.0 — commit-pinned 3b624af4 (== tag v3.12.0). committer.date 2025-02-10,
     # which is also the AOMedia "libaom 3.12.0" release-announcement date. (author.date
@@ -160,58 +202,78 @@ deps:
     release_date: "2025-02-10"
 
   dav1d:
+    osv_git: "https://github.com/videolan/dav1d"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:videolan:dav1d"            # NVD: 2 CVEs
     release_date: "2025-01-21"                 # 1.5.1 "Sonic" — VideoLAN code.videolan.org GitLab release published 2025-01-21
 
   libavif:
+    osv_git: "https://github.com/AOMediaCodec/libavif"
+    osv_ref: "v{version}"
     cpe: "cpe:2.3:a:aomedia:libavif"           # NVD: 3 CVEs (aomedia:libavif — the AOMediaCodec container/coordination lib, distinct from aomedia:aomedia)
     release_date: "2026-05-26"                 # v1.4.2 — AOMediaCodec/libavif GitHub release + annotated tag both 2026-05-26
 
   gurl:
+    osv_git: "https://github.com/google/gurl"
     cpe: "N/A"
     justification: "google/gurl (standalone mirror of Chromium's url/ library) has no NVD CPE of its own; google:chrome would false-positive against a 2025-08 snapshot that postdates the fixes those CVEs name"
     release_date: "2025-08-28"                  # e6c272102e — commit committer.date (GitHub API), the pin convention for commit-pinned deps
 
   ada:
+    osv_git: "https://github.com/ada-url/ada"
+    osv_ref: "v{version}"
     cpe: "N/A"
     justification: "ada-url/ada (WHATWG URL Standard parser) has no NVD CPE and no NVD CVEs (CPE and CVE searches for ada-url, 2026-12-06)"
     release_date: "2026-11-19"                  # v4.1.1 - GitHub release published 2026-11-19
 
   libpsl:
+    osv_git: "https://github.com/rockdaboot/libpsl"
+    osv_ref: "{version}"
     cpe: "N/A"
     justification: "rockdaboot/libpsl (Public Suffix List parser) has no NVD CPE; replaced the dead apache/incubator-pagespeed-drp (SEC drp->libpsl)"
     release_date: "2024-01-13"                  # 0.21.5 release (GitHub release date)
 
   giflib:
+    osv_git: "https://git.code.sf.net/p/giflib/code"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:giflib_project:giflib"     # NVD: 14 CVEs
     release_date: "2024-02-19"                  # 5.2.2 — in-tarball source mtimes all 2024-02-19; NEWS says 5.2.2 fixes CVE-2023-48161 (2023-11-22) + CVE-2022-28506, so it postdates those. (SourceForge file-upload date 2026-03-10 is a bulk re-host, NOT the release date — do not use it.)
 
   optipng:
+    osv_none: "no public git repository with release tags (releases are SourceForge tarballs), so OSV.dev cannot be queried by commit; NVD only"
     cpe: "cpe:2.3:a:optipng:optipng"           # NVD: 3 CVEs
     release_date: "2023-11-03"                  # 0.7.8 — doc/history.txt: "Version 0.7.8   2023-nov-03"; in-tarball mtimes + SourceForge upload both 2023-11-03
 
   libjpeg-turbo:
+    osv_git: "https://github.com/libjpeg-turbo/libjpeg-turbo"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:libjpeg-turbo:libjpeg-turbo"  # NVD: 16 CVEs
     release_date: "2026-03-27"                  # 3.1.4.1 — GitHub release published 2026-03-27 (tag commit 9217719 same day). (Was 2025-09-01, ~7mo too EARLY = over-reporting, the flagged inaccuracy; corrected to the real ship date.)
 
   apr:
+    osv_git: "https://github.com/apache/apr"
     cpe: "cpe:2.3:a:apache:portable_runtime"   # NVD: 9 CVEs (APR tracked under "portable_runtime")
     cpe_version: "1.7.6"                        # d7a4f5b is the 1.7.x branch after the 1.7.6 release; the 3 tag-only commits it lacks are release bumps
     cpe_version_pin: "d7a4f5be56969ebb5d2f9d093e17eb39dd016693"
     release_date: "2026-01-04"                  # commit-pinned d7a4f5b (1.7.x branch head); commit committer.date 2026-01-04 ("Update config.guess..."). NOT the "Feb 2026" bzl bump comment.
 
   apr-util:
+    osv_git: "https://github.com/apache/apr-util"
     cpe: "cpe:2.3:a:apache:apr-util"           # NVD: 11 CVEs
     cpe_version: "1.6.5"                        # eb1f0c8 is the 1.6.5 tag (compare 1.6.5...eb1f0c8: identical)
     cpe_version_pin: "eb1f0c8ebd4f9633c327f595746933da6349dded"
     release_date: "2026-08-10"                  # tag-pinned eb1f0c8 == apr-util 1.6.5, tag commit date 2026-08-10 ("release 1.6.5 from voted 1.6.5-rc1"). Was 2025-01-01 (commit-pinned efbe77e, a pre-1.6.4 1.6.x branch head). The pin now IS a release tag, so the date tracks that release — same discipline as curl: the publish-date filter then correctly drops the 2026-08-06 advisory batch (CVE-2026-32327 / -34191 / -34501 / -34502 / CVE-2025-49506), every one of which is fixed in 1.6.4 and therefore carried by 1.6.5. Bumped in the same commit as APRUTIL_COMMIT in bazel/repositories.bzl — never move this date without moving the pin.
 
   curl:
+    osv_git: "https://github.com/curl/curl"
+    osv_ref: "curl-{version_us}"
     cpe: "cpe:2.3:a:haxx:curl"                 # NVD: 143 CVEs (canonical; curl:curl has only 4)
     osv_feed: "https://curl.se/docs/vuln.json"  # curl's own vulnerability DB (OSV); retires NVD publish-lag findings the pin already fixes
     release_date: "2026-12-09"                  # curl-8_24_0 — GitHub release published 2026-12-09. (Was 2026-09-02 = curl-8_22_0, 2026-06-24 = curl-8_21_0, before that 2026-04-29 = curl-8_20_0. Same discipline as before: the date tracks the PINNED release so the publish-date filter drops CVEs the pin already fixes. Bumped in the same commit as LIBCURL_VERSION in bazel/repositories.bzl — never move this date without moving the pin.)
 
   libmemcached:
+    osv_git: "https://github.com/awesomized/libmemcached"
+    osv_ref: "{version}"
     cpe: "cpe:2.3:a:awesome:libmemcached"      # NVD: 1 CVE (the awesomized fork)
     # 1.1.4 — awesomized/libmemcached GitHub release published 2023-03-06 ("prepare
     # v1.1.4" commit same day). Was 2023-10-09 (~7mo too LATE = a false-negative
@@ -224,16 +286,20 @@ deps:
     release_date: "2023-03-06"
 
   ed25519:
+    osv_git: "https://github.com/orlp/ed25519"
     cpe: "N/A"
     justification: "orlp/ed25519 is a small reference Ed25519 implementation with no NVD CPE; license crypto path"
     release_date: "2017-01-01"                  # b1f19fa (frozen pin)
 
   cyclone:
+    osv_git: "https://github.com/We-Amp/cyclone-cache"
     cpe: "N/A"
     justification: "first-party We-Amp code (Cyclone Cache), no third-party CPE"
     release_date: "2026-01-01"                  # branch=main during dev
 
   nginx:
+    osv_git: "https://github.com/nginx/nginx"
+    osv_ref: "release-{version}"
     cpe: "cpe:2.3:a:f5:nginx"                    # NVD: nginx tracked under vendor f5 (legacy nginx:nginx also exists)
     # Bundled matched-pair nginx for the ASP.NET Core sidecar. SHIPPED version is
     # DEF_NGINX_VER (focal path) in install/nginx/build_module_in_container.sh = 1.30.9,
@@ -244,6 +310,8 @@ deps:
     release_date: "2026-12-09"                   # nginx 1.30.9 stable — upstream release 2026-12-09 (security release)
 
   pcre2:
+    osv_git: "https://github.com/PCRE2Project/pcre2"
+    osv_ref: "pcre2-{version}"
     cpe: "cpe:2.3:a:pcre:pcre2"                  # NVD: PCRE2 tracked under vendor pcre
     # Statically linked into the bundled sidecar nginx. SHIPPED version is
     # PCRE2_VERSION in install/nginx/build_module_in_container.sh = 10.49, built from

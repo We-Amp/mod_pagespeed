@@ -3,9 +3,24 @@
   "@id": "https://we-amp.com/vex/pagespeed-1.1",
   "author": "We-Amp B.V.",
   "role": "vendor",
-  "timestamp": "2026-12-13T12:00:00Z",
-  "version": 12,
+  "timestamp": "2026-12-13T14:45:00Z",
+  "version": 13,
   "statements": [
+    {
+      "vulnerability": { "name": "OSV-2026-1068" },
+      "timestamp": "2026-12-13T12:00:00Z",
+      "products": [ { "@id": "pkg:github/libjpeg-turbo/libjpeg-turbo@3.1.4.1" } ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The affected TurboJPEG API is not compiled; the module builds only the core libjpeg library."
+    },
+    {
+      "vulnerability": { "name": "OSV-2026-343" },
+      "timestamp": "2026-12-13T12:00:00Z",
+      "products": [ { "@id": "pkg:github/PCRE2Project/pcre2@10.49" } ],
+      "status": "fixed",
+      "impact_statement": "Fixed in the pinned release (the fix is in 10.48); in addition, only the 8-bit library is built."
+    },
     {
       "vulnerability": {
         "name": "GHSA-vfj7-8cjw-p6xm",
