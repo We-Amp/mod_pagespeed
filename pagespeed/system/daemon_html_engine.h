@@ -1413,8 +1413,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // The longest grace window any entry of this vhost is sent: the largest
   // GraceCeilingFor over the virtual host's own values and every rule's,
   // auto included under the rule's own scope.  The unsafe-method fence and
-  // stale revocation use it.
-  uint32_t MaxGraceS() const;
+  // stale revocation use it.  Computed once, in the constructor: the
+  // configuration and the rules do not change after it.
+  uint32_t MaxGraceS() const { return max_grace_s_; }
+  uint32_t ComputeMaxGraceS() const;
   // Counts why a lookup that found an entry past its lifetime got no grace
   // (daemon_html_grace_vetoed_<cause>), when grace was asked for.
   void CountGraceVeto(const DaemonHtmlRequestFacts& facts,
@@ -1526,6 +1528,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   Deps deps_;
   DaemonHtmlPurgeOracle oracle_;
   std::unique_ptr<Counters> counters_;
+  // MaxGraceS(), set in the constructor.
+  uint32_t max_grace_s_ = 0;
   // Used when Deps::grace_leak is null.
   DaemonHtmlGraceLeak grace_leak_;
   const DaemonHtmlAgentClassCounters agent_class_counters_;

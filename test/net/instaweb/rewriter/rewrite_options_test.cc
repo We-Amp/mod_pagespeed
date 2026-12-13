@@ -1527,7 +1527,7 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyRefusals) {
       {1, "/cart*", nullptr, nullptr, "takes a path pattern and a key list"},
       {3, "/cart*", "off,", "grace=1",
        "DaemonHtmlCachePolicy: separate keys with commas and no spaces, for "
-       "example default-max-age=600,grace=86400"},
+       "example grace=600,scope=all"},
   };
   for (const Refusal& r : kRefusals) {
     RewriteOptions options(&thread_system_);

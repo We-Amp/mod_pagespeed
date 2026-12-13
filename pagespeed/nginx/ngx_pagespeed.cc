@@ -5850,6 +5850,9 @@ std::unique_ptr<DaemonHtmlRecording> ps_start_daemon_html_recording(
   // the first header filter) the response is only reported, never stored:
   // the final view alone may lack what proxy_hide_header hid.
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
+  // Captures r: the engine calls this only synchronously, inside the
+  // StartRecording call below on this request's thread, never from the
+  // port's posted work, so r is alive whenever it runs.
   state->store_port.note_rule = [r](const GoogleString& rule) {
     PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
     if (slot != nullptr) slot->html_cache_rule = rule;

@@ -137,7 +137,7 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
     if (IsAsciiSpace(c)) {
       *error =
           "separate keys with commas and no spaces, for example "
-          "default-max-age=600,grace=86400";
+          "grace=600,scope=all";
       return false;
     }
   }

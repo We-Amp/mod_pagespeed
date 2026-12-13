@@ -668,6 +668,10 @@ rule does not set takes the virtual host's value.
   applies. Behind such a server, an application may route `/blog/..;/cart` to
   `/cart` while the pattern `/blog/*` matches it, so a rule must not open it
   wider than the virtual host does.
+  A narrowing key is ignored there too: a `scope=agents` or a short `grace=`
+  on such a path gives way to the virtual host's values, which may be wider.
+  Where a path must not be cached or answered, write an `off` rule ending in
+  `*`, not a narrowing key.
 - **Paths not in plain form.** While any rule is set, a request whose path has
   an encoded byte (`%`), a `.` or `..` segment or an empty segment (`//`) is
   neither looked up nor stored, because no pattern can be trusted to match all

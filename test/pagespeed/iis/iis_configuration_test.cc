@@ -602,6 +602,10 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyUnreadLineRefusesTheSite) {
            "pagespeed DaemonHtmlCachePolicy\n",
            "DaemonHtmlCachePolicy\n",
            "pagespeed DaemonHtmlCachePolicy /cart*\n",
+           // A colon reads as a match line on a header of that name.
+           "DaemonHtmlCachePolicy:/cart* off\n",
+           "daemonhtmlcachepolicy:/cart* off\n",
+           "pagespeed DaemonHtmlCachePolicy:/cart* off\n",
        }) {
     IisRewriteOptions rwo(nullptr);
     ParseAndGetConfig(text, "", &rwo);

@@ -217,6 +217,14 @@ class ConfigurationFile:public ReferenceCounter
 				while(*ptr && *ptr!='\n' && *ptr!='\r') ptr++;
 				if (mode==1)
 				{
+					// "DaemonHtmlCachePolicy:/cart* off" reads as a match line
+					// on a header named DaemonHtmlCachePolicy: the rule it was
+					// meant to be is missing.
+					if (StringCaseEqual(StringPiece(startline, endid - startline),
+					                    RewriteOptions::kDaemonHtmlCachePolicy))
+					{
+						RefuseUnreadPolicyLine(startline, ptr);
+					}
 					ConfigLine *matchline=new ConfigLine(std::string(startline,endid-startline),std::string(value,ptr-value),mode);
 					if (!matchline->valuematch.ok())
 					{

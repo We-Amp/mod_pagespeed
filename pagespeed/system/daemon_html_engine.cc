@@ -1838,6 +1838,7 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   // included, under each rule's own scope), so it outlives any capture
   // committed before the unsafe request, whichever path it was for.  No
   // cap still means "never dropped for age".
+  max_grace_s_ = ComputeMaxGraceS();
   oracle_.SetUnsafeRetentionCap(
       config_.max_age_s == 0 ? 0 : config_.max_age_s + MaxGraceS());
   ReadConditions(/*log_change=*/false);
@@ -4560,7 +4561,7 @@ uint32_t DaemonHtmlEngine::GraceCeilingFor(const PagePolicy& page) const {
                                                      : 0;
 }
 
-uint32_t DaemonHtmlEngine::MaxGraceS() const {
+uint32_t DaemonHtmlEngine::ComputeMaxGraceS() const {
   // Every grace a lookup may send: the virtual host's (paths no rule
   // matches, and the paths that get no positive rule) and each rule's.
   uint32_t longest = GraceCeilingFor(VhostPagePolicy());
