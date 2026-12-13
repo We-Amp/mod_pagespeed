@@ -357,6 +357,7 @@ cc_library(
         ":daemon_html_decision_log",
         ":daemon_html_purge_observer",
         ":daemon_html_serve_gaps",
+        ":daemon_markdown_reasons",
         ":daemon_record_arm",
         ":daemon_serve_arm",
         ":serve_host_names",
@@ -378,6 +379,22 @@ cc_library(
         ":daemon_html_engine",
         "//pagespeed/kernel/base:pagespeed_base",
     ],
+)
+
+# The unconditional Markdown request counters' reason table: one row per
+# serve reason name, naming its bucket.  Header-only, no dependencies.
+cc_library(
+    name = "daemon_markdown_reasons",
+    hdrs = ["daemon_markdown_reasons.h"],
+    visibility = ["//visibility:public"],
+)
+
+# daemon_markdown_reasons_test reads the engine's source to find every
+# reason name it assigns.
+filegroup(
+    name = "daemon_html_engine_src",
+    srcs = ["daemon_html_engine.cc"],
+    visibility = ["//test/pagespeed/system:__pkg__"],
 )
 
 # The purge state a server's options hold, as the HTML cache engine reads it.

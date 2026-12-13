@@ -58472,6 +58472,47 @@
       }
     },
     {
+      "id": "live-md-unconditional-counters",
+      "runners": ["live"],
+      "why": "unconditional Markdown requests: one bucket each; conditional and HEAD requests in none",
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {"status": 200, "headers": [["Content-Type", "text/html; charset=utf-8"], ["Cache-Control", "max-age=300"], ["ETag", "\"v1\""]], "body_ref": "page"},
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "counter_delta": {"daemon_markdown_unconditional_hit": 1, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Authorization", "Basic dXNlcjpwYXNz"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Origin", "https://elsewhere.example"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["If-Modified-Since", "Thu, 01 Jan 2026 00:00:00 GMT"]]},
+            "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          }
+        ]
+      }
+    },
+    {
       "id": "live-md-enc-no-double-compression",
       "runners": ["live"],
       "why": "markdown: a coded copy is never compressed again",
