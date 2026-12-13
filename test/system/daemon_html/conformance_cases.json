@@ -58473,7 +58473,7 @@
     {
       "id": "live-md-unconditional-counters",
       "runners": ["live"],
-      "why": "unconditional Markdown requests: one bucket each; conditional, HEAD and module requests in none (the copy may be derived on store, so a miss is left to the engine rows)",
+      "why": "unconditional Markdown requests: one bucket each; conditional, HEAD and module requests in none",
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
