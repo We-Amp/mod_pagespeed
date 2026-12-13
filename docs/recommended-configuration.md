@@ -24,36 +24,53 @@ for module installation on each platform.
   purge it refuses is answered `403` instead of being passed on to the site;
   Envoy has no `PurgeMethod`.
 
-  Apache: allow the purge method only from the hosts that should send it.
-  List the methods your site uses; every method not listed is restricted by
-  the `Require` line.
+  Apache: refuse the purge method from every address except the ones that
+  should send it. Use the method name you set with `PurgeMethod`. The
+  `<If>` section applies only to that method, so the access rules for every
+  other request stay as they are.
 
   ```apache
   ModPagespeedEnableCachePurge on
   ModPagespeedPurgeMethod PURGE
 
-  <Location "/">
-      <LimitExcept GET HEAD POST PUT DELETE PATCH OPTIONS>
-          Require ip 127.0.0.1 10.0.0.0/8
-      </LimitExcept>
-  </Location>
+  <If "%{REQUEST_METHOD} == 'PURGE' && ! -R '127.0.0.1' && ! -R '::1'">
+      Require all denied
+  </If>
   ```
 
-  nginx: the same with `limit_except`. The module answers a purge after
-  nginx's access phase (nginx 1.13.4 or later), so `allow` and `deny` apply.
+  Add the address ranges of your own purge clients to the `-R` tests, for
+  example `&& ! -R '10.0.0.0/8'`. The `<If>` section can go in the server
+  or virtual host configuration.
+
+  nginx: put the check at server level, so that it applies whichever
+  `location` a purge request lands in (a `limit_except` block would have to
+  be repeated in every location). The module answers a purge after nginx's
+  access phase (nginx 1.13.4 or later). Use the method name you set with
+  `PurgeMethod`.
 
   ```nginx
   pagespeed EnableCachePurge on;
   pagespeed PurgeMethod PURGE;
 
-  location / {
-      limit_except GET HEAD POST PUT DELETE PATCH OPTIONS {
-          allow 127.0.0.1;
-          allow 10.0.0.0/8;
-          deny all;
-      }
+  # In the http block: the addresses allowed to purge.
+  geo $purge_client {
+      default 0;
+      127.0.0.1 1;
+      10.0.0.0/8 1;
+  }
+  map "$request_method:$purge_client" $purge_refused {
+      default 0;
+      "PURGE:0" 1;
+  }
+
+  # In the server block:
+  if ($purge_refused) {
+      return 403;
   }
   ```
+
+  The `geo` and `map` blocks go in the `http` block and the `if` in the
+  `server` block. Requests with other methods are not affected.
 
 - **Expensive console reads.** The graphs and console JSON, the configuration
   dump, the plain message history, cache lookups and the whole-server cache
