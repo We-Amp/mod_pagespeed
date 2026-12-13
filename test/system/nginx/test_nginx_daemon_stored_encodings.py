@@ -148,3 +148,7 @@ def test_stored_encodings_follow_a_changed_origin_file(site, doc_root, extension
     # a cached answer with the old content is a copy that was not rebuilt.
     time.sleep(FRESHNESS_S + MARGIN_S)
     _from_the_cache_with(site, path, new, stale_marker=old)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
