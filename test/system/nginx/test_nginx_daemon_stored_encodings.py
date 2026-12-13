@@ -45,6 +45,9 @@ HOST = "daemon-encodings.example.com"
 DIRECTORY = "daemon_encodings"
 # The freshness run_nginx_tests.sh gives the files, in seconds.
 FRESHNESS_S = 10
+# Added to every wait on that freshness: Age and freshness are whole
+# seconds, and a store lands a little after the request that caused it.
+MARGIN_S = 4
 # How long the worker has to store a file's copies, and to rebuild them.
 STORE_DEADLINE_S = 180.0
 POLL_S = 1.0
@@ -130,8 +133,18 @@ def test_stored_encodings_follow_a_changed_origin_file(site, doc_root, extension
 
     (directory / name).write_bytes(content(old))
     _from_the_cache_with(site, path, old)
+    # A copy of the old file can still be under way when the wait above ends:
+    # a request whose copy expired during the polling asks for a refresh, and
+    # that refresh may read the file and store its copies later. Were the file
+    # rewritten before such a refresh read it, a fresh copy of the old content
+    # could land after the rewrite and fail the stale check below for a reason
+    # that is not the one under test. So nothing is requested for one more
+    # freshness period (plus the margin), and any refresh started before it
+    # has read and stored the old file by then.
+    time.sleep(FRESHNESS_S + MARGIN_S)
 
     (directory / name).write_bytes(content(new))
-    # Past the freshness of every stored copy of the old file.
-    time.sleep(FRESHNESS_S + 1)
+    # Past the freshness of every stored copy of the old file, so from here on
+    # a cached answer with the old content is a copy that was not rebuilt.
+    time.sleep(FRESHNESS_S + MARGIN_S)
     _from_the_cache_with(site, path, new, stale_marker=old)

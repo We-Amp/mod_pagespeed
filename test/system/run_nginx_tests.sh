@@ -1329,6 +1329,7 @@ $(daemon_directives)
         location ~ "^/pagespeed_admin" { }
         location /pagespeed_statistics { }
     }
+
     # Lane fixture daemon_arm, origin caching headers: an application origin
     # (each image with its own Cache-Control) proxied by a server that sets
     # its own caching headers for browsers
