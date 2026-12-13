@@ -1435,30 +1435,27 @@ TEST_F(JavascriptFilterTest, PreserveEs2020ReservedError) {
   EXPECT_EQ(1, minification_failures_->Get());
 }
 
-TEST_F(JavascriptFilterTest, RewriteExternalModuleScript) {
+TEST_F(JavascriptFilterTest, ExternalModuleScriptKeepsSrc) {
+  // Browsers key modules by URL, and lazy chunks import the entry by its
+  // original name. A renamed entry would be fetched and evaluated a second
+  // time, so an external module keeps its src.
   InitFilters();
   SetResponseWithDefaultHeaders(kOrigModuleName, kContentTypeJavascript,
                                 kModuleJsData, 100);
-  const GoogleString input =
+  ValidateNoChanges(
+      "external_module_keeps_src",
       StrCat("<script type=\"module\" src=\"", kOrigModuleName, "\"></script>",
              "<script type=\"module\" async src=\"", kOrigModuleName,
-             "\"></script>");
-  // The rewritten URL stays in the source directory (relative imports keep
-  // resolving identically) and the type="module" and async attributes
-  // survive the rename verbatim.
-  const GoogleString expected_url =
-      Encode("sub/", kFilterId, "0", "module.js", "js");
-  const GoogleString expected_html = StrCat(
-      "<script type=\"module\" src=\"", expected_url, "\"></script>",
-      "<script type=\"module\" async src=\"", expected_url, "\"></script>");
-  ValidateExpected("rewrite_external_module", input, expected_html);
-  EXPECT_EQ(1, blocks_minified_->Get());
-  EXPECT_EQ(0, minification_failures_->Get());
+             "\"></script>"));
+  EXPECT_EQ(0, num_uses_->Get());
 
-  // The minified body never rewrites import specifiers.
-  GoogleString content;
-  EXPECT_TRUE(FetchResourceUrl(StrCat(kTestDomain, expected_url), &content));
-  EXPECT_STREQ(kModuleJsMinData, content);
+  // Control: a classic script with the same src is still renamed.
+  ValidateExpected("classic_same_src",
+                   StrCat("<script src=\"", kOrigModuleName, "\"></script>"),
+                   StrCat("<script src=\"",
+                          Encode("sub/", kFilterId, "0", "module.js", "js"),
+                          "\"></script>"));
+  EXPECT_EQ(1, num_uses_->Get());
 }
 
 TEST_F(JavascriptFilterTest, ModuleResourceFetchIsTokenizerMinified) {
