@@ -3990,6 +3990,48 @@ TEST_F(ProxyInterfaceTest, BailOutOfParsing) {
       text);
 }
 
+// An HTML response passed through unparsed, because it exceeded the learned
+// parse-size limit, carries the same Vary tokens as its rewritten form, and
+// each token appears once.
+TEST_F(ProxyInterfaceTest, VaryTokensOnHtmlPassedThroughOverParseLimit) {
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->set_max_html_parse_bytes(60);
+  // The inline-images filter reads the User-Agent, so the token is expected
+  // whatever the rewrite level.
+  options->EnableFilter(RewriteOptions::kInlineImages);
+  options->DisableFilter(RewriteOptions::kAddHead);
+  server_context()->ComputeSignature(options);
+
+  // This is larger than 60 bytes.
+  const char kContent[] =
+      "<html><head></head><body>"
+      "<img src=\"1.jpg\">"
+      "<p>Some very long and very boring text</p>"
+      "</body></html>";
+  SetResponseWithDefaultHeaders(kPageUrl, kContentTypeHtml, kContent, 0);
+  ResponseHeaders headers;
+  GoogleString text;
+  // The first request learns that the page is over the limit.
+  FetchFromProxy(kPageUrl, true, &text, &headers);
+
+  headers.Clear();
+  text.clear();
+  // The second request passes the bytes through unparsed.
+  FetchFromProxy(kPageUrl, true, &text, &headers);
+  EXPECT_EQ(kContent, text);
+
+  ConstStringStarVector values;
+  headers.Lookup(HttpAttributes::kVary, &values);
+  int user_agent_tokens = 0;
+  for (const GoogleString* value : values) {
+    if (StringCaseEqual(*value, HttpAttributes::kUserAgent)) {
+      ++user_agent_tokens;
+    }
+  }
+  EXPECT_EQ(1, user_agent_tokens) << headers.ToString();
+}
+
 TEST_F(ProxyInterfaceTest, LoggingInfoRewriteInfoMaxSize) {
   RewriteOptions* options = server_context()->global_options();
   options->ClearSignatureForTesting();
