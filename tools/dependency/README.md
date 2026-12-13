@@ -60,8 +60,9 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
 
    A library NVD files under more than one vendor name lists the further
    names in `cpe_aliases`. Each name is queried and kept in the snapshot, a
-   record filed under several names counts once, its range is read from the
-   name it was found under, and the SBOM carries a versioned `cpe23Type`
+   record filed under several names counts once, its range is read under
+   every name it was found under (it is outside NVD's range only when every
+   name's range excludes the pin), and the SBOM carries a versioned `cpe23Type`
    reference for every name.
 
    "Fails closed" covers versions the check cannot compare. It does not
@@ -258,7 +259,10 @@ must not pass the gate silently.
 no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
 skips only the age limit on the stamp): a dropped CPE, CVE id, feed entry or
 OSV pin record fails it, with the ids listed. A reviewed removal passes with
-the label `nvd-snapshot-removal-reviewed` (re-run the job after labelling).
+the label `nvd-snapshot-removal-reviewed` (re-run the job after labelling);
+the label waives only dropped entries, never a malformed, stale-schema or
+oversized file. The check compares ids: a kept record whose range, date or
+score is edited by hand is not detected, by this check or by the refresh.
 
 **Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:
 a larger snapshot goes to a release asset, or is compressed and filtered

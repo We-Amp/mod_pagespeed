@@ -551,6 +551,22 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         self.assertIn(f"{self.ZLIB}: CPE dropped", check_snapshot_refresh.check(
             new, self.doc(), now=self.NOW, pr=True))
 
+    def test_every_loss_is_classified_as_one(self):
+        new = self.doc(curl=(), feed=("A",))
+        del new["cpes"][self.ZLIB]
+        new["osv_pins"] = {}
+        cur = self.doc()
+        cur["osv_pins"] = {"x": {"pin": "1", "commit": "c"}}
+        cur["osv_commits"] = {"c": [{"id": "OSV-1"}]}
+        p = self.problems(new, cur)
+        self.assertTrue(p)
+        self.assertTrue(all(check_snapshot_refresh.is_loss(x) for x in p), p)
+        new = self.doc()
+        new["schema"] = 99
+        new["cpes"][self.CURL].append({"cve": {}})
+        p = self.problems(new)
+        self.assertFalse(any(check_snapshot_refresh.is_loss(x) for x in p), p)
+
     def test_added_cpe_name_accepted(self):
         new = self.doc()
         new["cpes"]["cpe:2.3:a:zlib_project:zlib"] = [nvd("CVE-7")]
@@ -573,6 +589,21 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
                 check_snapshot_refresh.main([new, cur, "--max-bytes", "10"]), 1)
             self.assertEqual(check_snapshot_refresh.main(
                 [os.path.join(tmp.name, "missing.json"), cur]), 1)
+            # Exit 3 only when every problem is a dropped entry.
+            lossy = os.path.join(tmp.name, "lossy.json")
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
+            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 3)
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="", curl=("CVE-1",)), f)
+            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            with open(lossy, "w") as f:
+                f.write("{not json")
+            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--max-bytes", "10"]), 1)
             stale = os.path.join(tmp.name, "stale.json")
             with open(stale, "w") as f:
                 json.dump(self.doc(generated="2020-01-01T00:00:00Z"), f)
@@ -1994,6 +2025,47 @@ class CpeAliasTest(unittest.TestCase):
             "optipng", "0.7.8", None, cpes[self.B], 4.0, {}, cpe=self.A,
             outside=[])
         self.assertEqual([x["cve"] for x in f], ["CVE-2026-4"])
+
+    def test_alias_range_is_not_hidden_by_the_main_name(self):
+        # One CVE under both names with different ranges: the main name's
+        # range excludes the pin, the alias range includes it. The finding
+        # stands, whichever name the snapshot lists first.
+        def crit(cpe, **bounds):
+            r = self.rec("CVE-2026-9", cpe, **bounds)
+            r["cve"]["metrics"]["cvssMetricV31"][0]["cvssData"].update(
+                baseScore=9.8, baseSeverity="CRITICAL")
+            return r
+        a = crit(self.A, versionEndExcluding="0.7.0")
+        b = crit(self.B, versionStartIncluding="0.7.0", versionEndExcluding="0.8.0")
+        for cpes in ({self.A: [a], self.B: [b]},
+                     {self.A: [], self.B: [b]}):
+            r = self.run_scan(cpes)
+            self.assertEqual([(f["cve"], f["severity"]) for f in r["findings"]],
+                             [("CVE-2026-9", "CRITICAL")], cpes)
+            self.assertNotIn("outside_nvd_range", r)
+        meta = {"cpe": self.B, "cpe_aliases": self.A, "release_date": "2026-01-01"}
+        r = self.run_scan({self.A: [a], self.B: [b]}, meta)
+        self.assertEqual([f["cve"] for f in r["findings"]], ["CVE-2026-9"])
+        # Negative control: when every name's range excludes the pin, the
+        # record is outside, with each name's bounds.
+        b_out = crit(self.B, versionEndExcluding="0.7.5")
+        r = self.run_scan({self.A: [a], self.B: [b_out]})
+        self.assertEqual(r["findings"], [])
+        note = r["outside_nvd_range"][0]["nvd_excluded_by"]
+        self.assertIn(f"{self.A}: < 0.7.0", note)
+        self.assertIn(f"{self.B}: < 0.7.5", note)
+
+    def test_combined_verdict_order(self):
+        out = self.rec("CVE-1", self.A, versionEndExcluding="0.1")["cve"]
+        aff = self.rec("CVE-1", self.B, versionEndExcluding="9.0")["cve"]
+        unk = self.rec("CVE-1", self.B, versionEndExcluding="2021-01-01")["cve"]
+        bare = nvd("CVE-1")["cve"]
+        v = cve_scan.combined_range_verdict
+        self.assertEqual(v([(self.A, out), (self.B, aff)], "0.7.8")[0], "affected")
+        self.assertEqual(v([(self.A, out), (self.B, unk)], "0.7.8")[0], "unknown")
+        self.assertEqual(v([(self.A, out), (self.B, bare)], "0.7.8")[0], None)
+        self.assertEqual(v([(self.A, out)], "0.7.8")[0], "outside")
+        self.assertEqual(v([], "0.7.8"), (None, None))
 
     def test_validate_deps_alias_rules(self):
         good = {"cpe": self.A, "cpe_aliases": self.B}

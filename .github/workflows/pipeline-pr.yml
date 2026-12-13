@@ -1093,6 +1093,8 @@ jobs:
       # pin record) without the age limit on the stamp. A reviewed removal
       # (NVD moved a CVE off a CPE) passes with the label
       # nvd-snapshot-removal-reviewed; the dropped entries are still listed.
+      # The label waives only a removal (exit 3), never a malformed,
+      # oversized or otherwise rejected snapshot (exit 1).
       - name: Snapshot change drops no entry
         if: github.event_name == 'pull_request'
         env:
@@ -1111,9 +1113,15 @@ jobs:
             exit 0
           fi
           git show "HEAD^1:${snap}" > "${RUNNER_TEMP}/base-snapshot.json"
-          if python3 -I tools/dependency/check_snapshot_refresh.py --pr \
-              --max-bytes 1500000 "${snap}" "${RUNNER_TEMP}/base-snapshot.json"; then
+          rc=0
+          python3 -I tools/dependency/check_snapshot_refresh.py --pr \
+            --max-bytes 1500000 "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
+          if [ "${rc}" -eq 0 ]; then
             exit 0
+          fi
+          if [ "${rc}" -ne 3 ]; then
+            echo "::error::${snap} is rejected (listed above); a label cannot waive this"
+            exit 1
           fi
           labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
           if grep -qx 'nvd-snapshot-removal-reviewed' <<< "${labels}"; then

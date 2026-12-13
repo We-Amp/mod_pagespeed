@@ -33,12 +33,15 @@ the snapshot, so a hand edit cannot drop an entry without that being listed.
 
 Stdlib only, and it imports nothing from the tree: the write job of
 nvd-snapshot-refresh.yml runs it with `python3 -I`. Exit 0 = accepted,
-1 = rejected (reasons on stderr), 2 = usage.
+1 = rejected (reasons on stderr), 2 = usage, 3 = rejected only because
+entries were dropped (every other rule passed). The pull-request step lets
+a reviewed removal through on exit 3 alone, never on 1.
 """
 
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -68,6 +71,17 @@ def _feed_ids(entries):
         else:
             missing += 1
     return ids, missing
+
+
+LOSS_RE = re.compile(r": (CPE dropped|dropped|pin dropped|\d+ CVE\(s\) dropped|"
+                     r"\d+ entr\(y/ies\) dropped|\d+ record\(s\) dropped|"
+                     r"\d+ entries, fewer than)")
+
+
+def is_loss(problem):
+    """Whether a problem from check() is a dropped entry (not a malformed,
+    stale or oversized snapshot)."""
+    return bool(LOSS_RE.search(problem))
 
 
 def check(new_doc, cur_doc, now=None, pr=False):
@@ -203,7 +217,7 @@ def main(argv=None):
         print("rejected:", file=sys.stderr)
         for p in problems:
             print(f"  {p}", file=sys.stderr)
-        return 1
+        return 3 if all(is_loss(p) for p in problems) else 1
     n = sum(len(v) for v in new_doc["cpes"].values())
     print(f"accepted: {len(new_doc['cpes'])} CPEs, {n} CVEs, "
           f"{len(new_doc.get('osv_feeds') or {})} feed(s), "

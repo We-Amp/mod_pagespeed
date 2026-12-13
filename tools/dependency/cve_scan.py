@@ -1198,6 +1198,24 @@ def nvd_range_verdict(cve, cpe, version, release_date=None):
     return "outside", "; ".join(sorted(set(excluded)))
 
 
+_VERDICT_RANK = {"affected": 0, "unknown": 1, None: 2, "outside": 3}
+
+
+def combined_range_verdict(copies, version, release_date=None):
+    """nvd_range_verdict over every (cpe, record) copy of one CVE: a record
+    NVD files under several of a dep's CPE names is read under each name.
+    It is "outside" only when every copy is; otherwise the most cautious
+    verdict wins (affected, then unknown, then no configuration)."""
+    verdicts = [(nvd_range_verdict(rec, cpe, version, release_date), cpe)
+                for cpe, rec in copies]
+    if not verdicts:
+        return None, None
+    (best, note), _ = min(verdicts, key=lambda v: _VERDICT_RANK[v[0][0]])
+    if best == "outside" and len(verdicts) > 1:
+        note = "; ".join(f"{cpe}: {n}" for (_, n), cpe in verdicts)
+    return best, note
+
+
 def osv_feed_affects(entries, pinned):
     """Whether the dep's own OSV feed lists `pinned` as affected by a CVE:
     True when some range marks it affected, False when every range was
@@ -1469,7 +1487,7 @@ def ignore_applies(entry, version):
 
 
 def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
-                 feed_url=None, cpe=None, outside=None, cpe_of=None,
+                 feed_url=None, cpe=None, outside=None, copies_of=None,
                  release_date=None):
     """Filter one dep's candidate CVEs. Pure: no I/O.
 
@@ -1480,9 +1498,11 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
     bounds in `nvd_excluded_by`) instead of being a finding, unless the dep's
     upstream feed lists the pin as affected or cannot be ordered; a record
     the range check cannot use stays a finding with a `range_note`, and one
-    without configurations is decided by the date alone. `cpe_of` maps a CVE
-    id to the CPE name its record was found under (a dep with cpe_aliases);
-    the range check reads that name's configurations, `cpe` otherwise.
+    without configurations is decided by the date alone. `copies_of` maps a
+    CVE id to every (CPE name, record) it was found under (a dep with
+    cpe_aliases); the range check reads each copy and the record is outside
+    only when every copy is (combined_range_verdict). Without it the record
+    is read under `cpe`.
     `release_date` (YYYY-MM-DD) decides a range NVD bounds with dates.
     Returns (findings, fixed_in_pin, ignores_used, ignores_inapplicable).
     """
@@ -1516,10 +1536,10 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
                 used.append(cid)
                 continue
             inapplicable.append(cid)
-        rec_cpe = (cpe_of or {}).get(cid) or cpe
-        if rec_cpe:
-            verdict, note = nvd_range_verdict(cve, rec_cpe, version,
-                                              release_date)
+        copies = (copies_of or {}).get(cid) or ([(cpe, cve)] if cpe else [])
+        if copies:
+            verdict, note = combined_range_verdict(copies, version,
+                                                   release_date)
             if verdict == "outside" and feed_index is not None \
                     and cid in feed_index:
                 upstream = osv_feed_affects(feed_index[cid], version)
@@ -1609,9 +1629,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
         try:
             # Each CPE name is queried (or read from the snapshot) on its own;
             # a record NVD files under more than one of them counts once, and
-            # is checked against the configurations of the first name it was
-            # found under.
-            vulns, cpe_of = [], {}
+            # its range is checked under every name it was found under.
+            vulns, copies_of = [], {}
             for cname in names:
                 if snapshot is not None:
                     if cname not in snapshot:
@@ -1625,10 +1644,12 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
                         collect[cname] = got
                 for v in got:
                     cid = v.get("cve", {}).get("id", "")
-                    if cid and cid in cpe_of:
-                        continue
                     if cid:
-                        cpe_of[cid] = cname
+                        seen = cid in copies_of
+                        copies_of.setdefault(cid, []).append(
+                            (cname, v.get("cve", {})))
+                        if seen:
+                            continue
                     vulns.append(v)
         except NvdUnreachable:
             # Upstream outage (rate-limit/503/network): abandon the live refresh
@@ -1666,7 +1687,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
         outside = []
         findings, fixed, used, inapplicable = evaluate_dep(
             name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url,
-            cpe=cpe if cpe != "N/A" else None, outside=outside, cpe_of=cpe_of,
+            cpe=cpe if cpe != "N/A" else None, outside=outside,
+            copies_of=copies_of,
             release_date=rel)
         res = {
             "dep": name, "version": version, "cpe": cpe,
