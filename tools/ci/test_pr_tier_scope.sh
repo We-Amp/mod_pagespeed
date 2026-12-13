@@ -315,7 +315,7 @@ check "${CUR}" true "pipeline_change=true"
 
 # The proof covers the whole group, and a stacked group's own base is the
 # previous entry's commit, so the group is the union of the push range and the
-# last 10 first-parent commits: a fork two commits below the tip, with the push
+# last 100 first-parent commits: a fork two commits below the tip, with the push
 # range holding only the tip, is seen.
 make_repo
 add_commit "fork change (#551)"
@@ -333,6 +333,20 @@ if [ "${n}" = 4 ]; then pass "${CUR}: looked up 4 pull requests (union, no dupli
 CUR=push-before-sha-not-ancestor-runs
 run_scope CI_SCOPE=push BEFORE_SHA=1234567890123456789012345678901234567890
 check "${CUR}" true "proof=false"
+
+# A fork entry far ahead of the tip in a deep stacked queue: the group of the
+# last entry held all 13 commits, the push range only the tip, so the window
+# must reach back past 10 commits.
+make_repo
+add_commit "fork change (#551)"
+for k in 21 22 23 24 25 26 27 28 29 30 31 32; do add_commit "w${k} (#${k})"; done
+DEEP_BEFORE="$(git -C "${REPO}" rev-parse HEAD~1)"
+CUR=push-fork-twelve-below-tip-runs
+run_scope CI_SCOPE=push BEFORE_SHA="${DEEP_BEFORE}" FAKE_PR_OUT_551="${FORK_OUT}"
+check "${CUR}" true "proof=false"
+CUR=push-thirteen-deep-trusted-skips
+run_scope CI_SCOPE=push BEFORE_SHA="${DEEP_BEFORE}"
+check "${CUR}" false "proof=true"
 
 make_repo src/a.cc
 CUR=push-api-error-runs

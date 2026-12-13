@@ -1022,8 +1022,8 @@ starts with the step `Classify the merge group`, which runs only on
 fresh by the step, and the group head. The group's own `base_sha` is not the
 range base: in a stacked queue it is the previous entry's queue commit, which
 would hide the entries ahead of it. The classifier refuses unless the default
-branch is an ancestor of the group head, and a range of more than ten entries
-or one with a merge commit. It resolves every pull request in the group, taking
+branch is an ancestor of the group head, and a range of more than 30 commits
+(a sanity bound well above any queue depth seen) or one with a merge commit. It resolves every pull request in the group, taking
 the last `(#N)` of each commit subject plus the number in the group's
 `head_ref` (which must match the head commit), and looks each one up with
 `gh api` (5 tries, 2, 4, 8 and 16 s apart); each must be open, or merged into
@@ -1070,11 +1070,10 @@ that skip with the notice "merge group holds a fork or Dependabot PR".
 | `pull_request` from this repository | `fleet` | fleet | runs (when its other conditions hold) |
 | `push`, `workflow_dispatch` | `fleet` | fleet | runs (when its other conditions hold) |
 
-The post-merge push may skip the fleet jobs only when the merge queue already proved the commit. The scope script (`tools/ci/pr_tier_scope.sh`) therefore looks up the pull request of every commit in the merge group, taken as every commit between the default branch and the group head (the union of the push range and the last ten first-parent commits; the proof's own queue branch names the previous entry's commit in a stacked group, so no base is taken from it; a group holds up to ten entries and the proof covers all of them, not just this push), and allows that skip only when every one is a pull request from this repository that is not from Dependabot; an unusable push range (no previous tip, not an ancestor, a merge commit, more than ten commits), a commit without a number, or any other or unreadable lookup runs the full fleet tier on the push, so a group that ran on hosted runners is never taken as fleet proof.
+The post-merge push may skip the fleet jobs only when the merge queue already proved the commit. The scope script (`tools/ci/pr_tier_scope.sh`) therefore looks up the pull request of every commit in the merge group, taken as every commit between the default branch and the group head (the union of the push range and the last 30 first-parent commits; the proof's own queue branch names the previous entry's commit in a stacked group, so no base is taken from it; the window is as large as the most commits the classifier accepts in a group, so the proof covers every entry of the group, not just this push), and allows that skip only when every one is a pull request from this repository that is not from Dependabot; an unusable push range (no previous tip, not an ancestor, a merge commit, more than ten commits), a commit without a number, or any other or unreadable lookup runs the full fleet tier on the push, so a group that ran on hosted runners is never taken as fleet proof.
 
 A hosted merge-group run is much slower than a fleet one (the hosted legs have
-no hub or remote cache, and the Windows unit tests dominate), and a group of up
-to ten entries runs fully hosted when any of them is a fork pull request. Fork
+no hub or remote cache, and the Windows unit tests dominate), and a group runs fully hosted when any entry is a fork pull request. Fork
 pull requests are rare enough for that to be acceptable.
 
 The classifier is `tools/ci/queue_fork_guard.sh`. The step reads it from
