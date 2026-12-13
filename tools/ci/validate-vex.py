@@ -290,6 +290,10 @@ def self_test() -> int:
         ("fixed without a version fails",
          _vex_doc("x", status="fixed", product="pkg:generic/aom"), False,
          _SBOM),
+        # A package the SBOM does not list: only the version check sees it.
+        ("fixed without a version, not in the SBOM, fails",
+         _vex_doc("x", status="fixed", product="pkg:npm/example"), False,
+         _SBOM),
         ("fixed at another version fails",
          _vex_doc("x", status="fixed", product="pkg:generic/aom@v3.12.0"),
          False, _SBOM),
