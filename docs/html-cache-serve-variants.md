@@ -448,9 +448,9 @@ Consequences to plan for:
 
 - A front-controller page (WordPress, Drupal or Laravel: a `RewriteRule` in
   `.htaccess` or in a `<Directory>` block sends the request to a local
-  `index.php`) is stored and served under the URL the client asked for, as HTML
-  and as Markdown, with optimizer C API 1.15 or later (with an older library
-  every internally redirected request is refused). The stored page is bound to
+  `index.php`) is stored and served under the URL the client asked for, as
+  Markdown (and, in `serve-cached-html`, as HTML), with optimizer C API 1.15
+  or later (below 1.15 nothing is stored or served; see What you need). The stored page is bound to
   the handler, file, path info and query string that ran, so a rule that sends
   some visitors to another script (by cookie, user agent, header, client
   address or path info) never gives them the other target's page, and the
@@ -484,9 +484,9 @@ Consequences to plan for:
 
 - A front-controller page (`try_files $uri $uri/ /index.php?$args;`, or
   `index` for a directory URL such as `/`) is stored and served under the URL
-  the client asked for, as HTML and as Markdown, with nginx 1.13.10 or later
-  and optimizer C API 1.15 or later (otherwise every internally redirected
-  request is refused). The stored page is bound to the URI the redirect ran,
+  the client asked for, as Markdown (and, in `serve-cached-html`, as HTML),
+  with nginx 1.13.10 or later and optimizer C API 1.15 or later (below
+  either version nothing is stored or served). The stored page is bound to the URI the redirect ran,
   its arguments and the file that URI maps to under the location's `root` or
   `alias`, so a request the server sends to another target, or to the same
   URI under another document root, never gets that page. The page is served in
@@ -503,8 +503,9 @@ Consequences to plan for:
   one, so the script still runs on every request before a cached answer is
   given.
 - Other internal redirects are not stored or served: `error_page ... =200`,
-  `X-Accel-Redirect`, a named location (`try_files ... @app`), and more than
-  one internal redirect for a request. They count
+  `X-Accel-Redirect`, a named location (`try_files ... @app`), a `rewrite`
+  before the front controller, and more than one internal redirect for a
+  request. They count
   `daemon_html_internal_refused`, and the decision log names the cause.
 - A static file nginx serves without an upstream `Cache-Control` has no
   lifetime of its own, because `expires` is applied after the store decision.
