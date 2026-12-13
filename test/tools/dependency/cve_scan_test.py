@@ -7,8 +7,10 @@ Covers the upstream-OSV-feed "fixed in pin" rule and the cve-ignore.yaml
 `fixed_in` field (#1095): version comparison, OSV feed parsing (fixture trimmed
 from https://curl.se/docs/vuln.json), the drop rule including curl's backport
 ranges, the NVD-only fallback when the feed is absent or malformed, the
-snapshot round trip, and the validator's cve-ignore.yaml checks: fixed_in
-consistency and staleness of every entry (#1104).
+snapshot round trip, the validator's cve-ignore.yaml checks: fixed_in
+consistency and staleness of every entry (#1104), the scanner-identity check
+(every dep has a CPE, a source repository or a reasoned exemption) and the
+SBOM's cpe23Type references.
 
 Stdlib only (no pytest needed):
     python3 test/tools/dependency/cve_scan_test.py
@@ -821,11 +823,29 @@ class OsvRefTest(unittest.TestCase):
         self.assertIsNone(f({}, "1.2.0"))
         self.assertIsNone(f({"osv_ref": "{nope}"}, "1.2.0"))
 
-    def test_resolve_full_commit_needs_no_network(self):
-        with mock.patch.object(cve_scan.subprocess, "run") as run:
-            self.assertEqual(cve_scan.resolve_commit("https://x/y", LIBEVENT_2112),
-                             LIBEVENT_2112)
-            run.assert_not_called()
+    def test_resolve_full_commit_is_verified_in_the_repo(self):
+        with mock.patch.object(cve_scan, "verify_commit") as verify:
+            self.assertEqual(cve_scan.resolve_commit(
+                "https://github.com/libevent/libevent", LIBEVENT_2112),
+                LIBEVENT_2112)
+            verify.assert_called_once_with(
+                "https://github.com/libevent/libevent", LIBEVENT_2112,
+                "libevent/libevent")
+        # A commit the repository does not have fails, not "no records".
+        gone = cve_scan.urllib.error.HTTPError("u", 422, "x", {}, None)
+        with mock.patch.object(cve_scan, "_http_json", side_effect=gone):
+            with self.assertRaises(cve_scan.OsvFeedError):
+                cve_scan.resolve_commit("https://github.com/apache/apr",
+                                        LIBEVENT_2112)
+
+    def test_fixed_in_override_is_reported(self):
+        ign = {("CVE-2", "dep"): {"cve": "CVE-2", "dep": "dep",
+                                  "fixed_in": "1.0", "justification": "j"}}
+        o = cve_scan.evaluate_osv("dep", "1.0",
+                                  [osv_rec("GHSA-x", aliases=["CVE-2"])],
+                                  set(), 4.0, ign, {})
+        self.assertEqual(o["findings"], [])
+        self.assertEqual(o["fixed_in_overrides"], ["CVE-2"])
 
     def test_resolve_tag_prefers_peeled_commit(self):
         out = (f"4f12382b2c39aaed023677ce8b8efa31cb53f964\trefs/tags/t\n"
@@ -1086,6 +1106,24 @@ class OsvCommittedTreeTest(unittest.TestCase):
         self.assertIn("no OSV entry for libjpeg-turbo 3.1.5", out.getvalue())
 
 
+class ValidateOsvGitRepoTest(unittest.TestCase):
+    def test_osv_git_must_match_the_sbom_repo(self):
+        cpe_map = cve_scan.load_cpe_map()
+        cpe_map["libpng"] = dict(cpe_map["libpng"],
+                                 osv_git="https://github.com/pnggroup/libpng")
+        with mock.patch.object(validate_deps, "load_cpe_map",
+                               lambda *a, **k: cpe_map), \
+                mock.patch.object(sys, "argv", ["validate-deps.py"]):
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                rc = validate_deps.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("'libpng' has osv_git 'https://github.com/pnggroup/libpng', "
+                      "but generate-sbom.py CPP_DEPS names its repository "
+                      "'glennrp/libpng'", buf.getvalue())
+
+
 class ValidateOsvIgnoreTest(unittest.TestCase):
     def check(self, osv_ignores, pins=None):
         pins = pins or dict(cve_scan.load_cpp_deps())
@@ -1165,6 +1203,127 @@ class OsvRefreshCheckTest(unittest.TestCase):
         new = self.doc()
         new["osv_commits"] = {}
         self.assertTrue(any("no records" in x for x in self.problems(new)))
+
+
+class ValidateIdentityTest(unittest.TestCase):
+    """validate-deps.py check_identities: every C/C++ dep has an identity a
+    scanner can match (NVD CPE, GitHub repository for OSV's GIT ecosystem)
+    or an explicit, reasoned exemption."""
+
+    CPE = "cpe:2.3:a:google:brotli"
+
+    def check(self, deps, cpe_map):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_identities(deps, cpe_map)
+        return ok, buf.getvalue()
+
+    def test_cpe_only_passes(self):
+        ok, err = self.check([{"name": "giflib", "repo": None}],
+                             {"giflib": {"cpe": "cpe:2.3:a:giflib_project:giflib"}})
+        self.assertTrue(ok, err)
+
+    def test_repo_only_passes(self):
+        ok, err = self.check([{"name": "re2", "repo": "google/re2"}],
+                             {"re2": {"cpe": "N/A", "justification": "x"}})
+        self.assertTrue(ok, err)
+
+    def test_neither_fails(self):
+        # The brotli negative control: no CPE and no source repository.
+        ok, err = self.check([{"name": "brotli", "repo": None}],
+                             {"brotli": {"cpe": "N/A", "justification": "x"}})
+        self.assertFalse(ok)
+        self.assertIn("'brotli' has no identity a vulnerability scanner", err)
+
+    def test_malformed_repo_does_not_count(self):
+        for repo in ("garbage", "https://github.com/google/brotli", "a/b/c",
+                     "/brotli", "google/"):
+            ok, err = self.check([{"name": "x", "repo": repo}],
+                                 {"x": {"cpe": "N/A", "justification": "x"}})
+            self.assertFalse(ok, repo)
+            self.assertIn("no identity", err)
+
+    def test_generic_purl_does_not_count(self):
+        ok, err = self.check(
+            [{"name": "x", "repo": None, "purl": "pkg:generic/x@1.0"}],
+            {"x": {"cpe": "N/A", "justification": "x"}})
+        self.assertFalse(ok)
+
+    def test_malformed_cpe_does_not_count(self):
+        ok, err = self.check([{"name": "x", "repo": None}],
+                             {"x": {"cpe": "google:brotli"}})
+        self.assertFalse(ok)
+
+    def test_exemption_passes(self):
+        ok, err = self.check([{"name": "x", "repo": None}],
+                             {"x": {"cpe": "N/A", "justification": "x",
+                                    "scan_exempt": "header-only test data"}})
+        self.assertTrue(ok, err)
+
+    def test_empty_exemption_fails(self):
+        ok, err = self.check([{"name": "x", "repo": None}],
+                             {"x": {"cpe": "N/A", "justification": "x",
+                                    "scan_exempt": ""}})
+        self.assertFalse(ok)
+        self.assertIn("empty scan_exempt", err)
+
+    def test_exemption_with_identity_fails(self):
+        ok, err = self.check([{"name": "x", "repo": "a/x"}],
+                             {"x": {"cpe": "N/A", "justification": "x",
+                                    "scan_exempt": "reason"}})
+        self.assertFalse(ok)
+        self.assertIn("drop the exemption", err)
+
+    def test_committed_deps_all_have_an_identity(self):
+        ok, err = self.check(validate_deps._gen.CPP_DEPS,
+                             cve_scan.load_cpe_map())
+        self.assertTrue(ok, err)
+
+
+class SbomCpeTest(unittest.TestCase):
+    """generate-sbom.py: the release number in the cpe23Type reference."""
+
+    gen = validate_deps._gen
+
+    def release(self, name, version, purl_ref, **extra):
+        return self.gen.cpe_release(dict(name=name, **extra), version, purl_ref)
+
+    def test_plain_release(self):
+        self.assertEqual(self.release("libpng", "1.6.59", "v1.6.59"), "1.6.59")
+
+    def test_from_purl_tag(self):
+        self.assertEqual(self.release("envoy", "86af01fd", "v1.40.1"), "1.40.1")
+        self.assertEqual(self.release("curl", "8.24.0", "curl-8_24_0"), "8.24.0")
+        self.assertEqual(self.release("pcre2", "10.49", "pcre2-10.49"), "10.49")
+
+    def test_stable_suffix(self):
+        self.assertEqual(
+            self.release("libevent", "2.1.13-stable", "2.1.13-stable"), "2.1.13")
+
+    def test_commit_or_date_is_not_a_release(self):
+        self.assertIsNone(self.release("apr", "d7a4f5be", "d7a4f5be"))
+        self.assertIsNone(self.release("re2", "2025-11-05", "2025-11-05"))
+        # A registry snapshot is not its base release.
+        self.assertIsNone(self.release("brotli", "1.2.0-260930-42a2ed4.envoy",
+                                       "42a2ed4"))
+
+    def test_explicit_cpe_version_wins(self):
+        self.assertEqual(self.release("apr", "d7a4f5be", "d7a4f5be",
+                                      cpe_version="1.7.6"), "1.7.6")
+
+    def test_sbom_carries_every_cpe(self):
+        cpe_map = cve_scan.load_cpe_map()
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.spdx.json")) as f:
+            pkgs = {p["name"]: p for p in json.load(f)["packages"]}
+        for name, meta in cpe_map.items():
+            refs = [r["referenceLocator"] for r in pkgs[name]["externalRefs"]
+                    if r["referenceType"] == "cpe23Type"]
+            if meta.get("cpe") in (None, "N/A"):
+                self.assertEqual(refs, [], name)
+                continue
+            self.assertEqual(len(refs), 1, name)
+            self.assertTrue(refs[0].startswith(meta["cpe"] + ":"), refs[0])
+            self.assertEqual(len(refs[0].split(":")), 13, refs[0])
 
 
 if __name__ == "__main__":

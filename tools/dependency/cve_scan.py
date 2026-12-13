@@ -22,11 +22,18 @@ per-dep date filtering), we
      with `fixed_in` applies only while the pinned version is >= fixed_in),
   7. plus the OSV.dev records for the pinned COMMIT (cpe-map.yaml `osv_git`):
      OSV's GIT ecosystem lists a record against a commit when the commit is
-     inside the record's affected range. This covers what NVD's CPE search
-     cannot: deps with no CPE, and CVEs NVD has not analysed yet. A record
-     whose id or alias NVD already lists for the dep is left to steps 1-6;
-     the rest pass the severity floor, the upstream feed and cve-ignore.yaml
-     (by CVE alias), and osv-ignore.yaml (exact pin only).
+     inside the record's affected range. This is BEST-EFFORT coverage of what
+     NVD's CPE search misses (deps with no CPE, CVEs NVD has not analysed
+     yet): OSV lists a commit only where some record carries git ranges for
+     that repository, and for several deps (libwebp, nginx, aom, giflib,
+     protobuf) old tags with known CVEs returned no records at all. No
+     records is therefore not evidence of no vulnerabilities. A record whose
+     id or CVE alias the NVD path REPORTED or RETIRED for the dep (a finding,
+     fixed in pin, an applied cve-ignore.yaml entry) is left to steps 1-6; a
+     CVE NVD lists but dropped (rejected, unscored, below the floor, before
+     release_date) is still evaluated from OSV. The rest pass the severity
+     floor, the upstream feed and cve-ignore.yaml (by CVE alias), and
+     osv-ignore.yaml (exact pin only).
 
 OSV severity: the record's CVSS v3 vector gives the score; without one, its
 severity label (OSS-Fuzz / GitHub advisory) is used; without either (a CVSS
@@ -685,17 +692,20 @@ def _http_json(url, body=None, timeout=60):
 def resolve_commit(repo_url, ref):
     """Resolve `ref` (a tag, or a full or short commit) in `repo_url` -> sha.
 
-    A full commit is returned as is. A tag is looked up with `git ls-remote`
-    (an annotated tag is peeled to its commit). A short commit is expanded
-    through the GitHub API, so it needs a github.com repo. Raises
-    OsvUnreachable when the remote cannot be read and OsvFeedError when the
-    ref does not exist.
+    A full commit is checked to exist in `repo_url` (GitHub API for a
+    github.com repo, else a one-commit `git fetch`), so a wrong repository
+    fails instead of reading as "no records". A tag is looked up with
+    `git ls-remote` (an annotated tag is peeled to its commit). A short
+    commit is expanded through the GitHub API, so it needs a github.com repo.
+    The GitHub API uses GITHUB_TOKEN when set. Raises OsvUnreachable when the
+    remote cannot be read and OsvFeedError when the ref does not exist.
     """
+    m = re.match(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$",
+                 repo_url)
     if is_commit(ref):
+        verify_commit(repo_url, ref, m.group(1) if m else None)
         return ref
     if is_commit(ref, short=True):
-        m = re.match(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$",
-                     repo_url)
         if not m:
             raise OsvFeedError(f"short commit {ref} needs a github.com repo, "
                                f"not {repo_url}")
@@ -722,6 +732,46 @@ def resolve_commit(repo_url, ref):
     if not is_commit(sha):
         raise OsvFeedError(f"tag {ref} not found in {repo_url}")
     return sha
+
+
+def verify_commit(repo_url, sha, github_slug=None):
+    """Raise OsvFeedError unless commit `sha` exists in `repo_url`."""
+    if github_slug:
+        try:
+            got = _http_json(
+                f"{GITHUB_API}/repos/{github_slug}/commits/{sha}").get("sha")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 422):
+                raise OsvFeedError(f"commit {sha} not found in {repo_url}")
+            raise OsvUnreachable(f"GitHub API for {repo_url}@{sha}: {exc}")
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise OsvUnreachable(f"GitHub API for {repo_url}@{sha}: {exc}")
+        if got != sha:
+            raise OsvFeedError(f"commit {sha} not found in {repo_url}")
+        return
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        git = ["git", "-C", tmp]
+        try:
+            # Reachability first, so a failed fetch below means "no such
+            # commit" (servers word that differently) and not an outage.
+            subprocess.run(["git", "ls-remote", repo_url, "HEAD"], check=True,
+                           capture_output=True, timeout=120)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise OsvUnreachable(f"git ls-remote {repo_url}: {exc}")
+        try:
+            subprocess.run(git + ["init", "-q", "--bare"], check=True,
+                           capture_output=True, timeout=60)
+            done = subprocess.run(
+                git + ["fetch", "-q", "--depth=1", "--filter=blob:none",
+                       repo_url, sha],
+                capture_output=True, text=True, timeout=300)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise OsvUnreachable(f"git fetch {repo_url}: {exc}")
+        if done.returncode != 0:
+            err = (done.stderr or "").strip().splitlines()[-1:] or [""]
+            raise OsvFeedError(f"commit {sha} not found in {repo_url} "
+                               f"({err[0]})")
 
 
 def fetch_osv_commit(sha, refresh=False, offline=False):
@@ -865,7 +915,7 @@ def evaluate_osv(name, version, records, nvd_ids, floor, ignores, osv_ignores,
     """
     out = {"findings": [], "fixed_in_pin": [], "cve_ignores_used": [],
            "osv_ignores_used": [], "osv_ignores_inapplicable": [],
-           "deduped": [], "fallback": []}
+           "deduped": [], "fallback": [], "fixed_in_overrides": []}
     for rec in records:
         oid = rec.get("id", "")
         if rec.get("withdrawn"):
@@ -894,6 +944,10 @@ def evaluate_osv(name, version, records, nvd_ids, floor, ignores, osv_ignores,
                     and ignore_applies(ignores[(c, name)], version)), None)
         if hit:
             out["cve_ignores_used"].append(hit)
+            if ignores[(hit, name)].get("fixed_in"):
+                # The entry says the pin carries the fix, but OSV lists the
+                # pinned commit as affected: worth a second look.
+                out["fixed_in_overrides"].append(hit)
             continue
         key = next((n for n in names if (n, name) in osv_ignores), None)
         if key is not None:
@@ -1378,6 +1432,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
                 res["osv_ignores_inapplicable"] = o["osv_ignores_inapplicable"]
             res["osv_deduped"] = o["deduped"]
             res["severity_fallback"] = o["fallback"]
+            if o["fixed_in_overrides"]:
+                res["osv_fixed_in_overrides"] = o["fixed_in_overrides"]
         results.append(res)
     return results, versions
 
@@ -1456,6 +1512,11 @@ def print_table(results, severity, fail_on=None):
         for cid in r.get("ignores_inapplicable", []):
             print(f"      note: cve-ignore.yaml entry for {cid} not applied "
                   f"(pinned {ver} is below its fixed_in, or unorderable)")
+        for cid in r.get("osv_fixed_in_overrides", []):
+            print(f"      note: cve-ignore.yaml fixed_in entry for {cid} "
+                  f"retires an OSV record that lists the pinned commit "
+                  f"{r.get('osv_commit', '')[:12]} as affected; re-check the "
+                  f"fix is in the pin")
         for oid in r.get("osv_ignores_inapplicable", []):
             print(f"      note: osv-ignore.yaml entry for {oid} not applied "
                   f"(it holds for another pinned_version, not {ver})")

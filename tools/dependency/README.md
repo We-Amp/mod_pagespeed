@@ -9,9 +9,11 @@ declared in [`bazel/repositories.bzl`](../../bazel/repositories.bzl).
 
 It is the C/C++ half of our dependency verification.
 The npm / Docker-image / lockfile half is handled by the SBOM + grype + OpenVEX
-gate (`tools/generate-sbom.py`, `tools/ci/validate-vex.py`, `sbom/`). **These are
-separate surfaces** — grype meaningfully matches only the npm rows; it cannot match
-source-built C/C++ Bazel deps (see below). This matcher fills that gap.
+gate (`tools/generate-sbom.py`, `tools/ci/validate-vex.py`, `sbom/`). grype on
+its own cannot match source-built C/C++ Bazel deps (see below), so this matcher
+is the primary C/C++ scan. The SBOM also carries each C/C++ dep's CPE (see
+[Scanner identities](#scanner-identities)), so grype's SBOM gate matches those
+deps too, as a second opinion without the release-date filter.
 
 ## Why grype/syft can't do this for vendored C/C++
 
@@ -71,6 +73,10 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    CVE again if NVD ever re-lists it. Prune it; the justification stays in git
    history for re-triage.
 
+6. **Gate on scanner identity** (also `validate-deps.py`): every dep must have
+   an identifier a vulnerability scanner can match, or an explicit, reasoned
+   `scan_exempt` in `cpe-map.yaml`. See [Scanner identities](#scanner-identities).
+
 The dep enumeration and version resolution are **reused from
 `tools/generate-sbom.py`** (its `CPP_DEPS` list + `parse_bzl_constants()`), so
 the SBOM and this matcher can never disagree about which deps exist or what
@@ -112,28 +118,43 @@ suppresses nothing (as it does for every entry).
 
 NVD's CPE search misses two things: deps with no CPE at all (re2, zlib-ng,
 ada, libpsl, ed25519, the googleurl copy, Cyclone), and CVEs NVD has not
-analysed yet, which carry no CPE configuration and so match nothing. OSV.dev
-covers both for any dep with a public git repository: its GIT ecosystem
-records affected commit ranges, so a query for the pinned commit returns the
-records whose range contains it, and none that the pin already fixes.
+analysed yet, which carry no CPE configuration and so match nothing. OSV.dev's
+GIT ecosystem records affected commit ranges, so a query for the pinned
+commit returns the records whose range contains it, and none that the pin
+already fixes.
+
+**This coverage is best-effort.** OSV lists a commit only where some record
+carries git ranges for that repository. Queried at old tags with known CVEs,
+libwebp, nginx, aom, giflib and protobuf returned no records at all, and none
+of the seven no-CPE deps has a positive control (a known-affected commit
+that OSV reports). An empty OSV result is not evidence that a pin is clean;
+libevent is the dep where OSV is known to work (its 2.1.12 pin returns the
+eight CVEs fixed in 2.1.13).
 
 `cpe-map.yaml` names the repository (`osv_git`) and, unless the pin is a full
 commit, the tag template (`osv_ref`, e.g. `release-{version}` for libevent,
 `curl-{version_us}` for curl). The refresh resolves the tag with
 `git ls-remote` (peeling annotated tags) and queries `api.osv.dev/v1/query`
-by commit. A dep with no usable git repository says why in `osv_none`
+by commit; a full-commit pin is first checked to exist in that repository,
+so a wrong `osv_git` fails the refresh instead of reading as "no records".
+`osv_git` must name the same repository as `generate-sbom.py`'s `repo` where
+that is set. A dep with no usable git repository says why in `osv_none`
 (optipng: SourceForge tarballs only); it is matched through NVD alone.
 
 Each OSV record then goes through, in order:
 
-1. **Dedupe:** if NVD already lists its id or a CVE alias under the dep's CPE,
-   the NVD path decides (date filter, upstream feed, `cve-ignore.yaml`).
+1. **Dedupe:** if the NVD path reported or retired its id or a CVE alias for
+   the dep (a finding, fixed in pin, or an applied `cve-ignore.yaml` entry),
+   the NVD path decides. A CVE NVD lists but drops (rejected, unscored, below
+   the floor, published before the release date) is still evaluated here.
 2. **Severity:** the record's CVSS v3 vector gives the score; without one,
    its severity label (OSS-Fuzz and GitHub advisories carry one); without
    either (a CVSS v4-only or unscored record) it is gated as **HIGH**. The
    report names every record gated through that fallback.
 3. **Retirements:** the upstream feed and `cve-ignore.yaml` by CVE alias, and
-   `osv-ignore.yaml` by id or alias at the exact `pinned_version`.
+   `osv-ignore.yaml` by id or alias at the exact `pinned_version`. A
+   `cve-ignore.yaml` entry with `fixed_in` that retires an OSV record (which
+   says the pinned commit is affected) gets a note in the report.
 
 There is no release-date filter: the commit range is already version-precise.
 
@@ -286,10 +307,44 @@ lands (via a daily snapshot refresh) blocks the next PR that touches the dep
 surface. Because the snapshot is reproducible, a PR can never flap between pass
 and fail without a reviewable snapshot/dep/ignore-list change.
 
+## Scanner identities
+
+A component nobody can match is invisible to every scan: before brotli was
+listed, a brotli decoder CVE (CVE-2026-111497) matched nothing here. Every
+`CPP_DEPS` entry therefore carries at least one identity a scanner can use,
+and `validate-deps.py` fails when one has none:
+
+| Identity | Where | Who matches it |
+|---|---|---|
+| NVD CPE | `cpe-map.yaml` `cpe`; emitted in the SBOM as a versioned `SECURITY`/`cpe23Type` reference | this matcher (NVD), grype (SBOM gate) |
+| GitHub source repository | `generate-sbom.py` `repo`; emitted as a `pkg:github` purl | OSV's GIT ecosystem (repository URL + commit or tag) |
+| `scan_exempt: "<reason>"` | `cpe-map.yaml` | nobody: the reason says why none applies |
+
+What does not count: a `pkg:github` or `pkg:generic` purl as such. Checked on
+2026-12-13, neither OSV's purl query nor grype matches either form for a C/C++
+library (both returned nothing for brotli 1.1.0, which OSV lists as affected
+by commit and by repository + tag). The repository is the usable part.
+A component identified only by its repository is scanned through
+[OSV by commit](#osv-by-commit): `cpe-map.yaml` `osv_git` names the repository
+the scan resolves the pin in, and `validate-deps.py` requires it for every
+`cpe: "N/A"` dep.
+
+The CPE version in the SBOM is the upstream **release** the pin corresponds
+to, because grype compares that version, not `versionInfo`, against NVD's
+ranges. It comes from the resolved version or the purl tag when either is a
+plain release number (`curl-8_24_0` -> `8.24.0`), else from an explicit
+`cpe_version` in `CPP_DEPS` (apr's 1.7.x branch commit -> `1.7.6`); the
+generator fails when a CPE dep has neither. A wrong `cpe_version` hides or
+invents grype findings, so verify it against the upstream tags. grype has no
+release-date filter: its date-bounded and fixed-before-release matches are
+recorded in `sbom/pagespeed-1.1.vex.json`, kept in step with
+`cve-ignore.yaml`.
+
 ## Honest limitations
 
 - **Sub-deps a vendored library bundles internally are invisible.** We annotate
-  what we *declare* in `repositories.bzl`. If, say, Envoy or protobuf statically
+  what we *declare* in `repositories.bzl` and `MODULE.bazel`, plus brotli from
+  Envoy's module graph. If, say, Envoy or protobuf statically
   bundles a third library that we never declare, that library's CVEs are not
   matched here. Backstops: the runtime Docker image / built `.deb`+`.rpm`
   scan (catches dynamically-linked `.so`s via grype's reliable OS-package path),
