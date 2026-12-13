@@ -12,7 +12,7 @@ const BASE = LIVE_BASE;
 // Helper: navigate to a hash route and wait for content to load.
 async function navigateTo(page: import("@playwright/test").Page, hash: string) {
   await page.goto(`${BASE}${hash}`);
-  await page.waitForTimeout(500);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 }
 
 // ---------------------------------------------------------------------------
@@ -23,11 +23,7 @@ test.describe("Histograms page", () => {
     page,
   }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
-    await page.screenshot({
-      path: "e2e/screenshots/histograms-table.png",
-      fullPage: true,
-    });
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     // Should have a structured table with histogram data.
     const table = page.locator("table.histogram-table");
@@ -49,7 +45,7 @@ test.describe("Histograms page", () => {
 
   test("does not show raw HTML tags or script code", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const pageText = await page.locator(".page").textContent();
     expect(pageText).toBeDefined();
@@ -71,7 +67,7 @@ test.describe("Histograms page", () => {
     page,
   }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const table = page.locator("table.histogram-table");
     await expect(table).toBeVisible({ timeout: 10000 });
@@ -95,14 +91,14 @@ test.describe("Histograms page", () => {
     page,
   }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const table = page.locator("table.histogram-table");
     await expect(table).toBeVisible({ timeout: 10000 });
 
     // Click the first row.
     await table.locator("tbody tr").first().click();
-    await page.waitForTimeout(300);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     // A detail section should appear.
     const detailTable = page.locator("table.detail-table");
@@ -121,7 +117,7 @@ test.describe("Histograms page", () => {
 
   test("search filter narrows histogram rows", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const table = page.locator("table.histogram-table");
     await expect(table).toBeVisible({ timeout: 10000 });
@@ -157,7 +153,7 @@ test.describe("Histograms page", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     expect(errors).toEqual([]);
   });
@@ -169,11 +165,7 @@ test.describe("Histograms page", () => {
 test.describe("Configuration page", () => {
   test("displays clean config text", async ({ page }) => {
     await navigateTo(page, "#/configuration");
-    await page.waitForTimeout(2000);
-    await page.screenshot({
-      path: "e2e/screenshots/configuration.png",
-      fullPage: true,
-    });
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const pre = page.getByTestId("config-text");
     await expect(pre).toBeVisible({ timeout: 10000 });
@@ -190,7 +182,7 @@ test.describe("Configuration page", () => {
 
   test("config text has no raw HTML tags", async ({ page }) => {
     await navigateTo(page, "#/configuration");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     const pre = page.getByTestId("config-text");
     await expect(pre).toBeVisible({ timeout: 10000 });
@@ -223,7 +215,7 @@ test.describe("Configuration page", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await navigateTo(page, "#/configuration");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     expect(errors).toEqual([]);
   });

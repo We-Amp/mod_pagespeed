@@ -52,7 +52,7 @@ test.describe("App shell", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await page.goto(BASE);
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 });
@@ -90,11 +90,11 @@ test.describe("Statistics page", () => {
       timeout: 10000,
     });
     // Click "Value" header to sort.
-    await page.click("th >> text=Value");
-    await page.waitForTimeout(300);
-    // Should still have rows (no crash).
-    const rowCount = await page.locator("table tbody tr").count();
-    expect(rowCount).toBeGreaterThan(0);
+    const valueHeader = page.locator("main table").first().locator("thead th").nth(1);
+    await expect(valueHeader).toHaveAttribute("aria-sort", "none");
+    await valueHeader.getByRole("button").click();
+    await expect(valueHeader).not.toHaveAttribute("aria-sort", "none");
+    await expect(page.locator("main tbody tr").first()).toBeVisible();
   });
 });
 
@@ -125,7 +125,7 @@ test.describe("Histograms page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
@@ -191,7 +191,7 @@ test.describe("Console page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/console");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
@@ -212,7 +212,7 @@ test.describe("Messages page", () => {
     // Info lines, so include Info before expecting a row.
     await navigateTo(page, "#/logs?level=info");
     // Wait for messages to load.
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     // Should have filter checkboxes.
     await expect(page.locator('input[type="checkbox"]').first()).toBeVisible();
     // Should have at least one message row (startup messages).
@@ -224,7 +224,7 @@ test.describe("Messages page", () => {
 
   test("severity filter labels show counts", async ({ page }) => {
     await navigateTo(page, "#/logs");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     // Should show "Info (N)" in one of the filter badges.
     const infoFilter = page.locator("text=/info \\(\\d+\\)/");
     await expect(infoFilter).toBeVisible({ timeout: 5000 });
@@ -250,7 +250,7 @@ test.describe("Graphs page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/graphs");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
@@ -286,7 +286,7 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
   await page.goto(BASE);
   for (const hash of hashes) {
     await page.goto(`${BASE}${hash}`);
-    await page.waitForTimeout(1500);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
   }
 
   if (errors.length > 0) {

@@ -138,7 +138,7 @@ test.describe("Statistics page - detailed checks", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await navigateToStats(page);
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
 
     expect(errors).toEqual([]);
   });
