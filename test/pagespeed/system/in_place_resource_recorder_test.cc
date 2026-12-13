@@ -113,7 +113,7 @@ class InPlaceResourceRecorderTest : public RewriteTestBase {
         InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
 
     StringPiece gzipped(reinterpret_cast<const char*>(&kGzippedData[0]),
-                        STATIC_STRLEN(kGzippedData));
+                        sizeof(kGzippedData));
     recorder->Write(gzipped, message_handler());
     recorder.release()->DoneAndSetHeaders(&final_headers,
                                           true /* complete response */);
@@ -739,7 +739,7 @@ TEST_F(InPlaceResourceRecorderTest, TruncatedGzipBodyIsNotRecorded) {
       InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
   const size_t kGzipTrailerSize = 8;
   StringPiece truncated(reinterpret_cast<const char*>(&kGzippedData[0]),
-                        STATIC_STRLEN(kGzippedData) - kGzipTrailerSize);
+                        sizeof(kGzippedData) - kGzipTrailerSize);
   EXPECT_TRUE(recorder->Write(truncated, message_handler()));
   recorder.release()->DoneAndSetHeaders(&final_headers, true /* complete */);
 

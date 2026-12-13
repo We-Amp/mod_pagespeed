@@ -121,7 +121,7 @@ class InflatingFetchTest : public testing::Test {
   InflatingFetchTest()
       : inflating_fetch_(nullptr),
         gzipped_data_(reinterpret_cast<const char*>(kGzippedData),
-                      STATIC_STRLEN(kGzippedData)),
+                      sizeof(kGzippedData)),
         thread_system_(Platform::CreateThreadSystem()) {}
 
   void SetUp() override {
