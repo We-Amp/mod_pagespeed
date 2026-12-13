@@ -55,6 +55,9 @@ class TestGifFrameReader : public GifFrameReader {
 }  // namespace image_compression
 }  // namespace pagespeed
 
+// Where Touch() leaves its result, so the reads are not optimized away.
+volatile uint8_t gif_decode_fuzz_sink = 0;
+
 namespace {
 
 using net_instaweb::NullMessageHandler;
@@ -80,8 +83,7 @@ void Touch(const void* row, size_t bytes) {
   const auto* p = static_cast<const volatile uint8_t*>(row);
   uint8_t acc = 0;
   for (size_t i = 0; i < bytes; ++i) acc ^= p[i];
-  static volatile uint8_t sink;
-  sink = acc;
+  gif_decode_fuzz_sink = acc;
 }
 
 void DecodeFrames(const GoogleString& body, QuirksMode quirks,
