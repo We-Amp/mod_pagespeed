@@ -4498,9 +4498,33 @@ jobs:
     env:
       PAGESPEED_MSI_REVISION: ${{ github.run_number }}
     steps:
+      # The sparse checkout mirrors the release installer job
+      # (pipeline-release-module.yml, msi-build), so a script that starts
+      # reading a file that list does not carry breaks here too.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout: |
+            /install/iis/
+            /LICENSE
+            /NOTICE
+            /THIRD-PARTY-NOTICES
+            /net/instaweb/public/VERSION
+            /pagespeed/tools/cli/pagespeed-lint.schema.json
+            /tools/ci/release_version.sh
+            /test/system/iis/test_msi_iisspeed_config_detection.ps1
+          sparse-checkout-cone-mode: false
+
+      # A synthetic release candidate tag, so the installer's pre-release
+      # DisplayVersion branch runs as it does in a release candidate build.
+      - name: Stamp the module version
+        shell: bash
+        env:
+          RELEASE_TAG: module-v9.9.9-rc.1
+        run: |
+          set -euo pipefail
+          bash tools/ci/release_version.sh stamp "$RELEASE_TAG" net/instaweb/public/VERSION
+          cat net/instaweb/public/VERSION
 
       - name: Install WiX
         run: |
@@ -4509,14 +4533,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::the WiX install failed"; exit 1 }
           (Join-Path $env:USERPROFILE '.dotnet\tools') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      # Product.wxs only reads $(var.BinDir)\pagespeed_iis.dll.
-      - name: Stub module payload
+      # Product.wxs reads $(var.BinDir)\pagespeed_iis.dll and, when an optimizer
+      # directory is given, factory_worker.exe, pagespeed.dll, LICENSE, NOTICE
+      # and THIRD-PARTY-NOTICES from it, as the release payload carries them.
+      - name: Stub module and optimizer payload
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path 'payload\iis' -Force | Out-Null
-          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\iis\pagespeed_iis.dll'), [byte[]](0x4D, 0x5A, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00))
+          New-Item -ItemType Directory -Path 'payload\iis', 'payload\optimizer' -Force | Out-Null
+          $mz = [byte[]](0x4D, 0x5A, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\iis\pagespeed_iis.dll'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\factory_worker.exe'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\pagespeed.dll'), $mz)
+          foreach ($f in 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES') {
+            Set-Content -Path (Join-Path $env:GITHUB_WORKSPACE "payload\optimizer\$f") -Value "stub $f" -Encoding ASCII
+          }
 
-      # The older installer (version 1.0.99), as the release lane builds it.
+      # The older installer (version 1.0.99, module only), as the release lane
+      # builds it.
       - name: Build the older installer
         run: |
           $ErrorActionPreference = 'Stop'
@@ -4547,10 +4580,20 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSVersionTable.PSVersion
           New-Item -ItemType Directory -Path 'msi-out' -Force | Out-Null
+          # Hashtable splat: an array splat binds its elements positionally.
+          $optimizer = @{}
+          $workerDir = Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer'
+          if (Test-Path -LiteralPath (Join-Path $workerDir 'factory_worker.exe')) { $optimizer = @{ OptimizerDir = $workerDir } }
+          else { Write-Host "::error::the stub payload has no optimizer worker"; exit 1 }
           .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-out') `
-            -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE
+            -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE @optimizer
           if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
-          if (@(Get-ChildItem msi-out -Filter *.msi).Count -ne 1) { Write-Host "::error::expected one installer"; exit 1 }
+          $want = 'pagespeed-iis-9.9.9-rc.1-win-x64.msi'
+          $found = @(Get-ChildItem msi-out -Filter *.msi)
+          if ($found.Count -ne 1 -or $found[0].Name -ne $want) {
+            Write-Host "::error::expected exactly $want, found: $($found.Name -join ', ')"
+            exit 1
+          }
           Get-ChildItem msi-out | Format-Table Name, Length
 
   # Kill switch notice. While the repository variable FLEET_ENABLED is 'false'
