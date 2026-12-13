@@ -1647,5 +1647,304 @@ class SbomCpeTest(unittest.TestCase):
             self.assertEqual(len(refs[0].split(":")), 13, refs[0])
 
 
+JT = "cpe:2.3:a:libjpeg-turbo:libjpeg-turbo"
+
+
+def match(version="*", **bounds):
+    """One NVD 2.0 cpeMatch entry for JT."""
+    return dict({"vulnerable": True,
+                 "criteria": f"{JT}:{version}:*:*:*:*:*:*:*"}, **bounds)
+
+
+def with_config(rec, *matches):
+    rec["cve"]["configurations"] = [{"nodes": [{"cpeMatch": list(matches)}]}]
+    return rec
+
+
+class NvdRangeTest(unittest.TestCase):
+    """NVD's own configurations decide whether a post-release-date record
+    affects the pin; the publish-date filter alone decides only when the
+    record carries no configuration for the dependency's CPE."""
+
+    def verdict(self, version, *matches):
+        rec = with_config(nvd("CVE-2026-1"), *matches)["cve"]
+        return cve_scan.nvd_range_verdict(rec, JT, version)
+
+    def test_exact_version(self):
+        self.assertEqual(self.verdict("2.0.90", match("2.0.90"))[0], "affected")
+        # Exact versions never exclude: NVD often lists only the version a
+        # bug was reported against.
+        v, note = self.verdict("2.1.5.1", match("2.0.90"))
+        self.assertEqual(v, "unknown")
+        self.assertIn("NVD lists only exact versions (2.0.90); not used to "
+                      "exclude", note)
+        # A range can exclude even when exact versions are listed beside it.
+        self.assertEqual(self.verdict(
+            "2.1.5.1", match("2.0.90"),
+            match(versionEndExcluding="2.1.5"))[0], "outside")
+
+    def test_four_part_against_three_part(self):
+        # Numeric, not lexical: 2.1.5.1 < 2.1.90.
+        self.assertEqual(
+            self.verdict("2.1.5.1", match(versionEndExcluding="2.1.90"))[0],
+            "affected")
+        self.assertEqual(
+            self.verdict("2.1.5.1", match(versionStartIncluding="2.1.90"))[0],
+            "outside")
+        self.assertEqual(self.verdict("1.2.1", match("1.2.1.0"))[0], "affected")
+
+    def test_end_excluding_boundary(self):
+        rng = match(versionStartIncluding="1.2.0", versionEndExcluding="1.2.1")
+        self.assertEqual(self.verdict("1.2.1", rng),
+                         ("outside", ">= 1.2.0 < 1.2.1"))
+        self.assertEqual(self.verdict("1.2.0", rng)[0], "affected")
+        self.assertEqual(self.verdict("1.1.9", rng)[0], "outside")
+        self.assertEqual(
+            self.verdict("1.2.1", match(versionEndIncluding="1.2.1"))[0],
+            "affected")
+        self.assertEqual(
+            self.verdict("1.2.1", match(versionStartExcluding="1.2.1"))[0],
+            "outside")
+
+    def test_any_of_several_entries(self):
+        self.assertEqual(self.verdict(
+            "1.1.0", match(versionStartIncluding="1.0.3", versionEndExcluding="1.0.10"),
+            match(versionStartIncluding="1.1.0", versionEndExcluding="1.1.1"))[0],
+            "affected")
+
+    def test_any_version(self):
+        self.assertEqual(self.verdict("9.9", match("*"))[0], "affected")
+
+    def test_not_comparable_fails_closed(self):
+        v, note = self.verdict("bc19ca2393f79bfe0a4a9518f77e4ad33ce1ab7a",
+                               match(versionEndExcluding="2.0"))
+        self.assertEqual(v, "unknown")
+        self.assertIn("pinned version", note)
+        v, note = self.verdict("3.13.3", match(versionEndExcluding="2021-03-24"))
+        self.assertEqual(v, "unknown")
+        self.assertEqual(self.verdict("1.0", match("-"))[0], "unknown")
+        # A short commit hash that happens to be all digits is not a version.
+        v, note = self.verdict("1234567", match(versionEndExcluding="2.0"))
+        self.assertEqual(v, "unknown")
+        self.assertIn("pinned version", note)
+        self.assertEqual(self.verdict("123456", match(versionEndExcluding="2.0"))[0],
+                         "outside")
+
+    def test_negated_node_is_not_comparable(self):
+        rec = nvd("CVE-2026-1")["cve"]
+        rec["configurations"] = [{"nodes": [{"negate": True, "cpeMatch": [
+            match(versionEndExcluding="1.0")]}]}]
+        v, note = cve_scan.nvd_range_verdict(rec, JT, "2.0")
+        self.assertEqual(v, "unknown")
+        self.assertIn("negated", note)
+        compact = cve_scan.minimize_vuln({"cve": rec}, JT)["cve"]
+        self.assertTrue(compact["nvd_affected"][0]["negate"])
+        self.assertEqual(cve_scan.nvd_range_verdict(compact, JT, "2.0")[0],
+                         "unknown")
+        # A comparable entry that includes the pin still wins.
+        self.assertEqual(self.verdict(
+            "1.0", match(versionEndExcluding="2021-03-24"),
+            match(versionEndExcluding="2.0"))[0], "affected")
+
+    def test_other_products_and_platforms_ignored(self):
+        rec = nvd("CVE-2026-1")["cve"]
+        rec["configurations"] = [{"nodes": [{"cpeMatch": [
+            {"vulnerable": True,
+             "criteria": "cpe:2.3:o:fedoraproject:fedora:38:*:*:*:*:*:*:*"},
+            dict(match("2.0.90"), vulnerable=False)]}]}]
+        self.assertEqual(cve_scan.nvd_range_verdict(rec, JT, "2.1.5.1"),
+                         (None, None))
+
+    def evaluate(self, version, recs, ignores=None):
+        outside = []
+        out = cve_scan.evaluate_dep("libjpeg-turbo", version, REL_8_22, recs,
+                                    4.0, ignores or {}, cpe=JT, outside=outside)
+        return out, outside
+
+    def test_evaluate_dep_outside_is_not_a_finding(self):
+        (findings, _, _, _), outside = self.evaluate(
+            "1.3.0", [with_config(nvd("CVE-2025-48174"),
+                                  match(versionEndExcluding="1.3.0"))])
+        self.assertEqual(findings, [])
+        self.assertEqual([(f["cve"], f["nvd_excluded_by"]) for f in outside],
+                         [("CVE-2025-48174", "< 1.3.0")])
+
+    def test_evaluate_dep_unknown_stays_a_finding(self):
+        (findings, _, _, _), outside = self.evaluate(
+            "2.1.5.1", [with_config(nvd("CVE-2026-2"), match("-"))])
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2026-2"])
+        self.assertIn("not comparable", findings[0]["range_note"])
+        self.assertEqual(outside, [])
+
+    def test_date_fallback_without_configurations(self):
+        # No configuration for the CPE: the publish date alone decides.
+        (findings, _, _, _), outside = self.evaluate(
+            "2.1.5.1", [nvd("CVE-2026-3"),
+                        nvd("CVE-2019-4", published="2019-01-01T00:00:00.000")])
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2026-3"])
+        self.assertEqual(outside, [])
+        # Without a cpe the range check is off, as before.
+        findings = cve_scan.evaluate_dep(
+            "x", "2.1.5.1", REL_8_22,
+            [with_config(nvd("CVE-2023-2804"), match("2.1.90"))], 4.0, {})[0]
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2023-2804"])
+
+    def test_ignore_entry_applies_first(self):
+        ign = {("CVE-2023-2804", "libjpeg-turbo"): {
+            "cve": "CVE-2023-2804", "dep": "libjpeg-turbo", "justification": "j"}}
+        (findings, _, used, _), outside = self.evaluate(
+            "2.1.5.1", [with_config(nvd("CVE-2023-2804"), match("2.1.90"))], ign)
+        self.assertEqual((findings, used, outside), ([], ["CVE-2023-2804"], []))
+
+    def test_snapshot_keeps_the_product_configuration(self):
+        raw = with_config(nvd("CVE-2023-2804"), match("2.1.90"))
+        raw["cve"]["configurations"][0]["nodes"][0]["cpeMatch"].append(
+            {"vulnerable": True, "matchCriteriaId": "x",
+             "criteria": "cpe:2.3:a:other:thing:*:*:*:*:*:*:*:*",
+             "versionEndExcluding": "9"})
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "snap.json")
+            cve_scan.build_snapshot({JT: [raw]}, path)
+            got = cve_scan.load_snapshot(path)[JT][0]["cve"]
+        self.assertEqual(got["nvd_affected"], ["2.1.90"])
+        self.assertNotIn("configurations", got)
+        self.assertEqual(cve_scan.nvd_range_verdict(got, JT, "2.1.5.1")[0],
+                         "unknown")
+        # A record minimized without the cpe (an older snapshot) has none.
+        self.assertNotIn("nvd_affected", cve_scan.minimize_vuln(raw)["cve"])
+
+    def test_compact_form_round_trips(self):
+        raw = with_config(
+            nvd("CVE-2026-5"), match("2.0.90"), match("2.0.90"),
+            match(versionStartIncluding="1.2.0", versionEndExcluding="1.2.1"),
+            match("1.5", versionEndIncluding="1.5.3"))
+        got = cve_scan.minimize_vuln(raw, JT)["cve"]
+        self.assertEqual(got["nvd_affected"], [
+            "2.0.90",
+            {"version": "1.5", "versionEndIncluding": "1.5.3"},
+            {"versionEndExcluding": "1.2.1", "versionStartIncluding": "1.2.0"}])
+        for pin in ("2.0.90", "1.2.0", "1.2.1", "1.5", "3"):
+            self.assertEqual(cve_scan.nvd_range_verdict(got, JT, pin),
+                             cve_scan.nvd_range_verdict(raw["cve"], JT, pin), pin)
+        # An empty list means NVD lists no entry for the CPE: date alone.
+        self.assertEqual(cve_scan.nvd_range_verdict(
+            {"nvd_affected": []}, JT, "1.0"), (None, None))
+
+    def test_scan_reports_outside_rows(self):
+        cpes = {JT: [with_config(nvd("CVE-2023-2804"),
+                                 match(versionStartIncluding="2.1.90"))]}
+        cpe_map = {"libjpeg-turbo": {"cpe": JT, "release_date": "2026-09-02"}}
+        with mock.patch.object(cve_scan, "load_cpe_map", lambda *a, **k: cpe_map), \
+                mock.patch.object(cve_scan, "load_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_osv_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_cpp_deps",
+                                  lambda: [("libjpeg-turbo", "2.1.5.1")]):
+            r = cve_scan.scan(snapshot=cpes)[0][0]
+        self.assertEqual(r["findings"], [])
+        self.assertEqual([f["cve"] for f in r["outside_nvd_range"]],
+                         ["CVE-2023-2804"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            total = cve_scan.print_table([r], "medium", fail_on="medium")
+        self.assertEqual(total, 0)
+        self.assertIn("Outside NVD's affected range (1)", buf.getvalue())
+        self.assertIn("NVD: >= 2.1.90", buf.getvalue())
+
+CURL = "cpe:2.3:a:haxx:curl"
+
+
+class NvdRangeRealRecordsTest(unittest.TestCase):
+    """Two curl records where NVD's configurations are narrower than the
+    truth, as minimized in the committed snapshot, with curl's own feed
+    entries. Neither may be classified outside the range."""
+
+    # NVD lists only 7.53.1; curl's feed says 6.5 up to 7.54.0.
+    CVE_2017_7407 = {"cve": {
+        "id": "CVE-2017-7407", "published": "2017-04-03T20:59:00.247",
+        "metrics": {"cvssMetricV31": [{"cvssData": {
+            "baseScore": 2.4, "baseSeverity": "LOW"}}]},
+        "nvd_affected": ["7.53.1"]}}
+    FEED_2017_7407 = {"aliases": ["CVE-2017-7407"], "id": "CURL-CVE-2017-7407",
+                      "ranges": [{"type": "SEMVER", "events": [
+                          {"introduced": "6.5"}, {"fixed": "7.54.0"}]}]}
+    # NVD says < 8.20.0; curl's feed says 8.20.0 is affected (fixed 8.20.1).
+    CVE_2026_8458 = {"cve": {
+        "id": "CVE-2026-8458", "published": "2026-07-03T07:16:24.630",
+        "metrics": {"cvssMetricV31": [{"cvssData": {
+            "baseScore": 6.5, "baseSeverity": "MEDIUM"}}]},
+        "nvd_affected": [{"versionEndExcluding": "8.20.0",
+                          "versionStartIncluding": "7.46.0"}]}}
+    FEED_2026_8458 = {"aliases": ["CVE-2026-8458"], "id": "CURL-CVE-2026-8458",
+                      "ranges": [{"type": "SEMVER", "events": [
+                          {"introduced": "7.43.0"}, {"fixed": "8.14.2"},
+                          {"introduced": "8.15.0"}, {"fixed": "8.16.1"},
+                          {"introduced": "8.17.0"}, {"fixed": "8.20.1"},
+                          {"introduced": "8.21.0"}, {"fixed": "8.21.0"}]}]}
+
+    def test_exact_only_record_is_not_outside(self):
+        v, note = cve_scan.nvd_range_verdict(
+            self.CVE_2017_7407["cve"], CURL, "7.50.0")
+        self.assertEqual(v, "unknown")
+        self.assertIn("only exact versions (7.53.1)", note)
+        self.assertTrue(cve_scan.osv_feed_affects([self.FEED_2017_7407], "7.50.0"))
+
+    def evaluate(self, version, rec, feed):
+        outside = []
+        idx = cve_scan.osv_index([feed])
+        rel = datetime(2026, 4, 29, tzinfo=timezone.utc)
+        out = cve_scan.evaluate_dep("curl", version, rel, [rec], 4.0, {},
+                                    idx, "https://curl.se/docs/vuln.json",
+                                    cpe=CURL, outside=outside)
+        return out, outside
+
+    def test_upstream_feed_overrides_nvd_outside(self):
+        self.assertEqual(cve_scan.nvd_range_verdict(
+            self.CVE_2026_8458["cve"], CURL, "8.20.0"),
+            ("outside", ">= 7.46.0 < 8.20.0"))
+        (findings, fixed, _, _), outside = self.evaluate(
+            "8.20.0", self.CVE_2026_8458, self.FEED_2026_8458)
+        self.assertEqual(outside, [])
+        self.assertEqual(fixed, [])
+        self.assertEqual([f["cve"] for f in findings], ["CVE-2026-8458"])
+        self.assertIn("upstream feed lists it as affected",
+                      findings[0]["range_note"])
+        # At 8.20.1 the feed retires it as fixed in the pin, before the
+        # range check runs.
+        (findings, fixed, _, _), outside = self.evaluate(
+            "8.20.1", self.CVE_2026_8458, self.FEED_2026_8458)
+        self.assertEqual((findings, outside), ([], []))
+        self.assertEqual([f["fixed"] for f in fixed], ["8.20.1"])
+
+    def test_feed_not_affected_keeps_outside(self):
+        feed = dict(self.FEED_2026_8458, ranges=[{"type": "SEMVER", "events": [
+            {"introduced": "8.21.0"}, {"fixed": "8.21.1"}]}])
+        self.assertIs(cve_scan.osv_feed_affects([feed], "8.20.0"), False)
+        (findings, _, _, _), outside = self.evaluate(
+            "8.20.0", self.CVE_2026_8458, feed)
+        self.assertEqual(findings, [])
+        self.assertEqual([f["cve"] for f in outside], ["CVE-2026-8458"])
+
+    def test_feed_unorderable_keeps_finding(self):
+        feed = dict(self.FEED_2026_8458, ranges=[{"type": "SEMVER", "events": [
+            {"introduced": "8.20.0-rc1"}]}])
+        (findings, _, _, _), outside = self.evaluate(
+            "8.20.0", self.CVE_2026_8458, feed)
+        self.assertEqual(outside, [])
+        self.assertIn("cannot be ordered", findings[0]["range_note"])
+
+class ProductHooksTest(unittest.TestCase):
+    """cve_scan.py is shared with other repositories; what is specific to this
+    one comes from generate-sbom.py's cpp_dep_pins() and CVE_SCAN_PRODUCT."""
+
+    def test_dep_list_is_every_cpp_dep_at_its_pin(self):
+        gen = cve_scan._gen
+        consts = gen.parse_bzl_constants()
+        want = [(d["name"], gen.resolve_version(d, consts)) for d in gen.CPP_DEPS]
+        self.assertEqual(cve_scan.load_cpp_deps(), want)
+
+    def test_product_name_and_user_agent(self):
+        self.assertEqual(cve_scan.PRODUCT, "mod_pagespeed")
+        self.assertEqual(cve_scan.USER_AGENT, "mod_pagespeed-cve-scan")
+
 if __name__ == "__main__":
     unittest.main()

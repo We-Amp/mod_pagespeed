@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
-"""Vendored-C/C++ CVE matcher for mod_pagespeed 1.1.
+"""Vendored-C/C++ CVE matcher.
 
 Modeled on envoyproxy/envoy's tools/dependency/ CVE scanner: instead of feeding
 synthetic CPEs into grype (which cannot match source-built Bazel deps and lacks
 per-dep date filtering), we
 
-  1. take the dep list + pinned versions from generate-sbom.py's CPP_DEPS
-     (sourced from bazel/repositories.bzl — versions never drift),
+  1. take the dep list + pinned versions from generate-sbom.py's
+     cpp_dep_pins() (read from the build files — versions never drift),
   2. read each dep's curated CPE + release_date from cpe-map.yaml,
   3. query the NVD 2.0 CVE feed by `virtualMatchString` (CPE with wildcard
      version) and CACHE the raw response per CPE,
   4. keep only CVEs PUBLISHED AFTER the pinned version's release_date and at or
      above a severity threshold (default: CVSS >= 4.0, i.e. medium+),
+     and, last of the NVD steps, drop a CVE whose NVD configurations for the
+     dep's CPE exclude the pinned version by a version RANGE
+     (nvd_range_verdict: listed in an "outside NVD's affected range" section
+     with the excluding bounds, never silently). A record that lists only
+     exact versions, a range or pin that cannot be compared, a negated node,
+     or an upstream feed (step 5) that lists the pin as affected keeps the
+     CVE, with a note. This trusts NVD's ranges where they exclude the pin;
+     wrong or incomplete NVD data is not caught here (grype reads the same
+     ranges), only by the upstream feed and the OSV-by-commit source,
   5. minus CVEs the dep's own authoritative OSV feed (cpe-map.yaml `osv_feed`,
      e.g. curl's https://curl.se/docs/vuln.json) records as FIXED at or before
      the pinned version — reported in a separate "fixed in pin per upstream
@@ -132,9 +141,11 @@ NVD_BACKOFF_BASE_SECONDS = 8.0
 SEVERITY_FLOOR = {"low": 0.1, "medium": 4.0, "high": 7.0, "critical": 9.0}
 
 # ---------------------------------------------------------------------------
-# Reuse generate-sbom.py's enumeration + repositories.bzl version resolution so
-# the matcher and the SBOM can never disagree about which deps exist or what
-# version is pinned.
+# Reuse generate-sbom.py's enumeration + version resolution so the matcher and
+# the SBOM can never disagree about which deps exist or what version is
+# pinned. This file is shared, byte for byte, with other repositories; what is
+# specific to a repository comes from its generate-sbom.py: cpp_dep_pins()
+# and CVE_SCAN_PRODUCT.
 # ---------------------------------------------------------------------------
 sys.path.insert(0, TOOLS_DIR)
 import importlib.util  # noqa: E402
@@ -146,13 +157,13 @@ _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
 
+PRODUCT = _gen.CVE_SCAN_PRODUCT
+USER_AGENT = f"{PRODUCT}-cve-scan"
+
+
 def load_cpp_deps():
     """Return [(name, version)] for every C++ dep, from generate-sbom.py."""
-    consts = _gen.parse_bzl_constants()
-    out = []
-    for dep in _gen.CPP_DEPS:
-        out.append((dep["name"], _gen.resolve_version(dep, consts)))
-    return out
+    return list(_gen.cpp_dep_pins())
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +612,7 @@ def fetch_osv_feed(url, refresh=False, offline=False):
         if offline:
             raise OsvFeedError(f"--offline and no cache for {url}")
         req = urllib.request.Request(
-            url, headers={"User-Agent": "mod_pagespeed-cve-scan"})
+            url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = json.loads(resp.read().decode())
@@ -677,7 +688,7 @@ def osv_ref_for(meta, version):
 
 def _http_json(url, body=None, timeout=60):
     data = json.dumps(body).encode() if body is not None else None
-    headers = {"User-Agent": "mod_pagespeed-cve-scan",
+    headers = {"User-Agent": USER_AGENT,
                "Accept": "application/json"}
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -964,12 +975,17 @@ def evaluate_osv(name, version, records, nvd_ids, floor, ignores, osv_ignores,
     return out
 
 
-def minimize_vuln(v):
+def minimize_vuln(v, cpe=None):
     """Prune a raw NVD `vulnerabilities[]` entry to the fields the matcher reads.
 
     Keeps the nested `{"cve": {...}}` shape and only the FIRST CVSS metric of the
     highest-priority family (matching cve_severity's preference order), so the
-    extraction helpers need no snapshot-specific code path.
+    extraction helpers need no snapshot-specific code path. With `cpe` (the
+    `cpe:2.3:a:vendor:product` the record was fetched for), it also keeps the
+    record's vulnerable configuration entries for that product, compacted to
+    `nvd_affected`: an exact version as a string, a range as a dict of its
+    bounds (plus `version` when NVD gives both, and `negate` for an entry in
+    a negated node), which nvd_range_verdict() reads.
     """
     cve = v.get("cve", {})
     out_cve = {
@@ -1001,7 +1017,171 @@ def minimize_vuln(v):
                 entry["baseSeverity"] = arr[0].get("baseSeverity")
             out_cve["metrics"] = {key: [entry]}
             break
+    if cpe:
+        affected = {}
+        for m in _product_matches(cve, cpe):
+            fields = m["criteria"].split(":")
+            version = fields[5] if len(fields) > 5 else ""
+            bounds = {k: m[k] for k in NVD_BOUND_KEYS if m.get(k)}
+            if bounds and version != "*":
+                bounds["version"] = version
+            if m.get("negate"):
+                bounds = dict(bounds, version=version, negate=True)
+            item = bounds or version
+            affected[json.dumps(item, sort_keys=True)] = item
+        if affected:
+            out_cve["nvd_affected"] = [affected[k] for k in sorted(affected)]
     return {"cve": out_cve}
+
+
+# NVD configuration bounds, in the names of the NVD 2.0 `cpeMatch` objects.
+NVD_BOUND_KEYS = ("versionStartIncluding", "versionStartExcluding",
+                  "versionEndIncluding", "versionEndExcluding")
+
+
+def _product_matches(cve, cpe):
+    """The record's vulnerable `cpeMatch` entries naming `cpe`'s
+    vendor:product (part, vendor and product equal; any version). A
+    minimized record's `nvd_affected` list is expanded back to that shape."""
+    want = cpe.split(":")[:5]
+    if "nvd_affected" in cve:
+        out = []
+        for item in cve.get("nvd_affected") or []:
+            if isinstance(item, dict):
+                bounds = {k: item[k] for k in NVD_BOUND_KEYS if item.get(k)}
+                if item.get("negate"):
+                    bounds["negate"] = True
+                version = item.get("version", "*")
+            else:
+                bounds, version = {}, item
+            out.append(dict(bounds, criteria=":".join(
+                want + [str(version)] + ["*"] * 7)))
+        return out
+    out = []
+    for conf in cve.get("configurations") or []:
+        for node in conf.get("nodes") or []:
+            negate = bool(conf.get("negate") or node.get("negate"))
+            for m in node.get("cpeMatch") or []:
+                crit = str(m.get("criteria", ""))
+                if m.get("vulnerable", True) and crit.split(":")[:5] == want:
+                    out.append(dict(m, negate=True) if negate else m)
+    return out
+
+
+def _describe_bounds(bounds):
+    ops = (("versionStartIncluding", ">="), ("versionStartExcluding", ">"),
+           ("versionEndIncluding", "<="), ("versionEndExcluding", "<"))
+    return " ".join(f"{op} {bounds[k]}" for k, op in ops if k in bounds)
+
+
+def nvd_range_verdict(cve, cpe, version):
+    """Whether NVD's own configurations put the pinned `version` of `cpe` in
+    the affected range of this record. Returns (verdict, note):
+
+      ("affected", None)   an entry includes the pin;
+      ("outside", bounds)  no entry includes the pin and at least one version
+                           RANGE excludes it; `bounds` names the ranges;
+      ("unknown", why)     the record cannot exclude the pin: the record
+                           counts as affected, with `why`;
+      (None, None)         the record names no configuration for this CPE (an
+                           older snapshot, or NVD has not analysed it): the
+                           publish-date filter alone decides, as before.
+
+    An entry is an exact version (criteria version, no bounds), any version
+    (`*`, no bounds), or a range (versionStart/End Including/Excluding).
+    Versions compare as dotted numerics (parse_version: 2.1.5.1 < 2.1.90,
+    1.2 == 1.2.0); anything else is not comparable. Only a range can exclude
+    the pin: NVD often lists just the versions someone reported (one exact
+    version for a bug that spans many releases), so a record whose entries
+    are all exact versions other than the pin is "unknown", not "outside".
+    An entry in a negated node, an entry with both a version and bounds, and
+    a version or bound that does not parse are "unknown" too.
+    """
+    matches = _product_matches(cve, cpe)
+    if not matches:
+        return None, None
+    pin = parse_version(version)
+    # A short commit hash can be all digits; a real version that long has
+    # dots (dates are written 20260107.1 or 2025-11-05).
+    if pin is None or (str(version).isdigit() and len(str(version)) >= 7):
+        return "unknown", (f"pinned version {version!r} is not comparable "
+                           f"with NVD's ranges")
+    unknown, exact_other, excluded = None, [], []
+    for m in matches:
+        fields = m["criteria"].split(":")
+        exact = fields[5] if len(fields) > 5 else ""
+        bounds = {k: m[k] for k in NVD_BOUND_KEYS if m.get(k)}
+        if m.get("negate"):
+            unknown = "NVD lists the CPE in a negated configuration node"
+            continue
+        if not bounds:
+            if exact == "*":
+                return "affected", None
+            ev = parse_version(exact)
+            if ev is None:
+                unknown = f"NVD version {exact!r} is not comparable"
+            elif ev == pin:
+                return "affected", None
+            else:
+                exact_other.append(exact)
+            continue
+        if exact != "*":
+            unknown = f"NVD entry {m['criteria']} has both a version and bounds"
+            continue
+        parsed = {k: parse_version(v) for k, v in bounds.items()}
+        if any(v is None for v in parsed.values()):
+            unknown = f"NVD range {bounds} is not comparable"
+            continue
+        if ("versionStartIncluding" in parsed and pin < parsed["versionStartIncluding"]) \
+                or ("versionStartExcluding" in parsed and pin <= parsed["versionStartExcluding"]) \
+                or ("versionEndIncluding" in parsed and pin > parsed["versionEndIncluding"]) \
+                or ("versionEndExcluding" in parsed and pin >= parsed["versionEndExcluding"]):
+            excluded.append(_describe_bounds(bounds))
+            continue
+        return "affected", None
+    if unknown:
+        return "unknown", unknown
+    if not excluded:
+        shown = ", ".join(sorted(set(exact_other))[:5])
+        more = "" if len(set(exact_other)) <= 5 else ", ..."
+        return "unknown", (f"NVD lists only exact versions ({shown}{more}); "
+                           f"not used to exclude")
+    return "outside", "; ".join(sorted(set(excluded)))
+
+
+def osv_feed_affects(entries, pinned):
+    """Whether the dep's own OSV feed lists `pinned` as affected by a CVE:
+    True when some range marks it affected, False when every range was
+    evaluated and none does, None when a version cannot be ordered (the
+    same range walk as osv_fixed_in_pin)."""
+    pv = parse_version(pinned)
+    if pv is None or not entries:
+        return None
+    evaluated = False
+    for e in entries:
+        for rng in e.get("ranges", []):
+            walked = []
+            for ev in rng.get("events", []):
+                (kind, raw), = ev.items()
+                ver = parse_version(raw)
+                if ver is None:
+                    return None
+                walked.append((ver, kind))
+            if not walked:
+                continue
+            evaluated = True
+            walked.sort(key=lambda w: w[0])
+            affected = False
+            for ver, kind in walked:
+                if kind == "introduced" and pv >= ver:
+                    affected = True
+                elif kind == "fixed" and pv >= ver:
+                    affected = False
+                elif kind == "last_affected" and pv > ver:
+                    affected = False
+            if affected:
+                return True
+    return False if evaluated else None
 
 
 def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
@@ -1052,7 +1232,7 @@ def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
         "cpes": {},
     }
     for cpe in sorted(cpe_to_vulns):
-        minimized = [minimize_vuln(v) for v in cpe_to_vulns[cpe]]
+        minimized = [minimize_vuln(v, cpe) for v in cpe_to_vulns[cpe]]
         minimized.sort(key=lambda m: m["cve"].get("id", ""))
         snap["cpes"][cpe] = minimized
     out_feeds = {}
@@ -1240,11 +1420,17 @@ def ignore_applies(entry, version):
 
 
 def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
-                 feed_url=None):
+                 feed_url=None, cpe=None, outside=None):
     """Filter one dep's candidate CVEs. Pure: no I/O.
 
     Order: Rejected -> severity floor -> publish-date filter -> upstream OSV
-    feed ("fixed in pin", only when `feed_index` is not None) -> ignore list.
+    feed ("fixed in pin", only when `feed_index` is not None) -> ignore list
+    -> NVD's affected range (only with `cpe`): a record whose configurations
+    exclude the pin is appended to `outside` (when given, with the excluding
+    bounds in `nvd_excluded_by`) instead of being a finding, unless the dep's
+    upstream feed lists the pin as affected or cannot be ordered; a record
+    the range check cannot use stays a finding with a `range_note`, and one
+    without configurations is decided by the date alone.
     Returns (findings, fixed_in_pin, ignores_used, ignores_inapplicable).
     """
     findings, fixed, used, inapplicable = [], [], [], []
@@ -1277,7 +1463,26 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
                 used.append(cid)
                 continue
             inapplicable.append(cid)
+        if cpe:
+            verdict, note = nvd_range_verdict(cve, cpe, version)
+            if verdict == "outside" and feed_index is not None \
+                    and cid in feed_index:
+                upstream = osv_feed_affects(feed_index[cid], version)
+                if upstream is not False:
+                    verdict = "unknown"
+                    note = (f"NVD's ranges exclude the pin ({note}), but the "
+                            f"upstream feed "
+                            + ("lists it as affected" if upstream
+                               else "cannot be ordered against it"))
+            if verdict == "outside":
+                if outside is not None:
+                    outside.append(dict(row, nvd_excluded_by=note))
+                continue
+            if verdict == "unknown":
+                row["range_note"] = note
         findings.append(row)
+    if outside is not None:
+        outside.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     findings.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     fixed.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     return findings, fixed, sorted(used), sorted(inapplicable)
@@ -1391,8 +1596,10 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             if collect_feeds is not None and snapshot is None:
                 collect_feeds[feed_url] = entries
 
+        outside = []
         findings, fixed, used, inapplicable = evaluate_dep(
-            name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url)
+            name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url,
+            cpe=cpe if cpe != "N/A" else None, outside=outside)
         res = {
             "dep": name, "version": version, "cpe": cpe,
             "release_date": rel, "candidate_cves": len(vulns),
@@ -1400,6 +1607,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             "fixed_in_pin": fixed,
             "ignores_used": used,
         }
+        if outside:
+            res["outside_nvd_range"] = outside
         if inapplicable:
             res["ignores_inapplicable"] = inapplicable
         if feed_url:
@@ -1479,7 +1688,7 @@ def _osv_records(name, version, meta, from_snapshot, snapshot_osv,
 def print_table(results, severity, fail_on=None):
     width = 88
     print("=" * width)
-    print(f"  Vendored C/C++ CVE scan (mod_pagespeed 1.15) — severity >= {severity}")
+    print(f"  Vendored C/C++ CVE scan ({PRODUCT}) — severity >= {severity}")
     print(f"  CVEs filtered to those published after each dep's pinned release_date")
     print("=" * width)
     total_findings = 0
@@ -1515,6 +1724,9 @@ def print_table(results, severity, fail_on=None):
                       f"{f['published'][:10]}")
             if f["description"]:
                 print(f"         {f['description'][:96]}")
+            if f.get("range_note"):
+                print(f"         note: counted as affected, NVD's ranges "
+                      f"do not exclude the pin: {f['range_note']}")
         for cid in r.get("ignores_inapplicable", []):
             print(f"      note: cve-ignore.yaml entry for {cid} not applied "
                   f"(pinned {ver} is below its fixed_in, unorderable, or not "
@@ -1539,6 +1751,19 @@ def print_table(results, severity, fail_on=None):
             print(f"      {r['dep']} {r.get('version', '?')}  {f['cve']}  "
                   f"CVSS {f['score']} ({f['severity']})  "
                   f"{f['published'][:10]}  fixed={f['fixed']}")
+    outside_rows = [(r, f) for r in results
+                    for f in r.get("outside_nvd_range", [])]
+    if outside_rows:
+        print("\n" + "-" * width)
+        print(f"  Outside NVD's affected range ({len(outside_rows)}): published "
+              f"after release_date, but NVD's")
+        print("  own configurations exclude the pinned version. Not counted "
+              "as findings.")
+        print("-" * width)
+        for r, f in outside_rows:
+            print(f"      {r['dep']} {r.get('version', '?')}  {f['cve']}  "
+                  f"CVSS {f['score']} ({f['severity']})  {f['published'][:10]}")
+            print(f"         NVD: {f.get('nvd_excluded_by', '')}")
     fallback = [(r["dep"], oid) for r in results
                 for oid in r.get("severity_fallback", [])]
     if fallback:
@@ -1550,6 +1775,8 @@ def print_table(results, severity, fail_on=None):
     print(f"  TOTAL post-release findings (severity >= {severity}): {total_findings}")
     if fixed_rows:
         print(f"  Fixed in pin per upstream feed (not findings): {len(fixed_rows)}")
+    if outside_rows:
+        print(f"  Outside NVD's affected range (not findings): {len(outside_rows)}")
     if fail_on:
         print(f"  Gate: --fail-on {fail_on} — nonzero exit if findings exist.")
     else:

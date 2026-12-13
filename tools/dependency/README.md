@@ -42,7 +42,26 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    threshold** (default: CVSS ≥ 4.0, i.e. medium+), minus the ignore-list. The
    release-date filter is what makes the output actionable — it drops the CVEs
    that the pinned version already contains the fix for (e.g. 47 of 54 high+ curl
-   CVEs are pre-8.20.0 and filtered out).
+   CVEs are pre-8.20.0 and filtered out). A CVE published after the release
+   date is then checked against NVD's own affected configurations for the
+   dep's CPE (versionStart/End bounds, compared as dotted numerics): one
+   whose version ranges exclude the pin is listed, with the excluding
+   bounds, in an "outside NVD's affected range" section instead of as a
+   finding. Only a range can exclude the pin. The CVE stays a finding, with
+   a note, when NVD lists only exact versions (often just the version the
+   bug was reported against), when the pin or a bound cannot be compared (a
+   commit pin, a date-shaped bound), when the CPE is in a negated node, and
+   when the dep's upstream feed lists the pin as affected or cannot be
+   ordered against it. A CVE with no configuration for the CPE (not yet
+   analysed by NVD) is decided by the release date alone.
+
+   "Fails closed" covers versions the check cannot compare. It does not
+   cover NVD data that is wrong or incomplete: a range NVD drew too narrow
+   still excludes the pin unless the upstream feed or the OSV-by-commit
+   source says otherwise. grype reads the same NVD ranges, so the two
+   scanners share that blind spot; the upstream feeds and OSV are the
+   defence in depth. The weekly refresh lists every CVE newly classified
+   outside the range in its pull request, for a reviewer to check.
 
 3. **Retire fixed-in-pin findings from the upstream feed** (`osv_feed` in
    `cpe-map.yaml`): see [Upstream OSV feeds](#upstream-osv-feeds-fixed-in-pin)
@@ -78,9 +97,12 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    `scan_exempt` in `cpe-map.yaml`. See [Scanner identities](#scanner-identities).
 
 The dep enumeration and version resolution are **reused from
-`tools/generate-sbom.py`** (its `CPP_DEPS` list + `parse_bzl_constants()`), so
-the SBOM and this matcher can never disagree about which deps exist or what
-version is pinned.
+`tools/generate-sbom.py`** (its `cpp_dep_pins()`, built on the `CPP_DEPS` list
+and `parse_bzl_constants()`), so the SBOM and this matcher can never disagree
+about which deps exist or what version is pinned. `cve_scan.py` reads only
+`cpp_dep_pins()` and `CVE_SCAN_PRODUCT` (the product name in its report) from
+that file, so other repositories can carry the same `cve_scan.py` byte for
+byte and provide the two names from their own generator.
 
 ## Upstream OSV feeds (fixed in pin)
 
@@ -182,7 +204,10 @@ seconds**:
 > upstream OSV feed named in `cpe-map.yaml`, pruned to record id, CVE aliases
 > and SEMVER range events (a schema-1 file still loads, without feeds). Since
 > schema 3 it carries the [OSV by commit](#osv-by-commit) records
-> (`osv_pins`, `osv_commits`). ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
+> (`osv_pins`, `osv_commits`). Each CVE also keeps `nvd_affected`: its
+> vulnerable NVD configuration entries for the CPE it was fetched for, as an
+> exact version string or a dict of version bounds; a snapshot built before
+> that has none, and the matcher then uses the release date alone. ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
 > (sorted CPE keys, CVEs sorted by id, `sort_keys`, trailing newline) so the
 > daily refresh produces a clean diff and a re-run reproduces byte-for-byte.
 
