@@ -15,6 +15,19 @@ A new C++ dep therefore cannot land unscanned — adding it to CPP_DEPS without 
 cpe-map.yaml entry fails this gate. It also fails on the reverse drift (a
 cpe-map.yaml entry for a dep no longer in CPP_DEPS) and on malformed entries.
 
+Every dep must also carry an identity a vulnerability scanner can match it
+on, so a component cannot sit in the SBOM unseen:
+
+  * a real `cpe` (NVD; the SBOM emits it as a versioned cpe23Type reference,
+    which grype matches), OR
+  * a GitHub source repository (CPP_DEPS `repo`; the SBOM emits it as a
+    pkg:github purl). OSV matches C/C++ sources through its GIT ecosystem,
+    keyed by repository URL plus commit or tag. Neither OSV's purl lookup
+    nor grype matches a pkg:github or pkg:generic purl (checked against
+    api.osv.dev and grype on 2026-12-13), so another purl does not count, OR
+  * an explicit `scan_exempt: "<reason>"` in cpe-map.yaml, for a component
+    that truly has neither.
+
 It also checks the version-scoped parts of the scan inputs:
 
   * a cpe-map.yaml `osv_feed` must be an https:// URL;
@@ -160,6 +173,40 @@ def check_ignores(ignores, pins, cpe_map, snapshot_path):
     return ok
 
 
+def check_identities(cpp_deps, cpe_map):
+    """Every dep has a CPE, a GitHub repository (OSV GIT) or an exemption.
+
+    `cpp_deps` is generate-sbom.py's CPP_DEPS list. Returns True if all pass.
+    """
+    ok = True
+    for dep in cpp_deps:
+        name = dep["name"]
+        meta = cpe_map.get(name)
+        if meta is None:
+            continue  # reported by the cpe-map coverage check
+        has_cpe = bool(CPE_RE.match(meta.get("cpe") or ""))
+        has_git = bool(dep.get("repo"))
+        exempt = meta.get("scan_exempt")
+        if exempt is not None and not exempt.strip():
+            err(f"dependency '{name}' has an empty scan_exempt; give the "
+                f"one-line reason it has neither a CPE nor a source "
+                f"repository.")
+            ok = False
+        elif exempt and (has_cpe or has_git):
+            err(f"dependency '{name}' is scan_exempt but has a "
+                f"{'CPE' if has_cpe else 'GitHub repository'}; drop the "
+                f"exemption so the scanners keep matching it.")
+            ok = False
+        elif not (has_cpe or has_git or exempt):
+            err(f"dependency '{name}' has no identity a vulnerability scanner "
+                f"can match: no NVD CPE in cpe-map.yaml and no GitHub "
+                f"repository in generate-sbom.py CPP_DEPS (OSV matches C/C++ "
+                f"sources by repository and commit). Add one, or add "
+                f"scan_exempt: \"<reason>\" to its cpe-map.yaml entry.")
+            ok = False
+    return ok
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--snapshot", default=SNAPSHOT_PATH,
@@ -210,6 +257,10 @@ def main():
                 f"https:// URL of the upstream project's OSV feed.")
             ok = False
 
+    # 1b. Every dep has an identity a scanner can match (CPE or OSV GIT).
+    if not check_identities(_gen.CPP_DEPS, cpe_map):
+        ok = False
+
     # 2. No stale cpe-map entries for deps no longer declared.
     extra = set(cpe_map) - set(cpp_deps)
     if extra:
@@ -227,8 +278,13 @@ def main():
     if ok:
         real = sum(1 for n in cpp_deps if cpe_map[n].get("cpe") not in (None, "N/A"))
         na = len(cpp_deps) - real
+        git_only = sum(1 for d in _gen.CPP_DEPS
+                       if cpe_map[d["name"]].get("cpe") in (None, "N/A")
+                       and d.get("repo"))
+        exempt = sum(1 for n in cpp_deps if cpe_map[n].get("scan_exempt"))
         print(f"OK: all {len(cpp_deps)} vendored C/C++ deps annotated "
-              f"({real} with CPE, {na} N/A + justification); "
+              f"({real} with CPE, {na} N/A + justification; {git_only} of "
+              f"those matched by source repository, {exempt} scan_exempt); "
               f"{len(ignores)} cve-ignore.yaml entr"
               f"{'y' if len(ignores) == 1 else 'ies'} consistent and live.")
         return 0
