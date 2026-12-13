@@ -18009,13 +18009,13 @@
   "b1f19fab4aebe607805620d25a5e42566ce46a0e": [],
   "ba4c49a205408845834b1648ad23c15ee09f722b": [],
   "bad0c4dbde7d8b9bb116002fe10235c663949730": [],
-  "bd2a0d9ed676183212e3d998800fa1429ea4921c": [],
   "c5240fc79fe5c2407e10afd35f5505ef6333ea49": [],
   "cd952f49f95bb27154ae77dbb103032d95f6e580": [],
   "d7a4f5be56969ebb5d2f9d093e17eb39dd016693": [],
   "e6c272102e0554e02c1bb317edff927ee56c7d0b": [],
   "e84766b621302deca6061aa5687a24e73bfaabbe": [],
-  "eb1f0c8ebd4f9633c327f595746933da6349dded": []
+  "eb1f0c8ebd4f9633c327f595746933da6349dded": [],
+  "ff8102c16de696d140118d460a05139d11e4bc9a": []
  },
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
@@ -24233,9 +24233,9 @@
    "repo": "https://github.com/curl/curl"
   },
   "cyclone": {
-   "commit": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
-   "pin": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
-   "ref": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "commit": "ff8102c16de696d140118d460a05139d11e4bc9a",
+   "pin": "ff8102c16de696d140118d460a05139d11e4bc9a",
+   "ref": "ff8102c16de696d140118d460a05139d11e4bc9a",
    "repo": "https://github.com/We-Amp/cyclone-cache"
   },
   "dav1d": {
