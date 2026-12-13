@@ -746,8 +746,10 @@ TEST_F(InPlaceResourceRecorderTest, TruncatedGzipBodyIsNotRecorded) {
 
   HTTPValue value_out;
   ResponseHeaders headers_out;
-  EXPECT_EQ(kNotFoundResult,
-            HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+  // Nothing is stored; the failure is remembered instead.
+  EXPECT_EQ(
+      HTTPCache::FindResult(HTTPCache::kRecentFailure, kFetchStatusOtherError),
+      HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
   EXPECT_EQ(1, IproVar("ipro_recorder_failed"));
   EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
   ExpectTerminalInvariant();
