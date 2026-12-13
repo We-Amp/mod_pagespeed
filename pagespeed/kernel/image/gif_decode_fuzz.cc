@@ -30,7 +30,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <memory>
 #include <string>
 
 #include "pagespeed/kernel/base/null_message_handler.h"
@@ -63,6 +62,7 @@ using pagespeed::image_compression::FrameSpec;
 using pagespeed::image_compression::GetBytesPerPixel;
 using pagespeed::image_compression::GifReader;
 using pagespeed::image_compression::ImageSpec;
+using pagespeed::image_compression::MultipleFrameReader;
 using pagespeed::image_compression::QUIRKS_CHROME;
 using pagespeed::image_compression::QUIRKS_FIREFOX;
 using pagespeed::image_compression::QUIRKS_NONE;
@@ -86,7 +86,9 @@ void Touch(const void* row, size_t bytes) {
 
 void DecodeFrames(const GoogleString& body, QuirksMode quirks,
                   NullMessageHandler* handler) {
-  TestGifFrameReader reader(handler);
+  TestGifFrameReader gif_reader(handler);
+  // Through the base: the two-argument Initialize lives there.
+  MultipleFrameReader& reader = gif_reader;
   if (!reader.set_quirks_mode(quirks).Success()) return;
   if (!reader.Initialize(body.data(), body.size()).Success()) return;
   ImageSpec image_spec;
