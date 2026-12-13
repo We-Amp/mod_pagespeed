@@ -7,22 +7,28 @@
 Walks the given directory for ``*.vex.json`` files. For each file:
   * Must be valid JSON.
   * Must declare an OpenVEX ``@context`` (a URI containing ``openvex.dev``).
+  * Must carry document-level ``author`` and ``timestamp`` (RFC 3339).
   * Must contain a non-null ``statements`` array.
-  * Each statement must carry ``vulnerability``, ``products``, ``status``,
-    and ``status`` must be one of the four values OpenVEX 0.2 defines:
-    ``not_affected``, ``affected``, ``fixed``, ``under_investigation``.
+  * Each statement must carry ``vulnerability`` (with a name), ``products``,
+    ``status``, and ``status`` must be one of the four values OpenVEX 0.2
+    defines: ``not_affected``, ``affected``, ``fixed``,
+    ``under_investigation``.
+  * ``not_affected`` statements must carry a ``justification`` from the
+    OpenVEX 0.2 enum or an ``impact_statement``: a bare not_affected is an
+    unsupported claim, not an assessment. A ``justification`` outside the
+    enum fails.
+  * ``affected`` statements must carry an ``action_statement``.
   * Every product must name a version: its ``@id`` is a purl with a
-    non-empty ``@version``. tools/ci/apply-vex.py treats a product without
-    a version as covering every version of the package, so an unversioned
-    statement would keep suppressing the finding after a bump.
+    non-empty ``@version``. A product without a version names no exact
+    package, and a VEX consumer that reads it as every version would keep
+    suppressing the finding after a bump.
   * A ``not_affected`` statement whose ``impact_statement`` carries an
     ``Expires: YYYY-MM-DD`` marker is time-boxed: once that date is in the
     past the file fails validation, so a suppression nobody re-evaluates
     reddens the scan instead of silently outliving its evidence. OpenVEX
     has no expiry field, which is why the marker lives in the free-text
     impact statement; the marker is optional, and a statement without one
-    is open-ended (as every pre-existing statement was). Same convention as
-    pagespeed-optimizer's tools/ci/validate-vex.py — keep the two in sync.
+    is open-ended (as every pre-existing statement was).
   * When an SPDX SBOM with the same stem sits next to the VEX file
     (``x.spdx.json`` for ``x.vex.json``), every product naming one of its
     packages must be exactly that package's purl (compared as
@@ -38,6 +44,9 @@ documents that this is allowed and grype will run without suppressions).
 
 Exit 1 on any structural problem; prints a GitHub-Actions ``::error file=``
 annotation pointing at the offending file.
+
+pagespeed-optimizer carries this file byte for byte (its
+tools/dependency/engine-pin.json), so both repositories apply the same rules.
 
 Usage:
     tools/ci/validate-vex.py sbom/
@@ -55,6 +64,22 @@ import tempfile
 import urllib.parse
 
 OPENVEX_STATUSES = {"not_affected", "affected", "fixed", "under_investigation"}
+
+# OpenVEX 0.2 justification label enum (required for not_affected unless an
+# impact_statement is given).
+OPENVEX_JUSTIFICATIONS = {
+    "component_not_present",
+    "vulnerable_code_not_present",
+    "vulnerable_code_not_in_execute_path",
+    "vulnerable_code_cannot_be_controlled_by_adversary",
+    "inline_mitigations_already_exist",
+}
+
+# RFC 3339 date-time, e.g. 2026-06-11T12:00:00Z or with offset/fraction.
+# RFC 3339 permits lowercase t/z separators.
+TIMESTAMP_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$"
+)
 
 # Time-box marker inside a not_affected impact_statement, e.g.
 # "Expires: 2026-12-02. Surface: ...". Word-bounded so prose such as
@@ -175,6 +200,20 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
         fail(path, "Missing OpenVEX @context (https://openvex.dev/ns/...)")
         return False
 
+    author = doc.get("author")
+    if not isinstance(author, str) or not author.strip():
+        fail(path, "Missing document-level 'author'")
+        return False
+
+    timestamp = doc.get("timestamp")
+    if not isinstance(timestamp, str) or not TIMESTAMP_RE.match(timestamp):
+        fail(
+            path,
+            "Missing or malformed document-level 'timestamp' "
+            "(expected RFC 3339, e.g. 2026-06-11T12:00:00Z)",
+        )
+        return False
+
     statements = doc.get("statements")
     if not isinstance(statements, list):
         fail(path, "Missing or non-array .statements")
@@ -188,6 +227,11 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
             if required not in stmt:
                 fail(path, f"statements[{i}] missing required field '{required}'")
                 return False
+        vuln = stmt["vulnerability"]
+        vuln_name = vuln.get("name") if isinstance(vuln, dict) else vuln
+        if not isinstance(vuln_name, str) or not vuln_name.strip():
+            fail(path, f"statements[{i}].vulnerability has no name — matches nothing")
+            return False
         products = stmt["products"]
         if not isinstance(products, list) or not products:
             fail(path, f"statements[{i}].products must be a non-empty array")
@@ -211,9 +255,27 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
                 f"{sorted(OPENVEX_STATUSES)}",
             )
             return False
+        if status == "affected" and not stmt.get("action_statement"):
+            fail(path, f"statements[{i}] is affected without an 'action_statement'")
+            return False
         if status == "not_affected":
-            vuln = stmt["vulnerability"]
-            vuln_name = vuln.get("name") if isinstance(vuln, dict) else vuln
+            justification = stmt.get("justification")
+            if justification is None and not stmt.get("impact_statement"):
+                fail(
+                    path,
+                    f"statements[{i}] is not_affected without a "
+                    "'justification' or 'impact_statement' — an unsupported "
+                    "claim, not an assessment",
+                )
+                return False
+            if justification is not None and (
+                    justification not in OPENVEX_JUSTIFICATIONS):
+                fail(
+                    path,
+                    f"statements[{i}].justification='{justification}' not one "
+                    f"of {sorted(OPENVEX_JUSTIFICATIONS)}",
+                )
+                return False
             try:
                 expires = expiry_of(stmt)
             except ValueError:
@@ -247,6 +309,8 @@ def _vex_doc(impact_statement, status="not_affected",
              product="pkg:npm/example@1.0.0"):
     return {
         "@context": "https://openvex.dev/ns/v0.2.0",
+        "author": "self-test",
+        "timestamp": "2026-01-01T00:00:00Z",
         "statements": [
             {
                 "vulnerability": {"name": "GHSA-test-0000-0000"},
@@ -273,6 +337,18 @@ _SBOM = {"packages": [
 ]}
 
 
+def _edit(doc, **fields):
+    """`doc` with document-level author/timestamp or statement fields set
+    (None removes the field)."""
+    for key, value in fields.items():
+        target = doc if key in ("author", "timestamp") else doc["statements"][0]
+        if value is None:
+            target.pop(key, None)
+        else:
+            target[key] = value
+    return doc
+
+
 def self_test() -> int:
     """Fixture suite for the Expires time-box: expired/malformed fail, the
     rest pass. `today` is pinned so the cases never rot."""
@@ -289,6 +365,25 @@ def self_test() -> int:
         ("marker ignored on non-not_affected", _vex_doc("Expires: 2025-01-01.", status="fixed"), True),
         ("absent impact_statement is fine", _vex_doc(None), True),
         ("bad status still fails", _vex_doc("x", status="maybe"), False),
+        ("missing author fails", _edit(_vex_doc("x"), author=None), False),
+        ("blank author fails", _edit(_vex_doc("x"), author=" "), False),
+        ("malformed timestamp fails",
+         _edit(_vex_doc("x"), timestamp="2026-01-01"), False),
+        ("offset timestamp passes",
+         _edit(_vex_doc("x"), timestamp="2026-01-01t10:00:00.5+02:00"), True),
+        ("unnamed vulnerability fails",
+         _edit(_vex_doc("x"), vulnerability={"name": " "}), False),
+        ("justification outside the enum fails",
+         _edit(_vex_doc("x"), justification="trust me"), False),
+        ("not_affected with neither justification nor impact fails",
+         _edit(_vex_doc(None), justification=None), False),
+        ("not_affected with only an impact_statement passes",
+         _edit(_vex_doc("Not reachable."), justification=None), True),
+        ("affected without an action_statement fails",
+         _vex_doc("x", status="affected"), False),
+        ("affected with an action_statement passes",
+         _edit(_vex_doc("x", status="affected"), action_statement="Update."),
+         True),
         ("unversioned purl fails", _vex_doc("x", product="pkg:generic/aom"), False),
         ("empty version fails", _vex_doc("x", product="pkg:npm/example@"), False),
         ("scoped npm without version fails", _vex_doc("x", product="pkg:npm/%40nuxt/schema"), False),
