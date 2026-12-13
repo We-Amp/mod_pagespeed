@@ -190,6 +190,7 @@ bool InPlaceResourceRecorder::Write(const StringPiece& contents,
   // once failure_ is set, so this fires at most once per recording.
   failure_ = !inflating_fetch_.Write(contents, handler_);
   if (failure_) {
+    failed_to_inflate_ = true;
     handler_->Message(kWarning,
                       "IPRO: failed to record %s: write/inflate error",
                       url_.c_str());
@@ -458,6 +459,7 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
                       "IPRO: failed to record %s: compressed body ends "
                       "before the end of its stream",
                       url_.c_str());
+    failed_to_inflate_ = true;
     Fail();
   }
 
@@ -487,6 +489,13 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
   }
 
   if (failure_) {
+    if (failed_to_inflate_) {
+      // The same origin answer would fail the same way: do not record the
+      // URL again, inflating and warning on every request, until the
+      // remembered failure expires.
+      cache_->RememberFailure(url_, fragment_, kFetchStatusOtherError,
+                              handler_);
+    }
     // num_failed_ counts genuine recording malfunctions only. Every expected
     // or policy outcome above recorded a specific counter and set
     // specific_outcome_recorded_, so only write/inflate errors and truncated

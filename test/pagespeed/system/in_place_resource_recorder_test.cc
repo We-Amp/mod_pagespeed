@@ -35,6 +35,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -752,6 +753,82 @@ TEST_F(InPlaceResourceRecorderTest, TruncatedGzipBodyIsNotRecorded) {
   ExpectTerminalInvariant();
   EXPECT_THAT(MessageDump(),
               ::testing::HasSubstr("ends before the end of its stream"));
+}
+
+// A compressed body that cannot be inflated whole is remembered as a failure:
+// within the remember window the in-place lookup no longer asks the server to
+// record the URL, so it is neither inflated nor warned about again. Once the
+// window passes, the URL is recorded again.
+TEST_F(InPlaceResourceRecorderTest, InflateFailureIsNotRetriedForAWhile) {
+  const char kCssUrl[] = "http://www.example.com/styles.css";
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  options()->set_in_place_rewriting_enabled(true);
+  rewrite_driver()->AddFilters();
+
+  // Looks kCssUrl up in place, as a server module does before deciding to
+  // record it; returns the status the lookup answers with.
+  auto lookup_status = [this, kCssUrl]() {
+    WorkerTestBase::SyncPoint sync(server_context()->thread_system());
+    ResponseHeaders response;
+    NotifyingFetch fetch(RequestContext::NewTestRequestContext(
+                             server_context()->thread_system()),
+                         options(), kCssUrl, &sync, &response);
+    rewrite_driver()->SetRequestHeaders(*fetch.request_headers());
+    rewrite_driver()->FetchInPlaceResource(GoogleUrl(kCssUrl), false, &fetch);
+    sync.Wait();
+    rewrite_driver()->WaitForShutDown();
+    mock_scheduler()->AwaitQuiescence();
+    ClearRewriteDriver();
+    return response.status_code();
+  };
+
+  const size_t kGzipTrailerSize = 8;
+  const GoogleString gzipped(reinterpret_cast<const char*>(&kGzippedData[0]),
+                             sizeof(kGzippedData));
+  const struct {
+    const char* name;
+    GoogleString body;
+  } cases[] = {
+      {"truncated", gzipped.substr(0, gzipped.size() - kGzipTrailerSize)},
+      {"corrupt", "this is definitely not valid gzip data, no magic bytes"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    // Starts with a cache that knows nothing of the URL.
+    lru_cache()->Clear();
+    ClearStats();
+
+    // A miss asks the server to record the URL.
+    ASSERT_EQ(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+
+    ResponseHeaders prelim_headers;
+    prelim_headers.set_status_code(HttpStatus::kOK);
+    prelim_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+    ResponseHeaders final_headers;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+    final_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+    final_headers.ComputeCaching();
+    std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kCssUrl));
+    recorder->ConsiderResponseHeaders(
+        InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
+    recorder->Write(c.body, message_handler());
+    recorder.release()->DoneAndSetHeaders(&final_headers, true /* complete */);
+    EXPECT_EQ(1, IproVar("ipro_recorder_failed"));
+
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    EXPECT_EQ(
+        HTTPCache::FindResult(HTTPCache::kRecentFailure,
+                              kFetchStatusOtherError),
+        HttpBlockingFind(kCssUrl, http_cache(), &value_out, &headers_out));
+
+    // Within the window the lookup no longer asks for a recording.
+    EXPECT_NE(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+
+    // After it, the URL is recorded again.
+    AdvanceTimeMs(301 * Timer::kSecondMs);
+    EXPECT_EQ(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+  }
 }
 
 // The seam hands the recorder the caching headers as the origin sent them;
