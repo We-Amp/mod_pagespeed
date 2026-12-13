@@ -92,8 +92,15 @@ thread and must stay cheap (a tracked limitation).
 `EnvoyAsyncFetch` uses `shared_from_this()` to prevent use-after-free when
 posting lambdas to the dispatcher thread. `EnvoyBaseFetch` uses a manual
 `std::atomic<int> references_` refcount (initial value 2: one for Envoy,
-one for PSOL). The `decoder_` pointer is also atomic to guard against races
-between DetachDecoder and HandleDone.
+one for PSOL). PSOL's reference is released by `HandleDone`, which runs only
+for a fetch handed to `ResourceFetch::Start` or `FetchInPlaceResource`; for
+every other request the filter's destructor releases it too
+(`base_fetch_handed_to_pagespeed_`). The `decoder_` pointer is also atomic
+to guard against races between DetachDecoder and HandleDone; the fetch
+posts to the `Dispatcher*` it cached at construction, never through the
+filter. The destructor finishes an unfinished `ProxyFetch` with
+`Done(false)`, and `EnvoyAsyncFetch` hands its last self-reference to a
+dispatcher callback rather than dropping it under its own mutex.
 
 ## Why libcurl for Fetching
 

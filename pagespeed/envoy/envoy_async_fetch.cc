@@ -60,21 +60,22 @@ void EnvoyAsyncFetch::HandleHeadersComplete() {
 void EnvoyAsyncFetch::OnDone(bool success) {
   // Note: mutex() is already held by BufferingAsyncFetch::HandleDone()
   // when this is called.
-
-  // Clear the self-reference now that HTML rewriting is complete.
-  // This allows the object to be destroyed after we're done here.
+  //
+  // Clear the self-reference now that HTML rewriting is complete.  Once the
+  // filter is gone it may be the last reference, and this fetch must not be
+  // destroyed while HandleDone() still holds its mutex: the reference is
+  // handed to a callback on the dispatcher, which releases it after
+  // HandleDone() has returned.
+  std::shared_ptr<EnvoyAsyncFetch> self = shared_from_this();
   self_reference_.reset();
 
-  // Check if filter is already destroyed.
   if (!IsFilterValid()) {
-    // Filter is gone. The shared_ptr prevents us from being deleted mid-call,
-    // but we can't access the filter. Just return.
+    // The filter is gone; only release the reference.
+    dispatcher_.post([self]() {});
     return;
   }
 
   // Post the response sending to the dispatcher thread.
-  // Capture shared_from_this() to keep us alive until the lambda runs.
-  auto self = shared_from_this();
   dispatcher_.post([self, success]() { self->SendFinalResponse(success); });
 }
 

@@ -124,6 +124,13 @@ HttpPageSpeedDecoderFilter::~HttpPageSpeedDecoderFilter() {
     // This prevents use-after-free in async callbacks that may still
     // hold a reference to base_fetch_.
     base_fetch_->DetachDecoder();
+    // PageSpeed's reference is released by the fetch's own HandleDone, which
+    // runs only once the fetch was handed to PageSpeed.  A request answered
+    // or passed on without that never completes the fetch, so its reference
+    // is released here with the filter's own.
+    if (!base_fetch_handed_to_pagespeed_) {
+      base_fetch_->DecrementRefCount();
+    }
     base_fetch_->DecrementRefCount();
     base_fetch_ = nullptr;
   }
@@ -138,11 +145,17 @@ HttpPageSpeedDecoderFilter::~HttpPageSpeedDecoderFilter() {
     // Mark the filter as destroyed so EnvoyAsyncFetch knows not to
     // access filter APIs in pending callbacks.
     envoy_async_fetch_->MarkFilterDestroyed();
-    envoy_async_fetch_.reset();
   }
-  // Note: proxy_fetch_ is owned by ProxyFetchFactory and will clean itself up
-  // when Done() is called. We don't delete it here.
-  proxy_fetch_ = nullptr;
+  // proxy_fetch_ is owned by ProxyFetchFactory and deletes itself once Done()
+  // is called.  A stream that ends before the response body did (a reset, or
+  // a response with trailers) never reached that call: finish the rewrite
+  // here as failed, so the fetch, its driver and the async fetch it writes
+  // to are released.  The async fetch was marked above, so nothing is sent.
+  if (proxy_fetch_ != nullptr) {
+    proxy_fetch_->Done(false);
+    proxy_fetch_ = nullptr;
+  }
+  envoy_async_fetch_.reset();
 }
 
 void HttpPageSpeedDecoderFilter::onDestroy() {}
@@ -833,6 +846,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     // images, etc.). Use ResourceFetch::Start to decode the URL, fetch the
     // original resources, apply optimizations, and return the result.
     // Note: ResourceFetch handles its own driver lifecycle.
+    base_fetch_handed_to_pagespeed_ = true;
     net_instaweb::ResourceFetch::Start(
         fetch_url,
         custom_options_ != nullptr ? custom_options_->Clone() : nullptr,
@@ -890,6 +904,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     // - Cache hit (status 200): Sends optimized response to client
     // - Cache miss (kNotInCacheStatus): Calls prepareForIproRecording()
     //   and continueDecoding() to let the request go to upstream
+    base_fetch_handed_to_pagespeed_ = true;
     ipro_driver_->FetchInPlaceResource(fetch_url, false /* proxy_mode */,
                                        base_fetch_);
 
