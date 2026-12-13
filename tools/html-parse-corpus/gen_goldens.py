@@ -20,7 +20,7 @@ Covered corpora (checked in or regenerated deterministically, no network):
                tags, high-bit and NUL bytes, auto-close and attribute forms
   generated/   gen_extra_inputs.py output, regenerated into a temp dir on
                every run (byte-stable): ~1MB document, and two >10MB
-               single-token inputs that trip size_limit_exceeded
+               single-token inputs that trip the token ceiling
 
 The manifest is deterministic: entries sorted by input path, no timestamps,
 no absolute paths, no machine identifiers. It is vendored into the

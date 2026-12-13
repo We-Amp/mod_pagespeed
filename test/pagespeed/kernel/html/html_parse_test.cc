@@ -708,35 +708,60 @@ TEST_F(HtmlParseTestNoBodyNoHtml, MaxNestingDepthGuard) {
 // grow the lexer's accumulation buffers without bound, even when no
 // parse-size limit has been configured (size_limit_ defaults to -1).  Once
 // any accumulator crosses the unconditional kMaxTokenSize ceiling (10MB in
-// html_lexer.cc) the lexer sets size_limit_exceeded_ and stops parsing.
-TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitAbortsOnHugeUnclosedComment) {
-  // kMaxTokenSize in html_lexer.cc is 10 * 1024 * 1024 (10MB).  We need
-  // kMaxTokenSize + 2 characters because the guard checks
-  // token_.size() > kMaxTokenSize before appending each character.
-  const size_t kMaxTokenSize = 10UL * 1024 * 1024;
+// html_lexer.cc) the token read so far and the rest of the document are
+// passed through as text, so the output is the input.
+//
+// kMaxTokenSize in html_lexer.cc is 10 * 1024 * 1024 (10MB).  The tests use
+// kMaxTokenSize + 2 characters because the guard checks the buffer sizes
+// before appending each character.
+const size_t kTestMaxTokenSize = 10UL * 1024 * 1024;
+
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughUnclosedComment) {
   GoogleString huge_comment = "<!--";
-  huge_comment.append(kMaxTokenSize + 2, 'A');
+  huge_comment.append(kTestMaxTokenSize + 2, 'A');
   // Do not close the comment -- this forces token_ to grow unboundedly.
 
   Parse("huge_unclosed_comment", huge_comment);
 
-  // The guard should have fired: size_limit_exceeded_ = true.
-  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_FALSE(html_parse_.size_limit_exceeded());
+  EXPECT_EQ(huge_comment, output_buffer_);
 }
 
-TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitStopsProcessingRemainingInput) {
-  // After the token size guard fires, subsequent input is ignored.
-  const size_t kMaxTokenSize = 10UL * 1024 * 1024;
-  GoogleString huge_comment = "<!--";
-  huge_comment.append(kMaxTokenSize + 1, 'A');
-  // Close the comment, then add a marker tag that should be skipped.
-  huge_comment += "--><div id=\"marker\">visible</div>";
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitKeepsRemainingInput) {
+  GoogleString input = "<div><!--";
+  input.append(kTestMaxTokenSize + 1, 'A');
+  // Close the comment, then add markup that must still be served.
+  input += "--><div id=\"marker\">visible</div></div><p>tail";
 
-  Parse("huge_closed_comment", huge_comment);
+  Parse("huge_closed_comment", input);
 
-  EXPECT_TRUE(html_parse_.size_limit_exceeded());
-  // The marker tag should NOT appear in output -- parsing was aborted.
-  EXPECT_EQ(GoogleString::npos, output_buffer_.find("marker"));
+  EXPECT_TRUE(html_parse_.passing_through());
+  // Nothing is dropped, and no end tag is added for the open elements.
+  EXPECT_EQ(input, output_buffer_);
+}
+
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
+  GoogleString input = "<html><body><script>var a = \"";
+  input.append(kTestMaxTokenSize + 2, 'A');
+  input += "\";</script><div id=\"marker\">visible</div></body></html>";
+
+  Parse("huge_inline_script", input);
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(input, output_buffer_);
+}
+
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
+  GoogleString input =
+      "<html><body><p>before</p><img src=\"data:image/png;base64,";
+  input.append(kTestMaxTokenSize + 2, 'A');
+  input += "\" alt=\"x\"><div id=\"marker\">visible</div></body></html>";
+
+  Parse("huge_data_uri", input);
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(input, output_buffer_);
 }
 
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitNotTriggeredUnderLimit) {

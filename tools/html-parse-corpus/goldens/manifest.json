@@ -2,8 +2,8 @@
  "schema": 1,
  "spec": "SPEC.md v1",
  "generator_sha256": {
-  "gen_goldens.py": "bd8b870b63bb1b84a494ba6cb9d0d5c1679b7577d5a9b57d24d863438988683f",
-  "gen_extra_inputs.py": "0fce04efd29c1019b7183d0de0c1a52a6974a734c61ee3295c3581a946aafcc4"
+  "gen_goldens.py": "e1162e46c137d55ac779380fbe380af4d7c327ad6d67c19fbf1e0852944218b6",
+  "gen_extra_inputs.py": "c2715936eaa55ca61b5a3785f4270f727067e96fb864e394489956edd9c94e00"
  },
  "entries": [
   {
@@ -15,14 +15,14 @@
   {
    "input": "generated/oversize-chars.html",
    "input_sha256": "25a6caff8f309e981ab4a579ac77a41b9f054b5ea6a4b77b93a700474b72a376",
-   "status": "size-limit",
-   "output_sha256": "6723020160c7561f005fe922d70872139d3eb5ec1db152489859dc9c2c25a180"
+   "status": "ok",
+   "output_sha256": "d7b94a0f8e56fe4f5ecc5df9b38107d0ac1e345418d9c66601984ec7f2bfd113"
   },
   {
    "input": "generated/oversize-comment.html",
    "input_sha256": "4f72459b0c31500babb6b9fb2833f37bd5f435e425193058e6a9ab9b7f70478f",
-   "status": "size-limit",
-   "output_sha256": "a4aca690358afb1be70acfc13a05fe1380787780a94e2f5378844f8b95792912"
+   "status": "ok",
+   "output_sha256": "0a4a173b5d5ed0f4e82e821e63340d20753e3829407ade253910555e6f7eede5"
   },
   {
    "input": "seeds/attr-duplicates.html",
