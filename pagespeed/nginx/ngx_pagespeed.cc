@@ -5667,7 +5667,9 @@ ngx_int_t ps_etag_header_filter(ngx_http_request_t* r) {
   // request and reuse it for other clients (RFC 9111 section 3.5): adding it
   // here would grant downstream caches a permission the origin did not give.
   // This is the header the recorder's has_authorization is computed from, so
-  // the two cannot disagree.
+  // the two cannot disagree.  A request with more header lines than the
+  // module keeps counts as authorized there too (RequestHeaders::
+  // GetProperties), and ps_may_add_s_maxage refuses it.
   //
   // And only where ps_may_add_s_maxage allows it.
   if (ctx && ctx->recorder && !ctx->daemon_recorder &&

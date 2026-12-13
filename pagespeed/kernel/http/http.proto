@@ -39,7 +39,7 @@ message HttpSizeRecord {
   optional string filter_id = 3;
 };
 
-// NEXT ID: 16
+// NEXT ID: 17
 message HttpResponseHeaders {
   optional int32 status_code = 1;
   optional string reason_phrase = 2;
@@ -58,11 +58,14 @@ message HttpResponseHeaders {
   // Kept with stored headers only; it is not a header attribute and never
   // part of a response.  See ResponseHeaders::SizeRecord.
   optional HttpSizeRecord size_record = 15;
+  // Set when header lines were dropped because the message carried more
+  // than Headers::kMaxHeaders of them.  See Headers::HeadersOverflowed.
+  optional bool headers_overflowed = 16;
 };
 
 // Contains everything in HttpRequest except url itself.
 // The name HttpRequestHeaders is a misnomer.
-// NEXT ID: 6
+// NEXT ID: 7
 message HttpRequestHeaders {
 
   // NEXT ID: 11
@@ -91,4 +94,8 @@ message HttpRequestHeaders {
 
   // RFC 2616 sec 4.3 (encoded message body)
   optional bytes message_body = 5;
+
+  // Set when header lines were dropped because the message carried more
+  // than Headers::kMaxHeaders of them.  See Headers::HeadersOverflowed.
+  optional bool headers_overflowed = 6;
 };

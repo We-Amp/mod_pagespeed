@@ -1307,6 +1307,60 @@ TEST_F(InPlaceResourceRecorderCookieTest, AResponseThatSetsACookieIsNotStored) {
   }
 }
 
+// A request with more header lines than RequestHeaders keeps is not fully
+// known: its response is not stored, whatever its own caching headers allow.
+// The same response to the same request without the excess lines is, when
+// the origin marks it public.
+TEST_F(InPlaceResourceRecorderCookieTest,
+       RequestWithTooManyHeadersIsNotStored) {
+  for (const char* cache_control : {"max-age=600", "public, max-age=600"}) {
+    for (bool overflow : {false, true}) {
+      SCOPED_TRACE(StrCat(cache_control, overflow ? " / overflowed" : ""));
+      lru_cache()->Clear();
+      ClearStats();
+      RequestHeaders request;
+      if (overflow) {
+        for (int i = 0; i < RequestHeaders::kMaxHeaders; ++i) {
+          request.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+        }
+      }
+      request.Add(HttpAttributes::kAuthorization, "Bearer token");
+      ASSERT_EQ(overflow, request.HeadersOverflowed());
+      const bool expect_stored =
+          !overflow && StringPiece(cache_control).starts_with("public");
+      EXPECT_EQ(expect_stored,
+                Record(request, "text/css", cache_control) == kFoundResult);
+      EXPECT_EQ(expect_stored ? 1 : 0,
+                IproVar("ipro_recorder_inserted_into_cache"));
+    }
+  }
+}
+
+// A response with more header lines than ResponseHeaders keeps is not
+// stored either: a lost line may have been one that limits its caching.
+TEST_F(InPlaceResourceRecorderTest, ResponseWithTooManyHeadersIsNotStored) {
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  for (int i = headers.NumAttributes(); i <= ResponseHeaders::kMaxHeaders;
+       ++i) {
+    headers.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+  ASSERT_TRUE(headers.HeadersOverflowed());
+  headers.ComputeCaching();
+
+  std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+  recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                    &headers);
+  recorder->Write(kHello, message_handler());
+  recorder.release()->DoneAndSetHeaders(&headers, true /* complete response */);
+  HTTPValue value_out;
+  ResponseHeaders headers_out;
+  EXPECT_NE(kFoundResult,
+            HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+  EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  EXPECT_EQ(1, IproVar("ipro_recorder_not_cacheable"));
+}
+
 }  // namespace
 
 }  // namespace net_instaweb
