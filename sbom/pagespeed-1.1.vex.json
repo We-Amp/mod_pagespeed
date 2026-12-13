@@ -3,8 +3,8 @@
   "@id": "https://we-amp.com/vex/pagespeed-1.1",
   "author": "We-Amp B.V.",
   "role": "vendor",
-  "timestamp": "2026-12-13T12:00:00Z",
-  "version": 12,
+  "timestamp": "2026-12-13T14:45:00Z",
+  "version": 13,
   "statements": [
     {
       "vulnerability": { "name": "OSV-2026-1068" },
@@ -326,7 +326,7 @@
         }
       ],
       "status": "fixed",
-      "impact_statement": "NVD records BoringSSL through 2018-06-14 as affected (a date bound). The pinned BoringSSL is 0.20260929.0 (2026-09-29). Listed because grype compares the release number with NVD's date-style bound and cannot order them."
+      "impact_statement": "Fixed upstream by BoringSSL commit 7139f755b (\"Fix some timing leaks in the DSA code\", committed 2018-06-15); NVD records BoringSSL through 2018-06-14 as affected (a date bound). The pinned BoringSSL is 0.20260929.0 (2026-09-29), which contains that commit. Listed because grype compares the release number with NVD's date-style bound and cannot order them."
     },
     {
       "vulnerability": {
@@ -368,7 +368,7 @@
       ],
       "status": "not_affected",
       "justification": "vulnerable_code_not_in_execute_path",
-      "impact_statement": "The defect is a double-free in GifMakeSavedImage on an allocation failure in its copy path. Nothing in mod_pagespeed 1.1 calls that function, and in giflib 5.2.2 the decoder library (DGifSlurp included) does not call it either; only the giflib command-line tools do, and the build compiles none of them. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
+      "impact_statement": "Double free in GifMakeSavedImage; the product never calls it, and the giflib decoder library does not call it either. Same triage as tools/dependency/cve-ignore.yaml. Re-evaluate on the next giflib bump."
     },
     {
       "vulnerability": {

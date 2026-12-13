@@ -214,7 +214,7 @@ def load_ignores(path=IGNORE_PATH):
     """Parse cve-ignore.yaml -> {(cve, dep): entry}.
 
     `entry` is the entry's field dict (cve, dep, justification, and the optional
-    reference / expires / fixed_in). Enforces that every entry carries a
+    reference / expires / fixed_in / pinned_version). Enforces that every entry carries a
     non-empty justification.
     """
     ignores = {}
@@ -1221,11 +1221,17 @@ def cve_description(cve):
 def ignore_applies(entry, version):
     """Whether an ignore entry is in force for the pinned `version`.
 
-    An entry without `fixed_in` always applies. With `fixed_in`, it applies
-    only while the pinned version is >= fixed_in; an unparseable fixed_in or
-    pin cannot be ordered, so the entry does NOT apply (the finding stands and
+    An entry without `fixed_in` or `pinned_version` always applies. With
+    `pinned_version`, it applies only while the pinned version is exactly that
+    string (for a pin that is no release, such as a snapshot of upstream
+    master, so a moved pin is re-triaged). With `fixed_in`, it applies only
+    while the pinned version is >= fixed_in; an unparseable fixed_in or pin
+    cannot be ordered, so the entry does NOT apply (the finding stands and
     validate-deps.py reports the entry as inconsistent).
     """
+    pinned = entry.get("pinned_version")
+    if pinned and pinned != version:
+        return False
     fixed_in = entry.get("fixed_in")
     if not fixed_in:
         return True
@@ -1511,7 +1517,8 @@ def print_table(results, severity, fail_on=None):
                 print(f"         {f['description'][:96]}")
         for cid in r.get("ignores_inapplicable", []):
             print(f"      note: cve-ignore.yaml entry for {cid} not applied "
-                  f"(pinned {ver} is below its fixed_in, or unorderable)")
+                  f"(pinned {ver} is below its fixed_in, unorderable, or not "
+                  f"its pinned_version)")
         for cid in r.get("osv_fixed_in_overrides", []):
             print(f"      note: cve-ignore.yaml fixed_in entry for {cid} "
                   f"retires an OSV record that lists the pinned commit "

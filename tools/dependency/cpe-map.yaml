@@ -35,6 +35,16 @@
 #                 refresh, so the per-PR scan stays offline. Missing/unparseable
 #                 feed -> the scan falls back to NVD findings + ignore list.
 #                 Only use a feed the upstream project itself publishes.
+#   cpe_version   OPTIONAL, with cpe_version_pin. The upstream RELEASE a pin
+#                 that is no release corresponds to (a commit, or a registry
+#                 snapshot), for the SBOM's versioned cpe23Type reference,
+#                 which grype matches. cpe_version_pin is the exact pin it was
+#                 verified for (the resolved version generate-sbom.py prints):
+#                 when the pin moves, generate-sbom.py and validate-deps.py
+#                 fail until both are updated. Verify the release against the
+#                 upstream tags; a wrong one hides or invents grype findings.
+#                 Deps whose version or purl tag is already a plain release
+#                 number need neither.
 #   osv_git       The dep's upstream git repository (https URL). cve_scan.py
 #                 resolves the pin to a commit there and asks OSV.dev for the
 #                 records that list that commit as affected (OSV's GIT
@@ -144,6 +154,8 @@ deps:
     # registry pins a snapshot of upstream master (1.2.0-260930-42a2ed4), not a
     # release, so the date is the snapshot commit's committer.date.
     release_date: "2026-09-30"                  # google/brotli 42a2ed4 - commit committer.date 2026-09-30
+    cpe_version: "1.2.0"                        # 42a2ed4 descends from v1.2.0 (compare v1.2.0...42a2ed4: ahead 170, behind 0)
+    cpe_version_pin: "1.2.0-260930-42a2ed4.envoy"
 
   envoy:
     osv_git: "https://github.com/envoyproxy/envoy"
@@ -241,11 +253,15 @@ deps:
   apr:
     osv_git: "https://github.com/apache/apr"
     cpe: "cpe:2.3:a:apache:portable_runtime"   # NVD: 9 CVEs (APR tracked under "portable_runtime")
+    cpe_version: "1.7.6"                        # d7a4f5b is the 1.7.x branch after the 1.7.6 release; the 3 tag-only commits it lacks are release bumps
+    cpe_version_pin: "d7a4f5be56969ebb5d2f9d093e17eb39dd016693"
     release_date: "2026-01-04"                  # commit-pinned d7a4f5b (1.7.x branch head); commit committer.date 2026-01-04 ("Update config.guess..."). NOT the "Feb 2026" bzl bump comment.
 
   apr-util:
     osv_git: "https://github.com/apache/apr-util"
     cpe: "cpe:2.3:a:apache:apr-util"           # NVD: 11 CVEs
+    cpe_version: "1.6.5"                        # eb1f0c8 is the 1.6.5 tag (compare 1.6.5...eb1f0c8: identical)
+    cpe_version_pin: "eb1f0c8ebd4f9633c327f595746933da6349dded"
     release_date: "2026-08-10"                  # tag-pinned eb1f0c8 == apr-util 1.6.5, tag commit date 2026-08-10 ("release 1.6.5 from voted 1.6.5-rc1"). Was 2025-01-01 (commit-pinned efbe77e, a pre-1.6.4 1.6.x branch head). The pin now IS a release tag, so the date tracks that release — same discipline as curl: the publish-date filter then correctly drops the 2026-08-06 advisory batch (CVE-2026-32327 / -34191 / -34501 / -34502 / CVE-2025-49506), every one of which is fixed in 1.6.4 and therefore carried by 1.6.5. Bumped in the same commit as APRUTIL_COMMIT in bazel/repositories.bzl — never move this date without moving the pin.
 
   curl:
@@ -302,3 +318,29 @@ deps:
     # the sha256-pinned upstream tarball; generate-sbom.py pins it as {"literal": "10.49"};
     # keep both lockstep when it is bumped.
     release_date: "2026-09-28"                   # pcre2-10.49 upstream release
+
+# Every repository declared in MODULE.bazel or a .bzl file (bazel_dep,
+# http_archive, git_repository, new_* ..., maybe(), a rule bound with
+# use_repo_rule, and every use_repo name) must be a
+# C/C++ dependency in generate-sbom.py CPP_DEPS (so it is in the SBOM and in
+# `deps:` above) or be listed here with a one-line reason it is not a bundled
+# C/C++ dependency. validate-deps.py fails on a declaration that is neither,
+# on an entry here that matches no declaration (stale), and on an entry here
+# for something CPP_DEPS already covers.
+not_bundled:
+  platforms: "Bazel platform definitions; build rules, no library code"
+  bazel_skylib: "Starlark helpers for the build; no library code"
+  rules_cc: "C/C++ build rules; no library code"
+  rules_shell: "shell build rules; no library code"
+  rules_foreign_cc: "build rules that drive CMake/configure builds; no library code"
+  apple_support: "macOS/Xcode toolchain rules; no library code"
+  rules_java: "Java build rules; only the JDK toolchain the build needs, nothing shipped"
+  rules_python: "Python build rules for build and test tooling; nothing shipped"
+  googletest: "test framework, linked only into tests"
+  rules_proto: "protobuf build rules; protobuf itself is listed"
+  zlib: "local alias module onto zlib-ng (third_party/zlib_alias_module); the code is zlib-ng, which is listed"
+  bazel-compdb: "generates compile_commands.json for clang-tidy; build tooling"
+  envoy_api: "Envoy's API protos from the same pinned Envoy archive, for the source-only Envoy filter; Envoy is listed"
+  googleapis: "Google API proto definitions Envoy's build macros name, for the source-only Envoy filter"
+  protoc-gen-validate: "Envoy's proto validation generator, for the source-only Envoy filter build"
+  pagespeed_envoy_build_config: "the Envoy extension list (bazel/envoy/extensions_build_config.bzl) Envoy's build reads, generated by Envoy's default_envoy_build_config rule; configuration, no library code"

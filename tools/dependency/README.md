@@ -350,6 +350,15 @@ recorded in `sbom/pagespeed-1.1.vex.json`, kept in step with
   scan (catches dynamically-linked `.so`s via grype's reliable OS-package path),
   syft's binary classifier (some statically-linked libs in the ELF), and the
   hand-maintained CVE comments in `repositories.bzl`.
+- **Envoy's own module graph is not listed and not scanned.** MODULE.bazel.lock
+  resolves 178 modules. Apart from the handful the SBOM lists, about 170 of
+  them come in only through Envoy (Envoy's own dependencies, rule sets and
+  build tools; some, such as Envoy's copies of curl and libevent, are separate
+  copies at other versions from the ones the SBOM lists). None of them is in
+  the SBOM, `cpe-map.yaml` or this scan. They are source-only: they serve the
+  source-only Envoy filter, and no binary artefact contains them. Until a
+  report-only scan of that graph exists, their only coverage is Envoy's own
+  security advisories and releases.
 - **A wrong CPE is a silent false-negative.** Where the NVD dictionary had no
   authoritative entry for the exact upstream project (e.g. Google `re2`,
   the zlib-ng *library*), we set `N/A` with a
