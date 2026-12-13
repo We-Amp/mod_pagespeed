@@ -470,11 +470,12 @@ def self_test():
     P = lambda s: "    permissions:\n" + "".join("      %s\n" % l for l in s)
     failures, count = [], [0]
 
-    def expect(name, files, want_ok, frag=None, notes=None, default=None):
+    def expect(name, files, want_ok, frag=None, notes=None, default=None, no_note=None):
         count[0] += 1
         ok, c = run(files, default=default)
         text = "\n".join(c.problems)
-        if ok != want_ok or (frag and frag not in text) or (notes and notes not in "\n".join(c.notes)):
+        if ok != want_ok or (frag and frag not in text) or (notes and notes not in "\n".join(c.notes))
+                or (no_note and no_note in "\n".join(c.notes))):
             failures.append("%s: ok=%s problems=%r notes=%r" % (name, ok, c.problems, c.notes))
 
     broken = ("on:\n  workflow_call:\njobs:\n  classify:\n    runs-on: x\n    steps:\n      - run: a\n"
@@ -674,6 +675,8 @@ def self_test():
         "c.yml": "on: [workflow_call]\njobs:\n  mid:\n    uses: ./.github/workflows/d.yml\n",
         "d.yml": leaf}, False, "d.yml:leaf: actions: asked write, allowed none")
     expect("empty jobs block", {"a.yml": "on: push\njobs:\n"}, False, "not a non-empty block mapping")
+    expect("reached called-only file gets no unreached note", {
+        "a.yml": caller(P(["issues: write"])), "c.yml": ex}, True, no_note="no caller in this repository")
     expect("unreached called-only file is noted", {
         "a.yml": "on: push\njobs:\n  k:\n    runs-on: x\n", "c.yml": ex}, True, None,
         "c.yml: only a workflow_call file and no caller")
