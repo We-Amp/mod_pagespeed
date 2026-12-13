@@ -276,9 +276,11 @@ TEST_F(ResponsiveImageFilterTest, OneDim) {
   options()->EnableFilter(RewriteOptions::kResizeImages);
   rewrite_driver()->AddFilters();
 
+  // With one dimension responsive_images adds no srcset, so the image is
+  // resized like any other: to twice its displayed width by default.
   const char input_html[] = "<img src=a.jpg width=100>";
   GoogleString output_html = StrCat(
-      "<img src=", EncodeImage(100, -1, "a.jpg", "0", "jpg"), " width=100>");
+      "<img src=", EncodeImage(200, -1, "a.jpg", "0", "jpg"), " width=100>");
   ValidateExpected("one_dim", input_html, output_html);
 }
 

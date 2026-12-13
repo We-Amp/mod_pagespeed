@@ -2132,7 +2132,7 @@ TEST_F(ImageRewriteTest, ResizeTargetDensitySkipsSrcWithWidthSrcset) {
   // The browser picks from the width candidates; src is only a fallback.
   const GoogleString src = RewriteForDensity(
       kPuzzleJpgFile, kContentTypeJpeg,
-      " width=256 height=192 srcset='http://test.com/other.jpg 1023w'", &dims);
+      " width=256 height=192 srcset='http://test.com/Puzzle.jpg 1023w'", &dims);
   EXPECT_EQ(StrCat(kTestDomain, kPuzzleJpgFile), src);
 }
 
@@ -2154,7 +2154,7 @@ TEST_F(ImageRewriteTest, ResizeTargetDensity100StillResizesWithWidthSrcset) {
   ImageDim dims;
   const GoogleString src = RewriteForDensity(
       kPuzzleJpgFile, kContentTypeJpeg,
-      " width=256 height=192 srcset='http://test.com/other.jpg 1023w'", &dims);
+      " width=256 height=192 srcset='http://test.com/Puzzle.jpg 1023w'", &dims);
   EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
 }
 
@@ -2166,7 +2166,7 @@ TEST_F(ImageRewriteTest, ResizeTargetDensityKeepsSrcAt1xWithDensitySrcset) {
   // src is the implicit 1x candidate; the author supplies the 2x one.
   const GoogleString src = RewriteForDensity(
       kPuzzleJpgFile, kContentTypeJpeg,
-      " width=256 height=192 srcset='http://test.com/other.jpg 2x'", &dims);
+      " width=256 height=192 srcset='http://test.com/Puzzle.jpg 2x'", &dims);
   EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
   EXPECT_EQ(256, dims.width());
   EXPECT_EQ(192, dims.height());
@@ -2210,8 +2210,8 @@ TEST_F(ImageRewriteTest, ResizeTargetDensityRenderedSizeBelowAttributes) {
   rewrite_driver()->AddFilters();
   // The element has a size; the smaller measured size takes the multiplier.
   TestForRenderedDimensions(
-      finder, 60, 80, 120, 160, " width=\"100\" height=\"133\"",
-      StrCat(kTestDomain, "120x160x", kChefGifFile, ".pagespeed.ic.0.png"), 1);
+      finder, 30, 40, 60, 80, " width=\"100\" height=\"133\"",
+      StrCat(kTestDomain, "60x80x", kChefGifFile, ".pagespeed.ic.0.png"), 1);
 }
 
 TEST_F(ImageRewriteTest, ResizeTargetDensityLargerImageMayStopInlining) {
@@ -3937,7 +3937,9 @@ TEST_F(ImageRewriteTest, RewriteImagesAddingOptionsToUrl) {
   EXPECT_STREQ("", img_gurl.Query());
   ResourceNamer namer;
   EXPECT_TRUE(rewrite_driver()->Decode(img_gurl.LeafSansQuery(), &namer));
-  EXPECT_STREQ("gp+jw+pj+rj+rp+rw+iq=73", namer.options());
+  // itd=100: the fixture sets ImageResizeTargetDensityPercent explicitly,
+  // and an explicitly set option that shapes the image travels in the URL.
+  EXPECT_STREQ("gp+jw+pj+rj+rp+rw+itd=100+iq=73", namer.options());
 
   // Serve this from rewrite_driver(), which has the same cache & the
   // same options set so will have the canonical results.
