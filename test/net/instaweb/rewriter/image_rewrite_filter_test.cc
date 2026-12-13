@@ -214,10 +214,6 @@ class ImageRewriteTest : public RewriteTestBase {
         SetupCohort(pcache, RewriteDriver::kDomCohort);
     server_context()->set_dom_cohort(cohort);
     RewriteTestBase::SetUp();
-    // The tests below were written for images resized to the displayed size.
-    // At 100 the output must stay exactly what it was before the density
-    // option existed; the ImageResizeTargetDensity tests set other values.
-    options()->set_image_resize_target_density_percent(100);
     MockPropertyPage* page = NewMockPage(kTestDomain);
     pcache->set_enabled(true);
     rewrite_driver()->set_property_page(page);
@@ -2021,9 +2017,10 @@ TEST_F(ImageRewriteTest, ResizeTargetDensityDoublesDisplayedSize) {
   EXPECT_THAT(output_buffer_, testing::HasSubstr(" width=256 height=192>"));
 }
 
-TEST_F(ImageRewriteTest, ResizeTargetDensity100KeepsDisplayedSize) {
+TEST_F(ImageRewriteTest, ResizeTargetDensityDefaultKeepsDisplayedSize) {
+  // The default (100) sizes images to their displayed size, as before the
+  // option existed.
   options()->EnableFilter(RewriteOptions::kResizeImages);
-  options()->set_image_resize_target_density_percent(100);
   rewrite_driver()->AddFilters();
   ImageDim dims;
   const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
@@ -3937,9 +3934,7 @@ TEST_F(ImageRewriteTest, RewriteImagesAddingOptionsToUrl) {
   EXPECT_STREQ("", img_gurl.Query());
   ResourceNamer namer;
   EXPECT_TRUE(rewrite_driver()->Decode(img_gurl.LeafSansQuery(), &namer));
-  // itd=100: the fixture sets ImageResizeTargetDensityPercent explicitly,
-  // and an explicitly set option that shapes the image travels in the URL.
-  EXPECT_STREQ("gp+jw+pj+rj+rp+rw+itd=100+iq=73", namer.options());
+  EXPECT_STREQ("gp+jw+pj+rj+rp+rw+iq=73", namer.options());
 
   // Serve this from rewrite_driver(), which has the same cache & the
   // same options set so will have the canonical results.

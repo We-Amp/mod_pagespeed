@@ -526,9 +526,9 @@ const int64 RewriteOptions::kDefaultImageJpegNumProgressiveScans = -1;
 // unconditionally retain images if they save any bytes at all.
 const int RewriteOptions::kDefaultImageLimitOptimizedPercent = 100;
 const int RewriteOptions::kDefaultImageLimitResizeAreaPercent = 100;
-// Resized images keep up to twice the displayed size, for high-density
-// screens; 100 restores sizing to the displayed size.
-const int RewriteOptions::kDefaultImageResizeTargetDensityPercent = 200;
+// Resized images keep the displayed size. 200 keeps up to twice that, for
+// high-density screens, at about double the image bytes for 1x visitors.
+const int RewriteOptions::kDefaultImageResizeTargetDensityPercent = 100;
 
 // Percentage limit on image wxh reduction for the rendered dimensions to be
 // stored in the property cache. This is kept at default 95 after

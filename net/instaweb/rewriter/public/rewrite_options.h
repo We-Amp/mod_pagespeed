@@ -2545,9 +2545,10 @@ class RewriteOptions {
     set_option(x, &image_limit_resize_area_percent_);
   }
   // Pixel density, in percent of the displayed (CSS) size, that resized
-  // images target. 100 sizes images to the displayed size; 200 keeps up to
-  // twice the displayed width and height so images stay sharp on
-  // high-density screens. Never upscales the original.
+  // images target. 100 (the default) sizes images to the displayed size;
+  // 200 keeps up to twice the displayed width and height for high-density
+  // screens, at about double the bytes for 1x visitors. Never upscales the
+  // original.
   int image_resize_target_density_percent() const {
     return image_resize_target_density_percent_.value();
   }

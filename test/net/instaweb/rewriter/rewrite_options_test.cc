@@ -5085,18 +5085,18 @@ TEST_F(RewriteOptionsTest, ImageMaxAnimatedFramesNotSettableFromQuery) {
   EXPECT_EQ(50, options.image_max_animated_frames());
 }
 
-// ImageResizeTargetDensityPercent defaults to 200 and parses as an integer
-// percent; 100 restores sizing to the displayed size.
+// ImageResizeTargetDensityPercent defaults to 100 (the displayed size) and
+// parses as an integer percent.
 TEST_F(RewriteOptionsTest, ImageResizeTargetDensityPercent) {
   NullMessageHandler handler;
   GoogleString msg;
   RewriteOptions options(&thread_system_);
-  EXPECT_EQ(200, RewriteOptions::kDefaultImageResizeTargetDensityPercent);
-  EXPECT_EQ(200, options.image_resize_target_density_percent());
+  EXPECT_EQ(100, RewriteOptions::kDefaultImageResizeTargetDensityPercent);
+  EXPECT_EQ(100, options.image_resize_target_density_percent());
   EXPECT_EQ(RewriteOptions::kOptionOk,
             options.ParseAndSetOptionFromName1(
-                "ImageResizeTargetDensityPercent", "100", &msg, &handler));
-  EXPECT_EQ(100, options.image_resize_target_density_percent());
+                "ImageResizeTargetDensityPercent", "200", &msg, &handler));
+  EXPECT_EQ(200, options.image_resize_target_density_percent());
   EXPECT_EQ(RewriteOptions::kOptionOk,
             options.ParseAndSetOptionFromName1(
                 "ImageResizeTargetDensityPercent", "150", &msg, &handler));

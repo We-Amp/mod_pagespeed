@@ -122,8 +122,11 @@ ABSL_FLAG(
 ABSL_FLAG(int32_t, image_resize_target_density_percent,
           RewriteOptions::kDefaultImageResizeTargetDensityPercent,
           "Pixel density, in percent of the displayed size, that resized "
-          "images target.  200 keeps twice the displayed width and height "
-          "(never more than the original); 100 resizes to the displayed size.");
+          "images target.  100 (the default) keeps the displayed size; 200 "
+          "serves up to twice the displayed width and height (never more "
+          "than the original), at about double the image bytes for "
+          "standard-density screens.  responsive_images is the better way "
+          "to sharp images on high-density screens.");
 ABSL_FLAG(int64_t, js_inline_max_bytes,
           RewriteOptions::kDefaultJsInlineMaxBytes,
           "Number of bytes below which javascript will be inlined.");
