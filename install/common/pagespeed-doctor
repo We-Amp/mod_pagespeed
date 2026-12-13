@@ -297,11 +297,17 @@ in_list() { # word list (case-insensitive)
 
 # add_check ID TITLE STATUS CODE SIGNATURE MESSAGE HINT COMMAND MUTATES DOC DEPENDS EVIDENCE_JSON EVIDENCE_TEXT DURATION [DETAILS]
 # DETAILS: lines printed under the message in the human output, separated
-# by RS (\036), the one control byte a field keeps.
+# by RS (\036), the one control byte kept, and only in that field.
 add_check() {
   _rec=""
+  _i=0
   for _f in "$@"; do
-    _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\035\037\177')$US"
+    _i=$((_i + 1))
+    if [ "$_i" -eq 15 ]; then
+      _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\035\037\177')$US"
+    else
+      _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\037\177')$US"
+    fi
   done
   printf '%s\n' "$_rec" >> "$CHECKS"
 }
@@ -455,11 +461,21 @@ function pr_resolve(path, vscope, vgrace,    q, lp, i, rg, rs) {
 # "refused<TAB>index<TAB>reason" and exit 2 for the first refused rule.
 # PAGESPEED_DOCTOR_POLICY_TEST_SCOPE / _GRACE stand for the virtual host's
 # DaemonHtmlCacheServeScope and DaemonHtmlCacheGrace. Nothing else runs.
+# The hook is harmless: it reads only the rules file it is given and the
+# paths on stdin, runs no other check, reads no server configuration and
+# writes nothing but its result lines to stdout. Its values reach awk
+# through the environment, never awk -v, which would apply escape processing
+# to a backslash.
 if [ -n "${PAGESPEED_DOCTOR_POLICY_TEST:-}" ]; then
   # shellcheck disable=SC2016 # awk program, not shell
-  awk -v rules="$PAGESPEED_DOCTOR_POLICY_TEST" -v vscope="${PAGESPEED_DOCTOR_POLICY_TEST_SCOPE:-agents}" \
-      -v vgrace="${PAGESPEED_DOCTOR_POLICY_TEST_GRACE:-auto}" "$POLICY_LIB_AWK"'
+  PS_DOCTOR_RULES="$PAGESPEED_DOCTOR_POLICY_TEST" \
+  PS_DOCTOR_VSCOPE="${PAGESPEED_DOCTOR_POLICY_TEST_SCOPE:-agents}" \
+  PS_DOCTOR_VGRACE="${PAGESPEED_DOCTOR_POLICY_TEST_GRACE:-auto}" \
+  awk "$POLICY_LIB_AWK"'
     BEGIN {
+      rules = ENVIRON["PS_DOCTOR_RULES"]
+      vscope = ENVIRON["PS_DOCTOR_VSCOPE"]
+      vgrace = ENVIRON["PS_DOCTOR_VGRACE"]
       R_N = 0
       while ((getline l < rules) > 0) {
         if (l ~ /^[ \t]*$/) continue
@@ -1900,6 +1916,19 @@ policy_include_map() {
 POLICY_SCAN_AWK="$JOIN_AWK$POLICY_LIB_AWK"'
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function unq(v) { gsub(/^["\047]|["\047]$/, "", v); return v }
+# Split as the server does: a quoted word keeps its spaces, without quotes.
+function qsplit(str, out,    n, i, c, q, cur, inw) {
+  n = 0; q = ""; cur = ""; inw = 0
+  for (i = 1; i <= length(str); i++) {
+    c = substr(str, i, 1)
+    if (q != "") { if (c == q) q = ""; else cur = cur c; continue }
+    if (c == " " || c == "\t") { if (inw) { out[++n] = cur; cur = ""; inw = 0 }; continue }
+    inw = 1
+    if (c == "\"" || c == "\047") q = c; else cur = cur c
+  }
+  if (inw) out[++n] = cur
+  return n
+}
 # The scope a directive here belongs to, or -1 (CTXBAD names the block).
 function ctx(    i) {
   CTXBAD = ""
@@ -1948,7 +1977,7 @@ function rule(a1, a2, nargs, ln,    s, err, note, pat, canon) {
   else { CNT[s]++; pat = tolower(a1); canon = P_CANON }
   print "R" US s US FILE US ln US pat US canon US err US note
 }
-function stmt_out(stmt, ln,    n, t, i, inc, w, key, g, ng, name, first, s) {
+function stmt_out(stmt, ln,    n, t, i, inc, w, key, g, ng, name, first, s, qt) {
   stmt = trim(stmt)
   if (stmt == "") return
   # Includes, read exactly as include_patterns reads them.
@@ -1982,7 +2011,13 @@ function stmt_out(stmt, ln,    n, t, i, inc, w, key, g, ng, name, first, s) {
   }
   if (name == "") return
   if (name ~ /^modpagespeed./) name = substr(name, 13)
-  if (name == "daemonhtmlcachepolicy") { rule(t[first], t[first + 1], n - first + 1, ln); return }
+  if (name == "daemonhtmlcachepolicy") {
+    # A quoted pattern or key list is one argument, spaces included, so a
+    # space in it gets the refusal the module gives.
+    if (syntax == "nginx") sub(/;[ \t]*$/, "", stmt)
+    n = qsplit(stmt, qt)
+    rule(qt[first], qt[first + 1], n - first + 1, ln); return
+  }
   if (name in OPTS && n >= first) {
     s = ctx()
     if (s >= 0) print "O" US s US name US tolower(t[first])
@@ -2008,6 +2043,7 @@ BEGIN {
 # virtual host with the rule that path matches and what it resolves to.
 # shellcheck disable=SC2016 # awk program, not shell
 POLICY_ANALYZE_AWK="$POLICY_LIB_AWK"'
+BEGIN { path = ENVIRON["PS_DOCTOR_PATH"] }
 function label(s) {
   if (s == 0) return "the server level"
   return (s in SN) ? SN[s] : SF[s] ":" SL[s]
@@ -2187,7 +2223,7 @@ policy_has_rules() { policy_scan; grep -q "^R$US" "$PR_REC"; }
 policy_fold() {
   _det=""
   policy_has_rules || return 0
-  awk -v US="$US" -v ids="$PR_IDS" -v api="${AG_API_MINOR:--1}" -v path="" \
+  PS_DOCTOR_PATH="" awk -v US="$US" -v ids="$PR_IDS" -v api="${AG_API_MINOR:--1}" \
     "$POLICY_ANALYZE_AWK" "$PR_REC" > "$PR_FIND" 2>/dev/null || : > "$PR_FIND"
   _nl=$(grep -c "^R$US" "$PR_REC")
   _nf=$(grep -c "^fail$US" "$PR_FIND"); _nw=$(grep -c "^warn$US" "$PR_FIND"); _ni=$(grep -c "^info$US" "$PR_FIND")
@@ -2226,7 +2262,9 @@ policy_fold() {
 # resolves to. Prints and exits 0; no other check runs.
 policy_path_report() {
   policy_scan
-  awk -v US="$US" -v ids="$PR_IDS" -v api=-1 -v path="$OPT_POLICY_PATH" \
+  # The path through the environment: awk -v would apply escape processing
+  # and turn a backslash in it into something else.
+  PS_DOCTOR_PATH="$OPT_POLICY_PATH" awk -v US="$US" -v ids="$PR_IDS" -v api=-1 \
     "$POLICY_ANALYZE_AWK" "$PR_REC" > "$TMP/policy_path" 2>/dev/null || : > "$TMP/policy_path"
   if [ "$OPT_JSON" = 1 ]; then
     printf '{"schema":%s,"doctor_version":%s,"generated_at":%s,' \
@@ -2261,6 +2299,12 @@ policy_path_report() {
   printf 'pagespeed-doctor %s -- %s %s: DaemonHtmlCachePolicy for %s\n\n' "$DOCTOR_VERSION" "$SERVER" \
     "${SERVER_VERSION:-?}" "$(printf '%s' "$OPT_POLICY_PATH" | tr -d '\000-\037\177')"
   while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n; do
+    # Names and keys from the configuration files reach a terminal: no
+    # control characters.
+    x_vh=$(printf '%s' "$x_vh" | tr -d '\000-\037\177')
+    x_file=$(printf '%s' "$x_file" | tr -d '\000-\037\177')
+    x_rfile=$(printf '%s' "$x_rfile" | tr -d '\000-\037\177')
+    x_keys=$(printf '%s' "$x_keys" | tr -d '\000-\037\177')
     if [ "$x_vh" = "the server level" ]; then printf '  %s (%s)\n' "$x_vh" "$x_file"
     else printf '  %s (%s:%s)\n' "$x_vh" "$x_file" "$x_line"; fi
     if [ "$x_rule" -ge 0 ] 2>/dev/null; then

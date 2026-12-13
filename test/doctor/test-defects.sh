@@ -425,12 +425,15 @@ ModPagespeedDaemonHtmlCachePolicy /pz-account/* off
 </IfModule>
 <VirtualHost *:80>
   ServerName other.example
+  ModPagespeedDaemonHtmlCachePolicy "/pz-two words" off
 </VirtualHost>
 EOF
 run_conf apache "$A/apache-merge.conf"
 check "policy: apache global -> VirtualHost: dropped off rule warned" \
   "pol_msg policy_inherited_off_dropped | grep -q '^shop.example replaces the 2 rules inherited from the server level with its own 2; these inherited off rules no longer apply there: rule 0:[0-9a-f]\\{8\\} at .*apache-merge.conf:7\$'"
 check "policy: apache <Location>: refused" "pol_msg policy_rule_refused | grep -q 'apache-merge.conf:15 is refused: .*not in <location>'"
+check "policy: apache: a quoted pattern with a space: the module's refusal" \
+  "pol_msg policy_rule_refused | grep -q 'apache-merge.conf:21 (other.example) is refused: the pattern holds a space or a control character'"
 check "policy: apache: D16 fails on the refused line" "[ \"\$(field D16 '.code')\" = policy_rule_refused ]"
 no_pattern "policy: apache merge"
 
@@ -447,6 +450,18 @@ check "html-cache-path: the rule id is the module's" \
   "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[1].rule.id')\" = \"\$(printf '%s' '/pz-cart/* off' | sha256sum | cut -c1-8)\" ]"
 run_conf nginx "$A/nginx-merge.conf" --html-cache-path='/pz-blog/a;jsessionid=1'
 check "html-cache-path: a ; path: the rule matches, its keys are ignored" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.rule.index) \\(.positive_ignored) \\(.grace_s)\"')\" = '0 true 3600' ]"
+# A backslash in the path reaches the resolver as given: awk -v would read
+# \n in it as a newline and resolve a path without a backslash.
+run_conf nginx "$A/nginx-merge.conf" --html-cache-path '/pz-blog/a\nb'
+check "html-cache-path: a \\ path is echoed as given" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.path')\" = '/pz-blog/a\\nb' ]"
+check "html-cache-path: a \\ path: the rule matches, its keys are ignored" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.rule.index) \\(.positive_ignored) \\(.grace_s)\"')\" = '0 true 3600' ]"
+run_conf nginx "$A/nginx-merge.conf" --html-cache-path '/pz-blog/a;b'
+check "html-cache-path: a ; path is echoed as given" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.path')\" = '/pz-blog/a;b' ]"
+check "html-cache-path: a ; path with no = : the rule's keys are ignored" \
   "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.rule.index) \\(.positive_ignored) \\(.grace_s)\"')\" = '0 true 3600' ]"
 OUT=$(sh "$DOCTOR" --server nginx --config "$A/nginx-merge.conf" --html-cache-path /pz-blog/a 2>/dev/null); rc=$?
 check "html-cache-path: human output exits 0" "[ $rc = 0 ]"
