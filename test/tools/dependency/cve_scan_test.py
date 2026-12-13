@@ -1280,6 +1280,291 @@ class ValidateIdentityTest(unittest.TestCase):
         self.assertTrue(ok, err)
 
 
+class PinnedVersionTest(unittest.TestCase):
+    """cve-ignore.yaml `pinned_version`: the entry holds for one exact pin."""
+
+    SNAP = "1.2.0-260930-42a2ed4.envoy"
+
+    def test_applies_at_its_pin(self):
+        self.assertTrue(cve_scan.ignore_applies(
+            {"pinned_version": self.SNAP}, self.SNAP))
+
+    def test_stops_when_the_pin_moves(self):
+        self.assertFalse(cve_scan.ignore_applies(
+            {"pinned_version": self.SNAP}, "1.2.0-261101-0123abc.envoy"))
+
+    def test_finding_returns_when_the_pin_moves(self):
+        ignores = {("CVE-2026-0001", "brotli"): {
+            "cve": "CVE-2026-0001", "dep": "brotli", "justification": "x",
+            "pinned_version": self.SNAP}}
+        vulns = [nvd("CVE-2026-0001")]
+        f, _, used, _ = cve_scan.evaluate_dep("brotli", self.SNAP, None, vulns,
+                                              4.0, ignores)
+        self.assertEqual((f, used), ([], ["CVE-2026-0001"]))
+        f, _, used, inapplicable = cve_scan.evaluate_dep(
+            "brotli", "1.2.0-261101-0123abc.envoy", None, vulns, 4.0, ignores)
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-0001"])
+        self.assertEqual(inapplicable, ["CVE-2026-0001"])
+
+    def test_validator_flags_a_moved_pin(self):
+        ignores = {("CVE-2026-0001", "brotli"): {
+            "cve": "CVE-2026-0001", "dep": "brotli", "justification": "x",
+            "pinned_version": self.SNAP}}
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_ignores(
+                ignores, {"brotli": "1.2.0-261101-0123abc.envoy"},
+                {"brotli": {"cpe": "cpe:2.3:a:google:brotli"}},
+                os.path.join(HERE, "missing.json"))
+        self.assertFalse(ok)
+        self.assertIn("holds only for pinned_version", buf.getvalue())
+
+
+class DeclaredDepsTest(unittest.TestCase):
+    """validate-deps.py declarations() + check_declared(): every repository
+    and bazel_dep declared in a tracked MODULE.bazel or .bzl file is a
+    CPP_DEPS dependency or listed as not bundled, and the parser fails closed
+    on anything it cannot read."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.texts = validate_deps.load_build_texts()
+
+    def check(self, extra=None, replace=None):
+        texts = dict(self.texts)
+        for path, text in (extra or {}).items():
+            texts[path] = texts.get(path, "") + text
+        for path, (old, new) in (replace or {}).items():
+            self.assertIn(old, texts[path])
+            texts[path] = texts[path].replace(old, new, 1)
+        decls, errors = validate_deps.declarations(texts)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_declared(
+                decls, validate_deps._gen.CPP_DEPS,
+                validate_deps.load_not_bundled())
+        return ok and not errors, buf.getvalue() + "\n".join(errors)
+
+    def assert_fails(self, needle, **kw):
+        ok, err = self.check(**kw)
+        self.assertFalse(ok, f"expected a failure for {kw}")
+        self.assertIn(needle, err)
+
+    def test_committed_tree_passes(self):
+        ok, err = self.check()
+        self.assertTrue(ok, err)
+
+    def test_scans_every_build_file(self):
+        self.assertIn("MODULE.bazel", self.texts)
+        self.assertIn("bazel/extensions.bzl", self.texts)
+        self.assertIn("bazel/nginx.bzl", self.texts)
+        decls, _ = validate_deps.declarations(self.texts)
+        names = {(d["kind"], d["name"]) for d in decls}
+        self.assertIn(("repository", "nginx"), names)          # nginx.bzl
+        self.assertIn(("repository", "pagespeed_envoy_build_config"), names)
+        self.assertIn(("use_repo", "libpng"), names)
+
+    # One negative control per form.
+    def test_fake_http_archive_fails(self):
+        self.assert_fails("declares repository 'libfake'", extra={
+            "bazel/repositories.bzl": '\ndef _x():\n    http_archive(\n'
+            '        name = "libfake",\n        url = "https://e.invalid/f.tgz",\n    )\n'})
+
+    def test_fake_bazel_dep_fails(self):
+        self.assert_fails("declares bazel_dep 'libfake'", extra={
+            "MODULE.bazel": '\nbazel_dep(name = "libfake", version = "1.0")\n'})
+
+    def test_maybe_wrapped_rule_fails(self):
+        self.assert_fails("declares repository 'evil'", extra={
+            "bazel/repositories.bzl":
+            '\ndef _x():\n    maybe(http_archive, name = "evil", url = "u")\n'})
+
+    def test_mid_line_call_fails(self):
+        self.assert_fails("declares repository 'evil'", extra={
+            "bazel/repositories.bzl":
+            '\ndef _x():\n    x = 1; http_archive(name = "evil", url = "u")\n'})
+
+    def test_single_quoted_names_fail(self):
+        self.assert_fails("declares repository 'evil'", extra={
+            "bazel/repositories.bzl":
+            "\ndef _x():\n    http_archive(url = 'u', name = 'evil')\n"})
+        self.assert_fails("declares bazel_dep 'evil'", extra={
+            "MODULE.bazel": "\nbazel_dep(version = '1', name = 'evil')\n"})
+
+    def test_non_literal_name_fails_loudly(self):
+        self.assert_fails("name is not a string literal (VAR)", extra={
+            "bazel/repositories.bzl":
+            '\ndef _x():\n    http_archive(name = VAR, url = "u")\n'})
+        self.assert_fails("name is not a string literal (VAR)", extra={
+            "MODULE.bazel": "\nbazel_dep(name = VAR, version = '1')\n"})
+
+    def test_missing_name_fails_loudly(self):
+        self.assert_fails("with no name = argument", extra={
+            "bazel/repositories.bzl": '\ndef _x():\n    http_archive(url = "u")\n'})
+
+    def test_use_repo_rule_call_fails(self):
+        self.assert_fails("declares repository 'evil'", extra={"MODULE.bazel":
+            '\nfetcher = use_repo_rule("@x//:y.bzl", "fetch")\n'
+            'fetcher(name = "evil")\n'})
+
+    def test_repository_rule_in_any_bzl_fails(self):
+        self.assert_fails("declares repository 'evil'", extra={
+            "bazel/version.bzl": '\ngrab = repository_rule(implementation = _i)\n'
+            'def _x():\n    grab(name = "evil")\n'})
+
+    def test_extension_bzl_is_scanned(self):
+        self.assert_fails("bazel/extensions.bzl", extra={
+            "bazel/extensions.bzl":
+            '\ndef _more(_mctx):\n    http_archive(name = "evil", url = "u")\n'})
+
+    def test_new_use_repo_name_fails(self):
+        self.assert_fails("declares extension repository 'evil'", replace={
+            "MODULE.bazel": ('    "optipng",\n', '    "optipng",\n    "evil",\n')})
+
+    def test_renamed_load_fails_loudly(self):
+        self.assert_fails("load() renames http_archive to 'fetch'", extra={
+            "bazel/version.bzl":
+            '\nload("@bazel_tools//tools/build_defs/repo:http.bzl", fetch = "http_archive")\n'})
+
+    def test_unbalanced_parentheses_fail_loudly(self):
+        self.assert_fails("unbalanced http_archive(", extra={
+            "bazel/repositories.bzl": '\ndef _x():\n    http_archive(name = "evil"\n'})
+
+    def test_comments_and_strings_are_ignored(self):
+        ok, err = self.check(extra={
+            "MODULE.bazel": '\n# bazel_dep(name = "libfake", version = "1.0")\n',
+            "bazel/version.bzl": '\nX = "http_archive(name = \'evil\')"\n'})
+        self.assertTrue(ok, err)
+
+    # Every form from the review probes: appended to the extension's own
+    # bazel/repositories.bzl (inside a function) or to MODULE.bazel, each
+    # must make the check fail.
+    REPO_FORMS = {
+        "plain": '    http_archive(\n        name = "evil",\n        urls = ["https://x/evil-9.9.tar.gz"],\n    )\n',
+        "maybe": '    maybe(http_archive, name = "evil", urls = ["https://x/e.tgz"])\n',
+        "maybe multi-line": '    maybe(\n        http_archive,\n        name = "evil",\n        urls = ["https://x/e.tgz"],\n    )\n',
+        "alias": '    ha = http_archive\n    ha(name = "evil", urls = ["https://x/e.tgz"])\n',
+        "native": '    native.new_local_repository(name = "evil", path = "x")\n',
+        "single-quote name": "    http_archive(name = 'evil', urls = ['https://x/e.tgz'])\n",
+        "computed name": '    http_archive(name = "ev" + "il", urls = ["https://x/e.tgz"])\n',
+        "name var": '    http_archive(name = EVIL_NAME, urls = ["https://x/e.tgz"])\n',
+        "space before paren": '    http_archive (name = "evil", urls = ["https://x/e.tgz"])\n',
+        "inline if": '    if True: http_archive(name = "evil", urls = ["https://x/e.tgz"])\n',
+        "assign": '    _ = http_archive(name = "evil", urls = ["https://x/e.tgz"])\n',
+        "mid-line": '    x = 1; http_archive(name = "evil", urls = ["https://x/e.tgz"])\n',
+        "list comprehension": '    [http_archive(name = n, urls = ["https://x/e.tgz"]) for n in ["evil"]]\n',
+        "kwargs": '    http_archive(**{"name": "evil", "urls": ["https://x/e.tgz"]})\n',
+        "custom rule": '    evil_fetch(name = "evil", url = "https://x/e.tgz")\n',
+        "literal collision": '    http_archive(\n        name = "evil",\n        urls = ["https://x/evil-10.49.tar.gz"],\n    )\n',
+        "version constant reuse": '    http_archive(\n        name = "evil",\n        urls = ["https://x/evil-%s.tar.gz" % LIBCURL_VERSION],\n    )\n',
+        "triple-quoted build file": '    http_archive(\n        name = "evil",\n        build_file_content = """cc_library(name = "a") # it\'s\n""",\n        urls = ["https://x/e.tgz"],\n    )\n',
+        "paren inside a string": '    http_archive(\n        urls = ["https://x/e).tgz"],\n        name = "evil",\n    )\n',
+        "missing name": '    http_archive(urls = ["https://x/e.tgz"])\n',
+        "unbalanced": '    http_archive(name = "evil"\n',
+    }
+    MODULE_FORMS = {
+        "plain": 'bazel_dep(name = "evil", version = "1.0")\n',
+        "single quotes": "bazel_dep(name = 'evil', version = '1.0')\n",
+        "space before paren": 'bazel_dep (name = "evil", version = "1.0")\n',
+        "same line after a statement": 'x = 1; bazel_dep(name = "evil", version = "1.0")\n',
+        "dev dependency": 'bazel_dep(name = "evil", version = "1.0", dev_dependency = True)\n',
+        "name on the next line": 'bazel_dep(\n    name = "evil",\n    version = "1.0",\n)\n',
+        "repo_name first": 'bazel_dep(repo_name = "zlib", name = "evil", version = "1.0")\n',
+        "name var": 'bazel_dep(name = VAR, version = "1.0")\n',
+        "use_repo_rule http_archive": 'http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")\nhttp_archive(name = "evil", urls = ["https://x/e.tgz"])\n',
+        "use_repo_rule custom name": 'fetcher = use_repo_rule("@x//:y.bzl", "fetch")\nfetcher(name = "evil")\n',
+        "new extension": 'evil_ext = use_extension("@rules_foo//:ext.bzl", "deps")\nevil_ext.archive(name = "evil", url = "https://x/e.tgz")\nuse_repo(evil_ext, "evil")\n',
+        "include()": 'include("//bazel:more.MODULE.bazel")\n',
+        "git_override": 'git_override(module_name = "fmt", remote = "https://x/evilfmt.git", commit = "abc")\n',
+        "unknown top-level call": 'evil(name = "evil")\n',
+    }
+
+    def test_every_repository_form_fails(self):
+        for form, snippet in self.REPO_FORMS.items():
+            with self.subTest(form=form):
+                ok, err = self.check(extra={
+                    "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+                self.assertFalse(ok, f"{form} passed:\n{snippet}")
+
+    def test_every_module_form_fails(self):
+        for form, snippet in self.MODULE_FORMS.items():
+            with self.subTest(form=form):
+                ok, err = self.check(extra={"MODULE.bazel": "\n" + snippet})
+                self.assertFalse(ok, f"{form} passed:\n{snippet}")
+
+    def test_failure_messages(self):
+        for snippet, needle in (
+                ('    ha = http_archive\n', "'http_archive' used other than as a call"),
+                ('    evil_fetch(name = "evil")\n', "evil_fetch() with a name argument"),
+                ('    http_archive(**{"name": "evil"})\n', "with **kwargs"),
+                ('    http_archive(name = "evil", urls = ["https://x/evil-%s.tgz" % LIBCURL_VERSION])\n',
+                 "both claim the CPP_DEPS dependency 'curl'"),
+                ('    http_archive(name = "evil", urls = ["https://x/evil-10.49.tgz"])\n',
+                 "declares repository 'evil'")):  # a version string is not a match
+            with self.subTest(needle=needle):
+                self.assert_fails(needle, extra={
+                    "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+        self.assert_fails("'include //bazel:more.MODULE.bazel' is not acknowledged",
+                          extra={"MODULE.bazel": '\ninclude("//bazel:more.MODULE.bazel")\n'})
+        self.assert_fails("'git_override fmt' is not acknowledged",
+                          extra={"MODULE.bazel": '\ngit_override(module_name = "fmt", remote = "r", commit = "c")\n'})
+        self.assert_fails("unrecognised top-level call evil()",
+                          extra={"MODULE.bazel": '\nevil(name = "evil")\n'})
+
+    def test_external_load_in_extension_files_fails(self):
+        self.assert_fails('load("@rules_evil//:fetch.bzl") in bazel/nginx.bzl',
+                          extra={"bazel/nginx.bzl":
+                                 '\nload("@rules_evil//:fetch.bzl", "fetch")\n'})
+        # Bazel's own repository rules stay allowed; files the extension does
+        # not load are not limited.
+        ok, err = self.check(extra={
+            "bazel/nginx.bzl":
+            '\nload("@bazel_tools//tools/build_defs/repo:utils.bzl", "maybe")\n',
+            "bazel/version.bzl": '\nload("@rules_cc//cc:defs.bzl", "cc_library")\n'})
+        self.assertTrue(ok, err)
+
+    def test_name_squatting_fails(self):
+        for snippet, needle in (
+                # Named after a key-pinned dep, without its constant.
+                ('    http_archive(name = "libpng", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'libpng'"),
+                # Named after a literal-pinned dep, without the literal.
+                ('    http_archive(name = "pcre2", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'pcre2'"),
+                # Named after a bazel_dep module.
+                ('    http_archive(name = "re2", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 're2'")):
+            with self.subTest(needle=needle):
+                self.assert_fails(needle, extra={
+                    "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+
+    def test_stale_acknowledgement_fails(self):
+        self.assert_fails("'single_version_override openssl' matches nothing",
+                          replace={"MODULE.bazel": ('module_name = "openssl"',
+                                                    'module_name = "openssl-renamed"')})
+
+    def test_comment_mentioning_a_bzl_does_not_load_it(self):
+        texts = validate_deps.load_build_texts()
+        closure = validate_deps._load_closure(texts, ["bazel/extensions.bzl"])
+        self.assertIn("bazel/repositories.bzl", closure)
+        self.assertNotIn("bazel/libavif.bzl", closure)  # only in a comment
+
+    def test_stale_not_bundled_entry_fails(self):
+        self.assert_fails("not_bundled entry 'bazel-compdb' matches no",
+                          replace={"MODULE.bazel": ('bazel_dep(name = "bazel-compdb"',
+                                                    'bazel_dep(name = "bazel-compdb-renamed"')})
+
+    def test_not_bundled_entry_for_a_listed_dep_fails(self):
+        decls = [{"kind": "repository", "name": "libpng", "where": "w",
+                  "body": 'url = "x/%s" % LIBPNG_COMMIT'}]
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_declared(
+                decls, validate_deps._gen.CPP_DEPS, {"libpng": "reason"})
+        self.assertFalse(ok)
+        self.assertIn("Drop the not_bundled entry", buf.getvalue())
+
+
 class SbomCpeTest(unittest.TestCase):
     """generate-sbom.py: the release number in the cpe23Type reference."""
 
@@ -1307,9 +1592,45 @@ class SbomCpeTest(unittest.TestCase):
         self.assertIsNone(self.release("brotli", "1.2.0-260930-42a2ed4.envoy",
                                        "42a2ed4"))
 
-    def test_explicit_cpe_version_wins(self):
-        self.assertEqual(self.release("apr", "d7a4f5be", "d7a4f5be",
-                                      cpe_version="1.7.6"), "1.7.6")
+    APR = "d7a4f5be56969ebb5d2f9d093e17eb39dd016693"
+
+    def meta_release(self, name, version, meta):
+        return self.gen.cpe_release({"name": name}, version, "", meta)
+
+    def test_cpe_version_for_its_pin(self):
+        self.assertEqual(self.meta_release(
+            "apr", self.APR, {"cpe_version": "1.7.6", "cpe_version_pin": self.APR}),
+            "1.7.6")
+
+    def test_cpe_version_moved_pin_fails(self):
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "pin is now"):
+            self.meta_release("apr", "0" * 40,
+                              {"cpe_version": "1.7.6", "cpe_version_pin": self.APR})
+
+    def test_cpe_version_needs_its_pin(self):
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "needs both"):
+            self.meta_release("apr", self.APR, {"cpe_version": "1.7.6"})
+
+    def test_snapshot_must_build_on_cpe_version(self):
+        snap = "1.2.0-260930-42a2ed4.envoy"
+        self.assertEqual(self.meta_release(
+            "brotli", snap, {"cpe_version": "1.2.0", "cpe_version_pin": snap}),
+            "1.2.0")
+        with self.assertRaisesRegex(self.gen.CpeVersionError, "does not start"):
+            self.meta_release("brotli", snap,
+                              {"cpe_version": "1.1.0", "cpe_version_pin": snap})
+
+    def test_changed_apr_commit_fails_validation(self):
+        # Negative control: the committed cpe-map with APR_COMMIT moved.
+        pins = dict(cve_scan.load_cpp_deps())
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            self.assertTrue(validate_deps.check_cpe_versions(
+                self.gen.CPP_DEPS, cve_scan.load_cpe_map(), pins), buf.getvalue())
+            pins["apr"] = "1" * 40
+            self.assertFalse(validate_deps.check_cpe_versions(
+                self.gen.CPP_DEPS, cve_scan.load_cpe_map(), pins))
+        self.assertIn("apr: cpe_version 1.7.6 is recorded for pin", buf.getvalue())
 
     def test_sbom_carries_every_cpe(self):
         cpe_map = cve_scan.load_cpe_map()
