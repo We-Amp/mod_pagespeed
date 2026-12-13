@@ -310,6 +310,8 @@ jobs:
         run: python3 -I tools/ci/iis_failure_class.py --self-test
       - name: Runner-health record
         run: tools/ci/test_runner_health.sh
+      - name: Runner conformance gate
+        run: tools/ci/test_check_runner_conformance.sh
       - name: Infrastructure failure classifier
         run: python3 -I tools/ci/infra_classify.py --self-test
       - name: IIS retry check of the skip-check job

@@ -208,6 +208,72 @@ reports every CPU of the host. Read `${CI_SLOT_CPUS:-$(nproc)}` and pass it as
 flag; the `nproc` fallback keeps developer machines unchanged. The job's `docker
 run` must pass `-e CI_SLOT_CPUS` (or `MAKE_JOBS`) for the script to see it.
 
+## Runner conformance gate
+
+Every job of the build runner classes in `pipeline-pr.yml`,
+`pipeline-full.yml` and `pipeline-nightly.yml` runs a `Runner conformance`
+step right after its checkout (skipped on hosted runners). It checks that the
+runner offers what that job needs, as listed on this page, and fails in
+seconds when it does not. Each problem is one error annotation and one line in
+the job summary, in this form:
+
+    INFRA: runner nonconformant: <what> (runner <name>, class <class>)
+
+The step reads the repository variable `RUNNER_CONFORMANCE` (passed as
+`env: RUNNER_CONFORMANCE: ${{ vars.RUNNER_CONFORMANCE }}`), matched without
+regard to case or surrounding spaces:
+
+| Value | Effect |
+|---|---|
+| unset, empty or `enforce` | as described here: a failed check fails the step |
+| `warn` | a check that would fail is reported as a warning titled `Runner nonconformant (not enforced)`, with the same `INFRA:` text and summary line; the step never fails |
+| `off` | the step prints one line and checks nothing |
+| anything else | `enforce`, plus a warning that names the accepted values |
+
+A new or changed gate lands with the variable set to `warn`. Once every
+runner of each class has run the step without a would-fail line, the
+variable is deleted, which means `enforce`. `warn` is also the quick way back
+if a check turns out to be wrong for a whole class.
+
+That failure belongs to the host, not to the change under test: repair the
+runner (or take it out of its class, see "Draining a runner") and run the
+failed jobs again. The checks are local, read no network and take well under
+five seconds; no variable value or tool location is printed.
+
+A check fails only where a step of the same job (or a script it runs)
+would fail on the same condition anyway; everything else is a warning
+(`::warning` annotation and a `WARN:` summary line, the job goes on).
+
+| Class | Script | Fails on | Warns on |
+|---|---|---|---|
+| `fleet-heavy`, `fleet-light`, `fleet-light-native` | `tools/ci/check-runner-conformance.sh --class heavy\|light\|light-native [--docker] [--bazel]` | `bash`, `git`, `tar` missing; `zstd` missing when `CI_VENDOR_DIR` or a hub target is set; `ssh` or `rsync` missing when a hub target is set; `CI_SLOT_CPUS` or `CI_SLOT_MEM_GB` set but not a positive integer; with `--docker` no answer from the container daemon within 60 s (attempts about 2 s apart, each limited to 10 s); with `--bazel` none of `bazel`, `bazelisk`, `npm` | free space on the workspace file system below the floor; a `light-native` runner in a WSL guest |
+| `fleet-windows` build and unit-test jobs, full-tier ASan build | `tools/ci/Check-RunnerConformance.ps1 -Class build` | no `bazelisk` or `bazel` after `CI_WIN_TOOLS_DIR`; no `gperf.exe` beside Bazel's bash nor on the job's `PATH` (see below); no `clang-cl`; no NASM 2.16.03; no Visual Studio 2022 with `vcvars64.bat` | Bazel's bash is not MSYS2's but the job's `PATH` finds `gperf.exe`; `clang-cl` not LLVM 19 or not starting; `CI_SLOT_CPUS` invalid; free space on the workspace or `CI_WIN_BAZEL_OUTPUT_ROOT` drive below the floor |
+| `fleet-iis`, IIS system tests | `-Class iis` | no Bazel launcher, or the optimizer pin build's bash is not MSYS2's (see below); no usable `python`; no `git` | no Visual Studio; `CI_SLOT_CPUS`; free space |
+| `fleet-iis`, jobs that only run a downloaded module | `-Class iis-run` | no usable `python` | `CI_SLOT_CPUS`; free space |
+| `fleet-iis`, nightly jobs that build the module in a bash step | `-Class iis-build` | no NASM 2.16.03 | no Bazel launcher (the job falls back to npm); the bash pick has no `gperf.exe` (these jobs leave the pick to Bazel); `clang-cl` missing, not LLVM 19 or not starting; no Visual Studio; `CI_SLOT_CPUS`; free space |
+
+Bazel's bash on Windows: the build jobs take `BAZEL_SH`, then a `bash.exe` in
+`CI_WIN_TOOLS_DIR`, then MSYS2's, then Git for Windows' bash (class `build`);
+the optimizer pin build of the IIS system tests takes `BAZEL_SH`, then MSYS2's,
+and puts that bash's directory on the build `PATH` (class `iis`). The genrules
+run a plain `gperf`, which only MSYS2 provides. Bazel passes the job's `PATH`
+to the genrules (`--action_env=PATH`), so in class `build` `gperf` resolves
+when it sits next to the picked bash or in a directory on that `PATH` (the
+`CI_WIN_TOOLS_DIR` entries, the runner's `PATH`, and MSYS2's `usr\bin`, which
+the pull request tier puts first). The gate fails only when neither holds; a
+`BAZEL_SH` that names Git for Windows' bash while the `PATH` still finds MSYS2's
+`gperf.exe` is a warning, to be fixed on the host. Class `iis` still requires
+`gperf.exe` next to the picked bash: the pin build puts that bash's directory
+on the build `PATH` instead.
+
+| Variable | Meaning | Without it |
+|---|---|---|
+| `CI_MIN_FREE_GB` | free-space floor in GiB below which the gate warns (positive integer) | 10 |
+
+The self-test of the Linux script is `tools/ci/test_check_runner_conformance.sh`
+(hosted, in `ci.yml`). To check a runner by hand, run the script for its
+class from a checkout in the runner's own environment (its `.env` loaded).
+
 ## Adding a variable
 
 1. Give it a neutral name that says what it is, not where it lives.
