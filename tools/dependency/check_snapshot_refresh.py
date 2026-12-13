@@ -28,7 +28,8 @@ request. An emptied or shrunk list can therefore never reach master unseen.
 --pr is the pull-request mode: NEW is the snapshot a pull request commits,
 CURRENT the one on its base. Every rule above applies except the age of the
 `generated` stamp (a pull request can stay open for days; the stamp must still
-be well-formed). The pull-request pipeline runs it when a pull request changes
+be well-formed, and no earlier than the base snapshot's stamp, so an older
+entry in the removals file cannot be reused by backdating the stamp). The pull-request pipeline runs it when a pull request changes
 the snapshot, so a hand edit cannot drop an entry without that being listed.
 
 Stdlib only, and it imports nothing from the tree: the write job of
@@ -104,9 +105,18 @@ def is_loss(problem):
     return getattr(problem, "kind", "invalid") == "loss"
 
 
+def _stamp(value):
+    """A `generated` stamp -> datetime; datetime.min when unreadable."""
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return datetime.min
+
+
 def check(new_doc, cur_doc, now=None, pr=False):
     """Compare two parsed snapshots -> list of problems (empty = accepted).
-    `pr` skips the age window of the `generated` stamp (see --pr)."""
+    `pr` skips the age window of the `generated` stamp and instead requires
+    it to be no earlier than the base snapshot's stamp (see --pr)."""
     problems = []
     now = now or datetime.now(timezone.utc)
     if new_doc.get("schema") not in SCHEMAS:
@@ -118,6 +128,10 @@ def check(new_doc, cur_doc, now=None, pr=False):
         if not pr and not -FUTURE_SKEW_SECONDS <= age <= MAX_STAMP_AGE_SECONDS:
             problems.append(f"generated stamp {new_doc['generated']} is not "
                             f"from this run")
+        if pr and when < _stamp(cur_doc.get("generated")):
+            problems.append(f"generated stamp {new_doc['generated']} is "
+                            f"earlier than the base snapshot's "
+                            f"{cur_doc.get('generated')}")
     except (TypeError, ValueError):
         problems.append(f"unreadable generated stamp "
                         f"{new_doc.get('generated')!r}")

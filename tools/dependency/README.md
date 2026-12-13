@@ -257,7 +257,9 @@ must not pass the gate silently.
 
 **Hand edits.** A pull request that changes the snapshot gets the same
 no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
-skips only the age limit on the stamp): a dropped CPE, CVE id, feed entry or
+skips only the age limit on the stamp, and rejects a stamp earlier than the
+base snapshot's, so an older list entry cannot be reused by backdating the
+stamp): a dropped CPE, CVE id, feed entry or
 OSV pin record fails it, with the ids listed. A removal NVD made passes only
 when both hold:
 
@@ -267,7 +269,8 @@ when both hold:
   CVE id; `feed <url>` and the entry id; `OSV <dep>` and the record id; id
   `*` for a whole CPE, feed or pin). An entry for another snapshot date does
   not count, so each removal is reviewed once, for the snapshot that makes
-  it, and the list keeps the record;
+  it, and the list keeps the record. `validate-deps.py` checks the file's
+  shape on every run;
 - the pull request carries the label `nvd-snapshot-removal-reviewed`, added
   by the reviewer after checking the entries (re-run the job after
   labelling).

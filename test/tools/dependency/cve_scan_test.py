@@ -538,9 +538,10 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
 
     def test_pr_mode_skips_only_the_stamp_age(self):
         old = self.doc(generated="2026-11-01T00:00:00Z")
+        base = self.doc(generated="2026-10-01T00:00:00Z")
         self.assertTrue(self.problems(old))
         self.assertEqual(check_snapshot_refresh.check(
-            old, self.doc(), now=self.NOW, pr=True), [])
+            old, base, now=self.NOW, pr=True), [])
         # Every no-loss rule and the stamp's form still apply.
         for new in (self.doc(curl=("CVE-1",), generated="2026-11-01T00:00:00Z"),
                     self.doc(feed=("A",)), self.doc(generated="")):
@@ -550,6 +551,25 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         del new["cpes"][self.ZLIB]
         self.assertIn(f"{self.ZLIB}: CPE dropped", check_snapshot_refresh.check(
             new, self.doc(), now=self.NOW, pr=True))
+
+    def test_pr_mode_rejects_a_stamp_older_than_the_base(self):
+        # A backdated stamp could reuse an older removals entry; --pr
+        # rejects it, and it is not a loss, so no removals entry waives it.
+        base = self.doc(generated="2026-12-10T00:00:00Z")
+        for g in ("2026-12-09T23:59:59Z", "2026-01-01T00:00:00Z"):
+            p = check_snapshot_refresh.check(self.doc(generated=g), base,
+                                             now=self.NOW, pr=True)
+            self.assertTrue(any("earlier than the base" in x for x in p), p)
+            self.assertFalse(any(check_snapshot_refresh.is_loss(x)
+                                 for x in p), p)
+        # Negative controls: the same stamp, a later one, and an unreadable
+        # base stamp are accepted.
+        for g in ("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z"):
+            self.assertEqual(check_snapshot_refresh.check(
+                self.doc(generated=g), base, now=self.NOW, pr=True), [], g)
+        self.assertEqual(check_snapshot_refresh.check(
+            self.doc(generated="2026-01-01T00:00:00Z"),
+            self.doc(generated="junk"), now=self.NOW, pr=True), [])
 
     def test_every_loss_is_classified_as_one(self):
         new = self.doc(curl=(), feed=("A",))
@@ -587,6 +607,35 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         _, errors = check_snapshot_refresh.load_removals(
             os.path.join(DEP_DIR, "nvd-snapshot-removals.json"))
         self.assertEqual(errors, [])
+
+    def test_validate_deps_checks_the_removals_file(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "removals.json")
+        row = {"scope": self.CURL, "id": "CVE-2", "snapshot": "2026-12-12",
+               "reason": "r"}
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        with quiet:
+            self.assertTrue(validate_deps.check_removals_file())
+            for doc in ({"removals": []}, {"about": "x", "removals": [row]}):
+                with open(path, "w") as f:
+                    json.dump(doc, f)
+                self.assertTrue(validate_deps.check_removals_file(path), doc)
+            # Negative controls: each shape fault fails validate-deps.
+            for bad in ({}, {"removals": {}}, [row],
+                        {"removals": [dict(row, reason="")]},
+                        {"removals": [dict(row, snapshot="12/12/2026")]},
+                        {"removals": [{k: v for k, v in row.items()
+                                       if k != "id"}]},
+                        {"removals": ["x"]}):
+                with open(path, "w") as f:
+                    json.dump(bad, f)
+                self.assertFalse(validate_deps.check_removals_file(path), bad)
+            with open(path, "w") as f:
+                f.write("{not json")
+            self.assertFalse(validate_deps.check_removals_file(path))
+            self.assertFalse(validate_deps.check_removals_file(
+                os.path.join(tmp.name, "missing.json")))
 
     def test_added_cpe_name_accepted(self):
         new = self.doc()
@@ -671,9 +720,24 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
                 [lossy, cur, "--removals", rm]), 1)
             stale = os.path.join(tmp.name, "stale.json")
             with open(stale, "w") as f:
-                json.dump(self.doc(generated="2020-01-01T00:00:00Z"), f)
-            self.assertEqual(check_snapshot_refresh.main([stale, cur]), 1)
-            self.assertEqual(check_snapshot_refresh.main([stale, cur, "--pr"]), 0)
+                json.dump(self.doc(generated="2026-11-01T00:00:00Z"), f)
+            older = os.path.join(tmp.name, "older.json")
+            with open(older, "w") as f:
+                json.dump(self.doc(generated="2026-10-01T00:00:00Z"), f)
+            self.assertEqual(check_snapshot_refresh.main([stale, older]), 1)
+            self.assertEqual(
+                check_snapshot_refresh.main([stale, older, "--pr"]), 0)
+            # Backdated below the base: rejected, even with every drop
+            # listed for the backdated date.
+            self.assertEqual(check_snapshot_refresh.main([stale, cur, "--pr"]), 1)
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="2026-11-01T00:00:00Z",
+                                   curl=("CVE-1",)), f)
+            removals((self.CURL, "CVE-2", "2026-11-01"))
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--pr", "--removals", rm]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, older, "--pr", "--removals", rm]), 3)
             link = os.path.join(tmp.name, "link.json")
             os.symlink(new, link)
             self.assertEqual(check_snapshot_refresh.main([link, cur]), 1)
