@@ -752,5 +752,343 @@ class ValidateStaleTest(unittest.TestCase):
         self.assertTrue(ok, err)
 
 
+LIBEVENT_CPE = "cpe:2.3:a:libevent_project:libevent"
+LIBEVENT_2112 = "5df3037d10556bfcb675bc73e516978b75fc7bc7"
+LIBEVENT_FIXTURE = os.path.join(HERE, "testdata",
+                                "osv-libevent-2.1.12-stable.json")
+LIBEVENT_8 = ["CVE-2026-63379", "CVE-2026-63381", "CVE-2026-63382",
+              "CVE-2026-63383", "CVE-2026-63384", "CVE-2026-63385",
+              "CVE-2026-63387", "CVE-2026-63388"]
+
+
+def osv_rec(oid, aliases=(), cvss=None, label=None):
+    r = {"id": oid, "published": "2026-10-01T00:00:00Z", "summary": oid}
+    if aliases:
+        r["aliases"] = list(aliases)
+    if cvss:
+        r["cvss_v3"] = cvss
+    if label:
+        r["severity_label"] = label
+    return r
+
+
+class OsvSeverityTest(unittest.TestCase):
+    def test_cvss3_base_scores(self):
+        for vec, score in (
+                ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", 9.8),
+                ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", 10.0),
+                ("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N", 5.5),
+                ("CVSS:3.0/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", 6.1),
+                ("CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:H", 7.0),
+                ("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:N", 0.0)):
+            self.assertEqual(cve_scan.cvss3_base_score(vec), score, vec)
+        self.assertIsNone(cve_scan.cvss3_base_score("CVSS:4.0/AV:N"))
+        self.assertIsNone(cve_scan.cvss3_base_score("CVSS:3.1/AV:Q"))
+
+    def test_order_v3_then_label_then_fallback(self):
+        both = osv_rec("A", cvss="CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+                       label="CRITICAL")
+        self.assertEqual(cve_scan.osv_record_severity(both),
+                         (5.5, "MEDIUM", "cvss_v3"))
+        self.assertEqual(cve_scan.osv_record_severity(osv_rec("B", label="MODERATE")),
+                         (4.0, "MODERATE", "label"))
+        self.assertEqual(cve_scan.osv_record_severity(osv_rec("C")),
+                         (7.0, "HIGH", "fallback"))
+
+    def test_minimize_reads_ecosystem_label_and_v3(self):
+        raw = {"id": "OSV-1", "published": "p", "summary": "s\nmore",
+               "modified": "m", "details": "long",
+               "severity": [{"type": "CVSS_V4", "score": "CVSS:4.0/AV:N"}],
+               "affected": [{"ecosystem_specific": {"severity": "MEDIUM"},
+                             "severity": [{"type": "CVSS_V3",
+                                           "score": "CVSS:3.1/AV:N"}]}]}
+        self.assertEqual(cve_scan.minimize_osv_record(raw), {
+            "id": "OSV-1", "published": "p", "summary": "s",
+            "cvss_v3": "CVSS:3.1/AV:N", "severity_label": "MEDIUM"})
+
+
+class OsvRefTest(unittest.TestCase):
+    def test_templates(self):
+        f = cve_scan.osv_ref_for
+        self.assertEqual(f({"osv_ref": "release-{version}"}, "2.1.13-stable"),
+                         "release-2.1.13-stable")
+        self.assertEqual(f({"osv_ref": "curl-{version_us}"}, "8.24.0"),
+                         "curl-8_24_0")
+        self.assertEqual(f({"osv_ref": "{snapshot_commit}"},
+                           "1.2.0-260930-42a2ed4.envoy"), "42a2ed4")
+        self.assertIsNone(f({"osv_ref": "{snapshot_commit}"}, "1.2.0"))
+        self.assertEqual(f({}, LIBEVENT_2112), LIBEVENT_2112)
+        self.assertIsNone(f({}, "1.2.0"))
+        self.assertIsNone(f({"osv_ref": "{nope}"}, "1.2.0"))
+
+    def test_resolve_full_commit_needs_no_network(self):
+        with mock.patch.object(cve_scan.subprocess, "run") as run:
+            self.assertEqual(cve_scan.resolve_commit("https://x/y", LIBEVENT_2112),
+                             LIBEVENT_2112)
+            run.assert_not_called()
+
+    def test_resolve_tag_prefers_peeled_commit(self):
+        out = (f"4f12382b2c39aaed023677ce8b8efa31cb53f964\trefs/tags/t\n"
+               f"{LIBEVENT_2112}\trefs/tags/t^{{}}\n")
+        done = mock.Mock(stdout=out)
+        with mock.patch.object(cve_scan.subprocess, "run", return_value=done):
+            self.assertEqual(cve_scan.resolve_commit("https://x/y", "t"),
+                             LIBEVENT_2112)
+        with mock.patch.object(cve_scan.subprocess, "run",
+                               return_value=mock.Mock(stdout="")):
+            with self.assertRaises(cve_scan.OsvFeedError):
+                cve_scan.resolve_commit("https://x/y", "t")
+
+
+class EvaluateOsvTest(unittest.TestCase):
+    def ev(self, records, nvd_ids=(), ignores=None, osv_ignores=None,
+           version="1.0", floor=4.0):
+        return cve_scan.evaluate_osv("dep", version, records, set(nvd_ids),
+                                     floor, ignores or {}, osv_ignores or {})
+
+    def test_dedupe_against_nvd_by_id_and_alias(self):
+        o = self.ev([osv_rec("CVE-1"), osv_rec("GHSA-x", aliases=["CVE-2"]),
+                     osv_rec("OSV-3")], nvd_ids={"CVE-1", "CVE-2"})
+        self.assertEqual(o["deduped"], ["CVE-1", "GHSA-x"])
+        self.assertEqual([f["cve"] for f in o["findings"]], ["OSV-3"])
+
+    def test_floor_and_withdrawn(self):
+        low = osv_rec("L", label="LOW")
+        gone = dict(osv_rec("W"), withdrawn="2026-11-01T00:00:00Z")
+        o = self.ev([low, gone])
+        self.assertEqual(o["findings"], [])
+        self.assertEqual(o["fallback"], [])
+
+    def test_cve_ignore_applies_by_alias(self):
+        ign = {("CVE-2", "dep"): {"cve": "CVE-2", "dep": "dep",
+                                  "justification": "j"}}
+        o = self.ev([osv_rec("GHSA-x", aliases=["CVE-2"])], ignores=ign)
+        self.assertEqual(o["findings"], [])
+        self.assertEqual(o["cve_ignores_used"], ["CVE-2"])
+
+    def test_osv_ignore_is_pin_exact(self):
+        ign = {("OSV-3", "dep"): {"id": "OSV-3", "dep": "dep",
+                                  "pinned_version": "1.0",
+                                  "justification": "j"}}
+        o = self.ev([osv_rec("OSV-3")], osv_ignores=ign)
+        self.assertEqual(o["findings"], [])
+        self.assertEqual(o["osv_ignores_used"], ["OSV-3"])
+        o = self.ev([osv_rec("OSV-3")], osv_ignores=ign, version="1.1")
+        self.assertEqual([f["cve"] for f in o["findings"]], ["OSV-3"])
+        self.assertEqual(o["osv_ignores_inapplicable"], ["OSV-3"])
+
+    def test_upstream_feed_retires_by_alias(self):
+        o = cve_scan.evaluate_osv(
+            "curl", "8.22.0", [osv_rec("GHSA-c", aliases=["CVE-2026-19931"])],
+            set(), 4.0, {}, {}, feed_index(), FEED_URL)
+        self.assertEqual(o["findings"], [])
+        self.assertEqual([f["cve"] for f in o["fixed_in_pin"]], ["GHSA-c"])
+
+
+class OsvLibeventControlTest(unittest.TestCase):
+    """Negative control: libevent at its old 2.1.12-stable pin, with an NVD
+    snapshot that has NO analysis for the 2026 CVEs (the CPE lists none of
+    them), finds all eight through OSV by commit."""
+
+    def setUp(self):
+        cpe_map = {"libevent": {"cpe": LIBEVENT_CPE,
+                                "release_date": "2020-07-05",
+                                "osv_git": "https://github.com/libevent/libevent",
+                                "osv_ref": "release-{version}"}}
+        for target, value in (
+                ("load_cpe_map", lambda *a, **k: cpe_map),
+                ("load_ignores", lambda *a, **k: {}),
+                ("load_osv_ignores", lambda *a, **k: {}),
+                ("load_cpp_deps", lambda: [("libevent", "2.1.12-stable")])):
+            p = mock.patch.object(cve_scan, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+        with open(LIBEVENT_FIXTURE) as f:
+            records = json.load(f)
+        self.cpes = {LIBEVENT_CPE: []}
+        self.osv = {
+            "pins": {"libevent": {
+                "pin": "2.1.12-stable", "ref": "release-2.1.12-stable",
+                "repo": "https://github.com/libevent/libevent",
+                "commit": LIBEVENT_2112}},
+            "commits": {LIBEVENT_2112: records}}
+
+    def test_finds_the_eight(self):
+        results, _ = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)
+        r = results[0]
+        self.assertNotIn("error", r)
+        self.assertEqual(r["candidate_cves"], 0)
+        self.assertEqual(sorted(f["cve"] for f in r["findings"]), LIBEVENT_8)
+        # Six records carry only a CVSS v4 vector: gated as HIGH, and named.
+        self.assertEqual(r["severity_fallback"], LIBEVENT_8[:6])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            total = cve_scan.print_table(results, "medium", fail_on="medium")
+        self.assertEqual(total, 8)
+        self.assertIn("Severity fallback (6)", buf.getvalue())
+        self.assertIn("libevent CVE-2026-63379", buf.getvalue())
+
+    def test_nvd_listing_wins(self):
+        self.cpes[LIBEVENT_CPE] = [nvd("CVE-2026-63379", 9.8)]
+        results, _ = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)
+        self.assertEqual(results[0]["osv_deduped"], ["CVE-2026-63379"])
+        self.assertEqual(len(results[0]["findings"]), 8)
+
+    def test_pin_bump_without_rebuild_fails_closed(self):
+        with mock.patch.object(cve_scan, "load_cpp_deps",
+                               lambda: [("libevent", "2.1.13-stable")]):
+            results, _ = cve_scan.scan(snapshot=self.cpes,
+                                       snapshot_osv=self.osv)
+        self.assertIn("pin or its osv_git/osv_ref changed", results[0]["error"])
+
+    def test_snapshot_without_osv_fails_closed(self):
+        results, _ = cve_scan.scan(snapshot=self.cpes)
+        self.assertIn("no OSV entry for libevent", results[0]["error"])
+
+    def test_build_snapshot_round_trip(self):
+        raw = [{"id": "OSV-9", "published": "p", "modified": "m",
+                "affected": [{"ecosystem_specific": {"severity": "HIGH"}}]}]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "snap.json")
+            cve_scan.build_snapshot({LIBEVENT_CPE: []}, path, osv={
+                "pins": self.osv["pins"], "commits": {LIBEVENT_2112: raw}})
+            got = cve_scan.load_snapshot_osv(path)
+            with open(path) as f:
+                self.assertEqual(json.load(f)["schema"], 3)
+        self.assertEqual(got["pins"], self.osv["pins"])
+        self.assertEqual(got["commits"][LIBEVENT_2112], [
+            {"id": "OSV-9", "published": "p", "severity_label": "HIGH"}])
+
+
+class OsvCommittedTreeTest(unittest.TestCase):
+    """The committed snapshot, cpe-map.yaml and osv-ignore.yaml."""
+
+    def scan(self, dep, **kw):
+        cpes, feeds = cve_scan.load_snapshot_doc()
+        results, _ = cve_scan.scan(deps_subset={dep}, snapshot=cpes,
+                                   snapshot_feeds=feeds,
+                                   snapshot_osv=cve_scan.load_snapshot_osv(),
+                                   **kw)
+        return results[0]
+
+    def test_suppressed_at_the_current_pin(self):
+        r = self.scan("libjpeg-turbo")
+        self.assertNotIn("error", r)
+        self.assertEqual(r["findings"], [])
+        self.assertEqual(r["osv_ignores_used"], ["OSV-2026-1068"])
+
+    def test_removing_the_osv_ignore_entry_reports_it(self):
+        # Negative control: without its osv-ignore.yaml entry the record is
+        # a finding again.
+        kept = {k: v for k, v in cve_scan.load_osv_ignores().items()
+                if k[0] != "OSV-2026-1068"}
+        with mock.patch.object(cve_scan, "load_osv_ignores",
+                               lambda *a, **k: kept):
+            r = self.scan("libjpeg-turbo")
+        self.assertEqual([f["cve"] for f in r["findings"]], ["OSV-2026-1068"])
+
+    def test_pin_bump_fails_closed_in_main(self):
+        # Negative control: a pin bump without a rebuilt snapshot fails the
+        # blocking scan, as an evaluation error.
+        deps = [(n, "3.1.5" if n == "libjpeg-turbo" else v)
+                for n, v in cve_scan.load_cpp_deps()]
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cve_scan, "load_cpp_deps", lambda: deps), \
+                mock.patch.object(cve_scan, "check_snapshot_age",
+                                  return_value=("ok", "")), \
+                mock.patch.object(sys, "argv", [
+                    "cve_scan.py", "--snapshot", "--fail-on", "medium",
+                    "--json", os.path.join(d, "r.json")]):
+            out, errs = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(errs):
+                rc = cve_scan.main()
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL (fail-closed)", errs.getvalue())
+        self.assertIn("libjpeg-turbo", errs.getvalue())
+        self.assertIn("no OSV entry for libjpeg-turbo 3.1.5", out.getvalue())
+
+
+class ValidateOsvIgnoreTest(unittest.TestCase):
+    def check(self, osv_ignores, pins=None):
+        pins = pins or dict(cve_scan.load_cpp_deps())
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            ok = validate_deps.check_osv_ignores(
+                osv_ignores, pins, cve_scan.load_cpe_map(),
+                cve_scan.SNAPSHOT_PATH)
+        return ok, buf.getvalue()
+
+    def test_committed_entries_pass(self):
+        ok, err = self.check(cve_scan.load_osv_ignores())
+        self.assertTrue(ok, err)
+
+    def test_moved_pin_is_inconsistent(self):
+        pins = dict(cve_scan.load_cpp_deps(), **{"pcre2": "10.50"})
+        ok, err = self.check(cve_scan.load_osv_ignores(), pins)
+        self.assertFalse(ok)
+        self.assertIn("OSV-2026-343 (pcre2) is INCONSISTENT", err)
+
+    def test_entry_matching_nothing_is_stale(self):
+        ign = {("OSV-2099-1", "pcre2"): {"id": "OSV-2099-1", "dep": "pcre2",
+                                         "pinned_version": "10.49",
+                                         "justification": "j"}}
+        ok, err = self.check(ign)
+        self.assertFalse(ok)
+        self.assertIn("OSV-2099-1 (pcre2) is STALE", err)
+
+    def test_unknown_dep(self):
+        ign = {("OSV-1", "optipng"): {"id": "OSV-1", "dep": "optipng",
+                                      "pinned_version": "0.7.8",
+                                      "justification": "j"}}
+        ok, err = self.check(ign)
+        self.assertFalse(ok)
+        self.assertIn("with an osv_git", err)
+
+    def test_loader_requires_pinned_version(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            f.write('ignores:\n  - id: "OSV-1"\n    dep: "pcre2"\n'
+                    '    justification: "j"\n')
+        self.addCleanup(os.unlink, f.name)
+        with contextlib.redirect_stderr(io.StringIO()) as buf, \
+                self.assertRaises(SystemExit):
+            cve_scan.load_osv_ignores(f.name)
+        self.assertIn("no pinned_version", buf.getvalue())
+
+
+class OsvRefreshCheckTest(unittest.TestCase):
+    NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+
+    def doc(self, ids=("A", "B"), pin="1.0", commit="c1"):
+        return {"schema": 3, "generated": "2026-12-12T06:00:00Z",
+                "cpes": {"cpe:2.3:a:x:y": [nvd("CVE-1")]},
+                "osv_pins": {"dep": {"pin": pin, "commit": commit}},
+                "osv_commits": {commit: [{"id": i} for i in ids]}}
+
+    def problems(self, new, cur=None):
+        return check_snapshot_refresh.check(new, cur or self.doc(),
+                                            now=self.NOW)
+
+    def test_same_or_grown_accepted(self):
+        self.assertEqual(self.problems(self.doc()), [])
+        self.assertEqual(self.problems(self.doc(ids=("A", "B", "C"))), [])
+
+    def test_lost_record_rejected(self):
+        p = self.problems(self.doc(ids=("A",)))
+        self.assertTrue(any("record(s) dropped: B" in x for x in p), p)
+
+    def test_moved_pin_accepted_dropped_pin_rejected(self):
+        self.assertEqual(self.problems(self.doc(ids=(), pin="1.1",
+                                                commit="c2")), [])
+        new = self.doc()
+        del new["osv_pins"]["dep"]
+        self.assertIn("OSV dep: pin dropped", self.problems(new))
+
+    def test_pin_without_records_rejected(self):
+        new = self.doc()
+        new["osv_commits"] = {}
+        self.assertTrue(any("no records" in x for x in self.problems(new)))
+
+
 if __name__ == "__main__":
     unittest.main()

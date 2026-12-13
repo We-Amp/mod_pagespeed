@@ -46,17 +46,24 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    `cpe-map.yaml`): see [Upstream OSV feeds](#upstream-osv-feeds-fixed-in-pin)
    below.
 
-4. **Suppress** ([`cve-ignore.yaml`](cve-ignore.yaml)): a VEX-with-justification
+4. **Add OSV records for the pinned commit** (`osv_git` in `cpe-map.yaml`):
+   see [OSV by commit](#osv-by-commit) below. This is the only source for a
+   dep with `cpe: "N/A"`, and it catches CVEs NVD has not analysed yet.
+
+5. **Suppress** ([`cve-ignore.yaml`](cve-ignore.yaml)): a VEX-with-justification
    ignore-list. Every entry **requires** a `justification` — the scanner rejects
    entries without one. This is the durable record of every "not affected"
    decision for the C++ surface (the analog of `sbom/*.vex.json` for grype). An
    entry may carry `fixed_in: "<version>"`: it then applies only while the
-   pinned version is `>= fixed_in`.
+   pinned version is `>= fixed_in`. OSV records without a CVE id are suppressed
+   in [`osv-ignore.yaml`](osv-ignore.yaml), where every entry holds for one
+   exact `pinned_version` only.
 
-5. **Gate on completeness** ([`validate-deps.py`](validate-deps.py)): fails if any
+6. **Gate on completeness** ([`validate-deps.py`](validate-deps.py)): fails if any
    dep in `repositories.bzl` lacks a `cpe` + `release_date` (or an explicit
-   `cpe: "N/A"` + justification). A new C++ dep therefore **cannot land
-   unscanned**. This is the anti-drift guard, and it runs offline on every
+   `cpe: "N/A"` + justification), or that names no OSV source (`osv_git`, or
+   `osv_none` with a reason; an `N/A` dep must have `osv_git`). A new C++ dep
+   therefore **cannot land unscanned**. This is the anti-drift guard, and it runs offline on every
    PR/push. It also fails on a `fixed_in` ignore entry that is above the pin
    (inconsistent), and on **any** ignore entry that no longer suppresses a
    finding in the committed snapshot (stale), the same rule as a stale
@@ -101,6 +108,43 @@ the `fixed_in` field on an ignore entry is the lighter tool: it stops applying
 if the pin ever drops below the fix, and `validate-deps.py` flags it once it
 suppresses nothing (as it does for every entry).
 
+## OSV by commit
+
+NVD's CPE search misses two things: deps with no CPE at all (re2, zlib-ng,
+ada, libpsl, ed25519, the googleurl copy, Cyclone), and CVEs NVD has not
+analysed yet, which carry no CPE configuration and so match nothing. OSV.dev
+covers both for any dep with a public git repository: its GIT ecosystem
+records affected commit ranges, so a query for the pinned commit returns the
+records whose range contains it, and none that the pin already fixes.
+
+`cpe-map.yaml` names the repository (`osv_git`) and, unless the pin is a full
+commit, the tag template (`osv_ref`, e.g. `release-{version}` for libevent,
+`curl-{version_us}` for curl). The refresh resolves the tag with
+`git ls-remote` (peeling annotated tags) and queries `api.osv.dev/v1/query`
+by commit. A dep with no usable git repository says why in `osv_none`
+(optipng: SourceForge tarballs only); it is matched through NVD alone.
+
+Each OSV record then goes through, in order:
+
+1. **Dedupe:** if NVD already lists its id or a CVE alias under the dep's CPE,
+   the NVD path decides (date filter, upstream feed, `cve-ignore.yaml`).
+2. **Severity:** the record's CVSS v3 vector gives the score; without one,
+   its severity label (OSS-Fuzz and GitHub advisories carry one); without
+   either (a CVSS v4-only or unscored record) it is gated as **HIGH**. The
+   report names every record gated through that fallback.
+3. **Retirements:** the upstream feed and `cve-ignore.yaml` by CVE alias, and
+   `osv-ignore.yaml` by id or alias at the exact `pinned_version`.
+
+There is no release-date filter: the commit range is already version-precise.
+
+The snapshot stores the result keyed by commit (`osv_pins`: dep → pin, tag,
+repository, commit; `osv_commits`: commit → pruned records with id, aliases,
+published, summary, CVSS v3 vector and severity label), refreshed with the NVD
+data under the same `generated` stamp and age rules. The per-PR scan is
+offline and **fails closed**: a dep whose current pin (or `osv_git`/`osv_ref`)
+does not match its snapshot entry, i.e. a bump without a snapshot rebuild,
+is an evaluation error and fails `--fail-on`.
+
 ## The reproducible NVD snapshot (per-PR offline matching)
 
 Hitting NVD live is slow and non-reproducible: unauthenticated callers are
@@ -115,7 +159,9 @@ seconds**:
 > `Rejected`), the English description, and the single highest-priority CVSS
 > base score + severity. Since schema 2 it also carries `osv_feeds`: each
 > upstream OSV feed named in `cpe-map.yaml`, pruned to record id, CVE aliases
-> and SEMVER range events (a schema-1 file still loads, without feeds). ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
+> and SEMVER range events (a schema-1 file still loads, without feeds). Since
+> schema 3 it carries the [OSV by commit](#osv-by-commit) records
+> (`osv_pins`, `osv_commits`). ~300 KB for the 19 CPE'd deps / ~380 CVEs. Deterministic
 > (sorted CPE keys, CVEs sorted by id, `sort_keys`, trailing newline) so the
 > daily refresh produces a clean diff and a re-run reproduces byte-for-byte.
 
@@ -186,7 +232,8 @@ equal what a (slow) live scan would have produced from the same snapshot date.
 | `cve_scan.py` | NVD matcher (fetch + cache + snapshot + date-filter + report) | per-PR (snapshot), nightly (live report), weekly (snapshot refresh PR) |
 | `nvd-snapshot.json` | committed compact NVD mirror (per-CPE minimal CVE records) | **committed**; refreshed weekly by a reviewed PR, scanned per-PR |
 | `cve-ignore.yaml` | VEX-style suppression list (justification mandatory, optional `fixed_in`) | read by `cve_scan.py` |
-| `validate-deps.py` | completeness / anti-drift gate, `fixed_in` consistency, staleness of every ignore entry | **every PR/push** (fast, offline) |
+| `osv-ignore.yaml` | suppression list for OSV records (justification and exact `pinned_version` mandatory) | read by `cve_scan.py` |
+| `validate-deps.py` | completeness / anti-drift gate (CPE and OSV source), `fixed_in` and `pinned_version` consistency, staleness of every ignore entry | **every PR/push** (fast, offline) |
 | `../../test/tools/dependency/cve_scan_test.py` | unit tests (version order, OSV rule, fallback, `fixed_in`, stale entries) | **every PR/push** touching this surface |
 | `.cve-cache/` | cached raw NVD responses + JSON report | gitignored, never committed |
 

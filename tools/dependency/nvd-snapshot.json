@@ -11382,6 +11382,51 @@
   ]
  },
  "generated": "2026-12-12T04:50:22Z",
+ "osv_commits": {
+  "12731092979c6d07f42da27da673a9f6c7b13586": [],
+  "1be298e1bd68957e4cd352e1f676f00e07dcfb57": [],
+  "2065f4ded0558c6f89fee67c8e5228feb4eb960e": [],
+  "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25": [],
+  "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03": [],
+  "3b624af45b86646a20b11a9ff803aeae588cdee6": [],
+  "427ec40cc8edc545253289232e885708c409e5ea": [],
+  "42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa": [],
+  "44241952659c5db27da3d9db85d910c2b6904216": [],
+  "6f9d7c1373262c541324a16a358785b33ef116cf": [
+   {
+    "id": "OSV-2026-343",
+    "published": "2026-03-03T00:19:45.153716Z",
+    "severity_label": "HIGH",
+    "summary": "Heap-buffer-overflow in pcre2_compile_32"
+   }
+  ],
+  "75f282df6bdc87dcb8c1e0b25065915cbe1b4a28": [],
+  "79524ddd08a4ec981b7fea76afd08ee05f83755d": [],
+  "79ddfb460847999b807cba76d04e73891f29c6ee": [],
+  "86af01fdec40c31d025c495a4aa303c4126b2fd0": [],
+  "89e2973c754a9c02a49974d839779b151e95afd6": [],
+  "9217719d3a58633923b096af4c1d50d304768a64": [
+   {
+    "id": "OSV-2026-1068",
+    "published": "2026-07-28T07:15:29.610817Z",
+    "severity_label": "MEDIUM",
+    "summary": "UNKNOWN READ in jpeg_abort"
+   }
+  ],
+  "927f5d53caf8111721e734cf24724686bb745f55": [],
+  "92d18858b417309f6bdee6bce464a4f3d6a375fd": [],
+  "a4d7a715337ded4451fec90ff8ce79728e04126c": [],
+  "b1f19fab4aebe607805620d25a5e42566ce46a0e": [],
+  "ba4c49a205408845834b1648ad23c15ee09f722b": [],
+  "bad0c4dbde7d8b9bb116002fe10235c663949730": [],
+  "bd2a0d9ed676183212e3d998800fa1429ea4921c": [],
+  "c5240fc79fe5c2407e10afd35f5505ef6333ea49": [],
+  "cd952f49f95bb27154ae77dbb103032d95f6e580": [],
+  "d7a4f5be56969ebb5d2f9d093e17eb39dd016693": [],
+  "e6c272102e0554e02c1bb317edff927ee56c7d0b": [],
+  "e84766b621302deca6061aa5687a24e73bfaabbe": [],
+  "eb1f0c8ebd4f9633c327f595746933da6349dded": []
+ },
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
    {
@@ -17548,6 +17593,182 @@
    }
   ]
  },
- "schema": 2,
+ "osv_pins": {
+  "abseil-cpp": {
+   "commit": "2065f4ded0558c6f89fee67c8e5228feb4eb960e",
+   "pin": "20260817.0",
+   "ref": "20260817.0",
+   "repo": "https://github.com/abseil/abseil-cpp"
+  },
+  "ada": {
+   "commit": "75f282df6bdc87dcb8c1e0b25065915cbe1b4a28",
+   "pin": "4.1.1",
+   "ref": "v4.1.1",
+   "repo": "https://github.com/ada-url/ada"
+  },
+  "aom": {
+   "commit": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "pin": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "ref": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "repo": "https://aomedia.googlesource.com/aom"
+  },
+  "apr": {
+   "commit": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "pin": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "ref": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "repo": "https://github.com/apache/apr"
+  },
+  "apr-util": {
+   "commit": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "pin": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "ref": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "repo": "https://github.com/apache/apr-util"
+  },
+  "boringssl": {
+   "commit": "427ec40cc8edc545253289232e885708c409e5ea",
+   "pin": "0.20260929.0",
+   "ref": "0.20260929.0",
+   "repo": "https://github.com/google/boringssl"
+  },
+  "curl": {
+   "commit": "e84766b621302deca6061aa5687a24e73bfaabbe",
+   "pin": "8.24.0",
+   "ref": "curl-8_24_0",
+   "repo": "https://github.com/curl/curl"
+  },
+  "cyclone": {
+   "commit": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "pin": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "ref": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "repo": "https://github.com/We-Amp/cyclone-cache"
+  },
+  "dav1d": {
+   "commit": "42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa",
+   "pin": "1.5.1",
+   "ref": "1.5.1",
+   "repo": "https://github.com/videolan/dav1d"
+  },
+  "ed25519": {
+   "commit": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "pin": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "ref": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "repo": "https://github.com/orlp/ed25519"
+  },
+  "envoy": {
+   "commit": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "pin": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "ref": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "repo": "https://github.com/envoyproxy/envoy"
+  },
+  "fmt": {
+   "commit": "1be298e1bd68957e4cd352e1f676f00e07dcfb57",
+   "pin": "12.2.0",
+   "ref": "12.2.0",
+   "repo": "https://github.com/fmtlib/fmt"
+  },
+  "giflib": {
+   "commit": "44241952659c5db27da3d9db85d910c2b6904216",
+   "pin": "5.2.2",
+   "ref": "5.2.2",
+   "repo": "https://git.code.sf.net/p/giflib/code"
+  },
+  "gurl": {
+   "commit": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "pin": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "ref": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "repo": "https://github.com/google/gurl"
+  },
+  "hiredis": {
+   "commit": "bad0c4dbde7d8b9bb116002fe10235c663949730",
+   "pin": "1.3.1",
+   "ref": "v1.3.1",
+   "repo": "https://github.com/redis/hiredis"
+  },
+  "jsoncpp": {
+   "commit": "89e2973c754a9c02a49974d839779b151e95afd6",
+   "pin": "1.9.6",
+   "ref": "1.9.6",
+   "repo": "https://github.com/open-source-parsers/jsoncpp"
+  },
+  "libavif": {
+   "commit": "c5240fc79fe5c2407e10afd35f5505ef6333ea49",
+   "pin": "1.4.2",
+   "ref": "v1.4.2",
+   "repo": "https://github.com/AOMediaCodec/libavif"
+  },
+  "libevent": {
+   "commit": "79ddfb460847999b807cba76d04e73891f29c6ee",
+   "pin": "2.1.13-stable",
+   "ref": "release-2.1.13-stable",
+   "repo": "https://github.com/libevent/libevent"
+  },
+  "libjpeg-turbo": {
+   "commit": "9217719d3a58633923b096af4c1d50d304768a64",
+   "pin": "3.1.4.1",
+   "ref": "3.1.4.1",
+   "repo": "https://github.com/libjpeg-turbo/libjpeg-turbo"
+  },
+  "libmemcached": {
+   "commit": "92d18858b417309f6bdee6bce464a4f3d6a375fd",
+   "pin": "1.1.4",
+   "ref": "1.1.4",
+   "repo": "https://github.com/awesomized/libmemcached"
+  },
+  "libpng": {
+   "commit": "cd952f49f95bb27154ae77dbb103032d95f6e580",
+   "pin": "1.6.59",
+   "ref": "v1.6.59",
+   "repo": "https://github.com/glennrp/libpng"
+  },
+  "libpsl": {
+   "commit": "ba4c49a205408845834b1648ad23c15ee09f722b",
+   "pin": "0.21.5",
+   "ref": "0.21.5",
+   "repo": "https://github.com/rockdaboot/libpsl"
+  },
+  "libwebp": {
+   "commit": "a4d7a715337ded4451fec90ff8ce79728e04126c",
+   "pin": "1.5.0",
+   "ref": "v1.5.0",
+   "repo": "https://github.com/webmproject/libwebp"
+  },
+  "nginx": {
+   "commit": "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+   "pin": "1.30.9",
+   "ref": "release-1.30.9",
+   "repo": "https://github.com/nginx/nginx"
+  },
+  "pcre2": {
+   "commit": "6f9d7c1373262c541324a16a358785b33ef116cf",
+   "pin": "10.49",
+   "ref": "pcre2-10.49",
+   "repo": "https://github.com/PCRE2Project/pcre2"
+  },
+  "protobuf": {
+   "commit": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "pin": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "ref": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "repo": "https://github.com/protocolbuffers/protobuf"
+  },
+  "re2": {
+   "commit": "927f5d53caf8111721e734cf24724686bb745f55",
+   "pin": "2025-11-05",
+   "ref": "2025-11-05",
+   "repo": "https://github.com/google/re2"
+  },
+  "spdlog": {
+   "commit": "79524ddd08a4ec981b7fea76afd08ee05f83755d",
+   "pin": "1.17.0",
+   "ref": "v1.17.0",
+   "repo": "https://github.com/gabime/spdlog"
+  },
+  "zlib-ng": {
+   "commit": "12731092979c6d07f42da27da673a9f6c7b13586",
+   "pin": "2.3.3",
+   "ref": "2.3.3",
+   "repo": "https://github.com/zlib-ng/zlib-ng"
+  }
+ },
+ "schema": 3,
  "source": "https://services.nvd.nist.gov/rest/json/cves/2.0"
 }
