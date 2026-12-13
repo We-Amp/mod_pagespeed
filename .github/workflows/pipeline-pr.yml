@@ -226,7 +226,8 @@ jobs:
             if grep -qE "(\.lds\$)|^(MODULE\.bazel|bazel/repositories\.bzl|bazel/extensions\.bzl|tools/assert-serf-removed\.sh|third_party/|${wf})" "${changed}"; then
               serf=true
             fi
-            if grep -qE "^(bazel/repositories\.bzl|MODULE\.bazel|tools/dependency/|test/tools/dependency/|tools/generate-sbom\.py|tools/bzlmod_versions\.py|${wf})" "${changed}"; then
+            # validate-deps parses every .bzl and MODULE.bazel for declarations.
+            if grep -qE "(\.bzl\$)|((^|/)MODULE\.bazel\$)|^(tools/dependency/|test/tools/dependency/|tools/generate-sbom\.py|tools/bzlmod_versions\.py|${wf})" "${changed}"; then
               cve=true
             fi
             if grep -qE "^(install/|${wf})" "${changed}"; then
