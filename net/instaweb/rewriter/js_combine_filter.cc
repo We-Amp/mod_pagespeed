@@ -900,20 +900,36 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
     return;
   }
 
-  // The combined element is a bare <script>, so any attribute other than
-  // src, type and charset would be lost. nomodule would make a legacy bundle
-  // run in modern browsers; id, data-* and crossorigin carry meaning the page
-  // depends on (document.currentScript, CORS mode). Like combine_css, treat
-  // any other attribute as a barrier.
+  // The combined element is a bare <script>, so an attribute the browser
+  // or the page acts on would be lost. nomodule is a barrier: without it a
+  // legacy bundle runs in modern browsers too. So are crossorigin (the CORS
+  // mode of the fetch), nonce (a nonce-based CSP already stops combining
+  // above; this also covers a policy the filter has not seen) and data-*
+  // attributes, which document.currentScript.dataset readers depend on.
+  // Attributes that change nothing about how the combined code runs are
+  // ignored, so that the ids and hints common CMSes put on every script do
+  // not turn combining off.
+  static const char* const kIgnorableAttributes[] = {
+      "src",          "type",           "charset",          "language",
+      "id",           "class",          "referrerpolicy",   "fetchpriority",
+      "data-cfasync", "data-noptimize", "data-no-optimize", "data-wp-strategy",
+  };
   for (const HtmlElement::Attribute& attr : element->attributes()) {
-    switch (attr.keyword()) {
-      case HtmlName::kSrc:
-      case HtmlName::kType:
-      case HtmlName::kCharset:
+    const StringPiece name = attr.name_str();
+    if (StringCaseEqual(name, "nomodule")) {
+      NextCombination();
+      return;
+    }
+    bool ignorable = false;
+    for (const char* ignorable_name : kIgnorableAttributes) {
+      if (StringCaseEqual(name, ignorable_name)) {
+        ignorable = true;
         break;
-      default:
-        NextCombination();
-        return;
+      }
+    }
+    if (!ignorable) {
+      NextCombination();
+      return;
     }
   }
 
