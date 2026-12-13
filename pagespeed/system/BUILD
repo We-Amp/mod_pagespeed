@@ -362,7 +362,7 @@ cc_library(
 # tag, like the other fuzz harnesses; the seed replay also runs as
 # //test/pagespeed/system:daemon_html_path_rules_fuzz_replay_test.
 #   bazel run --config=clang-asan -c opt //pagespeed/system:daemon_html_path_rules_fuzz -- \
-#       test/pagespeed/system/testdata/path_rules_seeds/*
+#       tools/path-rules-corpus/seeds/*
 exports_files(["daemon_html_path_rules_fuzz.cc"])
 
 cc_binary(

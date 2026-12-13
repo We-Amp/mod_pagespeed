@@ -3722,6 +3722,44 @@ TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalPathOnlyWithRules) {
   EXPECT_TRUE(port.rules.empty());
 }
 
+// A page stored under a path not in canonical form is removed once rules
+// are set, counted as removed but not as removed by an off rule.
+TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalRemovalCountsItsOwnReason) {
+  config_.path_rules = PolicyRules("/cart* off");
+  volume_.entries()[{
+      FakeDaemonVolume::Key(kSite, "https://www.example.test/a//page"),
+      kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/a//page";
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+}
+
+// The resolved rule is remembered per engine: two engines with different
+// rules, on one thread, each answer the same path with their own rule.
+TEST_F(DaemonHtmlEngineTest, PolicyMemoIsPerEngine) {
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
+  config_.path_rules = PolicyRules("/other* off /p* off");
+  std::unique_ptr<DaemonHtmlEngine> second = NewEngine();
+  RulePort port;
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ("rule_off", off->Serve(MarkdownRequest(), &port).reason);
+    EXPECT_EQ("rule_off", second->Serve(MarkdownRequest(), &port).reason);
+  }
+  ASSERT_EQ(4u, port.rules.size());
+  EXPECT_EQ(0u, port.rules[0].find("0:"));
+  EXPECT_EQ(0u, port.rules[1].find("1:"));
+  EXPECT_EQ(port.rules[0], port.rules[2]);
+  EXPECT_EQ(port.rules[1], port.rules[3]);
+}
+
 TEST_F(DaemonHtmlEngineTest, PolicyOffLiftedDoesNotResurrect) {
   // While the rule is in force the entry is removed; once it is lifted the
   // page is looked up again and the library decides (here: absent).
@@ -3849,6 +3887,9 @@ class DaemonHtmlPolicyLogTest : public DaemonHtmlEngineTest {
     volume_.entries()[{
         FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
         kPsSentinelOriginal}] = PolicyEntry();
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/a//b"),
+        kPsSentinelOriginal}] = PolicyEntry();
     DaemonHtmlEngine::Deps deps;
     deps.substrate.abi = &abi;
     deps.substrate.cache = &volume_;
@@ -3873,6 +3914,7 @@ class DaemonHtmlPolicyLogTest : public DaemonHtmlEngineTest {
     EXPECT_EQ(0, abi.refused) << minor;
     EXPECT_EQ(0, Counter(&stats_, "daemon_html_log_dropped")) << minor;
     EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off")) << minor;
+    EXPECT_EQ(2, Counter(&stats_, "daemon_html_removed")) << minor;
     return abi.lines;
   }
 };
@@ -3898,6 +3940,7 @@ TEST_F(DaemonHtmlPolicyLogTest, FromNineteenTheLinesNameTheRule) {
   int refuse = 0;
   int invalidated = 0;
   int noncanonical = 0;
+  int noncanonical_invalidated = 0;
   for (const GoogleString& line : lines) {
     if (line.find("action=refuse") != GoogleString::npos &&
         line.find("reason=rule_off") != GoogleString::npos) {
@@ -3911,13 +3954,18 @@ TEST_F(DaemonHtmlPolicyLogTest, FromNineteenTheLinesNameTheRule) {
     }
     if (line.find("reason=rule_noncanonical") != GoogleString::npos) {
       ++noncanonical;
+      if (line.find("action=invalidated") != GoogleString::npos) {
+        ++noncanonical_invalidated;
+      }
       // No rule matched a path that is not in canonical form.
       EXPECT_EQ(GoogleString::npos, line.find("rule=")) << line;
     }
   }
   EXPECT_EQ(1, refuse);
   EXPECT_EQ(1, invalidated);
-  EXPECT_EQ(1, noncanonical);
+  // The refusal and the removal, each under the reason that decided.
+  EXPECT_EQ(2, noncanonical);
+  EXPECT_EQ(1, noncanonical_invalidated);
 }
 
 TEST(DaemonHtmlRuleLogValueTest, IndexDecimalIdZeroPadded) {

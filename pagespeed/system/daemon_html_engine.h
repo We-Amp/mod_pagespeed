@@ -479,8 +479,8 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   // $pagespeed_html_cache.  Never sent to the client.
   virtual void NoteHtmlCacheAnswer(const char* /*answer*/) {}
   // Which DaemonHtmlCachePolicy rule matched this request's path, for the
-  // server's access log: "<index>:<id>" (DaemonHtmlRuleLogValue), never the
-  // pattern.  Apache: the note pagespeed-html-cache-rule; nginx: the
+  // server's access log: "<index>:<id>" (DaemonHtmlRuleLogValue), the
+  // rule's position and a short id.  Apache: the note pagespeed-html-cache-rule; nginx: the
   // variable $pagespeed_html_cache_rule.  Not called when no rule matched.
   virtual void NoteHtmlCacheRule(const GoogleString& /*rule*/) {}
 };
@@ -1214,15 +1214,20 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // HTML cache, nullptr otherwise.
     const char* off_reason = nullptr;
   };
-  PagePolicy ResolvePagePolicy(const DaemonHtmlRequestFacts& facts) const;
+  // Memoized per thread for the last path this engine resolved, so the
+  // lookup, the store and each decision line of one request match once.
+  PagePolicy ResolvePagePolicy(const GoogleString& path) const;
+  PagePolicy MatchPagePolicy(StringPiece path) const;
   // Tells the port, for its access log, which rule matched (none: nothing).
   static void NoteRule(const PagePolicy& page, DaemonHtmlPort* port);
   // Counts and logs a store an off rule (or a non-canonical path) refused.
   void NoteRuleRefused(const DaemonHtmlRequestFacts& facts,
                        const PagePolicy& page, const char* mode);
-  // Removes the page stored for a path an off rule now covers, at a clean
-  // GET: the gates of MaybeRemoveOnRefusal, at most once a minute per key.
-  void RemoveForRule(const DaemonHtmlRequestFacts& facts, DaemonHtmlPort* port);
+  // Removes the page stored for a path the rules now keep out (`reason`
+  // rule_off or rule_noncanonical), at a clean GET: the gates of
+  // MaybeRemoveOnRefusal, at most once a minute per key.
+  void RemoveForRule(const DaemonHtmlRequestFacts& facts, const char* reason,
+                     DaemonHtmlPort* port);
   // The decision line's `rule` value for a request path: the rule that
   // matched, only for a library whose grammar has the key; else empty.
   GoogleString RuleLogField(const GoogleString& path) const;
@@ -1476,6 +1481,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool PurgeSiteForRearm();
 
   Config config_;
+  // Tells this engine's memoized page policies from another's.
+  const uint64 policy_memo_key_;
   Deps deps_;
   DaemonHtmlPurgeOracle oracle_;
   std::unique_ptr<Counters> counters_;

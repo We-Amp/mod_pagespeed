@@ -899,16 +899,11 @@ pagespeed_cc_test(
 
 # The DaemonHtmlCachePolicy fuzz harness over its checked-in seeds: the
 # sanitizer-less floor that runs with the unit tests.
-filegroup(
-    name = "path_rules_seeds",
-    srcs = glob(["testdata/path_rules_seeds/*"]),
-)
-
 cc_test(
     name = "daemon_html_path_rules_fuzz_replay_test",
     srcs = ["//pagespeed/system:daemon_html_path_rules_fuzz.cc"],
-    args = ["$(locations :path_rules_seeds)"],
-    data = [":path_rules_seeds"],
+    args = ["$(locations //tools/path-rules-corpus:seeds)"],
+    data = ["//tools/path-rules-corpus:seeds"],
     linkstatic = True,
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",

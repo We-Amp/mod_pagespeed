@@ -2955,6 +2955,7 @@ jobs:
                 //pagespeed/kernel/html:html_fuzz \
                 //pagespeed/kernel/packs:pack_loader_fuzz \
                 //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+                //pagespeed/system:daemon_html_path_rules_fuzz \
                 //pagespeed/kernel/js:js_minify_fuzz
               B=/workspace/.fuzz-bin
               mkdir -p "$B"
@@ -2962,6 +2963,7 @@ jobs:
               cp -L bazel-bin/pagespeed/kernel/html/html_fuzz "$B/html_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "$B/pack_loader_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "$B/rule_pack_filter_fuzz_replay"
+              cp -L bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "$B/path_rules_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/js/js_minify_fuzz "$B/js_fuzz_replay"
               # The deterministic corpus test: the ASan regression floor.
               bazel --output_user_root=/tmp/bazel-out test ${BAZEL_CONFIG} --config=clang-asan -c opt \
@@ -3012,6 +3014,7 @@ jobs:
               "$B/pack_loader_fuzz_replay" tools/pack-loader-corpus/seeds/* \
                 test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json
               "$B/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
+              "$B/path_rules_fuzz_replay" tools/path-rules-corpus/seeds/*
               python3 tools/js-minify-corpus/generate_synthetic.py \
                 --seed 20260721 --dest "$T/js-synthetic" --shapes 128 --execs 128
               "$B/js_fuzz_replay" --dump_corpus="$T/js-seed"

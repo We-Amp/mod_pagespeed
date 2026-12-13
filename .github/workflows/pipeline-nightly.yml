@@ -2485,7 +2485,7 @@ jobs:
   fuzz-packs:
     permissions:
       contents: read
-    name: Pack loader + filter fuzz (libFuzzer)
+    name: Pack loader + filter + path rules fuzz (libFuzzer)
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
@@ -2586,10 +2586,12 @@ jobs:
           set -euo pipefail
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           mkdir -p "${RUNNER_TEMP}/pack-fuzz-bin"
           cp bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_replay"
           cp bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay"
+          cp bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay"
           EOS
 
       - name: Build the libFuzzer binaries
@@ -2597,16 +2599,20 @@ jobs:
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           # Each harness reads only its own define, so one invocation builds
-          # both; the defines rewrite the same output paths as the replay build.
+          # all three; the defines rewrite the same output paths as the
+          # replay build.
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             --copt=-DPACK_LOADER_LIBFUZZER \
             --copt=-DRULE_PACK_FILTER_LIBFUZZER \
+            --copt=-DDAEMON_HTML_PATH_RULES_LIBFUZZER \
             --copt=-fsanitize=fuzzer-no-link \
             --linkopt=-fsanitize=fuzzer \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           cp -f bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf"
           cp -f bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf"
+          cp -f bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf"
           EOS
 
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
@@ -2629,15 +2635,24 @@ jobs:
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
           restore-keys: pack-filter-fuzz-corpus-v1-
 
+      - name: Restore the persisted corpus (path-rules-fuzz-corpus)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
+          restore-keys: path-rules-fuzz-corpus-v1-
+
       - name: Seed the corpora from the checked-in seeds
         run: |
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus" \
+            "${RUNNER_TEMP}/path-rules-fuzz-corpus"
           # Plain files. -n: never overwrite what the persisted cache grew.
           cp -n tools/pack-loader-corpus/seeds/* "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n tools/rule-pack-filter-corpus/seeds/* "${RUNNER_TEMP}/pack-filter-fuzz-corpus"/
+          cp -n tools/path-rules-corpus/seeds/* "${RUNNER_TEMP}/path-rules-fuzz-corpus"/
           EOS
 
       - name: Run the seed replay (ASan regression floor)
@@ -2651,15 +2666,18 @@ jobs:
           LOADER_RC=$?
           "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" tools/path-rules-corpus/seeds/*
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "REPLAY_RC=$?" >> "$GITHUB_ENV"
 
-      - name: Run libFuzzer (bounded budget, loader then filter)
+      - name: Run libFuzzer (bounded budget, loader, filter, then path rules)
         run: |
           set +e
           docker exec -i -e FUZZ_SECONDS "${CTR}" bash -s <<'EOS'
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
+            "${RUNNER_TEMP}/path-rules-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
           bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf" "${RUNNER_TEMP}/pack-fuzz-corpus" \
@@ -2676,7 +2694,14 @@ jobs:
             -artifact_prefix="${RUNNER_TEMP}/pack-filter-fuzz-crashes/" \
             -print_final_stats=1
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf" "${RUNNER_TEMP}/path-rules-fuzz-corpus" \
+            -max_total_time="${FUZZ_SECONDS}" \
+            -max_len=40960 \
+            -rss_limit_mb=4096 \
+            -artifact_prefix="${RUNNER_TEMP}/path-rules-fuzz-crashes/" \
+            -print_final_stats=1
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
 
@@ -2707,10 +2732,17 @@ jobs:
           chmod +x "$W"
           bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/pack-filter-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
             "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" || rc=1
+          W="${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay"
+          S="$(find /workspace/tools/path-rules-corpus/seeds -type f | sort | head -1)"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" "$S" > "$W"
+          chmod +x "$W"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/path-rules-fuzz-corpus" "${RUNNER_TEMP}/path-rules-fuzz-crashes" \
+            "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" || rc=1
           exit "$rc"
           EOS
           echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
-          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" \
+            "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" 2>/dev/null | grep -c '^corpus-fail ')"
           echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
@@ -2735,8 +2767,9 @@ jobs:
               echo
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:pack_loader_fuzz -- <crash-file>'
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:rule_pack_filter_fuzz -- <crash-file>'
+              echo '    bazel run --config=clang-asan -c opt //pagespeed/system:daemon_html_path_rules_fuzz -- <crash-file>'
               echo
-              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/.)'
+              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/, path rule crashes under path-rules-fuzz-crashes/.)'
             } >> "$F"
           fi
           if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
@@ -2764,7 +2797,7 @@ jobs:
         run: |
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/packs-fuzz-evidence/nightly-packs-fuzz-evidence.tar.age" \
-            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes pack-fuzz-logs
+            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes path-rules-fuzz-crashes pack-fuzz-logs
 
       # A refused upload (artifact storage full) must not add a failure of
       # its own.
@@ -2794,6 +2827,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/pack-filter-fuzz-corpus
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
+
+      - name: Persist the corpus (path-rules-fuzz-corpus)
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
 
       - name: Remove the build container
         if: always()

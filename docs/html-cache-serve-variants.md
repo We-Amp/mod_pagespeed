@@ -604,6 +604,9 @@ configuration.
   pattern and 64 rules per server or virtual host.
 - **First match wins.** Rules are tried in the order they are written; the
   first that matches decides.
+- **Path parameters.** A path with `;` parameters (`/cart;jsessionid=...`) is
+  matched with them. For an `off` rule on such a path, end the pattern with
+  `*` (`/cart*`, not `/cart`), so the rule covers every spelling.
 - **Paths not in plain form.** While any rule is set, a request whose path has
   an encoded byte (`%`), a `.` or `..` segment or an empty segment (`//`) is
   neither looked up nor stored, because no pattern can be trusted to match all
@@ -631,9 +634,9 @@ configuration.
 - **Which rule matched.** Apache sets the note `pagespeed-html-cache-rule`
   (`%{pagespeed-html-cache-rule}n` in a `LogFormat`) and nginx the variable
   `$pagespeed_html_cache_rule` to `<index>:<id>` for a request a rule
-  matched: the rule's position in its list, counted from 0, and 8 hexadecimal
-  digits identifying the rule's text, which stay the same when other rules are
-  added or moved. With optimizer C API 1.19 or later the decision log carries
+  matched: the rule's position in its list, counted from 0, and a short id of
+  8 hexadecimal digits computed from the rule's text, which stays the same
+  when other rules are added or moved. With optimizer C API 1.19 or later the decision log carries
   the same value as `rule=`, and its lines for these pages give the reason
   `rule_off` or `rule_noncanonical`; with an older library those lines are left
   out of the decision log and only counted.
@@ -645,8 +648,9 @@ Counters: `daemon_html_refused_rule_off` and
 `daemon_html_refused_rule_noncanonical` at the store,
 `daemon_html_fallthrough_rule_off` and
 `daemon_html_fallthrough_rule_noncanonical` at lookups, and
-`daemon_html_removed_rule_off` for pages removed because a rule now covers
-them (also counted in `daemon_html_removed`).
+`daemon_html_removed_rule_off` for pages removed because an `off` rule now
+covers them (also counted in `daemon_html_removed`; a page removed because its
+path is not in canonical form counts in `daemon_html_removed` only).
 
 ## Purging
 
