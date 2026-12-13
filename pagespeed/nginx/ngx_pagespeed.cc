@@ -8362,21 +8362,28 @@ ngx_int_t ps_init_child_process(ngx_cycle_t* cycle) {
       // whose feature is enabled AND has a remote directory configured. No-op
       // (default-safe) otherwise. The curl fetcher's poll thread is already up
       // by here (created during ChildInit), which the blocking fetch relies on.
+      // Serving processes only: nginx's cache manager and cache loader run
+      // this hook too, serve nothing, and leave through exit(0) without
+      // running ps_exit_child_process, so a warmer there would fetch for
+      // nothing and never be stopped in order.
       NgxRewriteOptions* opt = cfg_s->server_context->config();
-      if (opt != nullptr && opt->web_bot_auth()) {
-        MaybeStartKeyDirectoryWarmer(
-            cfg_m->driver_factory, cfg_s->server_context, "wba",
-            opt->web_bot_auth_directory_host(),
-            opt->web_bot_auth_key_directory_url(),
-            opt->web_bot_auth_key_directory_allowlist(),
-            opt->web_bot_auth_key_directory_refresh_sec(), &warmer_seen);
-      }
-      if (opt != nullptr && opt->rsl_cap_enforcement()) {
-        MaybeStartKeyDirectoryWarmer(
-            cfg_m->driver_factory, cfg_s->server_context, "rsl",
-            opt->rsl_cap_directory_host(), opt->rsl_cap_key_directory_url(),
-            opt->rsl_cap_key_directory_allowlist(),
-            opt->rsl_cap_key_directory_refresh_sec(), &warmer_seen);
+      if (ngx_process == NGX_PROCESS_WORKER ||
+          ngx_process == NGX_PROCESS_SINGLE) {
+        if (opt != nullptr && opt->web_bot_auth()) {
+          MaybeStartKeyDirectoryWarmer(
+              cfg_m->driver_factory, cfg_s->server_context, "wba",
+              opt->web_bot_auth_directory_host(),
+              opt->web_bot_auth_key_directory_url(),
+              opt->web_bot_auth_key_directory_allowlist(),
+              opt->web_bot_auth_key_directory_refresh_sec(), &warmer_seen);
+        }
+        if (opt != nullptr && opt->rsl_cap_enforcement()) {
+          MaybeStartKeyDirectoryWarmer(
+              cfg_m->driver_factory, cfg_s->server_context, "rsl",
+              opt->rsl_cap_directory_host(), opt->rsl_cap_key_directory_url(),
+              opt->rsl_cap_key_directory_allowlist(),
+              opt->rsl_cap_key_directory_refresh_sec(), &warmer_seen);
+        }
       }
     }
   }
