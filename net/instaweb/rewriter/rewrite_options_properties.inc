@@ -417,6 +417,13 @@
     "Consider resizing images whose area in pixels is less than the " \
     "given percent of original image area; 100 means replace if " \
     "smaller.", true) \
+  X(kDefaultImageResizeTargetDensityPercent, \
+    image_resize_target_density_percent_, "itd", \
+    kImageResizeTargetDensityPercent, kDirectoryScope, \
+    "Pixel density, in percent of the displayed size, that resized images " \
+    "target [100,300]; 200 keeps twice the displayed width and height for " \
+    "high-density screens, never more than the original; 100 resizes to " \
+    "the displayed size.", true) \
   X(kDefaultImageWebpRecompressQuality, \
     image_webp_recompress_quality_, "iw", \
     kImageWebpRecompressionQuality, kQueryScope, \

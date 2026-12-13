@@ -1929,6 +1929,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kPreserveImageProvenance,
       RewriteOptions::kImageProvenanceCarry,
       RewriteOptions::kImageRecompressionQuality,
+      RewriteOptions::kImageResizeTargetDensityPercent,
       RewriteOptions::kImageResolutionLimitBytes,
       RewriteOptions::kImageWebpQualityForSaveData,
       RewriteOptions::kImageWebpRecompressionQuality,
@@ -5082,6 +5083,28 @@ TEST_F(RewriteOptionsTest, ImageMaxAnimatedFramesNotSettableFromQuery) {
                 RewriteOptions::kImageMaxAnimatedFrames, "50",
                 RewriteOptions::kDirectoryScope, &msg, &handler));
   EXPECT_EQ(50, options.image_max_animated_frames());
+}
+
+// ImageResizeTargetDensityPercent defaults to 200 and parses as an integer
+// percent; 100 restores sizing to the displayed size.
+TEST_F(RewriteOptionsTest, ImageResizeTargetDensityPercent) {
+  NullMessageHandler handler;
+  GoogleString msg;
+  RewriteOptions options(&thread_system_);
+  EXPECT_EQ(200, RewriteOptions::kDefaultImageResizeTargetDensityPercent);
+  EXPECT_EQ(200, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "100", &msg, &handler));
+  EXPECT_EQ(100, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "150", &msg, &handler));
+  EXPECT_EQ(150, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "2x", &msg, &handler));
+  EXPECT_EQ(150, options.image_resize_target_density_percent());
 }
 
 // How long a fetch with a negative rewrite deadline waits is set in the server

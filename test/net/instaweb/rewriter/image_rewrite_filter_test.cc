@@ -214,6 +214,10 @@ class ImageRewriteTest : public RewriteTestBase {
         SetupCohort(pcache, RewriteDriver::kDomCohort);
     server_context()->set_dom_cohort(cohort);
     RewriteTestBase::SetUp();
+    // The tests below were written for images resized to the displayed size.
+    // At 100 the output must stay exactly what it was before the density
+    // option existed; the ImageResizeTargetDensity tests set other values.
+    options()->set_image_resize_target_density_percent(100);
     MockPropertyPage* page = NewMockPage(kTestDomain);
     pcache->set_enabled(true);
     rewrite_driver()->set_property_page(page);
@@ -630,6 +634,43 @@ class ImageRewriteTest : public RewriteTestBase {
     }
     return property_page->GetProperty(
         cohort, ImageRewriteFilter::kInlinableImageUrlsPropertyName);
+  }
+
+  // Rewrites "<img src=FILE ATTRIBUTES>" and returns the src it ends up with.
+  // When the src was rewritten to a .pagespeed. URL, also checks that the
+  // bytes the HTML rewrite stored for that URL and the bytes a fresh fetch of
+  // the URL makes (with every cache cleared) are the same, and returns the
+  // dimensions of the served image in *served_dims.
+  GoogleString RewriteForDensity(StringPiece file, const ContentType& type,
+                                 StringPiece attributes,
+                                 ImageDim* served_dims) {
+    const GoogleString initial_url = StrCat(kTestDomain, file);
+    AddFileToMockFetcher(initial_url, file, type, 100);
+    ParseUrl(StrCat(kTestDomain, "density.html"),
+             StrCat("<img src='", initial_url, "'", attributes, ">"));
+    StringVector image_urls;
+    CollectImgSrcs(initial_url, output_buffer_, &image_urls);
+    EXPECT_EQ(1, image_urls.size());
+    if (image_urls.size() != 1) {
+      return "";
+    }
+    const GoogleString src = image_urls[0];
+    served_dims->Clear();
+    if (src == initial_url || StringPiece(src).starts_with("data:")) {
+      return src;
+    }
+    GoogleString from_html;
+    EXPECT_TRUE(FetchResourceUrl(src, &from_html)) << src;
+    lru_cache()->Clear();
+    GoogleString from_fetch;
+    EXPECT_TRUE(FetchResourceUrl(src, &from_fetch)) << src;
+    EXPECT_TRUE(from_html == from_fetch)
+        << "HTML-path and fetch-path bytes differ for " << src;
+    std::unique_ptr<Image> image(
+        NewImage(from_fetch, src, server_context_->filename_prefix(),
+                 new Image::CompressionOptions(), timer(), &message_handler_));
+    image->Dimensions(served_dims);
+    return src;
   }
 
   // Test dimensions of an optimized image by fetching it.
@@ -1960,6 +2001,235 @@ TEST_F(ImageRewriteTest, ResizeWidthRounding) {
   // Make sure fractional widths are rounded, as above (with the same image).
   const char kLeafNoWidth[] = "Nx383xPuzzle.jpg.pagespeed.ic.0.jpg";
   TestDimensionRounding(kLeafNoWidth, 512, 383);
+}
+
+// ImageResizeTargetDensityPercent: resized images keep up to that multiple of
+// the displayed size, never more than the original has.
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityDoublesDisplayedSize) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // Puzzle.jpg is 1023x766, displayed at 256x192.
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=192", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/512x384xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(512, dims.width());
+  EXPECT_EQ(384, dims.height());
+  // The element keeps its displayed size.
+  EXPECT_THAT(output_buffer_, testing::HasSubstr(" width=256 height=192>"));
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensity100KeepsDisplayedSize) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(100);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=192", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(256, dims.width());
+  EXPECT_EQ(192, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityOutOfRangeIsClamped) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(1000);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // Clamped to 300.
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=192", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/768x576xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(768, dims.width());
+  EXPECT_EQ(576, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityBelow100IsClamped) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(50);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=192", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(256, dims.width());
+  EXPECT_EQ(192, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityNeverUpscales) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // Displayed at 600 wide, the original (1023 wide) is within twice that, so
+  // it is not resized at all; resize_images alone does not recompress, so the
+  // src is left as it is.
+  const GoogleString src =
+      RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg, " width=600", &dims);
+  EXPECT_EQ(StrCat(kTestDomain, kPuzzleJpgFile), src);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityCapsAtOriginalOnOneAxis) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // A 256x700 box over a 1023x766 image: the height allows only
+  // 766/700 = 1.094x, so the target is 280x766 (the box's aspect ratio, as
+  // at 100%), never taller than the original.
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=700", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/280x766xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(280, dims.width());
+  EXPECT_EQ(766, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensity100KeepsLegacyAspectStretch) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(100);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // Unchanged behaviour at 100: the image takes the box's size and shape.
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=256 height=700", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x700xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(256, dims.width());
+  EXPECT_EQ(700, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityImageSmallerThanBox) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src = RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                                             " width=2000 height=1500", &dims);
+  EXPECT_EQ(StrCat(kTestDomain, kPuzzleJpgFile), src);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityStyleOnlyDimensions) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->EnableFilter(RewriteOptions::kInsertImageDimensions);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src =
+      RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                        " style='width:256px;height:192px'", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/512x384xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(512, dims.width());
+  // insert_image_dimensions adds nothing: the style sets the size.
+  EXPECT_THAT(output_buffer_, testing::Not(testing::HasSubstr("width=")));
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensitySkipsSrcWithWidthSrcset) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // The browser picks from the width candidates; src is only a fallback.
+  const GoogleString src = RewriteForDensity(
+      kPuzzleJpgFile, kContentTypeJpeg,
+      " width=256 height=192 srcset='http://test.com/other.jpg 1023w'", &dims);
+  EXPECT_EQ(StrCat(kTestDomain, kPuzzleJpgFile), src);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensitySkipsSrcWithSizes) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src =
+      RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                        " width=256 height=192 sizes='50vw'", &dims);
+  EXPECT_EQ(StrCat(kTestDomain, kPuzzleJpgFile), src);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensity100StillResizesWithWidthSrcset) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(100);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  const GoogleString src = RewriteForDensity(
+      kPuzzleJpgFile, kContentTypeJpeg,
+      " width=256 height=192 srcset='http://test.com/other.jpg 1023w'", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityKeepsSrcAt1xWithDensitySrcset) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // src is the implicit 1x candidate; the author supplies the 2x one.
+  const GoogleString src = RewriteForDensity(
+      kPuzzleJpgFile, kContentTypeJpeg,
+      " width=256 height=192 srcset='http://test.com/other.jpg 2x'", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(256, dims.width());
+  EXPECT_EQ(192, dims.height());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityKeepsResponsiveImagesAt1x) {
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  ImageDim dims;
+  // responsive_images marks the images it sizes per density.
+  const GoogleString src =
+      RewriteForDensity(kPuzzleJpgFile, kContentTypeJpeg,
+                        " width=256 height=192 data-pagespeed-responsive-temp="
+                        "'nonInlinableVirtualImage'",
+                        &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/256x192xPuzzle.jpg.pagespeed.ic."));
+  EXPECT_EQ(256, dims.width());
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityRenderedSizeWithoutAttributes) {
+  MockCriticalImagesFinder* finder = new MockCriticalImagesFinder(statistics());
+  server_context()->set_critical_images_finder(finder);
+  options()->EnableFilter(RewriteOptions::kResizeToRenderedImageDimensions);
+  options()->EnableFilter(RewriteOptions::kConvertGifToPng);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  // No size on the element: the measured size is used at 1x, so whatever the
+  // resize writes back into the element cannot change the layout.
+  TestForRenderedDimensions(
+      finder, 60, 80, 60, 80, "",
+      StrCat(kTestDomain, "60x80x", kChefGifFile, ".pagespeed.ic.0.png"), 1);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityRenderedSizeBelowAttributes) {
+  MockCriticalImagesFinder* finder = new MockCriticalImagesFinder(statistics());
+  server_context()->set_critical_images_finder(finder);
+  options()->EnableFilter(RewriteOptions::kResizeToRenderedImageDimensions);
+  options()->EnableFilter(RewriteOptions::kConvertGifToPng);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  // The element has a size; the smaller measured size takes the multiplier.
+  TestForRenderedDimensions(
+      finder, 60, 80, 120, 160, " width=\"100\" height=\"133\"",
+      StrCat(kTestDomain, "120x160x", kChefGifFile, ".pagespeed.ic.0.png"), 1);
+}
+
+TEST_F(ImageRewriteTest, ResizeTargetDensityLargerImageMayStopInlining) {
+  options()->set_image_inline_max_bytes(10000);
+  options()->EnableFilter(RewriteOptions::kResizeImages);
+  options()->EnableFilter(RewriteOptions::kInlineImages);
+  options()->EnableFilter(RewriteOptions::kConvertGifToPng);
+  options()->set_image_resize_target_density_percent(200);
+  rewrite_driver()->AddFilters();
+  // At 100 this image is resized to 48x64 and inlined
+  // (InlineTestWithResizeWithOptimize). At 200 it is 96x128, which is over
+  // the 10 KB inline limit, so it is served as a resized file instead.
+  ImageDim dims;
+  const GoogleString src = RewriteForDensity(kChefGifFile, kContentTypeGif,
+                                             " width=48 height=64", &dims);
+  EXPECT_THAT(src, testing::HasSubstr("/96x128xIronChef2.gif.pagespeed.ic."));
+  EXPECT_EQ(96, dims.width());
+  EXPECT_EQ(128, dims.height());
 }
 
 TEST_F(ImageRewriteTest, ResizeStyleTest) {

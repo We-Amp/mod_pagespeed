@@ -119,6 +119,11 @@ ABSL_FLAG(
     "Only attempt to shrink an image on the server if its area is less than "
     "this percent of the original image area.  100 always shrinks the image "
     "if its dimensions are smaller.");
+ABSL_FLAG(int32_t, image_resize_target_density_percent,
+          RewriteOptions::kDefaultImageResizeTargetDensityPercent,
+          "Pixel density, in percent of the displayed size, that resized "
+          "images target.  200 keeps twice the displayed width and height "
+          "(never more than the original); 100 resizes to the displayed size.");
 ABSL_FLAG(int64_t, js_inline_max_bytes,
           RewriteOptions::kDefaultJsInlineMaxBytes,
           "Number of bytes below which javascript will be inlined.");
@@ -652,6 +657,10 @@ bool RewriteGflags::SetupOptionsOnly(RewriteOptions* options,
   if (WasExplicitlySet("image_limit_resize_area_percent")) {
     options->set_image_limit_resize_area_percent(
         absl::GetFlag(FLAGS_image_limit_resize_area_percent));
+  }
+  if (WasExplicitlySet("image_resize_target_density_percent")) {
+    options->set_image_resize_target_density_percent(
+        absl::GetFlag(FLAGS_image_resize_target_density_percent));
   }
   if (WasExplicitlySet("image_limit_rendered_area_percent")) {
     options->set_image_limit_rendered_area_percent(
