@@ -810,15 +810,13 @@ TEST_F(HtmlParseTestNoBodyNoHtml, PassThroughAskedForAtTheSizeLimitStop) {
 
   EXPECT_TRUE(html_parse_.size_limit_exceeded());
   EXPECT_FALSE(html_parse_.passing_through());
-  // The page up to the <textarea> start tag, then the end tags of the
-  // elements open there; the textarea's text and the rest are dropped.
-  const GoogleString start = StrCat(head, "<textarea>");
-  ASSERT_GE(output_buffer_.size(), start.size());
-  EXPECT_EQ(start, output_buffer_.substr(0, start.size())) << output_buffer_;
-  const GoogleString tail = output_buffer_.substr(start.size());
-  EXPECT_EQ(GoogleString::npos, tail.find('x')) << output_buffer_;
-  EXPECT_TRUE(StringPiece(tail).starts_with("</textarea>")) << output_buffer_;
-  EXPECT_TRUE(StringPiece(tail).ends_with("</body></html>")) << output_buffer_;
+  // The page up to the <textarea> start tag, then the end tags of the six
+  // elements open there (a <textarea> does not close a <select> in this
+  // parser); the textarea's text and the rest are dropped.
+  EXPECT_EQ(StrCat(head,
+                   "<textarea></textarea></select></foreignObject>"
+                   "</svg></body></html>"),
+            output_buffer_);
 }
 
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
