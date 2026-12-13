@@ -1863,6 +1863,7 @@ jobs:
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -1871,6 +1872,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 test ${BAZEL_CONFIG} --disk_cache=/cache \
+                --test_tmpdir=/testtmp \
                 --test_output=errors \
                 --action_env=CC=clang --action_env=CXX=clang++ \
                 --keep_going \
@@ -2090,6 +2092,7 @@ jobs:
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -2098,6 +2101,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 test ${BAZEL_CONFIG} --disk_cache=/cache \
+                --test_tmpdir=/testtmp \
                 --test_output=errors \
                 --action_env=CC=clang --action_env=CXX=clang++ \
                 --keep_going \
