@@ -7,13 +7,11 @@
 # the pull request's code. Hosted, so it keeps working when the build runners
 # do not.
 #
-# Two jobs; a call runs exactly one of them:
-#   classify (rerun: false)  records only: notice annotations and a job
-#                            summary; read access only;
-#   rerun    (rerun: true)   classifies again and, if the run is still
-#                            eligible and INFRA_RERUN is `on`, asks for one
-#                            rerun of the failed jobs; the only job that
-#                            holds actions: write.
+# One job: classify records only (notice annotations and a job summary) and
+# holds read access only. The rerun lives in pipeline-infra-rerun.yml: GitHub
+# checks every job of a called workflow against the caller job's permissions
+# when the run starts, so a job that asks for actions: write cannot share a
+# file with a caller that grants actions: read.
 
 name: pipeline-infra-classify
 
@@ -28,11 +26,6 @@ on:
         description: Attempt of that run that completed
         required: true
         type: string
-      rerun:
-        description: Run the rerun job instead of the classify job
-        required: false
-        type: boolean
-        default: false
     outputs:
       eligible:
         description: "'true' when the run qualifies for one rerun of its failed jobs"
@@ -43,7 +36,6 @@ permissions: {}
 jobs:
   classify:
     name: Classify the failed run
-    if: ${{ !inputs.rerun }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -70,30 +62,3 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
           RUN_ATTEMPT: ${{ inputs.run_attempt }}
         run: python3 -I tools/ci/infra_classify.py classify "${RUN_ID}" "${RUN_ATTEMPT}"
-
-  rerun:
-    name: Rerun the failed jobs once
-    if: ${{ inputs.rerun && vars.INFRA_RERUN == 'on' }}
-    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-      checks: read
-      contents: read
-      pull-requests: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Self-test the classifier
-        run: python3 -I tools/ci/infra_classify.py --self-test
-
-      - name: Rerun if still eligible
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INFRA_RERUN: ${{ vars.INFRA_RERUN }}
-          RUN_ID: ${{ inputs.run_id }}
-          RUN_ATTEMPT: ${{ inputs.run_attempt }}
-        run: python3 -I tools/ci/infra_classify.py rerun "${RUN_ID}" "${RUN_ATTEMPT}"
