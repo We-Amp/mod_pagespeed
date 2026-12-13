@@ -928,11 +928,88 @@ class OsvLibeventControlTest(unittest.TestCase):
         self.assertIn("Severity fallback (6)", buf.getvalue())
         self.assertIn("libevent CVE-2026-63379", buf.getvalue())
 
-    def test_nvd_listing_wins(self):
+    def test_nvd_report_wins(self):
+        # NVD reports it (scored, after the release date): NVD's row stands
+        # and the OSV record is deduped.
         self.cpes[LIBEVENT_CPE] = [nvd("CVE-2026-63379", 9.8)]
         results, _ = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)
         self.assertEqual(results[0]["osv_deduped"], ["CVE-2026-63379"])
         self.assertEqual(len(results[0]["findings"]), 8)
+
+    def osv_only(self, record):
+        self.osv["commits"][LIBEVENT_2112] = [record]
+
+    def test_nvd_unscored_still_reported_from_osv(self):
+        # (a) NVD lists the CVE but has not scored it (awaiting analysis).
+        unscored = nvd("CVE-2026-63387")
+        unscored["cve"].pop("metrics")
+        self.cpes[LIBEVENT_CPE] = [unscored]
+        self.osv_only(osv_rec("CVE-2026-63387",
+                              cvss="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"))
+        r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual(r["osv_deduped"], [])
+        self.assertEqual([(f["cve"], f["source"]) for f in r["findings"]],
+                         [("CVE-2026-63387", "OSV")])
+
+    def test_nvd_pre_release_date_still_reported_from_osv(self):
+        # (b) NVD has it scored, but published before the release_date, so the
+        # date filter drops it; OSV says the pinned commit is affected.
+        self.cpes[LIBEVENT_CPE] = [nvd("CVE-2026-63387", 9.8,
+                                       published="2019-01-01T00:00:00.000")]
+        self.osv_only(osv_rec("CVE-2026-63387", label="HIGH"))
+        r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual([f["cve"] for f in r["findings"]], ["CVE-2026-63387"])
+        self.assertEqual(r["findings"][0]["source"], "OSV")
+
+    def test_nvd_below_floor_osv_severity_decides(self):
+        # (c) NVD scores it below the floor; OSV's own severity decides.
+        self.cpes[LIBEVENT_CPE] = [nvd("CVE-2026-63387", 3.1)]
+        self.osv_only(osv_rec("CVE-2026-63387", label="HIGH"))
+        r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual([(f["cve"], f["score"]) for f in r["findings"]],
+                         [("CVE-2026-63387", 7.0)])
+        self.osv_only(osv_rec("CVE-2026-63387", label="LOW"))
+        r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual(r["findings"], [])
+
+    def test_nvd_rejected_still_reported_from_osv(self):
+        rejected = nvd("CVE-2026-63387", 9.8)
+        rejected["cve"]["vulnStatus"] = "Rejected"
+        self.cpes[LIBEVENT_CPE] = [rejected]
+        self.osv_only(osv_rec("CVE-2026-63387", label="HIGH"))
+        r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual([f["cve"] for f in r["findings"]], ["CVE-2026-63387"])
+
+    def test_nvd_retired_by_cve_ignore_dedupes(self):
+        self.cpes[LIBEVENT_CPE] = [nvd("CVE-2026-63387", 9.8)]
+        self.osv_only(osv_rec("CVE-2026-63387", label="HIGH"))
+        ign = {("CVE-2026-63387", "libevent"): {
+            "cve": "CVE-2026-63387", "dep": "libevent", "justification": "j"}}
+        with mock.patch.object(cve_scan, "load_ignores", lambda *a, **k: ign):
+            r = cve_scan.scan(snapshot=self.cpes, snapshot_osv=self.osv)[0][0]
+        self.assertEqual(r["findings"], [])
+        self.assertEqual(r["osv_deduped"], ["CVE-2026-63387"])
+        self.assertEqual(r["ignores_used"], ["CVE-2026-63387"])
+
+    def test_build_snapshot_refuses_on_osv_error(self):
+        # A refresh whose OSV pass failed for a dep writes no snapshot and
+        # exits 1, even without --fail-on.
+        bad = {"dep": "libevent", "version": "2.1.12-stable",
+               "error": "OSV: tag release-2.1.12-stable not found"}
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(cve_scan, "scan", return_value=([bad], None)), \
+                mock.patch.object(cve_scan, "print_table", return_value=0), \
+                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), \
+                mock.patch.object(sys, "argv", [
+                    "cve_scan.py", "--build-snapshot", os.path.join(d, "s.json"),
+                    "--json", os.path.join(d, "r.json")]):
+            out, errs = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(errs):
+                rc = cve_scan.main()
+            self.assertFalse(os.path.exists(os.path.join(d, "s.json")))
+        self.assertEqual(rc, 1)
+        self.assertIn("::error::libevent 2.1.12-stable: OSV: tag", out.getvalue())
 
     def test_pin_bump_without_rebuild_fails_closed(self):
         with mock.patch.object(cve_scan, "load_cpp_deps",

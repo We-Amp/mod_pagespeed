@@ -147,7 +147,13 @@ def check(new_doc, cur_doc, now=None):
         old, new = cur_pins[dep] or {}, new_pins[dep] or {}
         if (old.get("pin"), old.get("commit")) != (new.get("pin"),
                                                    new.get("commit")):
-            continue  # the pin moved on master: a different commit's records
+            # The pin (or the commit its tag names) changed on master since
+            # the committed snapshot. The records are then those of another
+            # commit: a fixed issue legitimately drops out, so a "lost" record
+            # says nothing about the refresh. The new commit's records still
+            # have to be present (checked above), and the per-PR scan reads
+            # them with the new pin.
+            continue
         sha = old.get("commit")
         lost = sorted(_feed_ids(cur_commits.get(sha))[0]
                       - _feed_ids(new_commits.get(sha))[0])

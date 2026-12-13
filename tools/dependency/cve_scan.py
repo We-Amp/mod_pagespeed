@@ -855,7 +855,8 @@ def evaluate_osv(name, version, records, nvd_ids, floor, ignores, osv_ignores,
                  feed_index=None, feed_url=None):
     """Filter one dep's OSV records for its pinned commit. Pure: no I/O.
 
-    Order: withdrawn -> already listed by NVD for this dep (by id or alias)
+    Order: withdrawn -> already reported or retired by the NVD path for this
+    dep (`nvd_ids`, by id or alias)
     -> severity floor -> upstream feed (by CVE alias) -> cve-ignore.yaml (by
     CVE alias) -> osv-ignore.yaml (by id or alias, exact pin).
     Returns a dict of findings, fixed_in_pin, cve_ignores_used,
@@ -1356,7 +1357,13 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
                 res["error"] = f"OSV: {exc}"
                 results.append(res)
                 continue
-            nvd_ids = {v.get("cve", {}).get("id", "") for v in vulns}
+            # Dedupe only against what the NVD path reported or retired: a
+            # finding, a fixed-in-pin row, or an applied cve-ignore entry. A
+            # CVE NVD lists but dropped (rejected, unscored, below the floor,
+            # published before release_date) is not covered by NVD, so the
+            # OSV record for the pinned commit must still be evaluated.
+            nvd_ids = ({f["cve"] for f in findings} | {f["cve"] for f in fixed}
+                       | set(used))
             o = evaluate_osv(name, version, records, nvd_ids, floor, ignores,
                              osv_ignores, feed_index, feed_url)
             res["findings"] = sorted(
@@ -1577,6 +1584,22 @@ def main():
             "results": results,
         }, f, indent=2)
     print(f"\nJSON report: {args.json}")
+
+    # A refresh must not publish a snapshot with a hole in the OSV data: a dep
+    # whose pin could not be resolved or queried would fail every PR closed.
+    if args.build_snapshot:
+        osv_errors = [r for r in results
+                      if str(r.get("error", "")).startswith("OSV:")]
+        if osv_errors:
+            for r in osv_errors:
+                msg = f"{r['dep']} {r.get('version', '?')}: {r['error']}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print(f"::error::{msg}")
+            print("ERROR: the OSV data is incomplete; the snapshot was not "
+                  "written. Fix osv_git/osv_ref in cpe-map.yaml and re-run.",
+                  file=sys.stderr)
+            return 1
 
     if args.build_snapshot:
         try:
