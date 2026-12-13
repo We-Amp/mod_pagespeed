@@ -4002,6 +4002,7 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Check-RunnerConformance.ps1" -Class iis
           exit $LASTEXITCODE
+
       # Hermetic self-test of the guest credential helper the release gate
       # uses (made-up values only), so a change to it is tested on pull
       # requests.
