@@ -1616,8 +1616,13 @@ jobs:
       # The optimizer worker the module's daemon paths talk to, built from the
       # pinned optimizer commit exactly as in the pull-request tier's IIS job
       # (tools/ci/Build-OptimizerPin.ps1 reuses a checked build of the pin).
-      # The tests start it, so the daemon cases and the slow recovery case,
-      # which the pull-request tier leaves out, run here.
+      # The test step starts the worker from this build right before the
+      # tests, so the daemon cases and the slow recovery case, which the
+      # pull-request tier leaves out, run here. The worker always takes the
+      # same volume directory and management port, and a start stops any
+      # worker already running, so this job and the pull-request tier's IIS
+      # job must not run on one host at the same time (as for the shared
+      # IIS site and cache directory already).
       - name: Optimizer lane
         timeout-minutes: 25
         run: |
