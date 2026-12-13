@@ -18,8 +18,9 @@
  */
 
 //
-// Body accounting for the native fetcher (NgxFetch): how many newly read
-// bytes belong to the response, and whether a response whose connection
+// Response accounting for the native fetcher (NgxFetch): whether the
+// headers stay within their size limit, how many newly read bytes belong
+// to the body, and whether a response whose connection
 // closed is complete.
 //
 // Deliberately nginx-free so it can be unit tested standalone
@@ -55,6 +56,12 @@ struct NgxFetchBodyStep {
 NgxFetchBodyStep NgxFetchAcceptBody(bool content_length_known,
                                     int64 content_length, int64 bytes_received,
                                     size_t available);
+
+// Adds `consumed` newly parsed bytes of the status line and headers to
+// `*header_bytes_received`.  Returns false once the total is over
+// kMaxFetchResponseHeaderBytes (pagespeed/kernel/http/fetch_limits.h): the
+// fetch must fail.
+bool NgxFetchAcceptHeaderBytes(size_t consumed, int64* header_bytes_received);
 
 // Whether a response carries no body whatever its headers announce: a 204
 // or 304, or any response to a HEAD request. Such a response is complete as
