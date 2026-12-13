@@ -178,6 +178,10 @@ jobs:
         run: tools/ci/check-workflow-shape.sh
       - name: Workflow-shape gate fixtures
         run: tools/ci/test_check_workflow_shape.sh
+      - name: Reusable-workflow permission gate
+        run: python3 -I tools/ci/check_reusable_permissions.py
+      - name: Reusable-workflow permission gate fixtures
+        run: tools/ci/test_check_reusable_permissions.sh
       - name: CI rot gate (self-test steps fail the job, compose project names)
         run: python3 tools/ci/check_ci_rot.py
       - name: CI rot gate fixtures
