@@ -524,6 +524,11 @@ def generate_sbom():
                 purl_ver = m.group(1)
             purl = f"pkg:github/{repo}@{purl_ver}"
             download = download or f"https://github.com/{repo}"
+        if not purl:
+            # Every package carries a purl: tools/ci/apply-vex.py matches a
+            # VEX product to the purl grype reports for the package, and a
+            # package without one could never be suppressed.
+            purl = f"pkg:generic/{dep['name']}@{version}"
         cpe23 = ""
         if dep["name"] in cpe_map:
             meta = cpe_map[dep["name"]]

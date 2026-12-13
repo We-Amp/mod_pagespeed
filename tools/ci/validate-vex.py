@@ -25,11 +25,13 @@ Walks the given directory for ``*.vex.json`` files. For each file:
     pagespeed-optimizer's tools/ci/validate-vex.py — keep the two in sync.
   * When an SPDX SBOM with the same stem sits next to the VEX file
     (``x.spdx.json`` for ``x.vex.json``), every product naming one of its
-    packages must carry that package's ``versionInfo`` as the purl version.
-    That is the version grype reports for the package and the one
-    tools/ci/apply-vex.py compares, so a statement for any other version
-    silently suppresses nothing. Products the SBOM does not list (lockfile
-    packages, for example) are not checked.
+    packages must be exactly that package's purl (compared as
+    tools/ci/apply-vex.py compares: no qualifiers or subpath, type,
+    namespace and name case-folded). grype reports the SBOM purl for the
+    package and apply-vex matches on it, so a statement naming any other
+    purl or version silently suppresses nothing. A product names a package
+    when its purl name is the package name. Products the SBOM does not list
+    (lockfile packages, for example) are not checked.
 
 Exit 0 if the directory contains no VEX file (the Pool guards job
 documents that this is allowed and grype will run without suppressions).
@@ -50,6 +52,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.parse
 
 OPENVEX_STATUSES = {"not_affected", "affected", "fixed", "under_investigation"}
 
@@ -87,31 +90,47 @@ def product_has_version(pid) -> bool:
     return bool(sep and version and "/" in name)
 
 
-def purl_name_version(pid):
-    """pkg:TYPE[/NAMESPACE]/NAME@VERSION -> (lowercased NAME, VERSION or None).
-
-    The same reading as tools/ci/apply-vex.py's _parse_purl.
-    """
-    body = re.sub(r"^pkg:", "", str(pid).split("?", 1)[0].split("#", 1)[0])
-    name, _, version = body.partition("@")
-    return name.rstrip("/").split("/")[-1].lower(), (version or None)
+def purl_name(pid):
+    """pkg:TYPE[/NAMESPACE]/NAME@VERSION -> lowercased, decoded NAME."""
+    body = re.split(r"[?#]", str(pid), maxsplit=1)[0]
+    body = re.sub(r"^pkg:", "", body)
+    path = body.rpartition("@")[0] if "@" in body.split("/", 1)[-1] else body
+    return urllib.parse.unquote(path).rstrip("/").split("/")[-1].lower()
 
 
-def sbom_versions(path):
-    """{lowercased package name: {versionInfo, ...}} of an SPDX JSON SBOM."""
+def normalize_purl(purl):
+    """The comparable form of a purl, as tools/ci/apply-vex.py compares it:
+    qualifiers and subpath dropped, percent-encoding decoded, the type,
+    namespace and name case-folded, the version kept. None for a non-purl."""
+    if not isinstance(purl, str) or not purl.startswith("pkg:"):
+        return None
+    body = re.split(r"[?#]", purl, maxsplit=1)[0]
+    path, sep, version = body.rpartition("@")
+    if not sep or "/" not in path:
+        path, version = body, ""
+    path = urllib.parse.unquote(path).lower().rstrip("/")
+    return f"{path}@{urllib.parse.unquote(version)}" if version else path
+
+
+def sbom_purls(path):
+    """{lowercased package name: {purl, ...}} of an SPDX JSON SBOM (every
+    PACKAGE-MANAGER purl of each package, as written)."""
     with open(path) as f:
         doc = json.load(f)
     out = {}
     for pkg in doc.get("packages", []):
-        if pkg.get("name") and pkg.get("versionInfo"):
-            out.setdefault(pkg["name"].lower(), set()).add(pkg["versionInfo"])
+        name = (pkg.get("name") or "").lower()
+        purls = out.setdefault(name, set()) if name else set()
+        for ref in pkg.get("externalRefs") or []:
+            if ref.get("referenceType") == "purl" and ref.get("referenceLocator"):
+                purls.add(ref["referenceLocator"])
     return out
 
 
 def check_products_against_sbom(path, statements, sbom_path):
-    """Every product naming an SBOM package carries its versionInfo."""
+    """Every product naming an SBOM package is exactly one of its purls."""
     try:
-        versions = sbom_versions(sbom_path)
+        purls = sbom_purls(sbom_path)
     except (OSError, ValueError) as exc:
         fail(path, f"Cannot read the SBOM {sbom_path}: {exc}")
         return False
@@ -119,14 +138,17 @@ def check_products_against_sbom(path, statements, sbom_path):
     for i, stmt in enumerate(statements):
         for prod in stmt.get("products") or []:
             pid = prod.get("@id") if isinstance(prod, dict) else prod
-            name, version = purl_name_version(pid)
-            want = versions.get(name)
-            if want and version not in want:
-                fail(path, f"statements[{i}] product '{pid}' names {name} at "
-                     f"{version!r}, but {os.path.basename(sbom_path)} lists "
-                     f"{name} at {', '.join(sorted(want))}: the version grype "
-                     f"reports and apply-vex compares, so this statement "
-                     f"suppresses nothing. Use @{sorted(want)[0]}.")
+            name = purl_name(pid)
+            if name not in purls:
+                continue
+            want = purls[name]
+            if normalize_purl(pid) not in {normalize_purl(p) for p in want}:
+                shown = ", ".join(sorted(want)) or "no purl"
+                fail(path, f"statements[{i}] product '{pid}' names the SBOM "
+                     f"package {name}, but {os.path.basename(sbom_path)} gives "
+                     f"it {shown}: grype reports that purl and apply-vex "
+                     f"matches on it, so this statement suppresses nothing. "
+                     f"Use exactly {sorted(want)[0] if want else 'the package purl'}.")
                 ok = False
     return ok
 
@@ -241,7 +263,13 @@ _SBOM = {"packages": [
     {"name": "pcre2", "versionInfo": "10.49", "externalRefs": [
         {"referenceType": "purl",
          "referenceLocator": "pkg:github/PCRE2Project/pcre2@pcre2-10.49"}]},
-    {"name": "aom", "versionInfo": "3b624af45b86646a20b11a9ff803aeae588cdee6"},
+    {"name": "aom", "versionInfo": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+     "externalRefs": [{"referenceType": "purl",
+                       "referenceLocator": "pkg:generic/aom@v3.12.0"}]},
+    {"name": "giflib", "versionInfo": "5.2.2"},  # no purl
+    {"name": "schema", "versionInfo": "3.21.11", "externalRefs": [
+        {"referenceType": "purl",
+         "referenceLocator": "pkg:npm/%40nuxt/schema@3.21.11"}]},
 ]}
 
 
@@ -267,16 +295,31 @@ def self_test() -> int:
         ("non-purl product fails", _vex_doc("x", product="example"), False),
         ("scoped npm with version passes", _vex_doc("x", product="pkg:npm/%40nuxt/schema@3.21.11"), True),
         ("qualifiers after the version pass", _vex_doc("x", product="pkg:generic/aom@3b624af?vcs_url=x"), True),
-        # Products against a sibling SBOM: the purl version must be the
-        # package's versionInfo (what grype reports), not its purl version.
-        ("product at the SBOM versionInfo passes",
-         _vex_doc("x", product="pkg:github/PCRE2Project/pcre2@10.49"), True,
-         _SBOM),
-        ("product at the SBOM purl version fails",
+        # Products against a sibling SBOM: a product naming an SBOM package
+        # must be exactly that package's purl (what grype reports and
+        # apply-vex matches), not its versionInfo or another form.
+        ("product equal to the SBOM purl passes",
          _vex_doc("x", product="pkg:github/PCRE2Project/pcre2@pcre2-10.49"),
+         True, _SBOM),
+        ("product with case and qualifiers of the SBOM purl passes",
+         _vex_doc("x", product="pkg:github/pcre2project/pcre2@pcre2-10.49?x=y"),
+         True, _SBOM),
+        ("product at the SBOM versionInfo fails",
+         _vex_doc("x", product="pkg:github/PCRE2Project/pcre2@10.49"), False,
+         _SBOM),
+        ("product of another purl type fails",
+         _vex_doc("x", product="pkg:generic/pcre2@pcre2-10.49"), False, _SBOM),
+        ("generic product at the SBOM purl passes",
+         _vex_doc("x", product="pkg:generic/aom@v3.12.0"), True, _SBOM),
+        ("generic product at the commit versionInfo fails",
+         _vex_doc("x", product="pkg:generic/aom@3b624af45b86646a20b11a9ff803aeae588cdee6"),
          False, _SBOM),
-        ("product at another version fails",
-         _vex_doc("x", product="pkg:generic/aom@v3.12.0"), False, _SBOM),
+        ("product for an SBOM package with no purl fails",
+         _vex_doc("x", product="pkg:generic/giflib@5.2.2"), False, _SBOM),
+        ("encoded npm scope matches the SBOM purl",
+         _vex_doc("x", product="pkg:npm/@nuxt/schema@3.21.11"), True, _SBOM),
+        ("npm product at another version fails",
+         _vex_doc("x", product="pkg:npm/%40nuxt/schema@3.21.12"), False, _SBOM),
         ("product the SBOM does not list is not checked",
          _vex_doc("x", product="pkg:npm/example@1.0.0"), True, _SBOM),
     ]

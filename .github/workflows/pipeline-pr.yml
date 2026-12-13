@@ -735,6 +735,7 @@ jobs:
           if [ -n "${VEX_PATH}" ]; then
             vex_args=(--vex "${VEX_PATH}")
           fi
+          python3 tools/ci/apply-vex.py --self-test
           python3 tools/ci/apply-vex.py --grype grype-results.json \
             "${vex_args[@]}" --fail-on medium
 
