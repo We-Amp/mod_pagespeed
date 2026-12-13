@@ -2654,6 +2654,21 @@ Import* Parser::ParseImport() {
     // Set empty media queries.
     import->set_media_queries(new MediaQueries);
   } else {
+    // "layer", "layer(name)" and "supports(...)" are import conditions, not
+    // media queries. Read as a media query, the bare "layer" keyword would
+    // become a media type that never matches, so the imported rules would
+    // never apply. These conditions are not modelled: fail the @import.
+    const char* conditions_begin = in_;
+    UnicodeText first_ident = ParseIdent();
+    const bool is_layer = StringCaseEquals(first_ident, "layer");
+    const bool is_supports =
+        StringCaseEquals(first_ident, "supports") && !Done() && *in_ == '(';
+    in_ = conditions_begin;
+    if (is_layer || is_supports) {
+      ReportParsingError(kImportError,
+                         "Unsupported layer or supports condition in @import");
+      return nullptr;
+    }
     const uint64_t start_errors_seen_mask = errors_seen_mask_;
     std::unique_ptr<MediaQueries> media(ParseMediaQueries());
     if (preservation_mode_ && (errors_seen_mask_ != start_errors_seen_mask)) {
