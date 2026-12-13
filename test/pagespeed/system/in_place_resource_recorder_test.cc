@@ -720,6 +720,40 @@ TEST_F(InPlaceResourceRecorderTest, WriteInflateFailureCountsFailed) {
   EXPECT_THAT(MessageDump(), ::testing::HasSubstr("write/inflate error"));
 }
 
+TEST_F(InPlaceResourceRecorderTest, TruncatedGzipBodyIsNotRecorded) {
+  // The response arrives whole, but its gzip body stops before the end of the
+  // compressed stream (here: no trailer). What inflated is only part of the
+  // resource, so it is not recorded; it counts as failed, like a truncation.
+  DisableGzip();
+  ResponseHeaders prelim_headers;
+  prelim_headers.set_status_code(HttpStatus::kOK);
+  prelim_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+
+  ResponseHeaders final_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+  final_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+  final_headers.ComputeCaching();
+
+  std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+  recorder->ConsiderResponseHeaders(
+      InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
+  const size_t kGzipTrailerSize = 8;
+  StringPiece truncated(reinterpret_cast<const char*>(&kGzippedData[0]),
+                        STATIC_STRLEN(kGzippedData) - kGzipTrailerSize);
+  EXPECT_TRUE(recorder->Write(truncated, message_handler()));
+  recorder.release()->DoneAndSetHeaders(&final_headers, true /* complete */);
+
+  HTTPValue value_out;
+  ResponseHeaders headers_out;
+  EXPECT_EQ(kNotFoundResult,
+            HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+  EXPECT_EQ(1, IproVar("ipro_recorder_failed"));
+  EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  ExpectTerminalInvariant();
+  EXPECT_THAT(MessageDump(),
+              ::testing::HasSubstr("ends before the end of its stream"));
+}
+
 // The seam hands the recorder the caching headers as the origin sent them;
 // the final headers carry the server's.  Storing needs both to allow it, for
 // the shorter of the two lifetimes.
