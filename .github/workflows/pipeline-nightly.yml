@@ -20,7 +20,9 @@
 #   hosted arm64  fuzz-url-arm64
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
 #                 pin staleness check and of the image scan mode),
-#                 url-corpus-check (regenerates the shared URL corpus)
+#                 url-corpus-check (regenerates the shared URL corpus),
+#                 msi-build-ps51 (builds the IIS installer under Windows
+#                 PowerShell 5.1 on windows-2022)
 #
 # The ASP.NET Core sidecar's native pair is not here: the scheduled nightly
 # also calls the full tier (nightly.yml, job `full`), which builds the pair
@@ -4472,6 +4474,84 @@ jobs:
 
       - name: Build the Envoy filter and run its tests
         run: bash tools/ci/envoy-filter-build.sh
+
+  # ---------------------------------------------------------------------
+  # IIS installer build under Windows PowerShell 5.1. The release lane builds
+  # the installer (install/iis/build-msi.ps1) with `shell: powershell` and
+  # nowhere else, so a script change that only breaks under 5.1 would first
+  # show at a release rehearsal. This job runs the same script the same way,
+  # against a stub module DLL (the package takes the module as an opaque file),
+  # on a hosted runner, and needs no payload and no secrets. The script does
+  # not sign. The job also builds the older installer variant the upgrade gate
+  # uses.
+  # ---------------------------------------------------------------------
+  msi-build-ps51:
+    permissions:
+      contents: read
+    name: IIS installer builds under Windows PowerShell 5.1
+    needs: event-guard
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    env:
+      PAGESPEED_MSI_REVISION: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install WiX
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the WiX install failed"; exit 1 }
+          (Join-Path $env:USERPROFILE '.dotnet\tools') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # Product.wxs only reads $(var.BinDir)\pagespeed_iis.dll.
+      - name: Stub module payload
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'payload\iis' -Force | Out-Null
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\iis\pagespeed_iis.dll'), [byte[]](0x4D, 0x5A, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00))
+
+      # The older installer (version 1.0.99), as the release lane builds it.
+      - name: Build the older installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          $versionFile = Join-Path $env:GITHUB_WORKSPACE 'net\instaweb\public\VERSION'
+          $backup = "$versionFile.real"
+          Copy-Item $versionFile $backup -Force
+          try {
+            $patched = Get-Content $versionFile | ForEach-Object {
+              if ($_ -match '^MAJOR=') { 'MAJOR=1' }
+              elseif ($_ -match '^MINOR=') { 'MINOR=0' }
+              elseif ($_ -match '^BUILD=') { 'BUILD=99' }
+              elseif ($_ -match '^PRERELEASE=') { 'PRERELEASE=' }
+              else { $_ }
+            }
+            Set-Content -Path $versionFile -Value $patched -Encoding ASCII
+            New-Item -ItemType Directory -Path 'msi-old' -Force | Out-Null
+            .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-old') `
+              -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Move-Item -Path $backup -Destination $versionFile -Force
+          }
+          if (@(Get-ChildItem msi-old -Filter *.msi).Count -ne 1) { Write-Host "::error::expected one older installer"; exit 1 }
+
+      - name: Build the installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          New-Item -ItemType Directory -Path 'msi-out' -Force | Out-Null
+          .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-out') `
+            -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          if (@(Get-ChildItem msi-out -Filter *.msi).Count -ne 1) { Write-Host "::error::expected one installer"; exit 1 }
+          Get-ChildItem msi-out | Format-Table Name, Length
 
   # Kill switch notice. While the repository variable FLEET_ENABLED is 'false'
   # every build runner job here runs on its hosted twin, and the jobs that
