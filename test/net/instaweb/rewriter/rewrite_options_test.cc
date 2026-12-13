@@ -2865,6 +2865,43 @@ TEST_F(RewriteOptionsTest, AnalyticsIDWarns) {
       << handler.messages()[0];
 }
 
+TEST_F(RewriteOptionsTest, OptionsNothingReadsWarn) {
+  // These options are accepted so that old configurations keep loading, but
+  // nothing reads them any more: say so instead of staying silent.
+  const struct {
+    const char* name;
+    const char* value;
+  } kCases[] = {
+      {RewriteOptions::kDomainShardCount, "2"},
+      {RewriteOptions::kExperimentSlot, "2"},
+      {RewriteOptions::kFinderPropertiesCacheRefreshTimeMs, "1000"},
+      {RewriteOptions::kNonCacheablesForCachePartialHtml, "class=item"},
+  };
+  for (const auto& c : kCases) {
+    TestMessageHandler handler;
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk, options_.ParseAndSetOptionFromName1(
+                                             c.name, c.value, &msg, &handler))
+        << c.name;
+    ASSERT_EQ(1U, handler.messages().size()) << c.name;
+    EXPECT_NE(GoogleString::npos,
+              handler.messages()[0].find("is deprecated and ignored"))
+        << handler.messages()[0];
+  }
+}
+
+TEST_F(RewriteOptionsTest, DeprecatedExperimentHttp2FilterWarns) {
+  TestMessageHandler handler;
+  EXPECT_TRUE(
+      options_.EnableFiltersByCommaSeparatedList("experiment_http2", &handler));
+  ASSERT_EQ(1U, handler.messages().size());
+  EXPECT_NE(GoogleString::npos,
+            handler.messages()[0].find(
+                "Filter 'experiment_http2' is deprecated and has no visible "
+                "effect"))
+      << handler.messages()[0];
+}
+
 TEST_F(RewriteOptionsTest, InsertGAOnlyOptionsWarn) {
   // These options only configured insert_ga: accepted, ignored, and warned.
   const struct {

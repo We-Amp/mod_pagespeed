@@ -88,7 +88,7 @@
     "Number of bytes below which javascript will be inlined.", true) \
   X(kDefaultJsOutlineMinBytes, js_outline_min_bytes_, "jo", \
     kJsOutlineMinBytes, kDirectoryScope, \
-    "Number of bytes above which inline Javascript resources will" \
+    "Number of bytes above which inline Javascript resources will " \
     "be outlined.", true) \
   X(kDefaultProgressiveJpegMinBytes, progressive_jpeg_min_bytes_, "jp", \
     kProgressiveJpegMinBytes, kDirectoryScope, \
@@ -276,8 +276,8 @@
     kProactivelyFreshenUserFacingRequest, kDirectoryScope, nullptr, true) \
   X(0, serve_stale_while_revalidate_threshold_sec_, "sswrt", \
     kServeStaleWhileRevalidateThresholdSec, kDirectoryScope, \
-    "Threshold for serving serving stale responses while revalidating in " \
-    "background. 0 means don't serve stale content." \
+    "Threshold for serving stale responses while revalidating in " \
+    "background. 0 means don't serve stale content. " \
     "Note: Stale response will be served only for non-html requests.", true) \
   X(true, follow_flushes_, "ff", kFollowFlushes, kDirectoryScope, \
     "Attempt to mirror incoming flushes for html streams in the output " \
@@ -340,7 +340,7 @@
     "URL of site from which to pull remote configuration files", true) \
   X(9, http_cache_compression_level_, "hccl", \
     kHttpCacheCompressionLevel, kServerScope, \
-    "Compression level for HTTPCache. [-1-9] where 0 is off, 1 is minimum" \
+    "Compression level for HTTPCache. [-1-9] where 0 is off, 1 is minimum " \
     "compression, and 9 (the default) is maximum compression.", true) \
   X("", lazyload_images_blank_url_, "llbu", \
     kLazyloadImagesBlankUrl, kDirectoryScope, \
@@ -523,7 +523,7 @@
   X(kDefaultImageJpegNumProgressiveScans, \
     image_jpeg_num_progressive_scans_for_small_screens_, "ijpst", \
     kImageJpegNumProgressiveScansForSmallScreens, kDirectoryScope, \
-    "Number of progressive scans [1,10] to emit when rewriting images as" \
+    "Number of progressive scans [1,10] to emit when rewriting images as " \
     "ten-scan progressive jpegs for small screens. A value of -1 falls " \
     "back to kImageJpegNumProgressiveScans.", true) \
   X(false, cache_small_images_unrewritten_, "csiu", \
@@ -638,7 +638,7 @@
     kDownstreamCacheRewrittenPercentageThreshold, kDirectoryScope, \
     "Threshold for percentage of rewriting to be finished before the " \
     "response is served out and simultaneously stored in the downstream " \
-    "cache, beyond which the response will not be purged from the cache even" \
+    "cache, beyond which the response will not be purged from the cache even " \
     "if more rewriting is possible now", true)
 
 // Segment 4: amp_link_pattern_ through option_cookies_duration_ms_.

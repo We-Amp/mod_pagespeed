@@ -2350,6 +2350,10 @@ const struct {
      "Filter 'insert_ga' is deprecated and has no effect: it "
      "targeted Universal Analytics, which was discontinued in July "
      "2023. Use your own analytics snippet."},
+    {RewriteOptions::kExperimentHttp2,
+     "Filter 'experiment_http2' is deprecated and has no visible effect: "
+     "it only collected dependency data that nothing uses. Remove it from "
+     "your configuration."},
     {RewriteOptions::kInPlaceOptimizeForBrowser,
      "Filter 'in_place_optimize_for_browser' is deprecated and has "
      "no effect; image format negotiation at the original URL is "
@@ -2749,6 +2753,20 @@ const struct {
     {RewriteOptions::kExperimentVariable, DeprecatedWhen::kWhenAccepted,
      " is deprecated and ignored: it only configured the insert_ga filter, "
      "which no longer has any effect. Remove the directive."},
+    {RewriteOptions::kDomainShardCount, DeprecatedWhen::kWhenAccepted,
+     " is deprecated and ignored: nothing reads it any more. Remove the "
+     "directive."},
+    {RewriteOptions::kExperimentSlot, DeprecatedWhen::kWhenAccepted,
+     " is deprecated and ignored: nothing reads it any more. Remove the "
+     "directive."},
+    {RewriteOptions::kFinderPropertiesCacheRefreshTimeMs,
+     DeprecatedWhen::kWhenAccepted,
+     " is deprecated and ignored: nothing reads it any more. Remove the "
+     "directive."},
+    {RewriteOptions::kNonCacheablesForCachePartialHtml,
+     DeprecatedWhen::kWhenAccepted,
+     " is deprecated and ignored: nothing reads it any more. Remove the "
+     "directive."},
     // Still honored, not ignored.  The warning names the mapping, so
     // DomainLawyer::AddShard logs it (deduped per mapping) from
     // DomainLawyer::ShardDeprecationMessage; the entry is here so the
@@ -4998,7 +5016,7 @@ void RewriteOptions::ExperimentSpec::Initialize(const StringPiece& spec,
                                       &alternate_origin_domains_.back(),
                                       handler)) {
         handler->Message(kWarning,
-                         "Ignorning invalid alternate_origin_domain: '%s'",
+                         "Ignoring invalid alternate_origin_domain: '%s'",
                          piece.as_string().c_str());
         alternate_origin_domains_.pop_back();
       }
