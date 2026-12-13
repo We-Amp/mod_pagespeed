@@ -370,6 +370,15 @@ struct DaemonHtmlServeResult {
   GoogleString plain_body;
 };
 
+// AgentClassCounters: a Markdown answer counts as an agent page, as an HTML
+// page response does, once per client request, under the same gates.
+// Whether a request with `facts` may count: PageSpeed is on and the URL
+// allowed for it, and its method is not HEAD.
+bool DaemonHtmlAgentAnswerMayCount(const DaemonHtmlRequestFacts& facts);
+// Whether `result` is a Markdown answer that counts: kFinal with status 200
+// (never a 304).
+bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result);
+
 // A unit of blocking volume I/O.  Runs at most once.
 class DaemonHtmlCommit {
  public:

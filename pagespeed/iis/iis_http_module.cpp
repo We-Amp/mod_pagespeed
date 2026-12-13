@@ -1009,6 +1009,67 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			IntegerToString(static_cast<int>(query.size())), ":", query);
 	}
 
+	// Classifies the request once (IisInnerRequestContext::agent_class_slot)
+	// from the User-Agent value as IIS holds it (HTTP.sys may have joined
+	// repeated lines with ", ", which is not a token boundary).  IIS has no
+	// signature verifier here.
+	static void ResolveIisAgentClass(IHttpContext* http_context,
+		IisInnerRequestContext* inner) {
+		DaemonHtmlAgentClassSlot* slot = inner->agent_class_slot();
+		if (slot->resolved()) return;
+		USHORT ua_length = 0;
+		PCSTR ua = http_context->GetRequest()->GetHeader(HttpHeaderUserAgent, &ua_length);
+		slot->Resolve(ua == nullptr ? StringPiece() : StringPiece(ua, ua_length),
+			DaemonHtmlAgentSignature::kNone);
+	}
+
+	// AgentClassCounters: counts the request once by agent class when its
+	// response is an HTML page, a 200 of an HTML type, that the module
+	// handles: OnSendResponse calls it only for a GET or POST (never a HEAD)
+	// once the request's options say PageSpeed is on, so `pagespeed off`
+	// counts nothing.  Counting only: no HTML cache engine, copy or decision
+	// log is needed.  Counts are per worker process, as every IIS statistic
+	// is.
+	static void CountIisAgentClassPage(IHttpContext* http_context,
+		IisInnerRequestContext* inner) {
+		IisServerContext* sc = inner->server_context();
+		const DaemonHtmlAgentClassCounters* counters =
+			sc == nullptr ? nullptr : sc->agent_class_counters();
+		if (counters == nullptr || inner->agent_class_slot()->counted()) return;
+		PCSTR method = http_context->GetRequest()->GetHttpMethod();
+		if (method == nullptr || StringCaseEqual(method, "HEAD")) return;
+		IHttpResponse* response = http_context->GetResponse();
+		if (response == nullptr) return;
+		USHORT status = 0;
+		response->GetStatus(&status);
+		if (status != 200) return;
+		USHORT ct_len = 0;
+		PCSTR ct = response->GetHeader(HttpHeaderContentType, &ct_len);
+		if (ct == nullptr || ct_len == 0) return;
+		const net_instaweb::ContentType* type =
+			net_instaweb::MimeTypeToContentType(StringPiece(ct, ct_len));
+		if (type == nullptr || !type->IsHtmlLike()) return;
+		ResolveIisAgentClass(http_context, inner);
+		inner->agent_class_slot()->CountOnce(counters);
+	}
+
+	// AgentClassCounters: counts the request once by agent class for the
+	// Markdown answer the HTML cache made for it, when it counts
+	// (DaemonHtmlAgentAnswerMayCount, DaemonHtmlAgentAnswerCounts: a 200 to
+	// anything but a HEAD, with PageSpeed on).  Once per request, an HTML
+	// page response included.
+	static void CountIisAgentClassAnswer(IHttpContext* http_context,
+		IisInnerRequestContext* inner, const DaemonHtmlRequestFacts& facts,
+		const DaemonHtmlServeResult& result) {
+		IisServerContext* sc = inner->server_context();
+		const DaemonHtmlAgentClassCounters* counters =
+			sc == nullptr ? nullptr : sc->agent_class_counters();
+		if (counters == nullptr || !DaemonHtmlAgentAnswerMayCount(facts) ||
+			!DaemonHtmlAgentAnswerCounts(result)) return;
+		ResolveIisAgentClass(http_context, inner);
+		inner->agent_class_slot()->CountOnce(counters);
+	}
+
 	// DaemonHtmlCache: one request, as the HTML cache engine reads it.
 	// Taken after IIS authentication and authorization (at
 	// RESOLVE_REQUEST_CACHE for a serve, at the send for a store), for the
@@ -1312,6 +1373,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 			server_context->TraceDaemonHtml("serve-end", trace_url,
 				StrCat("kind=", IntegerToString(result.kind), " reason=", result.reason));
 		}
+		CountIisAgentClassAnswer(http_context, inner, facts, result);
 		if (result.kind != DaemonHtmlServeResult::kFinal) {
 			return false;
 		}
@@ -1721,25 +1783,18 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// The client's conditionals as they arrived, for the HTML cache: this
 		// module object took them at the begin-request notification.
 		ctx->GetInnerContext()->set_client_conditionals(client_conditionals_);
-		// The agent class, classified and counted once per request: only here,
-		// where the request's one context is created (a child request finds
-		// its parent's), and only for a site whose HTML cache is on, so no
-		// other request pays for the scan.  The User-Agent value as IIS holds
-		// it (HTTP.sys may have joined repeated lines with ", ", which is not
-		// a token boundary).  IIS has no signature verifier here.
+		// The agent class, classified once per request: here, where the
+		// request's one context is created (a child request finds its
+		// parent's), for a site whose HTML cache engine reads it; counted only
+		// for the HTML page response (CountIisAgentClassPage), which
+		// classifies it first on a site without an engine.
 		{
 			IisInnerRequestContext* inner = ctx->GetInnerContext();
 			IisServerContext* sc = inner->server_context();
 			DaemonHtmlEngine* engine = sc == nullptr ? nullptr :
 				sc->daemon_html_engine(inner->process_context()->site_id());
 			if (engine != nullptr) {
-				USHORT ua_length = 0;
-				PCSTR ua = pHttpContext->GetRequest()->GetHeader(HttpHeaderUserAgent, &ua_length);
-				const DaemonHtmlAgentClass agent_class = ClassifyDaemonHtmlAgent(
-					ua == nullptr ? StringPiece() : StringPiece(ua, ua_length),
-					DaemonHtmlAgentSignature::kNone);
-				inner->set_agent_class(agent_class.agent_class);
-				CountDaemonHtmlAgentClass(agent_class, &engine->agent_class_counters());
+				ResolveIisAgentClass(pHttpContext, inner);
 				// The target the request is bound to: the URL it executes
 				// after URL Rewrite (which runs before this stage), read here
 				// once, so the serve below and the store at the send bind the
@@ -2588,6 +2643,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					return RQ_NOTIFICATION_CONTINUE;
 				}
 				else {
+					CountIisAgentClassPage(pHttpContext, innerContext);
 					
 					if (pProvider->GetHeadersBeingSent())
 					{

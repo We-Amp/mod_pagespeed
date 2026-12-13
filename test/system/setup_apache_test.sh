@@ -3010,15 +3010,20 @@ EOF
     write_daemon_html_content /var/www/html/daemon_html sudo
     # daemon-html-default.example.com sets no DaemonHtmlCache (the default,
     # off) and daemon-html-nolib.example.com sets neither the mode nor the
-    # optimizer, so it has no library: both must stay quiet. The others set
-    # their mode after the daemon directives, which turn the HTML cache off.
+    # optimizer, so it has no library: both must stay quiet.
+    # daemon-html-nocount.example.com is nolib with AgentClassCounters off,
+    # daemon-html-psoff.example.com nolib with ModPagespeed off
+    # (system/test_agent_class_counters.py). The others set their mode after
+    # the daemon directives, which turn the HTML cache off.
     local html_mode html_daemon
-    for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib; do
+    for html_host in daemon-html-off.example.com:off daemon-html-report.example.com:report-only daemon-html-variants.example.com:serve-variants daemon-html-default.example.com:default daemon-html-nolib.example.com:nolib daemon-html-nocount.example.com:nocount daemon-html-psoff.example.com:psoff; do
         html_mode="  ModPagespeedDaemonHtmlCache ${html_host##*:}"
         html_daemon="  #@@DAEMON@@"
         case "${html_host##*:}" in
             default) html_mode=""; html_daemon="  #@@DAEMON_PATHS@@" ;;
             nolib) html_mode=""; html_daemon="" ;;
+            nocount) html_mode="  ModPagespeedAgentClassCounters off"; html_daemon="" ;;
+            psoff) html_mode="  ModPagespeed off"; html_daemon="" ;;
         esac
         sudo tee -a "$conf" > /dev/null << EOF
 

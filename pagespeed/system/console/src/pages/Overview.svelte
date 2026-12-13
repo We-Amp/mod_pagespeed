@@ -48,6 +48,7 @@
   import { moduleSavingsByType, optimizedCopyHitRate, perViewRowKey, servedOptimizedText } from "$lib/utils/savings";
   import { PER_VIEW_NOTE, TERMS, UNUSABLE_RESOURCES } from "$lib/data/terms";
   import { serveSavingsView } from "$lib/utils/serve-savings";
+  import { AGENT_TRAFFIC_NOTE, agentTrafficView } from "$lib/utils/agent-traffic";
   import { consoleHostName, hostSavingsView, siteRow } from "$lib/utils/host-savings";
   import { globalConsoleHref } from "$lib/utils/urls-api";
   import { scopeChipShown } from "$lib/utils/scope-chip";
@@ -240,6 +241,9 @@
   let mark = $derived(findingsMark(findings.level, alerts.some((a) => a.severity !== "info")));
   // The module's figures by type, and the optimizer's serves by type (whole server).
   let rows = $derived(vars ? moduleSavingsByType(vars) : null);
+  // HTML pages by agent class (AgentClassCounters, on by default): null
+  // until the first counted page.
+  let agentTraffic = $derived(agentTrafficView(vars));
   let serveRows = $derived(serveSavingsView(daemonView?.daemonStats?.serve_savings)?.served ?? []);
   // The whole-server console leads with the optimizer's transfer savings, in
   // the second tile. A per-host console never states them as this site's:
@@ -617,6 +621,28 @@
         {/if}
         <p class="more"><a href="#/statistics">All statistics</a></p>
       </section>
+
+      {#if agentTraffic}
+        <section class="card reads-across-container" data-testid="agent-traffic-card" aria-labelledby="agent-traffic-heading">
+          <h2 class="card-title" id="agent-traffic-heading">Agent traffic <ScopeChip label={moduleScopeLabel} shown={moduleChip} /></h2>
+          <table class="data-inline breakdown reads-across card-table" data-testid="agent-traffic">
+            <caption>{formatCount(agentTraffic.total)} HTML {agentTraffic.total === 1 ? "page" : "pages"} {moduleBase.text}, by client</caption>
+            <thead>
+              <tr><th scope="col">Client</th><th scope="col">Pages</th><th scope="col">Share</th></tr>
+            </thead>
+            <tbody>
+              {#each agentTraffic.rows as row (row.key)}
+                <tr data-testid="agent-traffic-{row.key}">
+                  <th scope="row" data-label="Client">{row.label}</th>
+                  <td class="num" data-label="Pages">{formatCount(row.count)}</td>
+                  <td class="num" data-label="Share">{formatPercent(row.percent, row.count)}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+          <p class="note" data-testid="agent-traffic-note">{AGENT_TRAFFIC_NOTE}</p>
+        </section>
+      {/if}
 
       <section
         class="card reads-across-container"

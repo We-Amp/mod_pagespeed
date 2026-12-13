@@ -198,20 +198,37 @@ GoogleString ApacheDaemonHtmlTargetOf(const char* handler, const char* filename,
                                       const char* path_info, const char* args);
 
 // The request's agent class for the HTML cache serve scope
-// (pagespeed/system/daemon_html_agent_class.h), computed and counted once per
-// client request.  It is kept with the pool of the request the client sent,
-// where an internal redirect (ErrorDocument, a rewrite's internal redirect;
-// it shares that pool and runs post_read_request again) and a subrequest
-// find it.  The post_read_request hook computes it first.  httpd has no
-// signature verifier here, so the class is the User-Agent's own (3 or 0).
-// `counters` (the server's HTML cache engine's) null, DaemonHtmlCache off for
-// the server, neither computes nor keeps anything and gives 0.
-int ApacheDaemonHtmlAgentClass(request_rec* r,
-                               const DaemonHtmlAgentClassCounters* counters);
+// (pagespeed/system/daemon_html_agent_class.h), computed once per client
+// request.  It is kept with the pool of the request the client sent, where an
+// internal redirect (ErrorDocument, a rewrite's internal redirect; it shares
+// that pool and runs post_read_request again) and a subrequest find it.  The
+// post_read_request hook computes it first where the HTML cache engine reads
+// it (ApacheDaemonHtmlAgentClassAtRequest).  httpd has no signature verifier
+// here, so the class is the User-Agent's own (3 or 0).  `compute` false
+// neither computes nor keeps anything and gives 0.  Counts nothing.
+int ApacheDaemonHtmlAgentClass(request_rec* r, bool compute);
 
-// The counters of `context`'s HTML cache engine, or null when it has none.
-const DaemonHtmlAgentClassCounters* ApacheDaemonHtmlAgentClassCounters(
-    ApacheServerContext* context);
+// Whether `context`'s HTML cache engine reads the class, so the request hook
+// computes it: DaemonHtmlCache is on and the server has an engine.
+bool ApacheDaemonHtmlAgentClassAtRequest(ApacheServerContext* context);
+
+// Counts the client request once in `counters` (the server context's,
+// AgentClassCounters), for its HTML page response: the output filter calls
+// it for a 200 of an HTML type.  Computes the class first when no request
+// hook did.  An internal redirect or a second call counts nothing; null
+// `counters` (counting off) computes and counts nothing.
+void ApacheCountDaemonHtmlAgentPage(
+    request_rec* r, const DaemonHtmlAgentClassCounters* counters);
+
+// Counts the client request once in `counters` for the HTML cache's answer
+// `result` to the request with `facts`, when it is a Markdown answer that
+// counts (DaemonHtmlAgentAnswerMayCount, DaemonHtmlAgentAnswerCounts): a 200
+// to anything but a HEAD, with PageSpeed on.  Once per client request, an
+// HTML page response included.
+void ApacheCountDaemonHtmlAgentAnswer(
+    request_rec* r, const DaemonHtmlRequestFacts& facts,
+    const DaemonHtmlServeResult& result,
+    const DaemonHtmlAgentClassCounters* counters);
 
 // The first AJAX marker (DaemonHtmlAjaxMarker) among the request's header
 // lines, or empty.

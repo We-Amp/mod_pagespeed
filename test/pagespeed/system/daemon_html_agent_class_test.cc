@@ -158,28 +158,54 @@ TEST_F(DaemonHtmlAgentClassTest, NullStatisticsCountNothing) {
       ClassifyDaemonHtmlAgent(kGptBot, DaemonHtmlAgentSignature::kNone),
       nullptr);
   DaemonHtmlAgentClassSlot slot;
-  EXPECT_EQ(3, slot.Resolve(kGptBot, DaemonHtmlAgentSignature::kNone, nullptr));
+  EXPECT_EQ(3, slot.Resolve(kGptBot, DaemonHtmlAgentSignature::kNone));
+  slot.CountOnce(nullptr);
+  EXPECT_FALSE(slot.counted());
 }
 
-// The slot classifies and counts on its first use only: an internal
-// redirect, a subrequest or a later reader sees the first pass's class,
-// whatever it reads then.
+// The slot classifies on its first use only: an internal redirect, a
+// subrequest or a later reader sees the first pass's class, whatever it
+// reads then.  Resolving counts nothing.
 TEST_F(DaemonHtmlAgentClassTest, TheSlotResolvesOnce) {
   DaemonHtmlAgentClassSlot slot;
   EXPECT_FALSE(slot.resolved());
   EXPECT_EQ(0, slot.agent_class());
-  EXPECT_EQ(3, slot.Resolve(kGptBot, DaemonHtmlAgentSignature::kNotReady,
-                            counters_.get()));
+  EXPECT_EQ(3, slot.Resolve(kGptBot, DaemonHtmlAgentSignature::kNotReady));
   EXPECT_TRUE(slot.resolved());
-  EXPECT_EQ(3, slot.Resolve(kBrowser, DaemonHtmlAgentSignature::kVerified,
-                            counters_.get()));
-  EXPECT_EQ(3, slot.Resolve("", DaemonHtmlAgentSignature::kFailed, counters_.get()));
+  EXPECT_EQ(3, slot.Resolve(kBrowser, DaemonHtmlAgentSignature::kVerified));
+  EXPECT_EQ(3, slot.Resolve("", DaemonHtmlAgentSignature::kFailed));
   EXPECT_EQ(3, slot.agent_class());
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC3));
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC1NotReady));
+}
+
+// The page response counts the kept result once, however often a port's
+// hooks reach it (a filter called per chunk, an error page after a
+// redirect).
+TEST_F(DaemonHtmlAgentClassTest, TheSlotCountsOnce) {
+  DaemonHtmlAgentClassSlot slot;
+  // Unresolved: nothing to count yet.
+  slot.CountOnce(counters_.get());
+  EXPECT_FALSE(slot.counted());
+  slot.Resolve(kGptBot, DaemonHtmlAgentSignature::kNotReady);
+  slot.CountOnce(counters_.get());
+  EXPECT_TRUE(slot.counted());
+  slot.CountOnce(counters_.get());
+  slot.CountOnce(counters_.get());
   EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC3));
   EXPECT_EQ(1, Count(kDaemonHtmlAgentClassC1NotReady));
   EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC1));
   EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC4));
   EXPECT_EQ(0, Count(kDaemonHtmlAgentClassSignatureFailed));
+}
+
+// Counting off (null counters) leaves the slot uncounted.
+TEST_F(DaemonHtmlAgentClassTest, NullCountersLeaveItUncounted) {
+  DaemonHtmlAgentClassSlot slot;
+  slot.Resolve(kBrowser, DaemonHtmlAgentSignature::kNone);
+  slot.CountOnce(nullptr);
+  EXPECT_FALSE(slot.counted());
+  EXPECT_EQ(0, Count(kDaemonHtmlAgentClassC4));
 }
 
 TEST_F(DaemonHtmlAgentClassTest, AnInjectedTable) {

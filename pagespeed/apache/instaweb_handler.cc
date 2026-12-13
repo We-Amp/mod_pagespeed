@@ -743,10 +743,14 @@ bool InstawebHandler::ServeDaemonHtml() {
   ApacheDaemonHtmlInFlight* in_flight =
       server_context_->daemon_html_in_flight();
   in_flight->Enter();
-  const DaemonHtmlServeResult::Kind kind = engine->Serve(facts, &port).kind;
+  const DaemonHtmlServeResult result = engine->Serve(facts, &port);
   in_flight->Leave();
-  return kind == DaemonHtmlServeResult::kFinal ||
-         kind == DaemonHtmlServeResult::kAsOrigin;
+  // A Markdown answer is an agent page too; a stored page (kAsOrigin) is
+  // counted by the output filter, as any HTML page response.
+  ApacheCountDaemonHtmlAgentAnswer(request_, facts, result,
+                                   server_context_->agent_class_counters());
+  return result.kind == DaemonHtmlServeResult::kFinal ||
+         result.kind == DaemonHtmlServeResult::kAsOrigin;
 }
 
 // Records ONE serve class against the peer's serve-stats mmap.  A no-op when
