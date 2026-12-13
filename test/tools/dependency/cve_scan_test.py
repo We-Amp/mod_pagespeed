@@ -1171,6 +1171,88 @@ class ValidateOsvIgnoreTest(unittest.TestCase):
         self.assertIn("no pinned_version", buf.getvalue())
 
 
+class OsvQueryRetryTest(unittest.TestCase):
+    """fetch_osv_commit retries transient OSV.dev errors, with a fake urlopen."""
+
+    SHA = "5df3037d10556bfcb675bc73e516978b75fc7bc7"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sleeps = []
+        for patch in (
+                mock.patch.object(cve_scan, "CACHE_DIR", self.tmp.name),
+                mock.patch.object(cve_scan.time, "sleep", self.sleeps.append)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def http_error(code):
+        return cve_scan.urllib.error.HTTPError(
+            cve_scan.OSV_QUERY_API, code, f"HTTP {code}", None, None)
+
+    def run_with(self, outcomes):
+        """Fake urlopen: each call takes the next outcome (an exception to
+        raise, or a JSON-able page to return). Returns (result or exception,
+        number of calls)."""
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            out = outcomes[min(len(calls), len(outcomes)) - 1]
+            if isinstance(out, BaseException):
+                raise out
+            return io.BytesIO(json.dumps(out).encode())
+
+        with mock.patch.object(cve_scan.urllib.request, "urlopen", fake_urlopen), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                result = cve_scan.fetch_osv_commit(self.SHA, refresh=True)
+            except Exception as exc:  # noqa: BLE001
+                result = exc
+        self.assertTrue(all(u == cve_scan.OSV_QUERY_API for u in calls))
+        return result, len(calls)
+
+    def test_transient_then_success_passes(self):
+        page = {"vulns": [{"id": "OSV-TEST-1"}]}
+        for transient in (self.http_error(429), self.http_error(503),
+                          self.http_error(500),
+                          cve_scan.urllib.error.URLError("connection reset"),
+                          TimeoutError("timed out"),
+                          cve_scan.socket.timeout("timed out")):
+            with self.subTest(error=repr(transient)):
+                self.sleeps.clear()
+                result, calls = self.run_with([transient, transient, page])
+                self.assertEqual(result, [{"id": "OSV-TEST-1"}])
+                self.assertEqual(calls, 3)
+                # Backoff between attempts, plus the per-page politeness sleep.
+                self.assertEqual(self.sleeps[:2], [2.0, 4.0])
+
+    def test_persistent_failure_is_the_same_error(self):
+        for transient in (self.http_error(503),
+                          cve_scan.urllib.error.URLError("unreachable")):
+            with self.subTest(error=repr(transient)):
+                result, calls = self.run_with([transient])
+                self.assertIsInstance(result, cve_scan.OsvUnreachable)
+                self.assertIn(f"OSV query for commit {self.SHA}", str(result))
+                self.assertIn(str(transient), str(result))
+                self.assertEqual(calls, cve_scan.OSV_QUERY_ATTEMPTS)
+
+    def test_other_4xx_is_not_retried(self):
+        for code in (400, 404):
+            with self.subTest(code=code):
+                self.sleeps.clear()
+                result, calls = self.run_with([self.http_error(code)])
+                self.assertIsInstance(result, cve_scan.OsvUnreachable)
+                self.assertIn(f"HTTP Error {code}", str(result))
+                self.assertEqual(calls, 1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_no_retry_after_success(self):
+        result, calls = self.run_with([{"vulns": []}])
+        self.assertEqual((result, calls), ([], 1))
+
+
 class OsvRefreshCheckTest(unittest.TestCase):
     NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
 
