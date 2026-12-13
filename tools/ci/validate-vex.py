@@ -170,6 +170,9 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
         if not isinstance(products, list) or not products:
             fail(path, f"statements[{i}].products must be a non-empty array")
             return False
+        # Every status, `fixed` included: apply-vex.py suppresses findings
+        # for both `not_affected` and `fixed`, so both must stop applying
+        # when the package moves.
         for prod in products:
             pid = prod.get("@id") if isinstance(prod, dict) else prod
             if not product_has_version(pid):
@@ -279,6 +282,21 @@ def self_test() -> int:
          _vex_doc("x", product="pkg:generic/aom@v3.12.0"), False, _SBOM),
         ("product the SBOM does not list is not checked",
          _vex_doc("x", product="pkg:npm/example@1.0.0"), True, _SBOM),
+        # `fixed` suppresses a finding in apply-vex.py just like
+        # `not_affected`, so its products are held to the same two checks.
+        ("fixed at the SBOM versionInfo passes",
+         _vex_doc("x", status="fixed",
+                  product="pkg:github/PCRE2Project/pcre2@10.49"), True, _SBOM),
+        ("fixed without a version fails",
+         _vex_doc("x", status="fixed", product="pkg:generic/aom"), False,
+         _SBOM),
+        ("fixed at another version fails",
+         _vex_doc("x", status="fixed", product="pkg:generic/aom@v3.12.0"),
+         False, _SBOM),
+        ("fixed at the SBOM purl version fails",
+         _vex_doc("x", status="fixed",
+                  product="pkg:github/PCRE2Project/pcre2@pcre2-10.49"),
+         False, _SBOM),
     ]
     failed = []
     with tempfile.TemporaryDirectory() as d:
