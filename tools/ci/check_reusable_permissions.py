@@ -474,8 +474,8 @@ def self_test():
         count[0] += 1
         ok, c = run(files, default=default)
         text = "\n".join(c.problems)
-        if ok != want_ok or (frag and frag not in text) or (notes and notes not in "\n".join(c.notes))
-                or (no_note and no_note in "\n".join(c.notes))):
+        if ok != want_ok or (frag and frag not in text) or (notes and notes not in "\n".join(c.notes)) \
+                or (no_note and no_note in "\n".join(c.notes)):
             failures.append("%s: ok=%s problems=%r notes=%r" % (name, ok, c.problems, c.notes))
 
     broken = ("on:\n  workflow_call:\njobs:\n  classify:\n    runs-on: x\n    steps:\n      - run: a\n"
