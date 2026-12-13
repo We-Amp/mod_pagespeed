@@ -97,7 +97,8 @@ void HtmlVaryFilter::AddVaryTokens(RewriteDriver* driver) {
   // runs on the first ParseText, on the thread that runs the parse. Add it
   // here as well, so a caller that hands the parse to another thread has the
   // token in the headers before the hand-off; the filter then finds it.
-  if (PrioritizeCriticalImagesFilter::AddsSaveDataVary(driver) &&
+  if (driver->options()->Enabled(RewriteOptions::kPrioritizeCriticalImages) &&
+      PrioritizeCriticalImagesFilter::AddsSaveDataVary(driver) &&
       std::find(tokens.begin(), tokens.end(), HttpAttributes::kSaveData) ==
           tokens.end()) {
     tokens.push_back(HttpAttributes::kSaveData);

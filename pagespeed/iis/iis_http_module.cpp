@@ -2398,6 +2398,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				if (request_context->base_fetch() != nullptr) {
 					request_context->base_fetch()->HandOffToCompletion();
 				}
+				// Done() may free the ProxyFetch: the hold's destructor must not reach it.
+				html_worker_hold.Release();
 				iis_owner.Release();
 				FinishProxyFetchAndLeave<IisInnerRequestContext, ProxyFetch>(innerContext);
 				return RQ_NOTIFICATION_PENDING;
@@ -3104,6 +3106,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					// thread gives up its right before Done() (the fetch may be
 					// freed by then).
 					request_context->base_fetch()->HandOffToCompletion();
+					// Done() may free the ProxyFetch: the hold's destructor must not reach it.
+					html_worker_hold.Release();
 					iis_owner.Release();
 					// proxy_fetch()->Done() can synchronously run the request
 					// teardown (HandleDone -> IndicateCompletion ->

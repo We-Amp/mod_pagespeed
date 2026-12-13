@@ -72,6 +72,7 @@ class HtmlVaryFilter : public CommonFilter {
                              StringVector* tokens);
 
   // Adds each token of HtmlVaryTokens, plus Save-Data when
+  // prioritize_critical_images is on and
   // PrioritizeCriticalImagesFilter::AddsSaveDataVary(driver), that the
   // driver's response headers do not already name (case-insensitive), unless
   // the headers carry Vary: *.

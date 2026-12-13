@@ -77,10 +77,12 @@ int CountOf(const GoogleString& text, const GoogleString& token) {
 const char kCreate[] = "CreateNewProxyFetch(";
 const char kArm[] = "html_worker_hold.Arm(f);";
 const char kFirstWrite[] = "proxy_fetch()->Write(";
-const char kForcedCollect[] = "request_context->base_fetch()->CollectHeaders();";
+const char kForcedCollect[] =
+    "request_context->base_fetch()->CollectHeaders();";
 const char kRelease[] = "html_worker_hold.Release();";
 const char kHandOff[] = "HandOffToCompletion();";
-const char kDone[] = "FinishProxyFetchAndLeave<IisInnerRequestContext,ProxyFetch>";
+const char kDone[] =
+    "FinishProxyFetchAndLeave<IisInnerRequestContext,ProxyFetch>";
 const char kUnheldNote[] = "NoteHtmlHeadersCollectedUnheld();";
 
 class IisHtmlWorkerHoldPinTest : public testing::Test {
@@ -114,13 +116,11 @@ TEST_F(IisHtmlWorkerHoldPinTest, HoldIsArmedBeforeTheFirstWrite) {
 
 TEST_F(IisHtmlWorkerHoldPinTest, HoldIsReleasedAfterTheCopyBeforeDone) {
   EXPECT_EQ(1, CountOf(body_, kForcedCollect));
-  EXPECT_EQ(1, CountOf(body_, kRelease));
   const size_t collect = Find(kForcedCollect);
-  const size_t release = Find(kRelease);
   ASSERT_NE(GoogleString::npos, collect);
+  // The release that follows the copy; the abort path above has its own.
+  const size_t release = Find(kRelease, collect);
   ASSERT_NE(GoogleString::npos, release);
-  EXPECT_LT(collect, release)
-      << "the worker is released before the headers are copied into IIS";
 
   // The final send hands the response over and finishes the rewriter after
   // the release: Done() may free the ProxyFetch the hold points at.
@@ -130,6 +130,22 @@ TEST_F(IisHtmlWorkerHoldPinTest, HoldIsReleasedAfterTheCopyBeforeDone) {
   ASSERT_NE(GoogleString::npos, done);
   EXPECT_LT(release, hand_off);
   EXPECT_LT(release, done);
+}
+
+TEST_F(IisHtmlWorkerHoldPinTest, HoldIsClearedBeforeEveryDone) {
+  // Done() may free the ProxyFetch, so the hold is cleared, right before the
+  // owner release, on every path that calls it: the guard's destructor then
+  // never reaches a freed fetch.
+  const GoogleString cleared = GoogleString(kRelease) + "iis_owner.Release();";
+  EXPECT_LE(2, CountOf(body_, kDone));
+  size_t previous_done = 0;
+  for (size_t done = Find(kDone); done != GoogleString::npos;
+       done = Find(kDone, done + 1)) {
+    const size_t clear = body_.rfind(cleared, done);
+    ASSERT_NE(GoogleString::npos, clear);
+    EXPECT_LE(previous_done, clear);
+    previous_done = done;
+  }
 }
 
 TEST_F(IisHtmlWorkerHoldPinTest, UnheldCopyIsCounted) {
