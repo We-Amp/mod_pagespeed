@@ -65,13 +65,16 @@
 #              before it takes the request up, four times within a few
 #              seconds each, then by a browser: pages/if-range.html with
 #              If-Range and no Range, pages/unit.html with a Range in a unit
-#              IIS does not serve, pages/scheme.html with an X-Forwarded-Proto
-#              the module cannot build a URL from (IIS answers each with the
-#              plain page): every browser answer went through the module, and
-#              HTTP.sys holds none of the pages
+#              IIS does not serve (IIS answers each with the plain page):
+#              every browser answer went through the module, and HTTP.sys
+#              holds none of the pages
+#   scheme     pages/scheme.html requested with an X-Forwarded-Proto value
+#              other than http or https: the module ignores the value (and
+#              logs a warning when RespectXForwardedProto is on) and rewrites
+#              the page
 #   ipv6       pages/v6.html requested in the guest over IPv6 loopback with a
-#              bracketed IPv6 host (and X-Forwarded-Proto, so the module drops
-#              the port from the URL it builds): the module rewrites the page
+#              bracketed IPv6 host and the site's port, which the module keeps
+#              in the URL it builds: the module rewrites the page
 #   keep       assets/doc.pdf and assets/font.woff, types the module does not
 #              optimize, requested often: HTTP.sys keeps both (IIS caching
 #              stays on for them)
@@ -385,8 +388,7 @@ try {
     # and the module leaves it to IIS, which answers with the plain page.
     $leftCases = @(
         @("/pages/if-range.html", @{ "User-Agent" = $BrowserUa; "If-Range" = '"cpt-not-the-etag"' }),
-        @("/pages/unit.html", @{ "User-Agent" = $BrowserUa; "Range" = "items=0-1" }),
-        @("/pages/scheme.html", @{ "User-Agent" = $BrowserUa; "X-Forwarded-Proto" = "cpt" })
+        @("/pages/unit.html", @{ "User-Agent" = $BrowserUa; "Range" = "items=0-1" })
     )
     foreach ($lc in $leftCases) {
         $path = $lc[0]
@@ -402,13 +404,18 @@ try {
     }
     $pagesHeld = @(Invoke-Command -Session $session -ScriptBlock {
         (& netsh http show cachestate) | Where-Object { $_ -match "URL:" } | ForEach-Object { ($_ -replace '^\s*URL:\s*', '').Trim() }
-    }) | Where-Object { $_ -match (":{0}/pages/(if-range|unit|scheme)\.html" -f $Port) }
+    }) | Where-Object { $_ -match (":{0}/pages/(if-range|unit)\.html" -f $Port) }
     Check "leftpage" (@($pagesHeld).Count -eq 0) ("pages left to IIS for one request, held by HTTP.sys: {0} [{1}]" -f @($pagesHeld).Count, (@($pagesHeld) -join " "))
+
+    # --- scheme: an X-Forwarded-Proto value other than http or https ----------
+    # The module ignores the value and handles the page as usual.
+    $x = Invoke-Raw $GuestIp $Port "/pages/scheme.html" "GET" @{ "User-Agent" = $BrowserUa; "X-Forwarded-Proto" = "cpt" }
+    Check "scheme" ($x.Status -eq 200 -and $x.Head -match '(?im)^X-Page-Speed:') ("/pages/scheme.html with X-Forwarded-Proto: cpt -> {0}, X-Page-Speed {1}" -f $x.Status, ($x.Head -match '(?im)^X-Page-Speed:'))
 
     # --- ipv6: a request over IPv6 with a bracketed IPv6 host -------------------
     $v6 = Invoke-Command -Session $session -ArgumentList $Port -ScriptBlock {
         param($Port)
-        $hdr = @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0"; "X-Forwarded-Proto" = "http" }
+        $hdr = @{ "User-Agent" = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0" }
         $r = Invoke-Raw "::1" $Port "/pages/v6.html" "GET" $hdr ("[::1]:{0}" -f $Port)
         "{0} {1}" -f $r.Status, ($r.Head -match '(?im)^X-Page-Speed:')
     }

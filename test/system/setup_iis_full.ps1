@@ -92,7 +92,19 @@ $ModeSites = @(
        StateLine = "pagespeed EnableRewriting standby";
        Root = "C:\inetpub\pagespeed_test_mode_standby"; Cache = "C:\pagespeed_cache_mode_standby" }
 )
-$ModeCacheDirs = @($ModeSites | ForEach-Object { $_.Cache })
+# Lane fixture xfp_vhosts (see New-XfpSites): two sites bound by host name on
+# the main site's port, with RespectXForwardedProto on. xfp-map maps its
+# public https address onto the back-end one (the upgrade-note remedy for a
+# proxy that reaches IIS on a port other than the default); xfp-plain is the
+# same site without the mapping.
+$XfpSites = @(
+    @{ Name = "PageSpeedXfpMapSite"; HostName = "xfp-map.example.com"; Map = $true;
+       Root = "C:\inetpub\pagespeed_test_xfp_map"; Cache = "C:\pagespeed_cache_xfp_map" },
+    @{ Name = "PageSpeedXfpPlainSite"; HostName = "xfp-plain.example.com"; Map = $false;
+       Root = "C:\inetpub\pagespeed_test_xfp_plain"; Cache = "C:\pagespeed_cache_xfp_plain" }
+)
+# The extra sites' file caches, cleaned and created with the main one.
+$ModeCacheDirs = @(($ModeSites + $XfpSites) | ForEach-Object { $_.Cache })
 
 # Auto-detect source root if not provided
 if (-not $SourceRoot) {
@@ -823,6 +835,9 @@ pagespeed StatisticsLogging on
 pagespeed EnableCachePurge on
 pagespeed RateLimitBackgroundFetches on
 pagespeed InPlaceResourceOptimization on
+# As in the Apache test configuration: the X-Forwarded-Proto tests
+# (test_iis_headers.py) need the module to read the header.
+pagespeed RespectXForwardedProto on
 pagespeed FetchHttps enable,allow_self_signed
 pagespeed CriticalImagesBeaconEnabled false
 pagespeed CriticalCssAboveTheFoldOnly off
@@ -1120,6 +1135,65 @@ function New-ModeSites {
     }
     $env:PAGESPEED_MODE_VHOSTS_PORT = "$Port"
     Write-Status "Mode sites created on port $Port" "Cyan"
+}
+
+function New-XfpSites {
+    # Lane fixture xfp_vhosts (iis/test_iis_forwarded_proto_port.py): two
+    # sites bound by host name on the main site's port, each serving
+    # /xfp/page.html, which links /xfp/styles/a.css. Both have
+    # RespectXForwardedProto on, rewrite_css enabled and PreserveUrlRelativity off
+    # (so the rewritten stylesheet URL is written out in full, scheme, host
+    # and port included), and BlockingRewriteKey psatest, so one request
+    # gets the rewritten page. xfp-map.example.com also has the mapping
+    # from the IIS upgrade note: MapRewriteDomain writes its public https
+    # address in place of the back-end one, and MapOriginDomain sends the
+    # module's own fetches for the back-end address to this server.
+    # Output caching is off, as for the mode sites. Exports
+    # PAGESPEED_XFP_VHOSTS_PORT.
+    if (-not $script:BasePagespeedConfig) {
+        Write-Status "Forwarded-proto sites skipped: they need the PageSpeed module" "Yellow"
+        return
+    }
+    $siteWebConfig = Get-Content -LiteralPath "$WebRoot\web.config" -Raw
+    $noBrowse = '<directoryBrowse enabled="false" />'
+    if (-not $siteWebConfig.Contains($noBrowse)) {
+        throw "the site web.config has no directoryBrowse element to extend"
+    }
+    $siteWebConfig = $siteWebConfig.Replace($noBrowse, "$noBrowse`r`n`r`n    <caching enabled=`"false`" enableKernelCache=`"false`" />")
+    foreach ($site in $XfpSites) {
+        Write-Status "Creating the forwarded-proto site: $($site.Name) for $($site.HostName) on port $Port" "Gray"
+        Invoke-AppCmd delete site $site.Name | Out-Null
+        if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
+        New-Item -ItemType Directory -Path "$($site.Root)\xfp\styles" -Force | Out-Null
+        [IO.File]::WriteAllText("$($site.Root)\xfp\page.html",
+            "<html><head><link rel=`"stylesheet`" href=`"styles/a.css`"></head><body><p>xfp</p></body></html>`r`n")
+        [IO.File]::WriteAllText("$($site.Root)\xfp\styles\a.css",
+            ".xfp-marker   {   color :  #ff0000 ;   }`r`n")
+        $siteWebConfig | Set-Content "$($site.Root)\web.config" -Encoding UTF8
+        $lines = @(
+            "pagespeed on",
+            "pagespeed FileCachePath $($site.Cache)",
+            "pagespeed RewriteLevel PassThrough",
+            "pagespeed EnableFilters rewrite_css",
+            "pagespeed PreserveUrlRelativity off",
+            "pagespeed BlockingRewriteKey psatest",
+            "pagespeed RespectXForwardedProto on"
+        )
+        if ($site.Map) {
+            $lines += @(
+                "pagespeed MapRewriteDomain https://$($site.HostName) https://$($site.HostName):$Port",
+                "pagespeed MapOriginDomain http://localhost:$Port https://$($site.HostName):$Port"
+            )
+        }
+        # ASCII: the module's configuration reader has no byte order mark
+        # handling (see New-DaemonSite).
+        $lines -join "`r`n" | Set-Content "$($site.Root)\pagespeed.config" -Encoding ASCII
+        Invoke-AppCmd add site /name:$($site.Name) /physicalPath:$($site.Root) /bindings:"http/*:${Port}:$($site.HostName)" | Out-Null
+        Invoke-AppCmd set site $site.Name /applicationDefaults.applicationPool:$AppPoolName | Out-Null
+        Invoke-AppCmd start site $site.Name | Out-Null
+    }
+    $env:PAGESPEED_XFP_VHOSTS_PORT = "$Port"
+    Write-Status "Forwarded-proto sites created on port $Port" "Cyan"
 }
 
 function Write-DaemonSiteDiagnostics {
@@ -1599,7 +1673,7 @@ function Stop-IISSite {
         Invoke-AppCmd stop site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
-    foreach ($site in $ModeSites) {
+    foreach ($site in ($ModeSites + $XfpSites)) {
         try {
             Invoke-AppCmd stop site $site.Name 2>$null | Out-Null
         } catch { }
@@ -1758,7 +1832,7 @@ function Uninstall-IISSite {
         Invoke-AppCmd delete site $DaemonSiteName 2>$null | Out-Null
     } catch { }
 
-    foreach ($site in $ModeSites) {
+    foreach ($site in ($ModeSites + $XfpSites)) {
         try {
             Invoke-AppCmd delete site $site.Name 2>$null | Out-Null
             if (Test-Path $site.Root) { Remove-Item $site.Root -Recurse -Force }
@@ -1800,6 +1874,7 @@ function Install-IISSiteComplete {
     New-WebConfig
     New-DaemonSite
     New-ModeSites
+    New-XfpSites
     Start-IISSite
     Wait-DaemonSiteReady
 }

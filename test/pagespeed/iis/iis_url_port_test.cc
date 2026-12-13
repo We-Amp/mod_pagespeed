@@ -97,5 +97,107 @@ TEST(IisUrlPortTest, AnUnclosedBracketIsLeftUnchanged) {
   EXPECT_FALSE(GoogleUrl(IisUrlWithoutPort("http://[::1:80/")).IsWebValid());
 }
 
+// The port goes only when it is the default one for the connection's scheme.
+TEST(IisUrlPortTest, ConnectionUrlDropsOnlyTheDefaultPort) {
+  EXPECT_EQ("http://host/a", IisConnectionUrl("http://host:80/a", false, 80));
+  EXPECT_EQ("https://host/a",
+            IisConnectionUrl("https://host:443/a", true, 443));
+  EXPECT_EQ("http://host:8080/a",
+            IisConnectionUrl("http://host:8080/a", false, 8080));
+  EXPECT_EQ("https://host:8443/a",
+            IisConnectionUrl("https://host:8443/a", true, 8443));
+  // 443 on a plain connection and 80 on a TLS one are not default ports.
+  EXPECT_EQ("http://host:443/a",
+            IisConnectionUrl("http://host:443/a", false, 443));
+  EXPECT_EQ("https://host:80/a",
+            IisConnectionUrl("https://host:80/a", true, 80));
+  EXPECT_EQ("http://[::1]/a", IisConnectionUrl("http://[::1]:80/a", false, 80));
+}
+
+// With RespectXForwardedProto off the header is ignored, whatever it says.
+TEST(IisUrlPortTest, ForwardedProtoIsIgnoredWhenTheOptionIsOff) {
+  for (const char* value : {"https", "http", "HTTPS", "ftp", ""}) {
+    GoogleString url = "http://host/a";
+    EXPECT_EQ(IisForwardedProto::kNotApplied,
+              IisApplyXForwardedProto(false, value, &url))
+        << value;
+    EXPECT_EQ("http://host/a", url) << value;
+  }
+  GoogleString url = "http://host:8080/a";
+  EXPECT_EQ(IisForwardedProto::kNotApplied,
+            IisApplyXForwardedProto(false, "https", &url));
+  EXPECT_EQ("http://host:8080/a", url);
+}
+
+// With the option on, http and https (in any case) set the scheme.
+TEST(IisUrlPortTest, ForwardedProtoSetsTheSchemeWhenTheOptionIsOn) {
+  GoogleString url = "http://host/a?b=c:d";
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "https", &url));
+  EXPECT_EQ("https://host/a?b=c:d", url);
+
+  url = "https://host/a";
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "http", &url));
+  EXPECT_EQ("http://host/a", url);
+
+  url = "http://[::1]/a";
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "HTTPS", &url));
+  EXPECT_EQ("https://[::1]/a", url);
+
+  url = "https://host/a";
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "Http", &url));
+  EXPECT_EQ("http://host/a", url);
+  EXPECT_TRUE(GoogleUrl(url).IsWebValid());
+}
+
+// Any other value leaves the URL alone and is reported, so the module can
+// log a warning; an empty value counts as no header.
+TEST(IisUrlPortTest, UnsupportedForwardedProtoIsReportedAndIgnored) {
+  for (const char* value : {"ftp", "ws", "https:x", "http:", "https ", " https",
+                            "https,http", "httpss"}) {
+    GoogleString url = "http://host/a";
+    EXPECT_EQ(IisForwardedProto::kUnsupported,
+              IisApplyXForwardedProto(true, value, &url))
+        << value;
+    EXPECT_EQ("http://host/a", url) << value;
+  }
+  GoogleString url = "http://host/a";
+  EXPECT_EQ(IisForwardedProto::kNotApplied,
+            IisApplyXForwardedProto(true, "", &url));
+  EXPECT_EQ("http://host/a", url);
+}
+
+// The header changes only the scheme: the port rule is the connection's, as
+// on Apache and nginx.  A request on the default port keeps no port; one on
+// another port keeps it.
+TEST(IisUrlPortTest, ForwardedProtoKeepsTheConnectionPortRule) {
+  GoogleString url = IisConnectionUrl("http://host:80/a", false, 80);
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "https", &url));
+  EXPECT_EQ("https://host/a", url);
+
+  url = IisConnectionUrl("http://host:8080/a", false, 8080);
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "https", &url));
+  EXPECT_EQ("https://host:8080/a", url);
+  GoogleUrl forwarded(url);
+  ASSERT_TRUE(forwarded.IsWebValid());
+  EXPECT_EQ(8080, forwarded.EffectiveIntPort());
+
+  url = IisConnectionUrl("https://host:443/a", true, 443);
+  EXPECT_EQ(IisForwardedProto::kApplied,
+            IisApplyXForwardedProto(true, "http", &url));
+  EXPECT_EQ("http://host/a", url);
+
+  // With the option off, the header no longer removes a non-default port.
+  url = IisConnectionUrl("http://host:8080/a", false, 8080);
+  EXPECT_EQ(IisForwardedProto::kNotApplied,
+            IisApplyXForwardedProto(false, "https", &url));
+  EXPECT_EQ("http://host:8080/a", url);
+}
+
 }  // namespace
 }  // namespace net_instaweb
