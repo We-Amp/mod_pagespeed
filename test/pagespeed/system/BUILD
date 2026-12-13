@@ -1217,6 +1217,18 @@ pagespeed_cc_test(
     ],
 )
 
+# FetchHttps keyword parsing shared by every fetcher, IIS included.
+pagespeed_cc_test(
+    name = "https_fetch_options_test",
+    srcs = ["https_fetch_options_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:https_fetch_options",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The module entity tag rule every port applies to upstream conditionals.
 pagespeed_cc_test(
     name = "module_entity_tags_test",

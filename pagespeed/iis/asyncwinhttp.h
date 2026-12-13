@@ -99,8 +99,18 @@ public:
 	const std::string &Diag() const {return diag_;}
 	WinHTTP();
 	void SetEventHandler(WinHTTPEvents *eventhandler) {this->eventhandler=eventhandler;}
-	// Relax TLS cert validation for https requests (FetchHttps allow_self_signed).
+	// Accept self-signed or untrusted certificates on https requests
+	// (FetchHttps allow_self_signed / allow_unknown_certificate_authority).
+	// The host name is still verified; see RelaxedTlsSecurityFlags.
 	void SetAllowSelfSigned(bool v) { allow_self_signed_ = v; }
+	// The WINHTTP_OPTION_SECURITY_FLAGS set on an https request when
+	// self-signed certificates are allowed. Matches the curl fetcher, which
+	// turns off peer (chain) verification but keeps host verification
+	// (CURLOPT_SSL_VERIFYHOST 2): the certificate chain, its dates and its
+	// usage are not checked, but it must name the requested host, so
+	// SECURITY_FLAG_IGNORE_CERT_CN_INVALID is never part of it. Static so the
+	// policy is unit-testable (iis_async_url_fetcher_test.cc).
+	static DWORD RelaxedTlsSecurityFlags();
 	// The connect address handed to WinHttpConnect for `host`.
 	// "localhost" (case-insensitive) pins to 127.0.0.1 and retries the IPv6
 	// loopback; an explicit ::1/[::1] target retries 127.0.0.1. The IPv6

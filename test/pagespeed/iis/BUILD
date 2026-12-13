@@ -323,7 +323,10 @@ pagespeed_cc_test(
     srcs = ["iis_async_url_fetcher_test.cc"],
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        "//net/instaweb/http",
         "//pagespeed/iis:iis_module",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/thread:win_thread",
     ],
 )
 
