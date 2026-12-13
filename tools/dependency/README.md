@@ -258,10 +258,23 @@ must not pass the gate silently.
 **Hand edits.** A pull request that changes the snapshot gets the same
 no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
 skips only the age limit on the stamp): a dropped CPE, CVE id, feed entry or
-OSV pin record fails it, with the ids listed. A reviewed removal passes with
-the label `nvd-snapshot-removal-reviewed` (re-run the job after labelling);
-the label waives only dropped entries, never a malformed, stale-schema or
-oversized file. The check compares ids: a kept record whose range, date or
+OSV pin record fails it, with the ids listed. A removal NVD made passes only
+when both hold:
+
+- every dropped item is listed in
+  [`nvd-snapshot-removals.json`](nvd-snapshot-removals.json) with the date
+  of the new snapshot's `generated` stamp and the reason (the CPE and the
+  CVE id; `feed <url>` and the entry id; `OSV <dep>` and the record id; id
+  `*` for a whole CPE, feed or pin). An entry for another snapshot date does
+  not count, so each removal is reviewed once, for the snapshot that makes
+  it, and the list keeps the record;
+- the pull request carries the label `nvd-snapshot-removal-reviewed`, added
+  by the reviewer after checking the entries (re-run the job after
+  labelling).
+
+Neither waives a drop that is not listed, or a malformed, stale-schema or
+oversized file. Whether a problem is a drop is decided where the check
+finds it, never from the message text. The check compares ids: a kept record whose range, date or
 score is edited by hand is not detected, by this check or by the refresh.
 
 **Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:

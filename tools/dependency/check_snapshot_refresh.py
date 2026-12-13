@@ -33,9 +33,12 @@ the snapshot, so a hand edit cannot drop an entry without that being listed.
 
 Stdlib only, and it imports nothing from the tree: the write job of
 nvd-snapshot-refresh.yml runs it with `python3 -I`. Exit 0 = accepted,
-1 = rejected (reasons on stderr), 2 = usage, 3 = rejected only because
-entries were dropped (every other rule passed). The pull-request step lets
-a reviewed removal through on exit 3 alone, never on 1.
+1 = rejected (reasons on stderr), 2 = usage, 3 = with --removals only:
+rejected only because entries were dropped, every other rule passed, and
+every dropped item is listed in the removals file for the new snapshot's
+date. Whether a problem is a drop is tagged where check() finds it, never
+read from its text. The pull-request step accepts exit 3 only together with
+the nvd-snapshot-removal-reviewed label, never exit 1.
 """
 
 import argparse
@@ -73,15 +76,32 @@ def _feed_ids(entries):
     return ids, missing
 
 
-LOSS_RE = re.compile(r": (CPE dropped|dropped|pin dropped|\d+ CVE\(s\) dropped|"
-                     r"\d+ entr\(y/ies\) dropped|\d+ record\(s\) dropped|"
-                     r"\d+ entries, fewer than)")
+WHOLE = "*"  # a removal item for a whole CPE, feed or OSV pin
+
+
+class Problem(str):
+    """One reason a snapshot is rejected. The text is what is printed; `kind`
+    is "loss" for an entry the snapshot drops, "invalid" for anything else,
+    and a loss carries `items`: the (scope, id) pairs it drops, scope being
+    the CPE, "feed <url>" or "OSV <dep>", id the CVE, entry or record id, or
+    WHOLE for the CPE, feed or pin itself. A loss with no items (a feed that
+    lost entries without losing an id) cannot be waived."""
+
+    def __new__(cls, text, kind="invalid", items=()):
+        obj = super().__new__(cls, text)
+        obj.kind = kind
+        obj.items = tuple(items)
+        return obj
+
+
+def _loss(text, items):
+    return Problem(text, "loss", items)
 
 
 def is_loss(problem):
-    """Whether a problem from check() is a dropped entry (not a malformed,
-    stale or oversized snapshot)."""
-    return bool(LOSS_RE.search(problem))
+    """Whether a problem from check() is a dropped entry, as tagged where the
+    problem was found (never read from its text)."""
+    return getattr(problem, "kind", "invalid") == "loss"
 
 
 def check(new_doc, cur_doc, now=None, pr=False):
@@ -113,14 +133,15 @@ def check(new_doc, cur_doc, now=None, pr=False):
             problems.append(f"{cpe}: {missing} entr(y/ies) without a CVE id")
     for cpe in sorted(cur_cpes):
         if cpe not in new_cpes:
-            problems.append(f"{cpe}: CPE dropped")
+            problems.append(_loss(f"{cpe}: CPE dropped", [(cpe, WHOLE)]))
             continue
         cur_ids, _ = _vuln_ids(cur_cpes[cpe])
         new_ids, _ = _vuln_ids(new_cpes[cpe])
         lost = sorted(cur_ids - new_ids)
         if lost:
-            problems.append(f"{cpe}: {len(lost)} CVE(s) dropped: "
-                            f"{', '.join(lost)}")
+            problems.append(_loss(f"{cpe}: {len(lost)} CVE(s) dropped: "
+                                  f"{', '.join(lost)}",
+                                  [(cpe, cid) for cid in lost]))
 
     new_feeds = new_doc.get("osv_feeds") or {}
     cur_feeds = cur_doc.get("osv_feeds") or {}
@@ -133,17 +154,22 @@ def check(new_doc, cur_doc, now=None, pr=False):
             problems.append(f"feed {url}: {missing} entr(y/ies) without an id")
     for url in sorted(cur_feeds):
         if url not in new_feeds:
-            problems.append(f"feed {url}: dropped")
+            problems.append(_loss(f"feed {url}: dropped",
+                                  [(f"feed {url}", WHOLE)]))
             continue
         cur_n = len(cur_feeds[url] or [])
         new_n = len(new_feeds[url] or [])
-        if new_n < cur_n:
-            problems.append(f"feed {url}: {new_n} entries, fewer than the "
-                            f"{cur_n} committed")
         lost = sorted(_feed_ids(cur_feeds[url])[0] - _feed_ids(new_feeds[url])[0])
+        if new_n < cur_n:
+            # Waivable through the lost ids; a count drop with no lost id
+            # (duplicates removed) has no items, so it cannot be waived.
+            problems.append(_loss(f"feed {url}: {new_n} entries, fewer than "
+                                  f"the {cur_n} committed",
+                                  [(f"feed {url}", i) for i in lost]))
         if lost:
-            problems.append(f"feed {url}: {len(lost)} entr(y/ies) dropped: "
-                            f"{', '.join(lost)}")
+            problems.append(_loss(f"feed {url}: {len(lost)} entr(y/ies) "
+                                  f"dropped: {', '.join(lost)}",
+                                  [(f"feed {url}", i) for i in lost]))
 
     new_pins = new_doc.get("osv_pins") or {}
     new_commits = new_doc.get("osv_commits") or {}
@@ -163,7 +189,8 @@ def check(new_doc, cur_doc, now=None, pr=False):
             problems.append(f"OSV {dep}: {missing} record(s) without an id")
     for dep in sorted(cur_pins):
         if dep not in new_pins:
-            problems.append(f"OSV {dep}: pin dropped")
+            problems.append(_loss(f"OSV {dep}: pin dropped",
+                                  [(f"OSV {dep}", WHOLE)]))
             continue
         old, new = cur_pins[dep] or {}, new_pins[dep] or {}
         if (old.get("pin"), old.get("commit")) != (new.get("pin"),
@@ -179,9 +206,53 @@ def check(new_doc, cur_doc, now=None, pr=False):
         lost = sorted(_feed_ids(cur_commits.get(sha))[0]
                       - _feed_ids(new_commits.get(sha))[0])
         if lost:
-            problems.append(f"OSV {dep}: {len(lost)} record(s) dropped: "
-                            f"{', '.join(lost)}")
-    return problems
+            problems.append(_loss(f"OSV {dep}: {len(lost)} record(s) "
+                                  f"dropped: {', '.join(lost)}",
+                                  [(f"OSV {dep}", i) for i in lost]))
+    return [p if isinstance(p, Problem) else Problem(p) for p in problems]
+
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def load_removals(path):
+    """The reviewed removals file -> ({(scope, id, snapshot date)}, errors).
+
+    JSON: {"removals": [{"scope", "id", "snapshot", "reason"}, ...]}, where
+    scope and id name a dropped item as check() reports it (the CPE and CVE
+    id; "feed <url>" and the entry id; "OSV <dep>" and the record id; id "*"
+    for a whole CPE, feed or pin), snapshot is the YYYY-MM-DD date of the
+    `generated` stamp of the snapshot that drops it, and reason says why.
+    """
+    with open(path) as f:
+        doc = json.load(f)
+    rows = doc.get("removals") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return set(), [f"{path}: removals must be a list"]
+    out, errors = set(), []
+    for i, row in enumerate(rows):
+        fields = {k: row.get(k) if isinstance(row, dict) else None
+                  for k in ("scope", "id", "snapshot", "reason")}
+        bad = [k for k, v in fields.items()
+               if not isinstance(v, str) or not v.strip()]
+        if bad or not DATE_RE.match(fields["snapshot"]):
+            errors.append(f"{path}: removals[{i}] needs a non-empty scope, "
+                          f"id and reason and a YYYY-MM-DD snapshot date")
+            continue
+        out.add((fields["scope"], fields["id"], fields["snapshot"]))
+    return out, errors
+
+
+def waivable(problems, reviewed, snapshot_date):
+    """-> (True, []) when every problem is a loss whose every item is listed
+    in `reviewed` for `snapshot_date`; else (False, unlisted items)."""
+    unlisted = []
+    for p in problems:
+        if not is_loss(p) or not p.items:
+            return False, []
+        unlisted += [it for it in p.items
+                     if (it[0], it[1], snapshot_date) not in reviewed]
+    return not unlisted, unlisted
 
 
 def main(argv=None):
@@ -191,6 +262,10 @@ def main(argv=None):
     ap.add_argument("--max-bytes", type=int, default=1500000)
     ap.add_argument("--pr", action="store_true",
                     help="pull-request mode: no age limit on the stamp")
+    ap.add_argument("--removals",
+                    help="reviewed removals file (see load_removals): exit 3 "
+                         "when the only problems are drops it lists for the "
+                         "new snapshot's date")
     args = ap.parse_args(argv)
     if not os.path.isfile(args.new) or os.path.islink(args.new):
         print("rejected: the new snapshot is missing or not a regular file",
@@ -217,7 +292,24 @@ def main(argv=None):
         print("rejected:", file=sys.stderr)
         for p in problems:
             print(f"  {p}", file=sys.stderr)
-        return 3 if all(is_loss(p) for p in problems) else 1
+        if not args.removals:
+            return 1
+        try:
+            reviewed, errors = load_removals(args.removals)
+        except (OSError, ValueError) as exc:
+            reviewed, errors = set(), [f"{args.removals}: {exc}"]
+        for e in errors:
+            print(f"  {e}", file=sys.stderr)
+        date = str(new_doc.get("generated", ""))[:10]
+        ok, unlisted = waivable(problems, reviewed, date)
+        if errors or not DATE_RE.match(date) or not ok:
+            for scope, item in unlisted:
+                print(f"  not in {args.removals} for snapshot {date}: "
+                      f"{scope} {item}", file=sys.stderr)
+            return 1
+        print(f"every dropped item is listed in {args.removals} for snapshot "
+              f"{date}", file=sys.stderr)
+        return 3
     n = sum(len(v) for v in new_doc["cpes"].values())
     print(f"accepted: {len(new_doc['cpes'])} CPEs, {n} CVEs, "
           f"{len(new_doc.get('osv_feeds') or {})} feed(s), "

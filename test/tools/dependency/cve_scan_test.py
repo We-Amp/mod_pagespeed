@@ -561,11 +561,32 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         p = self.problems(new, cur)
         self.assertTrue(p)
         self.assertTrue(all(check_snapshot_refresh.is_loss(x) for x in p), p)
+        self.assertTrue(all(x.items for x in p), p)
+        items = {it for x in p for it in x.items}
+        self.assertIn((self.ZLIB, "*"), items)
+        self.assertIn((self.CURL, "CVE-1"), items)
+        self.assertIn((f"feed {FEED_URL}", "B"), items)
+        self.assertIn(("OSV x", "*"), items)
+        # A feed that only lost duplicate entries has no item to list, so
+        # no removals file can waive it.
+        p = self.problems(self.doc(feed=("A", "B")), self.doc(feed=("A", "A", "B")))
+        self.assertEqual(len(p), 1)
+        self.assertTrue(check_snapshot_refresh.is_loss(p[0]))
+        self.assertEqual(p[0].items, ())
+        self.assertEqual(check_snapshot_refresh.waivable(
+            p, {(f"feed {FEED_URL}", "A", "2026-12-12")}, "2026-12-12"), (False, []))
+        # Text that reads like a loss is not one: only the tag counts.
+        self.assertFalse(check_snapshot_refresh.is_loss("x: 1 CVE(s) dropped: y"))
         new = self.doc()
         new["schema"] = 99
         new["cpes"][self.CURL].append({"cve": {}})
         p = self.problems(new)
         self.assertFalse(any(check_snapshot_refresh.is_loss(x) for x in p), p)
+
+    def test_committed_removals_file_is_valid(self):
+        _, errors = check_snapshot_refresh.load_removals(
+            os.path.join(DEP_DIR, "nvd-snapshot-removals.json"))
+        self.assertEqual(errors, [])
 
     def test_added_cpe_name_accepted(self):
         new = self.doc()
@@ -589,21 +610,65 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
                 check_snapshot_refresh.main([new, cur, "--max-bytes", "10"]), 1)
             self.assertEqual(check_snapshot_refresh.main(
                 [os.path.join(tmp.name, "missing.json"), cur]), 1)
-            # Exit 3 only when every problem is a dropped entry.
+            # Exit 3 only with --removals listing every dropped item for
+            # the new snapshot's date, and no other problem.
             lossy = os.path.join(tmp.name, "lossy.json")
+            rm = os.path.join(tmp.name, "removals.json")
+            day = fresh[:10]
+
+            def removals(*rows):
+                with open(rm, "w") as f:
+                    json.dump({"removals": [
+                        {"scope": sc, "id": i, "snapshot": d, "reason": "r"}
+                        for sc, i, d in rows]}, f)
+
             with open(lossy, "w") as f:
                 json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
-            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 3)
+            removals((self.CURL, "CVE-2", day))
+            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 3)
+            # Not listed, or listed for another snapshot date, or under
+            # another CPE: not waived.
+            for row in ((self.CURL, "CVE-9", day),
+                        (self.CURL, "CVE-2", "2020-01-01"),
+                        (self.ZLIB, "CVE-2", day)):
+                removals(row)
+                self.assertEqual(check_snapshot_refresh.main(
+                    [lossy, cur, "--removals", rm]), 1, row)
+            # A malformed removals file is not a waiver.
+            with open(rm, "w") as f:
+                json.dump({"removals": [{"scope": self.CURL, "id": "CVE-2",
+                                         "snapshot": day}]}, f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
+            removals((self.CURL, "CVE-2", day))
+            # A listed drop next to any other problem is not waived.
             with open(lossy, "w") as f:
                 json.dump(self.doc(generated="", curl=("CVE-1",)), f)
-            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
             with open(lossy, "w") as f:
                 f.write("{not json")
-            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
             with open(lossy, "w") as f:
                 json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
             self.assertEqual(check_snapshot_refresh.main(
-                [lossy, cur, "--max-bytes", "10"]), 1)
+                [lossy, cur, "--max-bytes", "10", "--removals", rm]), 1)
+            # Crafted text: a stamp that reads like a loss, and a CPE key
+            # spelled like one, are not losses.
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="x: dropped"), f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm, "--pr"]), 1)
+            crafted = self.doc(generated=fresh)
+            crafted["cpes"]["cpe:2.3:a:x:y: CPE dropped"] = [{"cve": {}}]
+            with open(lossy, "w") as f:
+                json.dump(crafted, f)
+            removals(("cpe:2.3:a:x:y", "*", day))
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
             stale = os.path.join(tmp.name, "stale.json")
             with open(stale, "w") as f:
                 json.dump(self.doc(generated="2020-01-01T00:00:00Z"), f)

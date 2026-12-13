@@ -1091,10 +1091,11 @@ jobs:
       # entry its base has: check_snapshot_refresh.py --pr applies the daily
       # refresh's no-loss rules (every CPE, CVE id, OSV feed entry and OSV
       # pin record) without the age limit on the stamp. A reviewed removal
-      # (NVD moved a CVE off a CPE) passes with the label
-      # nvd-snapshot-removal-reviewed; the dropped entries are still listed.
-      # The label waives only a removal (exit 3), never a malformed,
-      # oversized or otherwise rejected snapshot (exit 1).
+      # (NVD moved a CVE off a CPE) passes only when every dropped item is
+      # listed in tools/dependency/nvd-snapshot-removals.json for the new
+      # snapshot's date (exit 3) AND the pull request carries the label
+      # nvd-snapshot-removal-reviewed. Neither waives an unlisted drop or a
+      # malformed, oversized or otherwise rejected snapshot (exit 1).
       - name: Snapshot change drops no entry
         if: github.event_name == 'pull_request'
         env:
@@ -1115,20 +1116,22 @@ jobs:
           git show "HEAD^1:${snap}" > "${RUNNER_TEMP}/base-snapshot.json"
           rc=0
           python3 -I tools/dependency/check_snapshot_refresh.py --pr \
-            --max-bytes 1500000 "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
+            --max-bytes 1500000 \
+            --removals tools/dependency/nvd-snapshot-removals.json \
+            "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
           if [ "${rc}" -eq 0 ]; then
             exit 0
           fi
           if [ "${rc}" -ne 3 ]; then
-            echo "::error::${snap} is rejected (listed above); a label cannot waive this"
+            echo "::error::${snap} is rejected (listed above). A drop passes only when every dropped item is listed in tools/dependency/nvd-snapshot-removals.json for this snapshot's date and the pull request carries the nvd-snapshot-removal-reviewed label; nothing else can be waived."
             exit 1
           fi
           labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
           if grep -qx 'nvd-snapshot-removal-reviewed' <<< "${labels}"; then
-            echo "::warning::${snap} drops entries its base has (listed above); passing on the nvd-snapshot-removal-reviewed label"
+            echo "::warning::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json; passing on the nvd-snapshot-removal-reviewed label"
             exit 0
           fi
-          echo "::error::${snap} drops entries its base has (listed above). If NVD removed them, label the pull request nvd-snapshot-removal-reviewed after review and re-run this job."
+          echo "::error::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json. A reviewer adds the label nvd-snapshot-removal-reviewed after checking them; then re-run this job."
           exit 1
       - name: Scan vendored C/C++ deps against the committed snapshot
         env:
