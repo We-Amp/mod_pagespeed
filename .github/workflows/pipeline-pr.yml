@@ -1237,13 +1237,16 @@ jobs:
           key: bzlmod-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
           restore-keys: |
             bzlmod-repo-${{ runner.os }}-
-      # The home bazelrc is read after the workspace one, by every bazel
-      # command in this job. The workspace rc sets the retries for build only.
+      # The home bazelrc is read after the workspace one, so every bazel
+      # command in this job uses the cached directory. Bazel 9 turns the repo
+      # contents cache on by default, under --repository_cache; keep it off so
+      # the cached directory holds only hash-verified archives (a no-op on
+      # 8.8.1, where it is off by default).
       - name: Point Bazel at the repository cache
         run: |
           {
             echo "common --repository_cache=${HOME}/.cache/bazel-repo-lockcheck"
-            echo "common --experimental_repository_downloader_retries=2"
+            echo "common --repo_contents_cache="
           } >> "${HOME}/.bazelrc"
       # Resolve the module graph in update mode, then fail if that changed the
       # committed lock. The regenerated lock is uploaded so it can be committed
