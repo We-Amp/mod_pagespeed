@@ -23,6 +23,7 @@
 #include "pagespeed/envoy/header_utils.h"
 #include "pagespeed/envoy/http_filter.pb.h"
 #include "pagespeed/kernel/http/query_params.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/module_entity_tags.h"
 #include "pagespeed/system/system_request_context.h"
@@ -255,6 +256,15 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   // Add degradation headers to the response if in degraded mode.
   void MaybeAddDegradationHeaders(net_instaweb::ResponseHeaders* headers);
 
+  // AgentClassCounters: counts the request once by agent class when its
+  // response is an HTML page (`status_code` 200, `headers` of an HTML type),
+  // classifying the client's User-Agent then.  encodeHeaders calls it only
+  // when PageSpeed is on for the request and the client's method is not
+  // HEAD.  Envoy has no signature
+  // verifier here.  Counting only: no HTML cache engine, copy or log.
+  void CountAgentClassPage(int status_code,
+                           const net_instaweb::ResponseHeaders& headers);
+
   // Check if IPRO (In-Place Resource Optimization) should be tried for this URL.
   // Returns true if the URL is eligible for IPRO lookup (images, CSS, JS).
   bool ShouldTryIpro(const net_instaweb::GoogleUrl& url,
@@ -276,6 +286,11 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   // Whether the URL a cache miss would be recorded under is the path header
   // as sent, query included.
   bool ipro_record_key_agrees_{false};
+  // The client's request headers, which Envoy keeps for the life of the
+  // stream: CountAgentClassPage reads the User-Agent from them.
+  const RequestHeaderMap* request_headers_{nullptr};
+  // The request's agent class, classified and counted once.
+  net_instaweb::DaemonHtmlAgentClassSlot agent_class_slot_;
   // The method of the client's request (the base fetch runs HEAD as GET).
   net_instaweb::RequestHeaders::Method client_method_{
       net_instaweb::RequestHeaders::kGet};

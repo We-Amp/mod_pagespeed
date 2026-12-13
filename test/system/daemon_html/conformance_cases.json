@@ -20542,6 +20542,43 @@
       }
     },
     {
+      "id": "live-agent-class-markdown-answer-counts-once",
+      "runners": ["live"],
+      "why": "agent class: a Markdown answer is counted once, as a page; a HEAD is not",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "counter_delta": {"daemon_html_agent_class_c1": 0, "daemon_html_agent_class_c3": 0, "daemon_html_agent_class_c4": 0}
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-escaped-query-never-stored",
       "runners": ["live"],
       "why": "request: a percent-escaped path is never stored",

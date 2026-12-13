@@ -39,16 +39,22 @@ On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
   would store it (`daemon_html_evaluated`, `daemon_html_would_store`,
   `daemon_html_refused_<reason>`). It never stores or serves anything, never
   changes a response or its headers, and sends nothing to the optimizer
-  worker. Without such a library, and on Envoy, it does nothing at all: no
-  per-request work, no counters, no log line.
+  worker. Without such a library, and on Envoy, it does no HTML cache work:
+  no per-request work, no HTML cache counters, no log line.
+- **Agent-class counters are separate.** `daemon_html_agent_class_c1`, `_c3`
+  and `_c4` count agent traffic on every server, Envoy included, with or
+  without a library and whatever `DaemonHtmlCache` says: once per client
+  request, for a `200` HTML page response or a Markdown answer, never a
+  `HEAD`, and only where PageSpeed is on. Images, stylesheets and other
+  responses are not counted. `AgentClassCounters off` turns them off.
 - **What it costs** once turned on, on Apache, nginx and IIS with such a
   library:
   - For every request the module handles, images and stylesheets included:
-    the request's `User-Agent` is classified against the built-in list of AI
-    agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
-    request's URL is parsed and its host checked; on Apache the
-    handler, file, path info and query of the request are noted; on IIS
-    the URL the request executes is read.
+    on nginx the main request's URL is parsed and its host checked; on
+    Apache the handler, file, path info and query of the request are noted;
+    on IIS the URL the request executes is read; and the request's
+    `User-Agent` is classified against the built-in list of AI agent tokens
+    for the decision log (counted only as above).
   - For each HTML response the module rewrites: the request's facts and the
     response's header lines are copied (as the origin sent them and as the
     server sends them; on Apache also a baseline, and a small per-response

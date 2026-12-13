@@ -3290,5 +3290,32 @@ TEST(DaemonHtmlBoundPolicyStampTest, StampNeverZero) {
   EXPECT_EQ(0x8000000000000000ULL, DaemonHtmlStampFromDigest(high));
 }
 
+// AgentClassCounters: a Markdown answer counts as an agent page only for a
+// request PageSpeed is on for that is not a HEAD, and only as a 200 kFinal.
+TEST(DaemonHtmlAgentAnswerTest, MayCountOnlyWithPageSpeedOnAndNoHead) {
+  DaemonHtmlRequestFacts facts;
+  facts.method = "GET";
+  EXPECT_FALSE(DaemonHtmlAgentAnswerMayCount(facts));  // Off or disallowed.
+  facts.options_enabled_and_allowed = true;
+  EXPECT_TRUE(DaemonHtmlAgentAnswerMayCount(facts));
+  facts.method = "HEAD";
+  EXPECT_FALSE(DaemonHtmlAgentAnswerMayCount(facts));
+  facts.method = "head";
+  EXPECT_FALSE(DaemonHtmlAgentAnswerMayCount(facts));
+}
+
+TEST(DaemonHtmlAgentAnswerTest, CountsOnlyAMarkdownAnswerWithA200) {
+  DaemonHtmlServeResult result;
+  EXPECT_FALSE(DaemonHtmlAgentAnswerCounts(result));  // Fall-through.
+  result.kind = DaemonHtmlServeResult::kFinal;
+  result.status = 304;
+  EXPECT_FALSE(DaemonHtmlAgentAnswerCounts(result));
+  result.status = 200;
+  EXPECT_TRUE(DaemonHtmlAgentAnswerCounts(result));
+  // A stored page goes to the rewriter: its HTML response counts there.
+  result.kind = DaemonHtmlServeResult::kAsOrigin;
+  EXPECT_FALSE(DaemonHtmlAgentAnswerCounts(result));
+}
+
 }  // namespace
 }  // namespace net_instaweb

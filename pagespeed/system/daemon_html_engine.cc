@@ -934,6 +934,15 @@ bool DaemonHtmlIsCachingLine(StringPiece name) {
   return NameIn(name, kCachingLines);
 }
 
+bool DaemonHtmlAgentAnswerMayCount(const DaemonHtmlRequestFacts& facts) {
+  return facts.options_enabled_and_allowed &&
+         !StringCaseEqual(facts.method, "HEAD");
+}
+
+bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result) {
+  return result.kind == DaemonHtmlServeResult::kFinal && result.status == 200;
+}
+
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines) {
   for (const auto& line : lines) {
     if (DaemonHtmlIsCachingLine(line.first)) return true;

@@ -40,6 +40,18 @@ const VHOST_VARS = {
 /** Per-vhost statistics as a real per-vhost console serves them (fewer counters than global). */
 export const STATS_VHOST = ok({ variables: VHOST_VARS, maxlength: 60, timestamp_ms: 1_790_000_000_000 });
 
+/** A server that counted HTML pages by agent class (AgentClassCounters, on by default). */
+export const STATS_AGENT_TRAFFIC = ok({
+  variables: {
+    ...GLOBAL_VARS,
+    daemon_html_agent_class_c1: 0,
+    daemon_html_agent_class_c3: 30,
+    daemon_html_agent_class_c4: 90,
+  },
+  maxlength: 60,
+  timestamp_ms: 1_790_000_000_000,
+});
+
 /** An older module build without the in-place optimizer counters. */
 export const STATS_OLD_BUILD = ok({
   variables: Object.fromEntries(Object.entries(VHOST_VARS).filter(([k]) => !k.startsWith("ipro_daemon_"))),

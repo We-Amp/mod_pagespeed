@@ -491,6 +491,7 @@ class RewriteOptions {
   static const char kRewriteUncacheableResources[];
   static const char kRulePackFile[];
   static const char kRulePackMode[];
+  static const char kAgentClassCounters[];
   static const char kDaemonHtmlCache[];
   static const char kDaemonHtmlCacheAgentDefaultMaxAge[];
   static const char kDaemonHtmlCacheCredentialed[];
@@ -3007,6 +3008,14 @@ class RewriteOptions {
   RulePackMode rule_pack_mode() const { return rule_pack_mode_.value(); }
   void set_rule_pack_mode(RulePackMode x) { set_option(x, &rule_pack_mode_); }
 
+  // AgentClassCounters (default on): count HTML page responses by agent
+  // class (daemon_html_agent_class.h) on every server, whatever
+  // DaemonHtmlCache says.  Counting only: no HTML cache engine, body copy or
+  // decision log comes with it.
+  bool agent_class_counters() const { return agent_class_counters_.value(); }
+  void set_agent_class_counters(bool x) {
+    set_option(x, &agent_class_counters_);
+  }
   DaemonHtmlCacheMode daemon_html_cache() const {
     return daemon_html_cache_.value();
   }
@@ -4670,6 +4679,7 @@ class RewriteOptions {
   bool rule_pack_files_set_here_ = false;
   Option<RulePackMode> rule_pack_mode_;
   Option<DaemonHtmlCacheMode> daemon_html_cache_;
+  Option<bool> agent_class_counters_;
   Option<DaemonHtmlCacheServeScope> daemon_html_cache_serve_scope_;
   Option<int64> daemon_html_cache_max_age_;
   Option<int64> daemon_html_cache_agent_default_max_age_;

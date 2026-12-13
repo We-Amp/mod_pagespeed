@@ -403,6 +403,12 @@ void SystemServerContext::ChildInit(SystemRewriteDriverFactory* factory) {
 
     html_rewrite_time_us_histogram_ =
         statistics()->GetHistogram(kHtmlRewriteTimeUsHistogram);
+    // Resolved once, so counting a page is plain increments.  No engine,
+    // optimizer or response copy is involved.
+    if (global_options()->agent_class_counters()) {
+      agent_class_counters_ =
+          std::make_unique<const DaemonHtmlAgentClassCounters>(statistics());
+    }
   }
 }
 

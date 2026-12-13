@@ -10,11 +10,18 @@
 //      (pagespeed/kernel/http/known_agent_table.h);
 //   0  anything else (unknown).
 //
-// A port computes the class once per client request, in its first request
-// hook, and keeps it where an internal redirect does not clear it
-// (DaemonHtmlAgentClassSlot).  When the verifier is on but has no verdict
-// for the request at that point, or its verdict is a failed signature, the
-// class is the User-Agent's own, and that is counted.
+// A port computes the class once per client request and keeps it where an
+// internal redirect does not clear it (DaemonHtmlAgentClassSlot): in its
+// first request hook when the HTML cache engine reads it, otherwise when the
+// response turns out to be an HTML page.  When the verifier is on but has no
+// verdict for the request at that point, or its verdict is a failed
+// signature, the class is the User-Agent's own, and that is counted.
+//
+// The counters count HTML page responses (a 200 of an HTML type), once per
+// client request, on every server where AgentClassCounters is on (the
+// default), whatever DaemonHtmlCache says.  The server context holds the set
+// (SystemServerContext::agent_class_counters()); each port counts in one
+// helper, where it already handles an HTML response.
 //
 // The class is a claim the client makes, except for 1, and it only widens
 // or narrows which requests the serve scope considers; it is not a security
@@ -37,7 +44,7 @@ constexpr int kDaemonHtmlAgentClassPublishedRange = 2;  // never produced
 constexpr int kDaemonHtmlAgentClassToken = 3;
 
 // The counters (registered by RewriteStats::InitStats with the engine's).
-// c1, c3 and c4 partition the classified requests; c1_not_ready and
+// c1, c3 and c4 partition the counted HTML page responses; c1_not_ready and
 // signature_failed are parts of c3 and c4.
 extern const char kDaemonHtmlAgentClassC1[];
 extern const char kDaemonHtmlAgentClassC3[];
@@ -65,9 +72,9 @@ DaemonHtmlAgentClass ClassifyDaemonHtmlAgent(
     StringPiece user_agent, DaemonHtmlAgentSignature signature,
     const KnownAgentMatcher* matcher = nullptr);
 
-// The counters, resolved once (the engine holds one set,
-// DaemonHtmlEngine::agent_class_counters()), so counting a request is plain
-// increments with no name lookup.  Null statistics, or a name that is not
+// The counters, resolved once (the server context holds one set,
+// SystemServerContext::agent_class_counters()), so counting a page is one or
+// two plain increments with no name lookup.  Null statistics, or a name that is not
 // registered, leaves that counter null and uncounted.
 struct DaemonHtmlAgentClassCounters {
   explicit DaemonHtmlAgentClassCounters(Statistics* statistics);
@@ -86,17 +93,24 @@ void CountDaemonHtmlAgentClass(const DaemonHtmlAgentClass& result,
 class DaemonHtmlAgentClassSlot {
  public:
   bool resolved() const { return resolved_; }
+  // Whether the request has been counted.
+  bool counted() const { return counted_; }
   // The class; 0 until resolved.
-  int agent_class() const { return agent_class_; }
+  int agent_class() const { return result_.agent_class; }
 
-  // On the first call, classifies, counts and keeps the class; every later
-  // call returns the kept class and neither classifies nor counts.
-  int Resolve(StringPiece user_agent, DaemonHtmlAgentSignature signature,
-              const DaemonHtmlAgentClassCounters* counters);
+  // On the first call, classifies and keeps the result; every later call
+  // returns the kept class and classifies nothing.  Counts nothing.
+  int Resolve(StringPiece user_agent, DaemonHtmlAgentSignature signature);
+
+  // Counts the kept result once, for the request's HTML page response: the
+  // first call on a resolved slot with non-null `counters` counts, and every
+  // later call counts nothing.  An unresolved slot counts nothing.
+  void CountOnce(const DaemonHtmlAgentClassCounters* counters);
 
  private:
   bool resolved_ = false;
-  int agent_class_ = kDaemonHtmlAgentClassUnknown;
+  bool counted_ = false;
+  DaemonHtmlAgentClass result_;
 };
 
 }  // namespace net_instaweb

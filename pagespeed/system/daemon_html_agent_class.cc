@@ -72,17 +72,20 @@ void CountDaemonHtmlAgentClass(const DaemonHtmlAgentClass& result,
   if (result.signature_failed) Add(counters->signature_failed);
 }
 
-int DaemonHtmlAgentClassSlot::Resolve(
-    StringPiece user_agent, DaemonHtmlAgentSignature signature,
-    const DaemonHtmlAgentClassCounters* counters) {
+int DaemonHtmlAgentClassSlot::Resolve(StringPiece user_agent,
+                                      DaemonHtmlAgentSignature signature) {
   if (!resolved_) {
-    const DaemonHtmlAgentClass result =
-        ClassifyDaemonHtmlAgent(user_agent, signature);
-    CountDaemonHtmlAgentClass(result, counters);
-    agent_class_ = result.agent_class;
+    result_ = ClassifyDaemonHtmlAgent(user_agent, signature);
     resolved_ = true;
   }
-  return agent_class_;
+  return result_.agent_class;
+}
+
+void DaemonHtmlAgentClassSlot::CountOnce(
+    const DaemonHtmlAgentClassCounters* counters) {
+  if (counted_ || !resolved_ || counters == nullptr) return;
+  CountDaemonHtmlAgentClass(result_, counters);
+  counted_ = true;
 }
 
 }  // namespace net_instaweb

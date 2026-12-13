@@ -379,9 +379,10 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // Coded answers the server sent as the plain copy instead, because one of
     // its body filters would have rewritten the coded bytes (nginx).
     "daemon_markdown_coded_fallback",
-    // The agent class of each classified request (daemon_html_agent_class.h):
-    // c1, c3 and c4 partition them; c1_not_ready and signature_failed are
-    // parts of c3 and c4.
+    // The agent class of each HTML page response (daemon_html_agent_class.h),
+    // counted once per client request where AgentClassCounters is on (the
+    // default): c1, c3 and c4 partition them; c1_not_ready and
+    // signature_failed are parts of c3 and c4.
     "daemon_html_agent_class_c1",
     "daemon_html_agent_class_c3",
     "daemon_html_agent_class_c4",
