@@ -45,8 +45,8 @@ documents that this is allowed and grype will run without suppressions).
 Exit 1 on any structural problem; prints a GitHub-Actions ``::error file=``
 annotation pointing at the offending file.
 
-pagespeed-optimizer carries this file byte for byte (its
-tools/dependency/engine-pin.json), so both repositories apply the same rules.
+The rules are a superset of pagespeed-optimizer's tools/ci/validate-vex.py,
+which is to take this file byte for byte; until then the two copies differ.
 
 Usage:
     tools/ci/validate-vex.py sbom/
