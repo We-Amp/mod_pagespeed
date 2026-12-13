@@ -65,7 +65,11 @@ jobs:
 
       # Starts from master's snapshot (the matcher's no-shrink guard compares
       # against it) and writes the new one to the runner temp directory.
+      # GITHUB_TOKEN raises the GitHub API limit for the OSV pass (commit
+      # checks and short-commit lookups); the job's token is read-only.
       - name: Rebuild the snapshot from the live feeds
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           mkdir -p "${RUNNER_TEMP}/nvd"
@@ -107,6 +111,34 @@ jobs:
           echo "$?" > "${RUNNER_TEMP}/nvd/validate.rc"
           cat "${RUNNER_TEMP}/nvd/validate.txt"
 
+      # A CVE the matcher stops reporting because NVD's new ranges exclude the
+      # pin is listed in the pull request body, so the reviewer sees every
+      # CVE the refresh moves out of the findings.
+      - name: List CVEs newly outside NVD's affected range
+        run: |
+          set -uo pipefail
+          python3 tools/dependency/cve_scan.py --snapshot "${SNAPSHOT}" \
+            --severity medium --json "${RUNNER_TEMP}/nvd/report-old.json" \
+            > /dev/null 2>&1 || true
+          python3 - "${RUNNER_TEMP}/nvd/report-old.json" \
+            "${RUNNER_TEMP}/nvd/report.json" \
+            > "${RUNNER_TEMP}/nvd/outside-new.txt" <<'PY'
+          import json, sys
+          def rows(path):
+              try:
+                  with open(path) as f:
+                      results = json.load(f)["results"]
+              except (OSError, ValueError, KeyError):
+                  return {}
+              return {(r["dep"], o["cve"]): (r.get("version", "?"), o.get("nvd_excluded_by", ""))
+                      for r in results for o in r.get("outside_nvd_range", [])}
+          old, new = rows(sys.argv[1]), rows(sys.argv[2])
+          for (dep, cve) in sorted(set(new) - set(old)):
+              version, bounds = new[(dep, cve)]
+              print(f"{dep} {version}  {cve}  NVD: {bounds}")
+          PY
+          cat "${RUNNER_TEMP}/nvd/outside-new.txt"
+
       - name: Job summary
         if: always()
         run: |
@@ -126,6 +158,7 @@ jobs:
             ${{ runner.temp }}/nvd/scan.txt
             ${{ runner.temp }}/nvd/validate.txt
             ${{ runner.temp }}/nvd/validate.rc
+            ${{ runner.temp }}/nvd/outside-new.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -194,6 +227,16 @@ jobs:
             tail -n 40 "${NEW_DIR}/scan.txt" 2>/dev/null || echo "(no scan output)"
             echo '```'
             echo
+            if [ -s "${NEW_DIR}/outside-new.txt" ]; then
+              echo "### CVEs newly outside NVD's affected range"
+              echo
+              echo "NVD's ranges in the rebuilt snapshot exclude the pinned version for these CVEs, so the scan no longer reports them. Check each against the upstream advisory before merging:"
+              echo
+              echo '```'
+              cat "${NEW_DIR}/outside-new.txt"
+              echo '```'
+              echo
+            fi
             if [ "$validate_rc" = 0 ]; then
               echo "\`validate-deps.py\` passes against the rebuilt snapshot."
             else

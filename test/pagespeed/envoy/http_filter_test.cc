@@ -41,6 +41,7 @@
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
 #include "source/common/stats/isolated_store_impl.h"
@@ -654,6 +655,152 @@ TEST_F(HttpFilterTest, DaemonHtmlCacheModesAreInert) {
     // Not a header added, removed or changed: no Vary, no validator taken.
     EXPECT_EQ(sent, response) << static_cast<int>(c.mode);
   }
+}
+
+// Agent-class counting is on by default and needs no HTML cache: an HTML
+// 200 counts once by the client's User-Agent, any other response not at all,
+// and no HTML cache evaluation happens.
+TEST_F(HttpFilterTest, AgentClassCountsHtmlPagesByDefault) {
+  EXPECT_TRUE(server_context_->global_options()->agent_class_counters());
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  ASSERT_NE(nullptr, server_context_->agent_class_counters());
+  Statistics* stats = server_context_->statistics();
+  Variable* c3 = stats->GetVariable(kDaemonHtmlAgentClassC3);
+  Variable* c4 = stats->GetVariable(kDaemonHtmlAgentClassC4);
+  Variable* evaluated = stats->GetVariable("daemon_html_evaluated");
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(false);
+  // An explicit off still counts.
+  options->set_daemon_html_cache(RewriteOptions::kDaemonHtmlCacheOff);
+  server_context_->ComputeSignature(options);
+
+  const char kGptBot[] =
+      "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)";
+  const struct {
+    const char* method;
+    const char* user_agent;
+    const char* status;
+    const char* content_type;
+    int64 c3;
+    int64 c4;
+  } kCases[] = {
+      {"GET", kGptBot, "200", "text/html; charset=utf-8", 1, 0},
+      {"GET", "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0", "200",
+       "text/html", 0, 1},
+      {"GET", kGptBot, "200", "image/png", 0, 0},
+      {"GET", kGptBot, "404", "text/html", 0, 0},
+      {"GET", kGptBot, "304", "text/html", 0, 0},
+      // A HEAD is not a page view.
+      {"HEAD", kGptBot, "200", "text/html", 0, 0},
+  };
+  for (const auto& c : kCases) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{{":method", c.method},
+                                                  {":path", "/page.html"},
+                                                  {":authority", "example.com"},
+                                                  {"user-agent", c.user_agent}};
+    ASSERT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true));
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", c.status}, {"content-type", c.content_type}};
+    const int64 c3_before = c3->Get();
+    const int64 c4_before = c4->Get();
+    filter->encodeHeaders(response, true);
+    EXPECT_EQ(c.c3, c3->Get() - c3_before)
+        << c.method << " " << c.status << " " << c.content_type;
+    EXPECT_EQ(c.c4, c4->Get() - c4_before)
+        << c.method << " " << c.status << " " << c.content_type;
+  }
+  EXPECT_EQ(0, evaluated->Get());
+
+  // AgentClassCounters off in the request's options (a virtual host's
+  // custom_options): nothing is counted.
+  options->ClearSignatureForTesting();
+  options->set_agent_class_counters(false);
+  server_context_->ComputeSignature(options);
+  {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                  {":path", "/page.html"},
+                                                  {":authority", "example.com"},
+                                                  {"user-agent", kGptBot}};
+    ASSERT_EQ(FilterHeadersStatus::Continue,
+              filter->decodeHeaders(request, true));
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"}, {"content-type", "text/html"}};
+    const int64 c3_before = c3->Get();
+    filter->encodeHeaders(response, true);
+    EXPECT_EQ(0, c3->Get() - c3_before);
+  }
+  options->ClearSignatureForTesting();
+  options->set_agent_class_counters(true);
+  server_context_->ComputeSignature(options);
+
+  // PageSpeed off: nothing is counted.
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOff);
+  server_context_->ComputeSignature(options);
+  auto off = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, nullptr /* proxy_fetch_factory */);
+  off->setDecoderFilterCallbacks(decoder_callbacks_);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                {":path", "/page.html"},
+                                                {":authority", "example.com"},
+                                                {"user-agent", kGptBot}};
+  ASSERT_EQ(FilterHeadersStatus::Continue, off->decodeHeaders(request, true));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"}, {"content-type", "text/html"}};
+  const int64 c3_before = c3->Get();
+  off->encodeHeaders(response, true);
+  EXPECT_EQ(0, c3->Get() - c3_before);
+}
+
+// AgentClassCounters off: no counter set, nothing counted.
+TEST_F(HttpFilterTest, AgentClassCountersOffCountsNothing) {
+  server_context_->global_options()->set_agent_class_counters(false);
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  EXPECT_EQ(nullptr, server_context_->agent_class_counters());
+  Variable* c4 =
+      server_context_->statistics()->GetVariable(kDaemonHtmlAgentClassC4);
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(false);
+  server_context_->ComputeSignature(options);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                {":path", "/page.html"},
+                                                {":authority", "example.com"},
+                                                {"user-agent", "curl/8.5.0"}};
+  ASSERT_EQ(FilterHeadersStatus::Continue,
+            filter_->decodeHeaders(request, true));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"}, {"content-type", "text/html"}};
+  filter_->encodeHeaders(response, true);
+  EXPECT_EQ(0, c4->Get());
 }
 
 // Completes an admin fetch the way an AdminSite handler does.

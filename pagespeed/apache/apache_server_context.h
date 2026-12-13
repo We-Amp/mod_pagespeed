@@ -35,6 +35,7 @@
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_adapter_pool.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_tick_runner.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/site_cache_fragment.h"
@@ -128,8 +129,10 @@ class ApacheServerContext : public SystemServerContext {
     return daemon_html_in_flight_.get();
   }
 
-  // Runs the engine's purge-poll and statistics ticks when they are due.
-  // Called on every request, after FlushCacheIfNecessary; cheap otherwise.
+  // Posts the engine's purge-poll, statistics and breaker ticks when they
+  // are due, to a thread of their own (DaemonHtmlTickRunner): the request
+  // never waits for their file I/O.  Called on every request, after
+  // FlushCacheIfNecessary; cheap otherwise.
   void TickDaemonHtmlEngine();
 
   // Creates the UDS-backed DaemonReader for the /v1/daemon/* admin
@@ -260,9 +263,9 @@ class ApacheServerContext : public SystemServerContext {
   std::unique_ptr<DaemonHtmlEngine> daemon_html_engine_;
   // Whether the engine was registered as a purge observer of cache_path().
   bool daemon_html_observing_purges_ = false;
-  // The second each tick last ran, or 0.
-  std::atomic<int64> daemon_html_poll_tick_s_{0};
-  std::atomic<int64> daemon_html_stats_tick_s_{0};
+  // Runs the engine's ticks off the request threads; shut down before the
+  // engine goes.
+  std::unique_ptr<DaemonHtmlTickRunner> daemon_html_tick_runner_;
   std::unique_ptr<DaemonServeStats> daemon_serve_stats_;
 
   ApacheServerContext(const ApacheServerContext&) = delete;

@@ -2075,8 +2075,8 @@ exit "$EXIT"
 # The tables below are data read by the script itself (see "Tables" above).
 # BEGIN doctor-option-names
 #: AcceptInvalidSignatures AccessControlAllowOrigins AddOptionsToUrls
-#: AddResourceHeader AdminDomains AdminPath AgentOptimize Allow
-#: AllowAllRequestOptions AllowLoggingUrlsInLogRecord
+#: AddResourceHeader AdminDomains AdminPath AgentClassCounters AgentOptimize
+#: Allow AllowAllRequestOptions AllowLoggingUrlsInLogRecord
 #: AllowOptionsToBeSetByCookies AllowVaryOn AlwaysRewriteCss AmpLinkPattern
 #: AnalyticsID AsyncMetadataL2Writes AvifAnimatedRecompressionQuality
 #: AvifQualityForSaveData AvifRecompressionQuality
@@ -2092,7 +2092,7 @@ exit "$EXIT"
 #: CssInlineMaxBytes CssOutlineMinBytes CssParseMaxBytes CssPreserveURLs
 #: CustomFetchHeader CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
-#: DaemonHtmlCacheCredentialed DaemonHtmlCacheIgnoreCookie
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
 #: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
 #: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
 #: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
@@ -2208,12 +2208,12 @@ exit "$EXIT"
 #: WebpTimeoutMs
 # END doctor-process-scope-options
 # BEGIN doctor-server-scope-options
-#: AcceptInvalidSignatures AdminPath AsyncMetadataL2Writes AwaitPcacheLookup
-#: BlockingRewriteKey BlockingRewriteRefererUrls CacheFlushFilename
-#: CacheFlushPollIntervalSec CompressMetadataCache ConsolePath
-#: CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe DaemonApiSocketPath
-#: DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
-#: DaemonHtmlCacheCredentialed DaemonHtmlCacheIgnoreCookie
+#: AcceptInvalidSignatures AdminPath AgentClassCounters AsyncMetadataL2Writes
+#: AwaitPcacheLookup BlockingRewriteKey BlockingRewriteRefererUrls
+#: CacheFlushFilename CacheFlushPollIntervalSec CompressMetadataCache
+#: ConsolePath CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
+#: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
+#: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
 #: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
 #: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
 #: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath

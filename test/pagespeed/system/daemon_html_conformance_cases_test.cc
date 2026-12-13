@@ -79,6 +79,7 @@ const StringSet kVhostKnobs = {"header_add",
                                "default_vhost",
                                "in_place",
                                "pagespeed_off_location",
+                               "agent_optimize_off_location",
                                "compress_markdown",
                                "third_party_filter",
                                "merge_slashes",
@@ -112,6 +113,7 @@ const StringSet kLiveExpectKeys = {"status",
                                    "content_type",
                                    "headers_exact",
                                    "headers_absent",
+                                   "vary_lacks",
                                    "stored",
                                    "stored_lifetime_s",
                                    "sidecar_absent",
@@ -143,13 +145,14 @@ const char kPendingSupport[] = "serve-cached-html";
 const char kPendingHarness[] = "cross-lane-harness";
 const StringSet kConfigKeysM2 = {
     "serve_scope",   "max_age_s",    "credentialed",          "ignore_cookies",
-    "ignore_cookie", "policy_stamp", "planted_forbidden_line"};
+    "ignore_cookie", "policy_stamp", "planted_forbidden_line", "grace_s",
+    "markdown_grace_when_serving"};
 const StringSet kResponseKeysM2 = {"split_at"};
 const StringSet kLibraryKeysM2 = {"missing"};
 const StringSet kStepKindsM2 = {"unsafe", "unsafe_many", "emit_fails",
                                 "begin_recording", "configure"};
-const StringSet kEngineStepKeysM2 = {"repeat", "count",
-                                     "port_serves_as_origin"};
+const StringSet kEngineStepKeysM2 = {"repeat", "count", "port_serves_as_origin",
+                                     "same_client_request"};
 const StringSet kEngineOpsM2 = {"disable_credential_skip", "unsafe"};
 const StringSet kEngineExpectKeysM2 = {
     "log_contains",         "headers_absent",       "classify_calls",     "decision_lines",
@@ -162,6 +165,7 @@ const StringSet kServeKeysM2 = {"body_ref", "header_order",
                                 "suppress_recording"};
 const StringSet kModesM2 = {"serve-cached-html"};
 const StringSet kVhostKnobsM2 = {"max_age_s",
+                                 "grace_s",
                                  "ignore_cookies",
                                  "expires_by_type",
                                  "deflate",
@@ -572,7 +576,7 @@ void CheckLive(Checker& c, const GoogleString& w, const Json::Value& l,
       if (!he.isObject()) c.Fail(sw, "headers_exact is not an object");
       for (const GoogleString& name : he.getMemberNames()) {
         c.Keys(StrCat(sw, " headers_exact ", name), he[name],
-               {"count", "value", "contains", "tokens"}, {"count"});
+               {"count", "value", "contains", "lacks", "tokens"}, {"count"});
         if (!he[name]["count"].isUInt()) {
           c.Fail(StrCat(sw, " headers_exact ", name), "count is not a count");
         }

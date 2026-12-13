@@ -731,6 +731,7 @@ pagespeed_cc_test(
     }),
     deps = [
         "//pagespeed/system:daemon_adapter",
+        "//pagespeed/system:daemon_markdown_reasons",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "//test/pagespeed/system:daemon_stub_test_util",
     ],
@@ -903,6 +904,30 @@ pagespeed_cc_test(
     ],
 )
 
+# The HTML cache engine's ticks on a thread of their own (Apache, IIS): a
+# request posts them and never waits for the purge-epoch file; one tick of a
+# kind at a time; shutdown drops queued ticks and waits for the running one.
+pagespeed_cc_test(
+    name = "daemon_html_tick_runner_test",
+    srcs = [
+        "daemon_html_tick_runner_test.cc",
+        "fake_daemon_volume.h",
+        "injected_verdict_daemon_abi.h",
+        "recording_daemon_abi.h",
+    ],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_breaker",
+        "//pagespeed/system:daemon_html_engine",
+        "//pagespeed/system:daemon_html_tick_runner",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The HTML cache engine's coded Markdown answers (C API 1.16): the coding
 # the library chose, the coded copy read by exact id, its headers and tag,
 # the second coding, the compress demand, and the plain copy below 1.16.
@@ -921,6 +946,56 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util",
         "//pagespeed/system:daemon_html_engine",
         "//pagespeed/system:daemon_html_purge_observer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# The unconditional Markdown request counters on the engine: each bucket
+# for its reason, the parent_stale split, conditional and HEAD requests
+# counted in none, and a reason with no row counted as unmapped.
+pagespeed_cc_test(
+    name = "daemon_markdown_unconditional_test",
+    srcs = [
+        "daemon_markdown_unconditional_test.cc",
+        "fake_daemon_volume.h",
+        "injected_verdict_daemon_abi.h",
+        "recording_daemon_abi.h",
+    ],
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/cache",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_engine",
+        "//pagespeed/system:daemon_html_purge_observer",
+        "//pagespeed/system:daemon_markdown_reasons",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# The unconditional Markdown counters' reason table: a row for every
+# registered reason, the bucket statistics registered, the dependent rows.
+pagespeed_cc_test(
+    name = "daemon_markdown_reasons_test",
+    srcs = ["daemon_markdown_reasons_test.cc"],
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_markdown_reasons",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# Every reason name the engine's source assigns has a row in the table.
+pagespeed_cc_test(
+    name = "daemon_markdown_reasons_source_test",
+    srcs = ["daemon_markdown_reasons_source_test.cc"],
+    data = ["//pagespeed/system:daemon_html_engine_src"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:daemon_markdown_reasons",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )

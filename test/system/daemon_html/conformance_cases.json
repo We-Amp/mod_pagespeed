@@ -52,7 +52,7 @@
     "state the lane's optimizer worker must publish for the row; checked, never",
     "applied), vhost (knobs: header_add, header_always,",
     "header_early, expires, auth, alias, default_vhost, in_place,",
-    "pagespeed_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
+    "pagespeed_off_location, agent_optimize_off_location, compress_markdown, third_party_filter, merge_slashes, gunzip,",
     "poll_interval_s, respect_xfp, chained_module_origin, front_controller,",
     "serve_scope (agents | all), agent_default_max_age_s, max_bytes), origin",
     "{status, headers, body_ref,",
@@ -71,8 +71,10 @@
     "worker restarted on the same volume with these levels and the server",
     "reloaded; the provider restores the defaults after the row). live expect",
     "keys: status,",
-    "content_type, headers_exact (name -> {count, value | contains | tokens: the",
-    "comma-separated list in order, names case-insensitive, spaces ignored}),",
+    "content_type, headers_exact (name -> {count, value | contains | lacks (a",
+    "substring no line may hold) | tokens: the comma-separated list in order,",
+    "names case-insensitive, spaces ignored}),",
+    "vary_lacks (tokens no Vary line names; the response may carry no Vary),",
     "headers_only (no header beyond headers_exact and the server core's",
     "transport lines Date, Server, Connection, Keep-Alive, Transfer-Encoding),",
     "headers_absent, stored (an original entry for the request URL is present",
@@ -20429,6 +20431,46 @@
       }
     },
     {
+      "id": "live-gate-agent-optimize-off-location",
+      "runners": ["live"],
+      "why": "serve: no copy where AgentOptimize is off for the location",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "vhost": {"agent_optimize_off_location": "/nomd/"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"],
+            ["ETag", "\"v1\""]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown"}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "vary_lacks": ["Accept"]}
+          },
+          {
+            "request": {"method": "GET", "path": "/nomd/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 5, "expect_ready": false}}],
+            "expect": {"status": 200, "content_type": "text/html", "stored": false, "vary_lacks": ["Accept"]}
+          }
+        ]
+      }
+    },
+    {
       "id": "live-internal-redirect-never-stored",
       "runners": ["live"],
       "why": "request: a page from a named location (internal redirect) is never stored",
@@ -20495,6 +20537,43 @@
               "headers_exact": {"X-Lane-Rerouted": {"count": 1, "value": "error_page"}},
               "origin_requests_delta": 1,
               "agent_class_once": "c4"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-class-markdown-answer-counts-once",
+      "runners": ["live"],
+      "why": "agent class: a Markdown answer is counted once, as a page; a HEAD is not",
+      "ports": ["apache", "nginx"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "agent_class_once": "c3"}
+          },
+          {
+            "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "counter_delta": {"daemon_html_agent_class_c1": 0, "daemon_html_agent_class_c3": 0, "daemon_html_agent_class_c4": 0}
             }
           }
         ]
@@ -58393,6 +58472,47 @@
       }
     },
     {
+      "id": "live-md-unconditional-counters",
+      "runners": ["live"],
+      "why": "unconditional Markdown requests: one bucket each; conditional and HEAD requests in none",
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {"status": 200, "headers": [["Content-Type", "text/html; charset=utf-8"], ["Cache-Control", "max-age=300"], ["ETag", "\"v1\""]], "body_ref": "page"},
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": []},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "counter_delta": {"daemon_markdown_unconditional_hit": 1, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Authorization", "Basic dXNlcjpwYXNz"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Cache-Control", "no-cache"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["Origin", "https://elsewhere.example"]]},
+            "expect": {"status": 200, "content_type": "text/html", "counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 1, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["If-Modified-Since", "Thu, 01 Jan 2026 00:00:00 GMT"]]},
+            "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          },
+          {
+            "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"]]},
+            "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
+          }
+        ]
+      }
+    },
+    {
       "id": "live-md-enc-no-double-compression",
       "runners": ["live"],
       "why": "markdown: a coded copy is never compressed again",
@@ -68289,6 +68409,5215 @@
               "rewriter_visible": true,
               "body_equals_miss": true,
               "body_contains": ["fc-target:alt:fc-target", "fc-uri:/blog/post/:fc-uri"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-stale-page-one-refresh-then-served-stale",
+      "runners": ["engine"],
+      "why": "grace window: one request refreshes, the next is served stale with a truthful Age and the stored Cache-Control",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 3600,
+                    "request.stale_if_error_s": 0,
+                    "request.html_max_lifetime_s": 600
+                  }
+                }
+              ],
+              "port_calls_exclude": ["EmitAsOrigin"],
+              "counters": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_html": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true,
+                "body_ref": "page"
+              },
+              "port_calls": ["EmitAsOrigin"],
+              "headers_absent": ["Warning"],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_html": 1,
+                "daemon_html_served_stale_grace_html": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-one-token-per-client-request",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a later pass of a leaked client request reuses its decision: no second token, never served stale",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "same_client_request": true,
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_html": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true,
+                "body_ref": "page"
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_stale_grace_html": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-served-stale-decision-kept-across-passes",
+      "runners": ["engine"],
+      "why": "grace window: a later pass of a client request served stale is served stale again and takes no token",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "HEAD",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_stale_grace_html": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "same_client_request": true,
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true,
+                "body_ref": "page"
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_stale_grace_html": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-head-never-refreshes",
+      "runners": ["engine"],
+      "why": "grace window: a HEAD answer cannot be stored, so it never takes the refresh token",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "HEAD",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-scope-all-sends-none-by-default",
+      "runners": ["engine"],
+      "why": "grace window: under the scope all, auto grace is 0",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "all",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "stale",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "stale"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 0
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_grace_vetoed_agent_default": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-scope-all-explicit-value-is-sent",
+      "runners": ["engine"],
+      "why": "grace window: an explicit DaemonHtmlCacheGrace applies under the scope all",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "all",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 120
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 120
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-off-sends-zero",
+      "runners": ["engine"],
+      "why": "grace window: DaemonHtmlCacheGrace 0 keeps fresh-only serving",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 0
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "stale",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "stale"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 0
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-below-eighteen-is-fresh-only",
+      "runners": ["engine"],
+      "why": "grace window: a library below C API 1.18 is sent the 1.17 request, so it never serves stale",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 17,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "fresh",
+            "wants_markdown": false,
+            "age_s": 10,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 88
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_served_html": 1,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-client-max-age-counts-a-veto",
+      "runners": ["engine"],
+      "why": "RFC 9111 5.2.1.1: a request max-age turns grace off; the module counts why",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [["Cache-Control", "max-age=300"]]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "stale",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": ["text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"],
+              "agent_class": 3,
+              "cache_control": "max-age=60"
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "stale"
+              },
+              "counters": {
+                "daemon_html_grace_vetoed_client": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-revoke-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a redirect for the URL of a stale entry removes it (default deny)",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 1,
+                "daemon_html_removed_stale_status": 1,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-revoke-stale-on-403",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 403 for the URL of a stale entry removes it",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 403,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 1,
+                "daemon_html_removed_stale_status": 1,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-revoke-stale-on-refused-200",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 200 refused for a reason of the response removes a stale entry, even one the fresh rule keeps",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "no_lifetime",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 1,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 1
+              },
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-keep-stale-on-304",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 304 leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 304,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-keep-stale-on-429",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 429 leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 429,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-keep-stale-on-503",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 5xx leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 503,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-keep-stale-on-request-side-refusal",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a 200 refused for a reason of the request leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "request_header",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 200,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-keep-fresh-entry-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a fresh entry is left on a redirect, as without grace",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999990,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-markdown-served-stale-never-refreshes",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a stale Markdown copy is served, never refreshes, sends MaxAge as the ceiling; a 304 is not served",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_if_none_match_matches_weak",
+            "match": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 3600,
+                    "request.html_max_lifetime_s": 600
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3,
+              "if_none_match": "W/\"psm-0123456789abcdef\""
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 304
+              },
+              "counters": {
+                "daemon_markdown_not_modified": 1,
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-serve-variants-markdown-sends-zero",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: serve-variants sends grace 0 for a Markdown copy even with an explicit DaemonHtmlCacheGrace",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 600
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "stale",
+            "wants_markdown": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "stale"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 0
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-serve-variants-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: serve-variants leaves a stale entry on a redirect even with an explicit DaemonHtmlCacheGrace",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 600
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-iis-serve-variants-markdown-served-stale",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: IIS keeps Markdown grace under serve-variants: a stale copy is served and never refreshes",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "markdown_grace_when_serving": true
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_markdown",
+            "reason": "stale_grace",
+            "wants_markdown": true,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_if_none_match_matches_weak",
+            "match": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 3600,
+                    "request.html_max_lifetime_s": 600
+                  }
+                }
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 200
+              },
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_markdown_served": 1,
+                "daemon_html_served_stale_grace_markdown": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3,
+              "if_none_match": "W/\"psm-0123456789abcdef\""
+            },
+            "expect": {
+              "serve": {
+                "kind": "final",
+                "status": 304
+              },
+              "counters": {
+                "daemon_markdown_not_modified": 1,
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-iis-serve-variants-revokes-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: IIS under serve-variants removes a stale entry on a redirect, as serve-cached-html does",
+      "engine": {
+        "config": {
+          "mode": "serve-variants",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "markdown_grace_when_serving": true
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 1,
+                "daemon_html_removed_stale_status": 1,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-unsafe-post-ends-stale-window-html",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a POST to the URL of a stale page removes it; the next agent GET falls through",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_unsafe_method_invalidates",
+            "value": 1
+          },
+          {
+            "fn": "ps_cache_remove_site",
+            "rc": 0
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "purged",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "unsafe",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true
+            },
+            "response": {
+              "status": 200
+            },
+            "expect": {
+              "removed": [
+                "https://www.example.test/page"
+              ],
+              "counters": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 3600,
+                    "stored.present": false
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_served_html": 0,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-url-purge-ends-stale-window-html",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a URL purge of a stale page removes it; the next agent GET falls through",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "absent",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "admin_purge",
+            "request": {
+              "url": "https://www.example.test/page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ],
+              "purge_set_added": [
+                "https://www.example.test/page"
+              ],
+              "admin_response": "ok"
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 3600,
+                    "stored.present": false
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_served_html": 0,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-unsafe-post-ends-stale-window-markdown",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a POST to the URL of a stale Markdown copy removes it; the next agent GET falls through",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_unsafe_method_invalidates",
+            "value": 1
+          },
+          {
+            "fn": "ps_cache_remove_site",
+            "rc": 0
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "purged",
+            "wants_markdown": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "unsafe",
+            "request": {
+              "method": "POST",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true
+            },
+            "response": {
+              "status": 200
+            },
+            "expect": {
+              "removed": [
+                "https://www.example.test/page"
+              ],
+              "counters": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 3600,
+                    "stored.present": false
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-url-purge-ends-stale-window-markdown",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a URL purge of a stale Markdown copy removes it; the next agent GET falls through",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          },
+          {
+            "kind": "markdown",
+            "url": "https://www.example.test/page",
+            "body_ref": "page_md"
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "absent",
+            "wants_markdown": true
+          }
+        ],
+        "steps": [
+          {
+            "kind": "admin_purge",
+            "request": {
+              "url": "https://www.example.test/page"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_remove_site",
+                  "args": {
+                    "url": "https://www.example.test/page"
+                  }
+                }
+              ],
+              "purge_set_added": [
+                "https://www.example.test/page"
+              ],
+              "admin_response": "ok"
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/markdown"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 3600,
+                    "stored.present": false
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_markdown_served": 0,
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-global-purge-ends-stale-window-html",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a global purge fences a stale page; the next agent GET falls through",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "fall_through",
+            "reason": "purged",
+            "wants_markdown": false
+          }
+        ],
+        "steps": [
+          {
+            "kind": "admin_purge",
+            "request": {
+              "url": "https://www.example.test/*"
+            },
+            "expect": {
+              "calls": [
+                {
+                  "fn": "ps_cache_write_site_purge_epoch",
+                  "args": {
+                    "epoch_s": 1790000000
+                  }
+                }
+              ],
+              "admin_response": "ok"
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.grace_s": 3600,
+                    "stored.purged": true
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_served_html": 0,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-stale-hit-keeps-origin-stale-directives",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a stale hit sends the origin's Cache-Control as sent, stale-while-revalidate included",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300, stale-while-revalidate=3600"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          },
+          {
+            "fn": "ps_html_serve_classify",
+            "action": "serve_html",
+            "reason": "stale_grace",
+            "wants_markdown": false,
+            "age_s": 400,
+            "serve_flags": 1,
+            "stale_s": 100
+          }
+        ],
+        "steps": [
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "fall_through",
+                "reason": "grace_refresh"
+              },
+              "calls": [
+                {
+                  "fn": "ps_html_serve_classify",
+                  "args": {
+                    "request.struct_size": 96,
+                    "request.grace_s": 3600,
+                    "request.stale_if_error_s": 0,
+                    "request.html_max_lifetime_s": 600
+                  }
+                }
+              ],
+              "port_calls_exclude": [
+                "EmitAsOrigin"
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_html": 0
+              }
+            }
+          },
+          {
+            "kind": "serve",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "accept": [
+                "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
+              ],
+              "agent_class": 3
+            },
+            "expect": {
+              "serve": {
+                "kind": "as_origin",
+                "status": 200,
+                "reason": "stale_grace",
+                "headers_exact": {
+                  "Cache-Control": {
+                    "count": 1,
+                    "value": "max-age=300, stale-while-revalidate=3600"
+                  },
+                  "Content-Type": {
+                    "count": 1,
+                    "value": "text/html; charset=utf-8"
+                  },
+                  "Content-Length": {
+                    "count": 1,
+                    "value": "$len:page"
+                  },
+                  "Age": {
+                    "count": 1,
+                    "value": "400"
+                  }
+                },
+                "suppress_recording": true,
+                "body_ref": "page"
+              },
+              "port_calls": [
+                "EmitAsOrigin"
+              ],
+              "headers_absent": [
+                "Warning"
+              ],
+              "counters": {
+                "daemon_html_grace_refresh": 0,
+                "daemon_html_served_html": 1,
+                "daemon_html_served_stale_grace_html": 1
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-off-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: with DaemonHtmlCacheGrace 0 a redirect leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001",
+          "grace_s": 0
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-scope-all-auto-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: under the scope all, auto grace is 0 and a redirect leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "all",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-cookie-request-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a redirect for a request with a cookie leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": false,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "cookie": true
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-no-store-request-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a redirect for a request with Cache-Control no-store leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "cache_control": "no-store"
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "grace-conditional-request-keeps-stale-on-302",
+      "runners": [
+        "engine"
+      ],
+      "why": "grace window: a redirect for a conditional request leaves a stale entry",
+      "engine": {
+        "config": {
+          "mode": "serve-cached-html",
+          "serve_scope": "agents",
+          "max_age_s": 600,
+          "credentialed": "anonymous-only",
+          "ignore_cookies": true,
+          "ignore_cookie": [],
+          "policy_stamp": "5a17c0de00000001"
+        },
+        "library": {
+          "minor": 18,
+          "set_16": true
+        },
+        "volume": [
+          {
+            "kind": "original",
+            "url": "https://www.example.test/page",
+            "stored_at_s": 1789999600,
+            "lifetime_s": 300,
+            "body_ref": "page",
+            "paired": true,
+            "cc_flags": [],
+            "content_type": "text/html; charset=utf-8",
+            "store_v2": true,
+            "anonymous_recorded": true
+          },
+          {
+            "kind": "sidecar",
+            "url": "https://www.example.test/page",
+            "format": 3,
+            "policy_stamp": "5a17c0de00000001",
+            "headers": [
+              [
+                "Cache-Control",
+                "max-age=300"
+              ]
+            ]
+          }
+        ],
+        "verdicts": [
+          {
+            "fn": "ps_html_store_classify",
+            "view": "store",
+            "action": "store",
+            "reason": "none",
+            "lifetime_s": 300
+          },
+          {
+            "fn": "ps_html_store_classify",
+            "view": "final",
+            "action": "refuse",
+            "reason": "status",
+            "lifetime_s": 0
+          }
+        ],
+        "steps": [
+          {
+            "kind": "capture",
+            "request": {
+              "method": "GET",
+              "scheme": "https",
+              "host": "www.example.test",
+              "path": "/page",
+              "url_agreed": true,
+              "options_enabled_and_allowed": true,
+              "capture_start_ms": 1790000000000,
+              "if_none_match": "\"v1\""
+            },
+            "response": {
+              "status": 302,
+              "origin": [
+                [
+                  "Content-Type",
+                  "text/html; charset=utf-8"
+                ],
+                [
+                  "Cache-Control",
+                  "max-age=300"
+                ]
+              ],
+              "store_delta": [],
+              "final_delta": [],
+              "module": [],
+              "body_ref": "page"
+            },
+            "expect": {
+              "counters": {
+                "daemon_html_removed_on_refusal": 0,
+                "daemon_html_removed_stale_status": 0,
+                "daemon_html_removed_stale_refused": 0
+              },
+              "calls_exclude": [
+                "ps_cache_remove_site"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-stale-serve-on-the-wire",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a 502 refresh (Apache drops the connection after a 503) keeps the page; next is stale, true Age",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1
+                }
+              },
+              "header_equals_step": {
+                "Cache-Control": 0
+              },
+              "headers_absent": [
+                "Warning"
+              ],
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-stale-hit-adds-no-stale-directive",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a stale hit of a page whose origin sent no stale-* carries none in its Cache-Control",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/short",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 9,
+              "rewriter_visible": true,
+              "body_equals_miss": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1,
+                  "lacks": "stale-"
+                }
+              },
+              "header_equals_step": {
+                "Cache-Control": 0
+              },
+              "headers_absent": [
+                "Warning"
+              ],
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-stale-hit-cache-control-equals-fresh",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a stale hit's Cache-Control equals the fresh answer's (the server's HTML header rewrite applies to both)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              },
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1
+                }
+              },
+              "header_equals_step": {
+                "Cache-Control": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-stale-hit-keeps-origin-stale-directives-apache",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: on Apache a stale hit keeps the origin's stale-* directives, as the fresh answer does",
+      "ports": [
+        "apache"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              },
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                },
+                "Cache-Control": {
+                  "count": 1,
+                  "contains": "stale-while-revalidate=600, stale-if-error=600"
+                }
+              },
+              "header_equals_step": {
+                "Cache-Control": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-url-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a URL purge a page served stale is a miss, never stale",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            },
+            "pre": [
+              {
+                "purge_url": {
+                  "url": "/swr",
+                  "form": "PURGE"
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 0
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-post-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a POST to its URL a page served stale is a miss, never stale",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "POST",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            },
+            "pre": [
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 0
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-markdown-stale-copy-served",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a Markdown copy of a page past its lifetime is answered 200 inside the window, with its true Age",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=15"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 16
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "age_at_least": 16,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-markdown-stale-copy-304",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: a matching If-None-Match on a Markdown copy answered under grace gets a 304",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=15"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 16
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "age_at_least": 16,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ],
+                [
+                  "If-None-Match",
+                  "$markdown_etag"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 304,
+              "counter_delta": {
+                "daemon_markdown_not_modified": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-markdown-url-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a URL purge a Markdown copy served stale is gone; the next Markdown request gets the origin page",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=15"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 16
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "age_at_least": 16,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_url": {
+                  "url": "/page",
+                  "form": "PURGE"
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-fc-apache-hop-refreshes-once",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "apache"
+      ],
+      "why": "grace window: a stale front-controller page is refreshed through the hop by one request and stored again",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "htaccess-short",
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_internal_stored": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fc/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "rewriter_visible": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-fc-nginx-hop-refreshes-once",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "ports": [
+        "nginx"
+      ],
+      "why": "grace window: a stale front-controller page is refreshed through the hop by one request and stored again",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "front_controller": "wordpress-short",
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_stored": 1
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 10
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_internal_stored": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/blog/short/",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "rewriter_visible": true,
+              "body_contains": [
+                "fc-target:short:fc-target"
+              ],
+              "counter_delta": {
+                "daemon_html_internal_served_html": 1,
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-human-under-agents-restores",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: under the agents scope a browser's request for a stale page stores it again, taking no token",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {
+                "Age": {
+                  "count": 1
+                }
+              },
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
             }
           }
         ]

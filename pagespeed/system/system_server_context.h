@@ -31,6 +31,7 @@
 #include "pagespeed/kernel/base/writer.h"
 #include "pagespeed/kernel/util/copy_on_write.h"
 #include "pagespeed/system/admin_site.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
 
 namespace net_instaweb {
 
@@ -123,6 +124,13 @@ class SystemServerContext : public ServerContext {
   }
 
   static void InitStats(Statistics* statistics);
+
+  // The agent-class counters every port counts HTML page responses in
+  // (daemon_html_agent_class.h), resolved from statistics() once in
+  // ChildInit; null before then and when AgentClassCounters is off.
+  const DaemonHtmlAgentClassCounters* agent_class_counters() const {
+    return agent_class_counters_.get();
+  }
 
   // Called by SystemRewriteDriverFactory::ChildInit.  See documentation there.
   virtual void ChildInit(SystemRewriteDriverFactory* factory);
@@ -249,6 +257,7 @@ class SystemServerContext : public ServerContext {
   void CheckLegacyGlobalCacheFlushFile();
 
   std::unique_ptr<AdminSite> admin_site_;
+  std::unique_ptr<const DaemonHtmlAgentClassCounters> agent_class_counters_;
 
   bool initialized_;
   bool use_per_vhost_statistics_;

@@ -42,4 +42,33 @@ GoogleString IisUrlWithoutPort(StringPiece url) {
   return StrCat(url.substr(0, colon), url.substr(authority_end));
 }
 
+GoogleString IisConnectionUrl(StringPiece full_url, bool connection_is_https,
+                              int local_port) {
+  const bool default_port =
+      connection_is_https ? local_port == 443 : local_port == 80;
+  return default_port ? IisUrlWithoutPort(full_url) : full_url.as_string();
+}
+
+IisForwardedProto IisApplyXForwardedProto(bool respect_x_forwarded_proto,
+                                          StringPiece x_forwarded_proto,
+                                          GoogleString* url) {
+  if (!respect_x_forwarded_proto || x_forwarded_proto.empty()) {
+    return IisForwardedProto::kNotApplied;
+  }
+  const char* scheme = nullptr;
+  if (StringCaseEqual(x_forwarded_proto, "http")) {
+    scheme = "http";
+  } else if (StringCaseEqual(x_forwarded_proto, "https")) {
+    scheme = "https";
+  } else {
+    return IisForwardedProto::kUnsupported;
+  }
+  const GoogleString::size_type colon = url->find(':');
+  if (colon == GoogleString::npos) {
+    return IisForwardedProto::kNotApplied;  // No scheme to replace.
+  }
+  *url = StrCat(scheme, StringPiece(*url).substr(colon));
+  return IisForwardedProto::kApplied;
+}
+
 }  // namespace net_instaweb

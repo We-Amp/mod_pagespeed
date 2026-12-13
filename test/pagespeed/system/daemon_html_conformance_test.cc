@@ -118,7 +118,11 @@ const char* const kServeReasons[] = {
     "cors", "no_transform", "withheld", "skew",
     // 1.15
     "scope", "capped", "conditional", "credentialed", "legacy_entry",
-    "policy_mismatch", "request_header", "path"};
+    "policy_mismatch", "request_header", "path",
+    // 1.16
+    "no_acceptable_encoding",
+    // 1.18
+    "stale_grace", "stale_if_error"};
 
 template <size_t N>
 int IndexOf(const char* const (&names)[N], const GoogleString& name) {
@@ -235,8 +239,10 @@ const char kDefaultPolicyStamp[] = "5a17c0de00000001";
 // on a 1.15 library, the one every server needs to serve from the cache; a
 // row about an earlier library states its minor.
 bool NamesServeCachedHtmlSettings(const Json::Value& config) {
-  for (const char* key : {"serve_scope", "max_age_s", "credentialed",
-                          "ignore_cookies", "ignore_cookie", "policy_stamp"}) {
+  for (const char* key :
+       {"serve_scope", "max_age_s", "credentialed", "ignore_cookies",
+        "ignore_cookie", "policy_stamp", "grace_s",
+        "markdown_grace_when_serving"}) {
     if (config.isMember(key)) return true;
   }
   return config.get("mode", "").asString() == "serve-cached-html";
@@ -249,10 +255,12 @@ bool NamesServeCachedHtmlSettings(const Json::Value& config) {
 //
 // The 1.15 fields are recorded only from a struct of the 1.15 size: a struct
 // of the 1.14 size (what the engine sends a 1.14 library) carries none, and a
-// row's exact expectation for it is exactly the 1.14 fields.
-static_assert(sizeof(PsHtmlServeRequest) == 88,
+// row's exact expectation for it is exactly the 1.14 fields.  The 1.18
+// fields likewise are recorded only from a struct of the 1.18 size, which
+// the engine sends only to a library of minor 18 or later.
+static_assert(sizeof(PsHtmlServeRequest) == 96,
               "record the new PsHtmlServeRequest field, then update this size");
-static_assert(sizeof(PsHtmlStoredFacts) == 104,
+static_assert(sizeof(PsHtmlStoredFacts) == 120,
               "record the new PsHtmlStoredFacts field, then update this size");
 
 // Every library function the runner records.  A row naming any other in
@@ -328,6 +336,8 @@ const std::map<GoogleString, std::set<GoogleString>>& RecordedArgs() {
         "request.conditional",
         "request.explicit_public",
         "request.flags_unknown",
+        "request.grace_s",
+        "request.stale_if_error_s",
         "stored.struct_size",
         "stored.present",
         "stored.needs_validation",
@@ -351,7 +361,9 @@ const std::map<GoogleString, std::set<GoogleString>>& RecordedArgs() {
         "stored.withheld_reason",
         "stored.binding_hash",
         "stored.markdown_hash",
-        "stored.entry_policy_stamp"}},
+        "stored.entry_policy_stamp",
+        "stored.stale_flags",
+        "stored.origin_swr_s"}},
       {"ps_html_store_classify",
        {"view", "mode", "method", "url_path", "status", "request.authorization",
         "request.authenticated_user", "request.cookie", "request.no_store",
@@ -716,8 +728,20 @@ class FakePort : public DaemonHtmlPort {
     calls.push_back("RunBlocking");
     commit.Run();
   }
+  // The grace decision of the client request: kept from the step before
+  // for a step that is a later pass of the same client request
+  // (same_client_request), as a port keeps it across internal redirects.
+  DaemonHtmlGraceDecision GraceDecision() const override { return grace; }
+  void SetGraceDecision(DaemonHtmlGraceDecision decision) override {
+    grace = decision;
+  }
+  void NoteHtmlCacheAnswer(const char* answer) override {
+    html_cache_answer = answer == nullptr ? "" : answer;
+  }
 
   std::vector<GoogleString> calls;
+  DaemonHtmlGraceDecision grace = DaemonHtmlGraceDecision::kUndecided;
+  GoogleString html_cache_answer;
   DaemonHtmlServeResult emitted;
   bool emitted_head = false;
   bool emit_ok = true;
@@ -833,6 +857,11 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
   bool HasHtmlServe17Set() const override {
     if (stub_ != nullptr) return stub_->HasHtmlServe17Set();
     return HasHtmlServe16Set() && minor_ >= kHtmlServe17SetMinor;
+  }
+  // The 1.18 set: the minor alone, over a bound 1.17 set.
+  bool HasHtmlServe18Set() const override {
+    if (stub_ != nullptr) return stub_->HasHtmlServe18Set();
+    return HasHtmlServe17Set() && minor_ >= kHtmlServe18SetMinor;
   }
   GoogleString HtmlServeSetUnavailableReason() const override {
     if (stub_ != nullptr) return stub_->HtmlServeSetUnavailableReason();
@@ -961,6 +990,10 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     // size: a library reads them from no other.  A bit set in a smaller
     // request shows in flags_unknown.
     if (request->struct_size >= sizeof(PsHtmlServeRequest)) {
+      c.args["request.grace_s"] = request->grace_s;
+      c.args["request.stale_if_error_s"] = request->stale_if_error_s;
+    }
+    if (request->struct_size >= kPsHtmlServeRequestSize17) {
       c.args["request.serve_scope"] = request->serve_scope;
       c.args["request.agent_class"] = request->agent_class;
       c.args["request.html_max_lifetime_s"] = request->html_max_lifetime_s;
@@ -992,7 +1025,7 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     bit("binding_live", kPsHtmlFactsBindingLive);
     bit("no_transform", kPsHtmlFactsNoTransform);
     bit("withheld", kPsHtmlFactsWithheld);
-    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+    if (facts->struct_size >= kPsHtmlStoredFactsSize17) {
       bit("store_v2", kPsHtmlFactsStoreV2);
       bit("anonymous_recorded", kPsHtmlFactsAnonymousRecorded);
     }
@@ -1004,9 +1037,13 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     c.args["stored.withheld_reason"] = facts->withheld_reason;
     c.args["stored.binding_hash"] = HashName(facts->binding_hash);
     c.args["stored.markdown_hash"] = HashName(facts->markdown_hash);
-    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+    if (facts->struct_size >= kPsHtmlStoredFactsSize17) {
       c.args["stored.entry_policy_stamp"] =
           StampName(facts->entry_policy_stamp);
+    }
+    if (facts->struct_size >= sizeof(PsHtmlStoredFacts)) {
+      c.args["stored.stale_flags"] = facts->stale_flags;
+      c.args["stored.origin_swr_s"] = facts->origin_swr_s;
     }
     calls_.push_back(c);
     if (stub_ != nullptr) return stub_->HtmlServeClassify(request, facts, out);
@@ -1026,6 +1063,11 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
     verdict.enforce = 1;
     verdict.wants_markdown = v.isNull() || v["wants_markdown"].asBool() ? 1 : 0;
     verdict.age_s = v.isMember("age_s") ? v["age_s"].asUInt() : 0;
+    // 1.18: a stale serve carries its flags and how far past its lifetime
+    // the entry is; copied only into a verdict that reaches them.
+    verdict.serve_flags =
+        v.isMember("serve_flags") ? v["serve_flags"].asUInt() : 0;
+    verdict.stale_s = v.isMember("stale_s") ? v["stale_s"].asUInt() : 0;
     const_cast<ConformanceAbi*>(this)->mutable_injection()->verdict = verdict;
     return InjectedVerdictDaemonAbi::HtmlServeClassify(request, facts, out);
   }
@@ -1183,7 +1225,7 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
       f.flags |= kPsHtmlFactsBindingLive;
     }
     // The 1.15 facts, for a caller whose struct reaches them.
-    if (out_size >= sizeof(PsHtmlStoredFacts)) {
+    if (out_size >= kPsHtmlStoredFactsSize17) {
       if (o != nullptr && (o->flags & kPsFlagHtmlStoreV2) != 0) {
         f.flags |= kPsHtmlFactsStoreV2;
       }
@@ -1193,6 +1235,12 @@ class ConformanceAbi : public InjectedVerdictDaemonAbi {
       const auto* b = static_cast<const FakeVolumeSidecar*>(block);
       if (b != nullptr && b->format >= 3) {
         f.entry_policy_stamp = b->policy_stamp;
+      }
+      // The 1.18 facts: a format-3 block handed to the _ex form is
+      // evaluated (its Cache-Control parse is the library's concern).
+      if (out_size >= sizeof(PsHtmlStoredFacts) && b != nullptr &&
+          b->format >= 3) {
+        f.stale_flags |= kPsHtmlStaleEvaluated;
       }
     }
     memcpy(out, &f, out_size < sizeof(f) ? out_size : sizeof(f));
@@ -2103,6 +2151,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
                                 : kPsHtmlServeScopeAgents;
     }
     if (c.isMember("max_age_s")) config_.max_age_s = c["max_age_s"].asUInt();
+    if (c.isMember("grace_s")) config_.grace_s = c["grace_s"].asInt64();
+    if (c.isMember("markdown_grace_when_serving")) {
+      config_.markdown_grace_when_serving =
+          c["markdown_grace_when_serving"].asBool();
+    }
     if (c.isMember("credentialed")) {
       config_.credentialed = c["credentialed"].asString() == "explicit-public"
                                  ? kPsHtmlCredentialedExplicitPublic
@@ -2373,9 +2426,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
         << kRunnerError << "unknown signature " << sig;
     const GoogleString ua = r.get("user_agent", "").asString();
     DaemonHtmlAgentClassSlot slot;
-    slot.Resolve(ua, signature, &engine_->agent_class_counters());
+    slot.Resolve(ua, signature);
+    slot.CountOnce(&engine_->agent_class_counters());
     if (r.get("internal_redirect", false).asBool()) {
-      slot.Resolve(ua, signature, &engine_->agent_class_counters());
+      slot.Resolve(ua, signature);
+      slot.CountOnce(&engine_->agent_class_counters());
     }
     return slot.agent_class();
   }
@@ -2473,7 +2528,11 @@ class EngineRowRunner : public DaemonHtmlEngine::TestHooks {
     std::map<GoogleString, int64> counters_before =
         Counters(step["expect"]["counters"]);
     const size_t decision_lines_before = abi_->decision_lines().size();
+    const DaemonHtmlGraceDecision kept_grace = port_.grace;
     port_ = FakePort();
+    if (step.get("same_client_request", false).asBool()) {
+      port_.grace = kept_grace;
+    }
     port_.serves_as_origin = step.get("port_serves_as_origin", true).asBool();
     purge_set_added_.clear();
     admin_ok_ = true;
@@ -3252,7 +3311,8 @@ class RunnerShape {
     Keys("config", e["config"],
          {"mode", "agent_optimize", "max_bytes", "host_names", "budget_bytes",
           "sites", "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-          "ignore_cookie", "policy_stamp", "planted_forbidden_line"});
+          "ignore_cookie", "policy_stamp", "planted_forbidden_line",
+          "grace_s", "markdown_grace_when_serving"});
     Value("config planted_forbidden_line",
           e["config"]["planted_forbidden_line"], {"present", "absent"});
     Value("config mode", e["config"]["mode"],
@@ -3317,7 +3377,8 @@ class RunnerShape {
          {"view", "action", "reason", "lifetime_s", "flags", "cc_flags",
           "detail"}},
         {"ps_html_serve_classify",
-         {"action", "reason", "wants_markdown", "age_s"}},
+         {"action", "reason", "wants_markdown", "age_s", "serve_flags",
+          "stale_s"}},
         {"ps_html_store_write_params", {"rc", "inserted_at_s"}},
         {"ps_html_markdown_etag", {"etag"}},
         {"ps_if_none_match_matches_weak", {"match"}},
@@ -3364,7 +3425,7 @@ class RunnerShape {
     const GoogleString kind = step["kind"].asString();
     Keys("step", step,
          {"kind", "pre", "request", "response", "during", "expect", "repeat",
-          "count", "port_serves_as_origin"});
+          "count", "port_serves_as_origin", "same_client_request"});
     Value(
         "step kind", step["kind"],
         {"capture", "serve", "poll_tick", "stats_tick", "admin_purge", "unsafe",
@@ -3522,6 +3583,10 @@ class RunnerShape {
     for (const char* const* r = RewriteStats::kDaemonHtmlRefusedReasons;
          *r != nullptr; ++r) {
       if (name == StrCat("daemon_html_refused_", *r)) return true;
+    }
+    for (const char* const* c = RewriteStats::kDaemonHtmlGraceVetoCauses;
+         *c != nullptr; ++c) {
+      if (name == StrCat("daemon_html_grace_vetoed_", *c)) return true;
     }
     return false;
   }
@@ -3779,7 +3844,7 @@ TEST(DaemonHtmlEngineRowsMeta, EveryEngineRowIsRegistered) {
   EXPECT_EQ(engine_rows, kRegisteredRows);
   // Pinned, so a row cannot leave the run unnoticed: marking a row pending,
   // or adding one, changes these in the same change.
-  EXPECT_EQ(527, kRegisteredRows);
+  EXPECT_EQ(560, kRegisteredRows);
   EXPECT_EQ(0, pending_rows);
   std::printf("engine rows: %d registered, %d pending\n", kRegisteredRows,
               pending_rows);

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 We-Amp B.V.
 //
-// The HTML cache's agent class on IIS: classified from the User-Agent (IIS
-// has no signature verifier here), counted and kept on the request context
-// where that one context is created, for a site whose HTML cache is on; the
-// request facts read it from there.  The notifications sit behind the IIS runtime headers, so where it
-// happens is pinned by reading the port source as data; the classes come
-// from the shared vectors.
+// The agent class on IIS: classified from the User-Agent (IIS has no
+// signature verifier here) once per request and kept on the request context
+// (a child request finds it): where that one context is created for a site
+// whose HTML cache engine reads it, otherwise when the response is an HTML
+// page.  Counted once, for the HTML page response, on every site where
+// AgentClassCounters is on.  The notifications sit behind the IIS runtime
+// headers, so where it happens is pinned by reading the port source as data;
+// the classes come from the shared vectors.
 
 #include <cctype>
 
@@ -35,6 +37,15 @@ GoogleString ReadStrippedSource(const GoogleString& file_name) {
   return out;
 }
 
+size_t Occurrences(const GoogleString& src, const char* what) {
+  size_t n = 0;
+  for (size_t at = src.find(what); at != GoogleString::npos;
+       at = src.find(what, at + 1)) {
+    ++n;
+  }
+  return n;
+}
+
 GoogleString Body(const GoogleString& src, const char* signature) {
   const size_t at = src.find(signature);
   if (at == GoogleString::npos) return "";
@@ -61,11 +72,10 @@ TEST(IisDaemonHtmlAgentClassTest, EverySharedVector) {
   }
 }
 
-// Classified (a token scan) and counted once, where the request's one
-// context is created, and only for a site whose HTML cache is on: no other
-// request reads or scans the User-Agent.  A child request finds its
-// parent's context and creates none.
-TEST(IisDaemonHtmlAgentClassTest, OnlyWhereTheContextIsCreatedWithAnEngine) {
+// Classified (a token scan) where the request's one context is created only
+// for a site whose HTML cache engine reads it, and counted nowhere there.  A
+// child request finds its parent's context and creates none.
+TEST(IisDaemonHtmlAgentClassTest, ClassifiedAtTheContextOnlyWithAnEngine) {
   const GoogleString src = ReadStrippedSource("iis_http_module.cpp");
   const size_t keep =
       src.find("ctx->GetInnerContext()->set_client_conditionals("
@@ -74,32 +84,93 @@ TEST(IisDaemonHtmlAgentClassTest, OnlyWhereTheContextIsCreatedWithAnEngine) {
   const size_t gate = src.find(
       "DaemonHtmlEngine*engine=sc==nullptr?nullptr:"
       "sc->daemon_html_engine(inner->process_context()->site_id());"
-      "if(engine!=nullptr){",
+      "if(engine!=nullptr){ResolveIisAgentClass(pHttpContext,inner);",
       keep);
   ASSERT_NE(GoogleString::npos, gate);
   EXPECT_LT(gate - keep, 800u);
-  const size_t read = src.find("GetHeader(HttpHeaderUserAgent,&ua_length);", gate);
-  const size_t scan = src.find("ClassifyDaemonHtmlAgent(", gate);
-  const size_t count = src.find(
-      "CountDaemonHtmlAgentClass(agent_class,&engine->agent_class_counters());",
-      gate);
-  ASSERT_NE(GoogleString::npos, read);
-  ASSERT_NE(GoogleString::npos, scan);
-  ASSERT_NE(GoogleString::npos, count);
-  EXPECT_LT(read, scan);
-  EXPECT_LT(scan, count);
-  EXPECT_LT(count - gate, 600u);
-  // Nowhere else: the begin-request notification neither reads nor scans.
-  for (const char* once :
-       {"ClassifyDaemonHtmlAgent(", "CountDaemonHtmlAgentClass(",
-        "HttpHeaderUserAgent"}) {
-    size_t n = 0;
-    for (size_t at = src.find(once); at != GoogleString::npos;
-         at = src.find(once, at + 1)) {
-      ++n;
-    }
-    EXPECT_EQ(1u, n) << once;
+  // One User-Agent read and one scan in the module, in the one resolver.
+  const GoogleString resolver =
+      Body(src, "staticvoidResolveIisAgentClass(IHttpContext*http_context,");
+  ASSERT_FALSE(resolver.empty());
+  EXPECT_NE(GoogleString::npos, resolver.find("if(slot->resolved())return;"));
+  EXPECT_NE(GoogleString::npos,
+            resolver.find("GetHeader(HttpHeaderUserAgent,&ua_length);"));
+  EXPECT_NE(GoogleString::npos,
+            resolver.find("DaemonHtmlAgentSignature::kNone"));
+  for (const char* once : {"HttpHeaderUserAgent", "->Resolve("}) {
+    EXPECT_EQ(1u, Occurrences(src, once)) << once;
   }
+  // Two counting calls: the HTML page response's and the Markdown answer's,
+  // on the one slot, so a request counts once.
+  EXPECT_EQ(2u, Occurrences(src, "CountOnce("));
+  EXPECT_EQ(GoogleString::npos, src.find("CountDaemonHtmlAgentClass("));
+}
+
+// Counted in one helper, for a 200 of an HTML type to anything but a HEAD,
+// with the server context's counters (null when AgentClassCounters is off),
+// whatever DaemonHtmlCache says; OnSendResponse calls it only once the
+// request's options say PageSpeed is on, so `pagespeed off` counts nothing.
+TEST(IisDaemonHtmlAgentClassTest, CountedForTheHtmlPageResponse) {
+  const GoogleString src = ReadStrippedSource("iis_http_module.cpp");
+  const GoogleString helper =
+      Body(src, "staticvoidCountIisAgentClassPage(IHttpContext*http_context,");
+  ASSERT_FALSE(helper.empty());
+  for (const char* part :
+       {"sc->agent_class_counters()",
+        "if(counters==nullptr||inner->agent_class_slot()->counted())return;",
+        "StringCaseEqual(method,\"HEAD\")", "if(status!=200)return;",
+        "!type->IsHtmlLike()", "ResolveIisAgentClass(http_context,inner);",
+        "inner->agent_class_slot()->CountOnce(counters);"}) {
+    EXPECT_NE(GoogleString::npos, helper.find(part)) << part;
+  }
+  EXPECT_EQ(GoogleString::npos, helper.find("daemon_html_engine"));
+  const size_t send_at =
+      src.find("IisHttpModule::OnSendResponse(INIHttpContext*pHttpContext,");
+  ASSERT_NE(GoogleString::npos, send_at);
+  const GoogleString send = src.substr(send_at);
+  const size_t gate = send.find(
+      "if(!options->enabled()||!options->IsAllowed(innerContext->gurl()->"
+      "spec_c_str())){");
+  const size_t call =
+      send.find("CountIisAgentClassPage(pHttpContext,innerContext);");
+  ASSERT_NE(GoogleString::npos, gate);
+  ASSERT_NE(GoogleString::npos, call);
+  EXPECT_LT(gate, call);
+  EXPECT_NE(
+      GoogleString::npos,
+      send.find("else{CountIisAgentClassPage(pHttpContext,innerContext);"));
+  // The one call.
+  EXPECT_EQ(
+      GoogleString::npos,
+      src.find(
+          "CountIisAgentClassPage(pHttpContext,innerContext);",
+          src.find("CountIisAgentClassPage(pHttpContext,innerContext);") + 1));
+}
+
+// A Markdown answer counts as the page response does: right after the
+// engine answered, through the one helper, under the shared gates.
+TEST(IisDaemonHtmlAgentClassTest, AMarkdownAnswerCounts) {
+  const GoogleString src = ReadStrippedSource("iis_http_module.cpp");
+  const GoogleString helper = Body(
+      src, "staticvoidCountIisAgentClassAnswer(IHttpContext*http_context,");
+  ASSERT_FALSE(helper.empty());
+  for (const char* part :
+       {"sc->agent_class_counters()", "!DaemonHtmlAgentAnswerMayCount(facts)",
+        "!DaemonHtmlAgentAnswerCounts(result)",
+        "ResolveIisAgentClass(http_context,inner);",
+        "inner->agent_class_slot()->CountOnce(counters);"}) {
+    EXPECT_NE(GoogleString::npos, helper.find(part)) << part;
+  }
+  const GoogleString serve =
+      Body(src, "staticboolServeIisMarkdownAnswer(IHttpContext*http_context,");
+  ASSERT_FALSE(serve.empty());
+  const size_t answered = serve.find(
+      "constDaemonHtmlServeResultresult=engine->Serve(facts,&port);");
+  const size_t call =
+      serve.find("CountIisAgentClassAnswer(http_context,inner,facts,result);");
+  ASSERT_NE(GoogleString::npos, answered);
+  ASSERT_NE(GoogleString::npos, call);
+  EXPECT_LT(answered, call);
 }
 
 TEST(IisDaemonHtmlAgentClassTest, TheFactsReadTheKeptClass) {

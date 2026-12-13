@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2024-2026 We-Amp B.V.
+#
+# Classifies every failed CI run: did a build runner drop out (signature
+# runner-lost), or did the change fail? The logic lives in
+# tools/ci/infra_classify.py, called through pipeline-infra-classify.yml
+# pinned to master. A workflow_run event starts this file from the default
+# branch only, so a pull request cannot change what runs here.
+#
+# Shadow by default: the classify job (pipeline-infra-classify.yml) records
+# each runner-lost job as a notice annotation and a job summary table, with
+# the action it would take, and holds read access only. The rerun job (actions: write; its own file,
+# pipeline-infra-rerun.yml, because a called workflow's jobs are all checked
+# against the caller's permissions) runs only while the repository variable
+# INFRA_RERUN is `on`, and only for attempt 1 of a
+# pull_request run that the classify job found eligible: it asks for one
+# rerun of the failed jobs. merge_group and push runs are recorded, never
+# rerun. See docs/ci/pipelines.md, "Infrastructure failure classification".
+
+name: Infra classify
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+concurrency:
+  group: infra-classify-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  classify:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' }}
+    # Reads the run, its jobs and annotations, the pull request, and the
+    # branch's other runs. No write access.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+    uses: We-Amp/mod_pagespeed/.github/workflows/pipeline-infra-classify.yml@master
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+      run_attempt: ${{ github.event.workflow_run.run_attempt }}
+
+  rerun:
+    needs: classify
+    if: ${{ vars.INFRA_RERUN == 'on' && needs.classify.outputs.eligible == 'true' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.run_attempt == 1 }}
+    # Re-running failed jobs needs actions: write; nothing else is written.
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    uses: We-Amp/mod_pagespeed/.github/workflows/pipeline-infra-rerun.yml@master
+    with:
+      run_id: ${{ github.event.workflow_run.id }}
+      run_attempt: ${{ github.event.workflow_run.run_attempt }}

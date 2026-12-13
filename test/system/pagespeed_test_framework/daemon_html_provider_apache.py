@@ -76,11 +76,12 @@ PROBE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 KNOBS = frozenset([
     "header_add", "header_always", "header_early", "expires", "auth",
     "alias", "default_vhost", "in_place", "pagespeed_off_location",
+    "agent_optimize_off_location",
     "compress_markdown", "third_party_filter", "poll_interval_s",
     "chained_module_origin", "front_controller",
     # Serving cached HTML.
     "serve_scope", "max_age_s", "credentialed", "ignore_cookies",
-    "agent_default_max_age_s", "max_bytes",
+    "agent_default_max_age_s", "max_bytes", "grace_s",
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
@@ -554,6 +555,14 @@ class ApacheProvider(conf.Provider):
         off = knobs.get("pagespeed_off_location")
         if off:
             v += [f"  <Location {off}>", "    ModPagespeed off", "  </Location>"]
+        agent_off = knobs.get("agent_optimize_off_location")
+        if agent_off:
+            # PassThrough there too: the vhost's CoreFilters image rewriting
+            # names Accept in the HTML Vary on its own, which would hide
+            # whether the location still advertises Accept for Markdown.
+            v += [f"  <Location {agent_off}>",
+                  "    ModPagespeedAgentOptimize off",
+                  "    ModPagespeedRewriteLevel PassThrough", "  </Location>"]
         compress = knobs.get("compress_markdown")
         if compress:
             if isinstance(compress, dict) and compress.get("ignores_no_compress"):
@@ -752,6 +761,8 @@ class ApacheProvider(conf.Provider):
             out.append(f"ModPagespeedDaemonHtmlCacheServeScope {knobs['serve_scope']}")
         if "max_age_s" in knobs:
             out.append(f"ModPagespeedDaemonHtmlCacheMaxAge {int(knobs['max_age_s'])}")
+        if "grace_s" in knobs:
+            out.append(f"ModPagespeedDaemonHtmlCacheGrace {int(knobs['grace_s'])}")
         if "agent_default_max_age_s" in knobs:
             out.append("ModPagespeedDaemonHtmlCacheAgentDefaultMaxAge "
                        f"{int(knobs['agent_default_max_age_s'])}")

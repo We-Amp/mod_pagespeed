@@ -1,25 +1,53 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
-"""Vendored-C/C++ CVE matcher for mod_pagespeed 1.1.
+"""Vendored-C/C++ CVE matcher.
 
 Modeled on envoyproxy/envoy's tools/dependency/ CVE scanner: instead of feeding
 synthetic CPEs into grype (which cannot match source-built Bazel deps and lacks
 per-dep date filtering), we
 
-  1. take the dep list + pinned versions from generate-sbom.py's CPP_DEPS
-     (sourced from bazel/repositories.bzl — versions never drift),
+  1. take the dep list + pinned versions from generate-sbom.py's
+     cpp_dep_pins() (read from the build files — versions never drift),
   2. read each dep's curated CPE + release_date from cpe-map.yaml,
   3. query the NVD 2.0 CVE feed by `virtualMatchString` (CPE with wildcard
      version) and CACHE the raw response per CPE,
   4. keep only CVEs PUBLISHED AFTER the pinned version's release_date and at or
      above a severity threshold (default: CVSS >= 4.0, i.e. medium+),
+     and, last of the NVD steps, drop a CVE whose NVD configurations for the
+     dep's CPE exclude the pinned version by a version RANGE
+     (nvd_range_verdict: listed in an "outside NVD's affected range" section
+     with the excluding bounds, never silently). A record that lists only
+     exact versions, a range or pin that cannot be compared, a negated node,
+     or an upstream feed (step 5) that lists the pin as affected keeps the
+     CVE, with a note. This trusts NVD's ranges where they exclude the pin;
+     wrong or incomplete NVD data is not caught here (grype reads the same
+     ranges), only by the upstream feed and the OSV-by-commit source,
   5. minus CVEs the dep's own authoritative OSV feed (cpe-map.yaml `osv_feed`,
      e.g. curl's https://curl.se/docs/vuln.json) records as FIXED at or before
      the pinned version — reported in a separate "fixed in pin per upstream
      feed" section, never silently dropped,
   6. minus the cve-ignore.yaml suppression list (each entry justified; an entry
-     with `fixed_in` applies only while the pinned version is >= fixed_in).
+     with `fixed_in` applies only while the pinned version is >= fixed_in),
+  7. plus the OSV.dev records for the pinned COMMIT (cpe-map.yaml `osv_git`):
+     OSV's GIT ecosystem lists a record against a commit when the commit is
+     inside the record's affected range. This is BEST-EFFORT coverage of what
+     NVD's CPE search misses (deps with no CPE, CVEs NVD has not analysed
+     yet): OSV lists a commit only where some record carries git ranges for
+     that repository, and for several deps (libwebp, nginx, aom, giflib,
+     protobuf) old tags with known CVEs returned no records at all. No
+     records is therefore not evidence of no vulnerabilities. A record whose
+     id or CVE alias the NVD path REPORTED or RETIRED for the dep (a finding,
+     fixed in pin, an applied cve-ignore.yaml entry) is left to steps 1-6; a
+     CVE NVD lists but dropped (rejected, unscored, below the floor, before
+     release_date) is still evaluated from OSV. The rest pass the severity
+     floor, the upstream feed and cve-ignore.yaml (by CVE alias), and
+     osv-ignore.yaml (exact pin only).
+
+OSV severity: the record's CVSS v3 vector gives the score; without one, its
+severity label (OSS-Fuzz / GitHub advisory) is used; without either (a CVSS
+v4-only or unscored record) the record is gated as HIGH, and the report names
+every record gated that way.
 
 Why step 5: NVD publishes upstream advisories days after the upstream release,
 so a CVE fixed BY the pinned release is PUBLISHED after its release_date and the
@@ -62,6 +90,8 @@ Usage:
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -74,14 +104,15 @@ TOOLS_DIR = os.path.join(REPO_ROOT, "tools")
 DEP_DIR = os.path.join(TOOLS_DIR, "dependency")
 CPE_MAP_PATH = os.path.join(DEP_DIR, "cpe-map.yaml")
 IGNORE_PATH = os.path.join(DEP_DIR, "cve-ignore.yaml")
+OSV_IGNORE_PATH = os.path.join(DEP_DIR, "osv-ignore.yaml")
 CACHE_DIR = os.path.join(DEP_DIR, ".cve-cache")
 DEFAULT_REPORT = os.path.join(CACHE_DIR, "report.json")
 # Committed, compact, reproducible NVD mirror the per-PR job scans offline.
 SNAPSHOT_PATH = os.path.join(DEP_DIR, "nvd-snapshot.json")
 # Schema 2 = schema 1 + the optional top-level `osv_feeds` map. A schema-1 file
 # still loads (it simply carries no feeds, so every dep falls back to NVD-only).
-SNAPSHOT_SCHEMA = 2
-SNAPSHOT_SCHEMAS_READABLE = (1, 2)
+SNAPSHOT_SCHEMA = 3
+SNAPSHOT_SCHEMAS_READABLE = (1, 2, 3)
 # Age of the committed snapshot (its `generated` stamp) that the --snapshot
 # scan tolerates. Past the warning age the scan still runs but says the mirror
 # is getting old; past the maximum age it refuses to run (exit 2), because an
@@ -95,6 +126,9 @@ SNAPSHOT_MAX_AGE_DAYS = 30
 SNAPSHOT_FUTURE_SKEW_DAYS = 1
 
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+OSV_QUERY_API = "https://api.osv.dev/v1/query"
+OSV_SLEEP_SECONDS = 0.5
+GITHUB_API = "https://api.github.com"
 # NVD asks unauthenticated callers to keep to ~5 requests per rolling 30s.
 NVD_SLEEP_SECONDS = 7.0
 NVD_PAGE_SIZE = 2000  # NVD 2.0 max resultsPerPage
@@ -107,9 +141,11 @@ NVD_BACKOFF_BASE_SECONDS = 8.0
 SEVERITY_FLOOR = {"low": 0.1, "medium": 4.0, "high": 7.0, "critical": 9.0}
 
 # ---------------------------------------------------------------------------
-# Reuse generate-sbom.py's enumeration + repositories.bzl version resolution so
-# the matcher and the SBOM can never disagree about which deps exist or what
-# version is pinned.
+# Reuse generate-sbom.py's enumeration + version resolution so the matcher and
+# the SBOM can never disagree about which deps exist or what version is
+# pinned. This file is shared, byte for byte, with other repositories; what is
+# specific to a repository comes from its generate-sbom.py: cpp_dep_pins()
+# and CVE_SCAN_PRODUCT.
 # ---------------------------------------------------------------------------
 sys.path.insert(0, TOOLS_DIR)
 import importlib.util  # noqa: E402
@@ -121,13 +157,13 @@ _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
 
+PRODUCT = _gen.CVE_SCAN_PRODUCT
+USER_AGENT = f"{PRODUCT}-cve-scan"
+
+
 def load_cpp_deps():
     """Return [(name, version)] for every C++ dep, from generate-sbom.py."""
-    consts = _gen.parse_bzl_constants()
-    out = []
-    for dep in _gen.CPP_DEPS:
-        out.append((dep["name"], _gen.resolve_version(dep, consts)))
-    return out
+    return list(_gen.cpp_dep_pins())
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +225,7 @@ def load_ignores(path=IGNORE_PATH):
     """Parse cve-ignore.yaml -> {(cve, dep): entry}.
 
     `entry` is the entry's field dict (cve, dep, justification, and the optional
-    reference / expires / fixed_in). Enforces that every entry carries a
+    reference / expires / fixed_in / pinned_version). Enforces that every entry carries a
     non-empty justification.
     """
     ignores = {}
@@ -237,6 +273,60 @@ def _finish_ignore(entry, ignores, errors):
                       "(justification is MANDATORY)")
         return
     ignores[(cve, dep)] = entry
+
+
+def load_osv_ignores(path=OSV_IGNORE_PATH):
+    """Parse osv-ignore.yaml -> {(id, dep): entry}.
+
+    Same shape as cve-ignore.yaml, keyed by the OSV record id (`id:`). Every
+    entry needs a justification and a `pinned_version`: it applies only while
+    the dep's pinned version is exactly that string. A missing file is an
+    empty list.
+    """
+    out = {}
+    if not os.path.exists(path):
+        return out
+    cur, inside, errors = None, False, []
+
+    def finish(entry):
+        oid, dep = entry.get("id"), entry.get("dep")
+        if not oid or not dep:
+            errors.append(f"entry missing id/dep: {entry}")
+        elif not entry.get("justification"):
+            errors.append(f"entry for {oid} ({dep}) has no justification "
+                          "(justification is MANDATORY)")
+        elif not entry.get("pinned_version"):
+            errors.append(f"entry for {oid} ({dep}) has no pinned_version "
+                          "(MANDATORY: the entry holds for one pin only)")
+        else:
+            out[(oid, dep)] = entry
+
+    with open(path) as f:
+        for raw in f:
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            stripped = line.strip()
+            if stripped in ("ignores:", "ignores: []"):
+                inside = True
+                continue
+            if not inside:
+                continue
+            if stripped.startswith("- "):
+                if cur is not None:
+                    finish(cur)
+                cur = {}
+                stripped = stripped[2:].strip()
+            if ":" in stripped and cur is not None:
+                key, _, value = stripped.partition(":")
+                cur[key.strip()] = _strip(value)
+    if cur is not None:
+        finish(cur)
+    if errors:
+        for e in errors:
+            print(f"ERROR (osv-ignore.yaml): {e}", file=sys.stderr)
+        sys.exit(1)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -522,7 +612,7 @@ def fetch_osv_feed(url, refresh=False, offline=False):
         if offline:
             raise OsvFeedError(f"--offline and no cache for {url}")
         req = urllib.request.Request(
-            url, headers={"User-Agent": "mod_pagespeed-cve-scan"})
+            url, headers={"User-Agent": USER_AGENT})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
                 raw = json.loads(resp.read().decode())
@@ -550,12 +640,352 @@ def fetch_osv_feed(url, refresh=False, offline=False):
 # keys, trailing newline) so the daily-cron diff is clean and a re-run reproduces
 # the exact same findings unless the snapshot content actually changed.
 # ---------------------------------------------------------------------------
-def minimize_vuln(v):
+# ---------------------------------------------------------------------------
+# OSV.dev by commit (cpe-map.yaml `osv_git` + `osv_ref`)
+# ---------------------------------------------------------------------------
+class OsvUnreachable(NvdUnreachable):
+    """OSV.dev or a dep's git remote could not be reached during a refresh.
+
+    A subclass of NvdUnreachable so main() maps it to the same soft-skip
+    (exit 3): the committed snapshot is kept.
+    """
+
+
+_HEX = set("0123456789abcdef")
+# The short commit at the end of a snapshot version (1.2.0-260930-42a2ed4 or
+# 1.2.0-260930-42a2ed4.envoy).
+_SNAPSHOT_VERSION_COMMIT = re.compile(r"-([0-9a-f]{7,40})(?:\.envoy)?$")
+
+
+def is_commit(text, short=False):
+    if not isinstance(text, str) or not text or not set(text) <= _HEX:
+        return False
+    return 7 <= len(text) <= 40 if short else len(text) == 40
+
+
+def osv_ref_for(meta, version):
+    """The git ref (tag, or commit) cpe-map.yaml says the pin `version` is.
+
+    `osv_ref` is a template: {version}, {version_us} (dots as underscores) and
+    {snapshot_commit} (the short commit in a snapshot version such as
+    1.2.0-260930-42a2ed4.envoy). Without `osv_ref` the pin itself must be a
+    commit. Returns None when no ref can be formed.
+    """
+    template = meta.get("osv_ref")
+    if not template:
+        return version if is_commit(version) else None
+    fields = {"version": version, "version_us": version.replace(".", "_")}
+    if "{snapshot_commit}" in template:
+        m = _SNAPSHOT_VERSION_COMMIT.search(version)
+        if not m:
+            return None
+        fields["snapshot_commit"] = m.group(1)
+    try:
+        return template.format(**fields)
+    except (KeyError, IndexError, ValueError):
+        return None
+
+
+def _http_json(url, body=None, timeout=60):
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"User-Agent": USER_AGENT,
+               "Accept": "application/json"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    token = os.environ.get("GITHUB_TOKEN") if url.startswith(GITHUB_API) else None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, headers=headers)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def resolve_commit(repo_url, ref):
+    """Resolve `ref` (a tag, or a full or short commit) in `repo_url` -> sha.
+
+    A full commit is checked to exist in `repo_url` (GitHub API for a
+    github.com repo, else a one-commit `git fetch`), so a wrong repository
+    fails instead of reading as "no records". A tag is looked up with
+    `git ls-remote` (an annotated tag is peeled to its commit). A short
+    commit is expanded through the GitHub API, so it needs a github.com repo.
+    The GitHub API uses GITHUB_TOKEN when set. Raises OsvUnreachable when the
+    remote cannot be read and OsvFeedError when the ref does not exist.
+    """
+    m = re.match(r"^https://github\.com/([\w.-]+/[\w.-]+?)(?:\.git)?/?$",
+                 repo_url)
+    if is_commit(ref):
+        verify_commit(repo_url, ref, m.group(1) if m else None)
+        return ref
+    if is_commit(ref, short=True):
+        if not m:
+            raise OsvFeedError(f"short commit {ref} needs a github.com repo, "
+                               f"not {repo_url}")
+        try:
+            sha = _http_json(
+                f"{GITHUB_API}/repos/{m.group(1)}/commits/{ref}")["sha"]
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+            raise OsvUnreachable(f"GitHub API for {repo_url}@{ref}: {exc}")
+        if not is_commit(sha) or not sha.startswith(ref):
+            raise OsvFeedError(f"{repo_url}@{ref} resolved to {sha!r}")
+        return sha
+    try:
+        out = subprocess.run(
+            ["git", "ls-remote", "--tags", repo_url,
+             f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"],
+            capture_output=True, text=True, timeout=120, check=True).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise OsvUnreachable(f"git ls-remote {repo_url}: {exc}")
+    refs = {}
+    for line in out.splitlines():
+        sha, _, name = line.partition("\t")
+        refs[name] = sha
+    sha = refs.get(f"refs/tags/{ref}^{{}}") or refs.get(f"refs/tags/{ref}")
+    if not is_commit(sha):
+        raise OsvFeedError(f"tag {ref} not found in {repo_url}")
+    return sha
+
+
+def verify_commit(repo_url, sha, github_slug=None):
+    """Raise OsvFeedError unless commit `sha` exists in `repo_url`."""
+    if github_slug:
+        try:
+            got = _http_json(
+                f"{GITHUB_API}/repos/{github_slug}/commits/{sha}").get("sha")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 422):
+                raise OsvFeedError(f"commit {sha} not found in {repo_url}")
+            raise OsvUnreachable(f"GitHub API for {repo_url}@{sha}: {exc}")
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise OsvUnreachable(f"GitHub API for {repo_url}@{sha}: {exc}")
+        if got != sha:
+            raise OsvFeedError(f"commit {sha} not found in {repo_url}")
+        return
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        git = ["git", "-C", tmp]
+        try:
+            # Reachability first, so a failed fetch below means "no such
+            # commit" (servers word that differently) and not an outage.
+            subprocess.run(["git", "ls-remote", repo_url, "HEAD"], check=True,
+                           capture_output=True, timeout=120)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise OsvUnreachable(f"git ls-remote {repo_url}: {exc}")
+        try:
+            subprocess.run(git + ["init", "-q", "--bare"], check=True,
+                           capture_output=True, timeout=60)
+            done = subprocess.run(
+                git + ["fetch", "-q", "--depth=1", "--filter=blob:none",
+                       repo_url, sha],
+                capture_output=True, text=True, timeout=300)
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise OsvUnreachable(f"git fetch {repo_url}: {exc}")
+        if done.returncode != 0:
+            err = (done.stderr or "").strip().splitlines()[-1:] or [""]
+            raise OsvFeedError(f"commit {sha} not found in {repo_url} "
+                               f"({err[0]})")
+
+
+def fetch_osv_commit(sha, refresh=False, offline=False):
+    """All OSV.dev records that list commit `sha` as affected (raw), cached."""
+    path = os.path.join(CACHE_DIR, f"osv-commit-{sha}.json")
+    if not refresh and os.path.exists(path):
+        with open(path) as f:
+            return json.load(f)
+    if offline:
+        raise OsvFeedError(f"no cached OSV response for commit {sha} "
+                           f"(--offline)")
+    vulns, token = [], None
+    while True:
+        body = {"commit": sha}
+        if token:
+            body["page_token"] = token
+        try:
+            page = _http_json(OSV_QUERY_API, body)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise OsvUnreachable(f"OSV query for commit {sha}: {exc}")
+        vulns.extend(page.get("vulns", []))
+        token = page.get("next_page_token")
+        time.sleep(OSV_SLEEP_SECONDS)
+        if not token:
+            break
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(vulns, f)
+    return vulns
+
+
+def _cvss3_roundup(x):
+    i = int(round(x * 100000))
+    return i / 100000.0 if i % 10000 == 0 else (i // 10000 + 1) / 10.0
+
+
+_CVSS3_W = {
+    "AV": {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2},
+    "AC": {"L": 0.77, "H": 0.44},
+    "UI": {"N": 0.85, "R": 0.62},
+    "CIA": {"H": 0.56, "L": 0.22, "N": 0.0},
+}
+
+
+def cvss3_base_score(vector):
+    """CVSS v3.0/v3.1 base score of a vector string, or None if unreadable."""
+    if not isinstance(vector, str) or not vector.startswith("CVSS:3"):
+        return None
+    try:
+        m = dict(part.split(":", 1) for part in vector.split("/")[1:])
+        changed = m["S"] == "C"
+        pr = {"N": 0.85, "L": 0.68 if changed else 0.62,
+              "H": 0.5 if changed else 0.27}[m["PR"]]
+        w = _CVSS3_W["CIA"]
+        iss = 1 - (1 - w[m["C"]]) * (1 - w[m["I"]]) * (1 - w[m["A"]])
+        impact = (7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+                  if changed else 6.42 * iss)
+        expl = (8.22 * _CVSS3_W["AV"][m["AV"]] * _CVSS3_W["AC"][m["AC"]] * pr
+                * _CVSS3_W["UI"][m["UI"]])
+    except (KeyError, ValueError):
+        return None
+    if impact <= 0:
+        return 0.0
+    total = 1.08 * (impact + expl) if changed else impact + expl
+    return _cvss3_roundup(min(total, 10))
+
+
+def severity_name(score):
+    if score >= 9.0:
+        return "CRITICAL"
+    if score >= 7.0:
+        return "HIGH"
+    if score >= 4.0:
+        return "MEDIUM"
+    return "LOW" if score > 0 else "NONE"
+
+
+# The score a severity label stands for: the lower bound of its CVSS band.
+OSV_LABEL_SCORE = {"CRITICAL": 9.0, "HIGH": 7.0, "MODERATE": 4.0,
+                   "MEDIUM": 4.0, "LOW": 0.1}
+OSV_FALLBACK_SCORE = 7.0
+
+
+def minimize_osv_record(v):
+    """Prune a raw OSV record to what the matcher reads."""
+    out = {"id": v.get("id", ""), "published": v.get("published", "")}
+    aliases = sorted(a for a in v.get("aliases") or [] if isinstance(a, str))
+    if aliases:
+        out["aliases"] = aliases
+    if v.get("withdrawn"):
+        out["withdrawn"] = v["withdrawn"]
+    summary = (v.get("summary") or v.get("details") or "").strip()
+    if summary:
+        out["summary"] = summary.splitlines()[0][:240]
+    places = [v] + [a for a in v.get("affected") or [] if isinstance(a, dict)]
+    for place in places:
+        for sev in place.get("severity") or []:
+            if sev.get("type") == "CVSS_V3" and sev.get("score"):
+                out["cvss_v3"] = sev["score"]
+                break
+        if "cvss_v3" in out:
+            break
+    for place in places:
+        for key in ("database_specific", "ecosystem_specific"):
+            label = (place.get(key) or {}).get("severity")
+            if isinstance(label, str) and label.upper() in OSV_LABEL_SCORE:
+                out["severity_label"] = label.upper()
+                break
+        if "severity_label" in out:
+            break
+    return out
+
+
+def osv_record_severity(rec):
+    """-> (score, severity name, basis); basis is cvss_v3, label or fallback."""
+    score = cvss3_base_score(rec.get("cvss_v3"))
+    if score is not None:
+        return score, severity_name(score), "cvss_v3"
+    label = rec.get("severity_label")
+    if label in OSV_LABEL_SCORE:
+        return OSV_LABEL_SCORE[label], label, "label"
+    return OSV_FALLBACK_SCORE, "HIGH", "fallback"
+
+
+def osv_ignore_applies(entry, version):
+    """An osv-ignore.yaml entry holds only at its exact pinned_version."""
+    return entry.get("pinned_version") == version
+
+
+def evaluate_osv(name, version, records, nvd_ids, floor, ignores, osv_ignores,
+                 feed_index=None, feed_url=None):
+    """Filter one dep's OSV records for its pinned commit. Pure: no I/O.
+
+    Order: withdrawn -> already reported or retired by the NVD path for this
+    dep (`nvd_ids`, by id or alias)
+    -> severity floor -> upstream feed (by CVE alias) -> cve-ignore.yaml (by
+    CVE alias) -> osv-ignore.yaml (by id or alias, exact pin).
+    Returns a dict of findings, fixed_in_pin, cve_ignores_used,
+    osv_ignores_used, osv_ignores_inapplicable, deduped and fallback (ids of
+    the records at/above the floor only through the fallback severity).
+    """
+    out = {"findings": [], "fixed_in_pin": [], "cve_ignores_used": [],
+           "osv_ignores_used": [], "osv_ignores_inapplicable": [],
+           "deduped": [], "fallback": [], "fixed_in_overrides": []}
+    for rec in records:
+        oid = rec.get("id", "")
+        if rec.get("withdrawn"):
+            continue
+        names = [oid] + list(rec.get("aliases", []))
+        if any(n in nvd_ids for n in names):
+            out["deduped"].append(oid)
+            continue
+        score, sev, basis = osv_record_severity(rec)
+        if score < floor:
+            continue
+        if basis == "fallback":
+            out["fallback"].append(oid)
+        cves = [n for n in names if n.startswith("CVE-")]
+        row = {"cve": oid, "aliases": rec.get("aliases", []), "score": score,
+               "severity": sev, "severity_basis": basis,
+               "published": rec.get("published", ""),
+               "description": rec.get("summary", ""), "source": "OSV"}
+        if feed_index is not None:
+            fix = next((f for f in (osv_fixed_in_pin(feed_index.get(c), version)
+                                    for c in cves) if f is not None), None)
+            if fix is not None:
+                out["fixed_in_pin"].append(dict(row, fixed=fix, feed=feed_url))
+                continue
+        hit = next((c for c in cves if (c, name) in ignores
+                    and ignore_applies(ignores[(c, name)], version)), None)
+        if hit:
+            out["cve_ignores_used"].append(hit)
+            if ignores[(hit, name)].get("fixed_in"):
+                # The entry says the pin carries the fix, but OSV lists the
+                # pinned commit as affected: worth a second look.
+                out["fixed_in_overrides"].append(hit)
+            continue
+        key = next((n for n in names if (n, name) in osv_ignores), None)
+        if key is not None:
+            if osv_ignore_applies(osv_ignores[(key, name)], version):
+                out["osv_ignores_used"].append(key)
+                continue
+            out["osv_ignores_inapplicable"].append(key)
+        out["findings"].append(row)
+    for k in out:
+        if k in ("findings", "fixed_in_pin"):
+            out[k].sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
+        else:
+            out[k] = sorted(set(out[k]))
+    return out
+
+
+def minimize_vuln(v, cpe=None):
     """Prune a raw NVD `vulnerabilities[]` entry to the fields the matcher reads.
 
     Keeps the nested `{"cve": {...}}` shape and only the FIRST CVSS metric of the
     highest-priority family (matching cve_severity's preference order), so the
-    extraction helpers need no snapshot-specific code path.
+    extraction helpers need no snapshot-specific code path. With `cpe` (the
+    `cpe:2.3:a:vendor:product` the record was fetched for), it also keeps the
+    record's vulnerable configuration entries for that product, compacted to
+    `nvd_affected`: an exact version as a string, a range as a dict of its
+    bounds (plus `version` when NVD gives both, and `negate` for an entry in
+    a negated node), which nvd_range_verdict() reads.
     """
     cve = v.get("cve", {})
     out_cve = {
@@ -587,11 +1017,175 @@ def minimize_vuln(v):
                 entry["baseSeverity"] = arr[0].get("baseSeverity")
             out_cve["metrics"] = {key: [entry]}
             break
+    if cpe:
+        affected = {}
+        for m in _product_matches(cve, cpe):
+            fields = m["criteria"].split(":")
+            version = fields[5] if len(fields) > 5 else ""
+            bounds = {k: m[k] for k in NVD_BOUND_KEYS if m.get(k)}
+            if bounds and version != "*":
+                bounds["version"] = version
+            if m.get("negate"):
+                bounds = dict(bounds, version=version, negate=True)
+            item = bounds or version
+            affected[json.dumps(item, sort_keys=True)] = item
+        if affected:
+            out_cve["nvd_affected"] = [affected[k] for k in sorted(affected)]
     return {"cve": out_cve}
 
 
+# NVD configuration bounds, in the names of the NVD 2.0 `cpeMatch` objects.
+NVD_BOUND_KEYS = ("versionStartIncluding", "versionStartExcluding",
+                  "versionEndIncluding", "versionEndExcluding")
+
+
+def _product_matches(cve, cpe):
+    """The record's vulnerable `cpeMatch` entries naming `cpe`'s
+    vendor:product (part, vendor and product equal; any version). A
+    minimized record's `nvd_affected` list is expanded back to that shape."""
+    want = cpe.split(":")[:5]
+    if "nvd_affected" in cve:
+        out = []
+        for item in cve.get("nvd_affected") or []:
+            if isinstance(item, dict):
+                bounds = {k: item[k] for k in NVD_BOUND_KEYS if item.get(k)}
+                if item.get("negate"):
+                    bounds["negate"] = True
+                version = item.get("version", "*")
+            else:
+                bounds, version = {}, item
+            out.append(dict(bounds, criteria=":".join(
+                want + [str(version)] + ["*"] * 7)))
+        return out
+    out = []
+    for conf in cve.get("configurations") or []:
+        for node in conf.get("nodes") or []:
+            negate = bool(conf.get("negate") or node.get("negate"))
+            for m in node.get("cpeMatch") or []:
+                crit = str(m.get("criteria", ""))
+                if m.get("vulnerable", True) and crit.split(":")[:5] == want:
+                    out.append(dict(m, negate=True) if negate else m)
+    return out
+
+
+def _describe_bounds(bounds):
+    ops = (("versionStartIncluding", ">="), ("versionStartExcluding", ">"),
+           ("versionEndIncluding", "<="), ("versionEndExcluding", "<"))
+    return " ".join(f"{op} {bounds[k]}" for k, op in ops if k in bounds)
+
+
+def nvd_range_verdict(cve, cpe, version):
+    """Whether NVD's own configurations put the pinned `version` of `cpe` in
+    the affected range of this record. Returns (verdict, note):
+
+      ("affected", None)   an entry includes the pin;
+      ("outside", bounds)  no entry includes the pin and at least one version
+                           RANGE excludes it; `bounds` names the ranges;
+      ("unknown", why)     the record cannot exclude the pin: the record
+                           counts as affected, with `why`;
+      (None, None)         the record names no configuration for this CPE (an
+                           older snapshot, or NVD has not analysed it): the
+                           publish-date filter alone decides, as before.
+
+    An entry is an exact version (criteria version, no bounds), any version
+    (`*`, no bounds), or a range (versionStart/End Including/Excluding).
+    Versions compare as dotted numerics (parse_version: 2.1.5.1 < 2.1.90,
+    1.2 == 1.2.0); anything else is not comparable. Only a range can exclude
+    the pin: NVD often lists just the versions someone reported (one exact
+    version for a bug that spans many releases), so a record whose entries
+    are all exact versions other than the pin is "unknown", not "outside".
+    An entry in a negated node, an entry with both a version and bounds, and
+    a version or bound that does not parse are "unknown" too.
+    """
+    matches = _product_matches(cve, cpe)
+    if not matches:
+        return None, None
+    pin = parse_version(version)
+    # A short commit hash can be all digits; a real version that long has
+    # dots (dates are written 20260107.1 or 2025-11-05).
+    if pin is None or (str(version).isdigit() and len(str(version)) >= 7):
+        return "unknown", (f"pinned version {version!r} is not comparable "
+                           f"with NVD's ranges")
+    unknown, exact_other, excluded = None, [], []
+    for m in matches:
+        fields = m["criteria"].split(":")
+        exact = fields[5] if len(fields) > 5 else ""
+        bounds = {k: m[k] for k in NVD_BOUND_KEYS if m.get(k)}
+        if m.get("negate"):
+            unknown = "NVD lists the CPE in a negated configuration node"
+            continue
+        if not bounds:
+            if exact == "*":
+                return "affected", None
+            ev = parse_version(exact)
+            if ev is None:
+                unknown = f"NVD version {exact!r} is not comparable"
+            elif ev == pin:
+                return "affected", None
+            else:
+                exact_other.append(exact)
+            continue
+        if exact != "*":
+            unknown = f"NVD entry {m['criteria']} has both a version and bounds"
+            continue
+        parsed = {k: parse_version(v) for k, v in bounds.items()}
+        if any(v is None for v in parsed.values()):
+            unknown = f"NVD range {bounds} is not comparable"
+            continue
+        if ("versionStartIncluding" in parsed and pin < parsed["versionStartIncluding"]) \
+                or ("versionStartExcluding" in parsed and pin <= parsed["versionStartExcluding"]) \
+                or ("versionEndIncluding" in parsed and pin > parsed["versionEndIncluding"]) \
+                or ("versionEndExcluding" in parsed and pin >= parsed["versionEndExcluding"]):
+            excluded.append(_describe_bounds(bounds))
+            continue
+        return "affected", None
+    if unknown:
+        return "unknown", unknown
+    if not excluded:
+        shown = ", ".join(sorted(set(exact_other))[:5])
+        more = "" if len(set(exact_other)) <= 5 else ", ..."
+        return "unknown", (f"NVD lists only exact versions ({shown}{more}); "
+                           f"not used to exclude")
+    return "outside", "; ".join(sorted(set(excluded)))
+
+
+def osv_feed_affects(entries, pinned):
+    """Whether the dep's own OSV feed lists `pinned` as affected by a CVE:
+    True when some range marks it affected, False when every range was
+    evaluated and none does, None when a version cannot be ordered (the
+    same range walk as osv_fixed_in_pin)."""
+    pv = parse_version(pinned)
+    if pv is None or not entries:
+        return None
+    evaluated = False
+    for e in entries:
+        for rng in e.get("ranges", []):
+            walked = []
+            for ev in rng.get("events", []):
+                (kind, raw), = ev.items()
+                ver = parse_version(raw)
+                if ver is None:
+                    return None
+                walked.append((ver, kind))
+            if not walked:
+                continue
+            evaluated = True
+            walked.sort(key=lambda w: w[0])
+            affected = False
+            for ver, kind in walked:
+                if kind == "introduced" and pv >= ver:
+                    affected = True
+                elif kind == "fixed" and pv >= ver:
+                    affected = False
+                elif kind == "last_affected" and pv > ver:
+                    affected = False
+            if affected:
+                return True
+    return False if evaluated else None
+
+
 def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
-                   feeds=None):
+                   feeds=None, osv=None):
     """Write the deterministic compact snapshot from {cpe: [raw vulns]}.
 
     `feeds` is {feed_url: minimized entries, or None if this run could not
@@ -599,6 +1193,10 @@ def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
     (an older copy of an upstream feed can only list fewer fixes, so it never
     retires more findings than a fresh one would); a feed never fetched
     successfully is simply absent, and the scan falls back to NVD-only for it.
+
+    `osv` is {"pins": {dep: {pin, ref, repo, commit}}, "commits": {sha: [raw
+    OSV records]}} from the scan's OSV pass, stored as `osv_pins` and
+    `osv_commits` (records minimized, keyed by commit).
 
     No-shrink guard: refuse to overwrite an existing snapshot with one covering
     FEWER CPEs unless allow_shrink=True. A live rebuild that lost CPEs to NVD
@@ -634,7 +1232,7 @@ def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
         "cpes": {},
     }
     for cpe in sorted(cpe_to_vulns):
-        minimized = [minimize_vuln(v) for v in cpe_to_vulns[cpe]]
+        minimized = [minimize_vuln(v, cpe) for v in cpe_to_vulns[cpe]]
         minimized.sort(key=lambda m: m["cve"].get("id", ""))
         snap["cpes"][cpe] = minimized
     out_feeds = {}
@@ -649,6 +1247,12 @@ def build_snapshot(cpe_to_vulns, path=SNAPSHOT_PATH, allow_shrink=False,
         out_feeds[url] = entries
     if out_feeds:
         snap["osv_feeds"] = out_feeds
+    if osv and osv.get("pins"):
+        snap["osv_pins"] = {d: osv["pins"][d] for d in sorted(osv["pins"])}
+        snap["osv_commits"] = {
+            sha: sorted((minimize_osv_record(r) for r in recs),
+                        key=lambda r: r["id"])
+            for sha, recs in sorted(osv.get("commits", {}).items())}
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w") as f:
         json.dump(snap, f, indent=1, sort_keys=True)
@@ -740,6 +1344,20 @@ def load_snapshot(path=SNAPSHOT_PATH):
     return load_snapshot_doc(path)[0]
 
 
+def load_snapshot_osv(path=SNAPSHOT_PATH):
+    """-> {"pins": {dep: {...}}, "commits": {sha: [minimized records]}}.
+
+    Both maps are empty for a snapshot from before the OSV source (schema 1
+    and 2); a dep with an `osv_git` then fails closed in the scan.
+    """
+    with open(path) as f:
+        snap = json.load(f)
+    pins = snap.get("osv_pins")
+    commits = snap.get("osv_commits")
+    return {"pins": pins if isinstance(pins, dict) else {},
+            "commits": commits if isinstance(commits, dict) else {}}
+
+
 # ---------------------------------------------------------------------------
 # CVE field extraction
 # ---------------------------------------------------------------------------
@@ -783,11 +1401,17 @@ def cve_description(cve):
 def ignore_applies(entry, version):
     """Whether an ignore entry is in force for the pinned `version`.
 
-    An entry without `fixed_in` always applies. With `fixed_in`, it applies
-    only while the pinned version is >= fixed_in; an unparseable fixed_in or
-    pin cannot be ordered, so the entry does NOT apply (the finding stands and
+    An entry without `fixed_in` or `pinned_version` always applies. With
+    `pinned_version`, it applies only while the pinned version is exactly that
+    string (for a pin that is no release, such as a snapshot of upstream
+    master, so a moved pin is re-triaged). With `fixed_in`, it applies only
+    while the pinned version is >= fixed_in; an unparseable fixed_in or pin
+    cannot be ordered, so the entry does NOT apply (the finding stands and
     validate-deps.py reports the entry as inconsistent).
     """
+    pinned = entry.get("pinned_version")
+    if pinned and pinned != version:
+        return False
     fixed_in = entry.get("fixed_in")
     if not fixed_in:
         return True
@@ -796,11 +1420,17 @@ def ignore_applies(entry, version):
 
 
 def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
-                 feed_url=None):
+                 feed_url=None, cpe=None, outside=None):
     """Filter one dep's candidate CVEs. Pure: no I/O.
 
     Order: Rejected -> severity floor -> publish-date filter -> upstream OSV
-    feed ("fixed in pin", only when `feed_index` is not None) -> ignore list.
+    feed ("fixed in pin", only when `feed_index` is not None) -> ignore list
+    -> NVD's affected range (only with `cpe`): a record whose configurations
+    exclude the pin is appended to `outside` (when given, with the excluding
+    bounds in `nvd_excluded_by`) instead of being a finding, unless the dep's
+    upstream feed lists the pin as affected or cannot be ordered; a record
+    the range check cannot use stays a finding with a `range_note`, and one
+    without configurations is decided by the date alone.
     Returns (findings, fixed_in_pin, ignores_used, ignores_inapplicable).
     """
     findings, fixed, used, inapplicable = [], [], [], []
@@ -833,14 +1463,34 @@ def evaluate_dep(name, version, rel_dt, vulns, floor, ignores, feed_index=None,
                 used.append(cid)
                 continue
             inapplicable.append(cid)
+        if cpe:
+            verdict, note = nvd_range_verdict(cve, cpe, version)
+            if verdict == "outside" and feed_index is not None \
+                    and cid in feed_index:
+                upstream = osv_feed_affects(feed_index[cid], version)
+                if upstream is not False:
+                    verdict = "unknown"
+                    note = (f"NVD's ranges exclude the pin ({note}), but the "
+                            f"upstream feed "
+                            + ("lists it as affected" if upstream
+                               else "cannot be ordered against it"))
+            if verdict == "outside":
+                if outside is not None:
+                    outside.append(dict(row, nvd_excluded_by=note))
+                continue
+            if verdict == "unknown":
+                row["range_note"] = note
         findings.append(row)
+    if outside is not None:
+        outside.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     findings.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     fixed.sort(key=lambda f: (-(f["score"] or 0), f["cve"]))
     return findings, fixed, sorted(used), sorted(inapplicable)
 
 
 def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
-         snapshot=None, collect=None, snapshot_feeds=None, collect_feeds=None):
+         snapshot=None, collect=None, snapshot_feeds=None, collect_feeds=None,
+         snapshot_osv=None, collect_osv=None):
     """Match every annotated dep against NVD data and date/severity-filter.
 
     Data source per CPE:
@@ -855,10 +1505,22 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
     If `collect` is a dict, the raw vulns fetched per CPE are stashed into it
     (collect[cpe] = vulns) so the caller can build a fresh snapshot in one pass;
     `collect_feeds` likewise gets {url: minimized entries, or None on failure}.
+    OSV by commit per dep (cpe-map.yaml `osv_git`):
+      * snapshot is not None  -> snapshot_osv (load_snapshot_osv). FAIL CLOSED:
+        a pin the snapshot has no entry for (a bump without a rebuilt
+        snapshot) or no records for is an evaluation error, not a pass.
+      * else                  -> resolve the pin to a commit and query OSV.dev;
+        `collect_osv` (if a dict) gets {"pins": ..., "commits": ...}.
     """
     cpe_map = load_cpe_map()
     ignores = load_ignores()
+    osv_ignores = load_osv_ignores()
     floor = SEVERITY_FLOOR[severity]
+    if snapshot is not None and snapshot_osv is None:
+        snapshot_osv = {"pins": {}, "commits": {}}
+    if collect_osv is not None:
+        collect_osv.setdefault("pins", {})
+        collect_osv.setdefault("commits", {})
     versions = dict(load_cpp_deps())
     if snapshot is not None and snapshot_feeds is None:
         snapshot_feeds = {}
@@ -875,7 +1537,8 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             continue
         cpe = meta.get("cpe", "")
         rel = meta.get("release_date", "")
-        if cpe == "N/A":
+        osv_git = meta.get("osv_git") or None
+        if cpe == "N/A" and not osv_git:
             results.append({"dep": name, "version": version, "cpe": "N/A",
                             "release_date": rel, "skipped": "N/A",
                             "justification": meta.get("justification", ""),
@@ -888,7 +1551,9 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             rel_dt = None
 
         try:
-            if snapshot is not None:
+            if cpe == "N/A":
+                vulns = []
+            elif snapshot is not None:
                 if cpe not in snapshot:
                     raise RuntimeError(
                         f"CPE {cpe} not in snapshot — rebuild with "
@@ -931,8 +1596,10 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             if collect_feeds is not None and snapshot is None:
                 collect_feeds[feed_url] = entries
 
+        outside = []
         findings, fixed, used, inapplicable = evaluate_dep(
-            name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url)
+            name, version, rel_dt, vulns, floor, ignores, feed_index, feed_url,
+            cpe=cpe if cpe != "N/A" else None, outside=outside)
         res = {
             "dep": name, "version": version, "cpe": cpe,
             "release_date": rel, "candidate_cves": len(vulns),
@@ -940,19 +1607,88 @@ def scan(deps_subset=None, severity="medium", refresh=False, offline=False,
             "fixed_in_pin": fixed,
             "ignores_used": used,
         }
+        if outside:
+            res["outside_nvd_range"] = outside
         if inapplicable:
             res["ignores_inapplicable"] = inapplicable
         if feed_url:
             res["osv_feed"] = feed_url
             res["osv_feed_status"] = feed_status
+
+        if osv_git:
+            try:
+                records, pin = _osv_records(
+                    name, version, meta, snapshot is not None, snapshot_osv,
+                    collect_osv, refresh, offline)
+            except NvdUnreachable:
+                raise
+            except Exception as exc:  # noqa: BLE001  (fail closed: an error)
+                res["error"] = f"OSV: {exc}"
+                results.append(res)
+                continue
+            # Dedupe only against what the NVD path reported or retired: a
+            # finding, a fixed-in-pin row, or an applied cve-ignore entry. A
+            # CVE NVD lists but dropped (rejected, unscored, below the floor,
+            # published before release_date) is not covered by NVD, so the
+            # OSV record for the pinned commit must still be evaluated.
+            nvd_ids = ({f["cve"] for f in findings} | {f["cve"] for f in fixed}
+                       | set(used))
+            o = evaluate_osv(name, version, records, nvd_ids, floor, ignores,
+                             osv_ignores, feed_index, feed_url)
+            res["findings"] = sorted(
+                findings + o["findings"],
+                key=lambda f: (-(f["score"] or 0), f["cve"]))
+            res["fixed_in_pin"] = fixed + o["fixed_in_pin"]
+            res["ignores_used"] = sorted(set(used + o["cve_ignores_used"]))
+            res["osv_commit"] = pin["commit"]
+            res["osv_records"] = len(records)
+            res["osv_ignores_used"] = o["osv_ignores_used"]
+            if o["osv_ignores_inapplicable"]:
+                res["osv_ignores_inapplicable"] = o["osv_ignores_inapplicable"]
+            res["osv_deduped"] = o["deduped"]
+            res["severity_fallback"] = o["fallback"]
+            if o["fixed_in_overrides"]:
+                res["osv_fixed_in_overrides"] = o["fixed_in_overrides"]
         results.append(res)
     return results, versions
+
+
+def _osv_records(name, version, meta, from_snapshot, snapshot_osv,
+                 collect_osv, refresh, offline):
+    """-> (OSV records for the pinned commit, pin entry). Raises on failure."""
+    repo = meta["osv_git"]
+    ref = osv_ref_for(meta, version)
+    if from_snapshot:
+        pin = snapshot_osv["pins"].get(name)
+        if not pin or pin.get("pin") != version or pin.get("repo") != repo \
+                or pin.get("ref") != ref:
+            have = pin.get("pin") if pin else None
+            raise RuntimeError(
+                f"the snapshot has no OSV entry for {name} {version} (it has "
+                f"{have!r}): the pin or its osv_git/osv_ref changed without a "
+                f"snapshot rebuild. Rebuild with --refresh --build-snapshot")
+        records = snapshot_osv["commits"].get(pin.get("commit"))
+        if records is None:
+            raise RuntimeError(
+                f"the snapshot has no OSV records for {name}'s commit "
+                f"{pin.get('commit')}; rebuild with --refresh --build-snapshot")
+        return records, pin
+    if ref is None:
+        raise OsvFeedError(f"cannot form the git ref for {name} {version} "
+                           f"from osv_ref {meta.get('osv_ref')!r}")
+    sha = resolve_commit(repo, ref)
+    raw = fetch_osv_commit(sha, refresh=refresh, offline=offline)
+    pin = {"pin": version, "ref": ref, "repo": repo, "commit": sha}
+    if collect_osv is not None:
+        collect_osv["pins"][name] = pin
+        collect_osv["commits"][sha] = raw
+    return [minimize_osv_record(r) for r in raw], pin
 
 
 def print_table(results, severity, fail_on=None):
     width = 88
     print("=" * width)
-    print(f"  Vendored C/C++ CVE scan (mod_pagespeed 1.15) — severity >= {severity}")
+    print(f"  Vendored C/C++ CVE scan ({PRODUCT}) — severity >= {severity}")
     print(f"  CVEs filtered to those published after each dep's pinned release_date")
     print("=" * width)
     total_findings = 0
@@ -968,19 +1704,41 @@ def print_table(results, severity, fail_on=None):
         fs = r["findings"]
         total_findings += len(fs)
         tag = "OK " if not fs else "!! "
+        osv = (f"  osv={r['osv_records']}@{r['osv_commit'][:12]}"
+               if "osv_commit" in r else "")
         print(f"\n[{tag}] {dep} {ver}  ({r['cpe']})  "
-              f"candidates={r.get('candidate_cves', 0)}  post-release-findings={len(fs)}")
+              f"candidates={r.get('candidate_cves', 0)}{osv}  "
+              f"post-release-findings={len(fs)}")
         status = r.get("osv_feed_status")
         if status and status != "ok":
             print(f"      WARNING: upstream OSV feed {r['osv_feed']} {status}")
         for f in fs:
-            print(f"      {f['cve']}  CVSS {f['score']} ({f['severity']})  "
-                  f"{f['published'][:10]}")
+            if f.get("source") == "OSV":
+                aka = f" ({', '.join(f['aliases'])})" if f.get("aliases") else ""
+                basis = {"cvss_v3": "CVSS", "label": "label",
+                         "fallback": "fallback"}[f["severity_basis"]]
+                print(f"      {f['cve']}{aka}  OSV {basis} {f['score']} "
+                      f"({f['severity']})  {f['published'][:10]}")
+            else:
+                print(f"      {f['cve']}  CVSS {f['score']} ({f['severity']})  "
+                      f"{f['published'][:10]}")
             if f["description"]:
                 print(f"         {f['description'][:96]}")
+            if f.get("range_note"):
+                print(f"         note: counted as affected, NVD's ranges "
+                      f"do not exclude the pin: {f['range_note']}")
         for cid in r.get("ignores_inapplicable", []):
             print(f"      note: cve-ignore.yaml entry for {cid} not applied "
-                  f"(pinned {ver} is below its fixed_in, or unorderable)")
+                  f"(pinned {ver} is below its fixed_in, unorderable, or not "
+                  f"its pinned_version)")
+        for cid in r.get("osv_fixed_in_overrides", []):
+            print(f"      note: cve-ignore.yaml fixed_in entry for {cid} "
+                  f"retires an OSV record that lists the pinned commit "
+                  f"{r.get('osv_commit', '')[:12]} as affected; re-check the "
+                  f"fix is in the pin")
+        for oid in r.get("osv_ignores_inapplicable", []):
+            print(f"      note: osv-ignore.yaml entry for {oid} not applied "
+                  f"(it holds for another pinned_version, not {ver})")
     fixed_rows = [(r, f) for r in results for f in r.get("fixed_in_pin", [])]
     if fixed_rows:
         print("\n" + "-" * width)
@@ -993,10 +1751,32 @@ def print_table(results, severity, fail_on=None):
             print(f"      {r['dep']} {r.get('version', '?')}  {f['cve']}  "
                   f"CVSS {f['score']} ({f['severity']})  "
                   f"{f['published'][:10]}  fixed={f['fixed']}")
+    outside_rows = [(r, f) for r in results
+                    for f in r.get("outside_nvd_range", [])]
+    if outside_rows:
+        print("\n" + "-" * width)
+        print(f"  Outside NVD's affected range ({len(outside_rows)}): published "
+              f"after release_date, but NVD's")
+        print("  own configurations exclude the pinned version. Not counted "
+              "as findings.")
+        print("-" * width)
+        for r, f in outside_rows:
+            print(f"      {r['dep']} {r.get('version', '?')}  {f['cve']}  "
+                  f"CVSS {f['score']} ({f['severity']})  {f['published'][:10]}")
+            print(f"         NVD: {f.get('nvd_excluded_by', '')}")
+    fallback = [(r["dep"], oid) for r in results
+                for oid in r.get("severity_fallback", [])]
+    if fallback:
+        print("\n" + "-" * width)
+        print(f"  Severity fallback ({len(fallback)}): OSV records with no CVSS "
+              f"v3 score and no severity label,")
+        print("  gated as HIGH: " + ", ".join(f"{d} {o}" for d, o in fallback))
     print("\n" + "=" * width)
     print(f"  TOTAL post-release findings (severity >= {severity}): {total_findings}")
     if fixed_rows:
         print(f"  Fixed in pin per upstream feed (not findings): {len(fixed_rows)}")
+    if outside_rows:
+        print(f"  Outside NVD's affected range (not findings): {len(outside_rows)}")
     if fail_on:
         print(f"  Gate: --fail-on {fail_on} — nonzero exit if findings exist.")
     else:
@@ -1039,9 +1819,11 @@ def main():
 
     snapshot = None
     snapshot_feeds = None
+    snapshot_osv = None
     if args.snapshot:
         try:
             snapshot, snapshot_feeds = load_snapshot_doc(args.snapshot)
+            snapshot_osv = load_snapshot_osv(args.snapshot)
             with open(args.snapshot) as f:
                 generated = json.load(f).get("generated")
         except Exception as exc:  # noqa: BLE001
@@ -1062,12 +1844,14 @@ def main():
 
     collect = {} if args.build_snapshot else None
     collect_feeds = {} if args.build_snapshot else None
+    collect_osv = {} if args.build_snapshot else None
     try:
         results, _ = scan(deps_subset=set(args.dep) or None,
                           severity=args.severity, refresh=args.refresh,
                           offline=args.offline, snapshot=snapshot,
                           collect=collect, snapshot_feeds=snapshot_feeds,
-                          collect_feeds=collect_feeds)
+                          collect_feeds=collect_feeds,
+                          snapshot_osv=snapshot_osv, collect_osv=collect_osv)
     except NvdUnreachable as exc:
         # Soft-skip (exit 3): NVD was unreachable/rate-limited and the live
         # refresh could not complete. The committed snapshot is left untouched;
@@ -1089,15 +1873,34 @@ def main():
             "total_findings": total,
             "total_fixed_in_pin": sum(
                 len(r.get("fixed_in_pin", [])) for r in results),
+            "severity_fallback": [
+                {"dep": r["dep"], "id": oid} for r in results
+                for oid in r.get("severity_fallback", [])],
             "results": results,
         }, f, indent=2)
     print(f"\nJSON report: {args.json}")
+
+    # A refresh must not publish a snapshot with a hole in the OSV data: a dep
+    # whose pin could not be resolved or queried would fail every PR closed.
+    if args.build_snapshot:
+        osv_errors = [r for r in results
+                      if str(r.get("error", "")).startswith("OSV:")]
+        if osv_errors:
+            for r in osv_errors:
+                msg = f"{r['dep']} {r.get('version', '?')}: {r['error']}"
+                print(f"ERROR: {msg}", file=sys.stderr)
+                if os.environ.get("GITHUB_ACTIONS") == "true":
+                    print(f"::error::{msg}")
+            print("ERROR: the OSV data is incomplete; the snapshot was not "
+                  "written. Fix osv_git/osv_ref in cpe-map.yaml and re-run.",
+                  file=sys.stderr)
+            return 1
 
     if args.build_snapshot:
         try:
             snap = build_snapshot(collect, args.build_snapshot,
                                   allow_shrink=args.allow_snapshot_shrink,
-                                  feeds=collect_feeds)
+                                  feeds=collect_feeds, osv=collect_osv)
         except NvdUnreachable as exc:  # defensive: scan() raises first in practice
             print(f"\nNVD unreachable: {exc}", file=sys.stderr)
             print("Committed snapshot retained unchanged. "
@@ -1113,7 +1916,10 @@ def main():
         n_cves = sum(len(v) for v in snap["cpes"].values())
         print(f"Snapshot written: {args.build_snapshot} "
               f"({len(snap['cpes'])} CPEs, {n_cves} CVEs, "
-              f"{len(snap.get('osv_feeds', {}))} OSV feed(s))")
+              f"{len(snap.get('osv_feeds', {}))} OSV feed(s), "
+              f"{len(snap.get('osv_pins', {}))} OSV pin(s), "
+              f"{sum(len(v) for v in snap.get('osv_commits', {}).values())} "
+              f"OSV record(s))")
 
     # Ratchet: only --fail-on makes the gate blocking. Default stays report-only.
     if args.fail_on:

@@ -36,6 +36,7 @@
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/system/daemon_markdown_reasons.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/system/daemon_stub_test_util.h"
 
@@ -145,7 +146,10 @@ TEST_F(DaemonAbiTest, TheServeSetLayoutsAreThePublishedOnes) {
   EXPECT_EQ(56u, offsetof(PsSidecarWriteParams, write_flags));
   EXPECT_EQ(48u, kPsSidecarWriteParamsSize13);
 
-  EXPECT_EQ(88u, sizeof(PsHtmlServeRequest));
+  EXPECT_EQ(96u, sizeof(PsHtmlServeRequest));
+  EXPECT_EQ(88u, offsetof(PsHtmlServeRequest, grace_s));
+  EXPECT_EQ(92u, offsetof(PsHtmlServeRequest, stale_if_error_s));
+  EXPECT_EQ(88u, kPsHtmlServeRequestSize17);
   EXPECT_EQ(8u, offsetof(PsHtmlServeRequest, mode));
   EXPECT_EQ(16u, offsetof(PsHtmlServeRequest, method));
   EXPECT_EQ(48u, offsetof(PsHtmlServeRequest, if_none_match));
@@ -158,7 +162,12 @@ TEST_F(DaemonAbiTest, TheServeSetLayoutsAreThePublishedOnes) {
   EXPECT_EQ(80u, offsetof(PsHtmlServeRequest, policy_stamp));
   EXPECT_EQ(64u, kPsHtmlServeRequestSize14);
 
-  EXPECT_EQ(104u, sizeof(PsHtmlStoredFacts));
+  EXPECT_EQ(120u, sizeof(PsHtmlStoredFacts));
+  EXPECT_EQ(104u, offsetof(PsHtmlStoredFacts, origin_swr_s));
+  EXPECT_EQ(108u, offsetof(PsHtmlStoredFacts, origin_sie_s));
+  EXPECT_EQ(112u, offsetof(PsHtmlStoredFacts, stale_flags));
+  EXPECT_EQ(116u, offsetof(PsHtmlStoredFacts, reserved_1_18));
+  EXPECT_EQ(104u, kPsHtmlStoredFactsSize17);
   EXPECT_EQ(96u, offsetof(PsHtmlStoredFacts, entry_policy_stamp));
   EXPECT_EQ(96u, kPsHtmlStoredFactsSize14);
   EXPECT_EQ(8u, offsetof(PsHtmlStoredFacts, flags));
@@ -169,7 +178,10 @@ TEST_F(DaemonAbiTest, TheServeSetLayoutsAreThePublishedOnes) {
 
   EXPECT_EQ(76u, offsetof(PsHtmlServeRequest, markdown_encoding));
 
-  EXPECT_EQ(72u, sizeof(PsHtmlServeVerdict));
+  EXPECT_EQ(80u, sizeof(PsHtmlServeVerdict));
+  EXPECT_EQ(72u, offsetof(PsHtmlServeVerdict, serve_flags));
+  EXPECT_EQ(76u, offsetof(PsHtmlServeVerdict, stale_s));
+  EXPECT_EQ(72u, kPsHtmlServeVerdictSize17);
   EXPECT_EQ(8u, offsetof(PsHtmlServeVerdict, action));
   EXPECT_EQ(28u, offsetof(PsHtmlServeVerdict, not_modified));
   EXPECT_EQ(32u, offsetof(PsHtmlServeVerdict, etag));
@@ -620,8 +632,10 @@ TEST_F(HtmlServe15SetTest, AFifteenLibraryBindsBothSets) {
   EXPECT_TRUE(abi->HasHtmlServeSet());
   EXPECT_TRUE(abi->HasHtmlServe15Set());
   EXPECT_EQ("", abi->HtmlServe15SetUnavailableReason());
-  EXPECT_EQ(sizeof(PsHtmlServeRequest), HtmlServeRequestSize(*abi));
-  EXPECT_EQ(sizeof(PsHtmlStoredFacts), HtmlStoredFactsSize(*abi));
+  // Below 1.18 the serve structs go out at their 1.17 sizes.
+  EXPECT_FALSE(abi->HasHtmlServe18Set());
+  EXPECT_EQ(kPsHtmlServeRequestSize17, HtmlServeRequestSize(*abi));
+  EXPECT_EQ(kPsHtmlStoredFactsSize17, HtmlStoredFactsSize(*abi));
   EXPECT_EQ(sizeof(PsSidecarWriteParams), SidecarWriteParamsSize(*abi));
   // The 1.15 reasons are the library's names.
   EXPECT_STREQ("scope", abi->HtmlServeReasonName(19));
@@ -749,8 +763,9 @@ TEST_F(HtmlServe15SetTest, AFifteenLibraryIsSentTheFifteenSizes) {
   GoogleString reason;
   ASSERT_EQ(0, Classify(*abi, kPsHtmlCacheServeCachedHtml, &request_size,
                         &facts_size, &reason));
-  EXPECT_EQ(sizeof(PsHtmlServeRequest), request_size);
-  EXPECT_EQ(sizeof(PsHtmlStoredFacts), facts_size);
+  // The 1.15 fields were read; nothing past the 1.17 sizes was sent.
+  EXPECT_EQ(kPsHtmlServeRequestSize17, request_size);
+  EXPECT_EQ(kPsHtmlStoredFactsSize17, facts_size);
   EXPECT_EQ("absent", reason);  // not `scope`: the 1.15 fields were read
 }
 
@@ -948,7 +963,7 @@ TEST_F(HtmlServe16SetTest, ASixteenLibraryBindsEverySet) {
   EXPECT_TRUE(abi->HasHtmlServe15Set());
   EXPECT_TRUE(abi->HasHtmlServe16Set());
   EXPECT_EQ("", abi->HtmlServe16SetUnavailableReason());
-  EXPECT_EQ(sizeof(PsHtmlServeVerdict), HtmlServeVerdictSize(*abi));
+  EXPECT_EQ(kPsHtmlServeVerdictSize17, HtmlServeVerdictSize(*abi));
   EXPECT_STREQ("no_acceptable_encoding", abi->HtmlServeReasonName(27));
   EXPECT_EQ(nullptr, abi->HtmlServeReasonName(28));
 }
@@ -1115,6 +1130,23 @@ class HtmlServe17SetTest : public HtmlServe16SetTest {
   }
 };
 
+// Every serve reason the library names has a row in the unconditional
+// Markdown counters' table (daemon_markdown_reasons.h): a reason a newer
+// library adds fails here until it is given a bucket.
+TEST_F(HtmlServe17SetTest, EveryServeReasonHasAMarkdownBucket) {
+  std::unique_ptr<DaemonAbi> abi =
+      Load("17", "libdaemon_stub_html_serve_17.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  int named = 0;
+  for (int reason = 0; reason < 256; ++reason) {
+    const char* name = abi->HtmlServeReasonName(reason);
+    if (name == nullptr) break;
+    ++named;
+    EXPECT_NE(nullptr, DaemonMarkdownReasonFor(name)) << name;
+  }
+  EXPECT_EQ(28, named);
+}
+
 TEST_F(HtmlServe17SetTest, ASeventeenLibraryBindsEverySet) {
   std::unique_ptr<DaemonAbi> abi =
       Load("17", "libdaemon_stub_html_serve_17.so");
@@ -1161,6 +1193,53 @@ TEST_F(HtmlServe17SetTest, ASeventeenLibraryWithoutTheSetKeepsTheSixteenSet) {
   ASSERT_TRUE(abi != nullptr) << error_;
   EXPECT_FALSE(abi->HasHtmlServe16Set());
   ExpectUnbound17Answers(*abi);
+}
+
+// The 1.18 set is the minor alone: a 1.17 library leaves it unbound and is
+// sent every serve struct at its 1.17 size, so it never reads grace_s; a
+// library reporting 1.18 is sent the full sizes.
+TEST_F(HtmlServe17SetTest, TheEighteenSetFollowsTheMinor) {
+  for (const char* minor : {"17", "18"}) {
+    const bool eighteen = GoogleString(minor) == "18";
+    std::unique_ptr<DaemonAbi> abi =
+        Load(minor, "libdaemon_stub_html_serve_17.so");
+    ASSERT_TRUE(abi != nullptr) << error_;
+    EXPECT_TRUE(abi->HasHtmlServe17Set()) << minor;
+    EXPECT_EQ(eighteen, abi->HasHtmlServe18Set()) << minor;
+    EXPECT_EQ(eighteen ? sizeof(PsHtmlServeRequest) : kPsHtmlServeRequestSize17,
+              HtmlServeRequestSize(*abi));
+    EXPECT_EQ(eighteen ? sizeof(PsHtmlStoredFacts) : kPsHtmlStoredFactsSize17,
+              HtmlStoredFactsSize(*abi));
+    EXPECT_EQ(eighteen ? sizeof(PsHtmlServeVerdict) : kPsHtmlServeVerdictSize17,
+              HtmlServeVerdictSize(*abi));
+    // Whatever the caller stamps, a 1.17 library reads only the 1.17
+    // prefix, and the caller's 1.18 verdict fields read zero after.
+    setenv("PS_STUB_ECHO_SIZES", "1", 1);
+    PsHtmlServeRequest request = {};
+    request.struct_size = sizeof(request);
+    request.mode = kPsHtmlCacheServeCachedHtml;
+    request.method = "GET";
+    request.grace_s = 3600;
+    PsHtmlStoredFacts facts = {};
+    facts.struct_size = sizeof(facts);
+    PsHtmlServeVerdict verdict;
+    memset(&verdict, 0x5A, sizeof(verdict));  // a stale buffer
+    verdict.struct_size = sizeof(verdict);
+    ASSERT_EQ(0, abi->HtmlServeClassify(&request, &facts, &verdict));
+    unsetenv("PS_STUB_ECHO_SIZES");
+    EXPECT_EQ(sizeof(PsHtmlServeVerdict), verdict.struct_size);
+    EXPECT_EQ(eighteen ? sizeof(PsHtmlServeRequest) : kPsHtmlServeRequestSize17,
+              verdict.age_s)
+        << minor;
+    EXPECT_EQ(static_cast<int>(eighteen ? sizeof(PsHtmlStoredFacts)
+                                        : kPsHtmlStoredFactsSize17),
+              verdict.not_modified)
+        << minor;
+    if (!eighteen) {
+      EXPECT_EQ(0u, verdict.serve_flags);
+      EXPECT_EQ(0u, verdict.stale_s);
+    }
+  }
 }
 
 }  // namespace

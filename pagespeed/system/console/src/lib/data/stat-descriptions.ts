@@ -158,6 +158,28 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Times the circuit breaker's record could not be read, so the site ran report-only. Expected to stay at zero; shown as a warning.",
   daemon_html_trip_write_failed:
     "Circuit breaker trips that could not be written to their record; retried at every breaker tick. Expected to stay at zero; shown as a warning.",
+  daemon_html_served_stale_grace_html:
+    "Stored pages answered past their lifetime, inside the DaemonHtmlCacheGrace window, while a later request refreshes them. Part of the stored pages served.",
+  daemon_html_served_stale_grace_markdown:
+    "Markdown copies answered past their page's lifetime, inside the DaemonHtmlCacheGrace window. Part of the Markdown copies served.",
+  daemon_html_grace_refresh:
+    "Requests sent to the origin to store a page again that the grace window would have answered stale: at most one per page per 30 seconds in each server process.",
+  daemon_html_removed_stale_refused:
+    "Stored pages past their lifetime removed because the origin's new answer could not be stored (private, no-store, Set-Cookie and similar).",
+  daemon_html_removed_stale_status:
+    "Stored pages past their lifetime removed because the origin now answers with another final status (a redirect or a 4xx other than 429).",
+  daemon_html_grace_vetoed_no_stale:
+    "Lookups of a page past its lifetime that got no grace window because the origin said must-revalidate or proxy-revalidate. A no-cache page on the HTML path falls through as needing validation instead.",
+  daemon_html_grace_vetoed_s_maxage:
+    "Lookups of a page past its lifetime that got no grace window because the origin sent s-maxage without stale-while-revalidate.",
+  daemon_html_grace_vetoed_client:
+    "Lookups of a page past its lifetime that got no grace window because the request sent max-age or min-fresh.",
+  daemon_html_grace_vetoed_cookie:
+    "Lookups of a page past its lifetime that got no grace window because the request carried a cookie that keeps it from the cache.",
+  daemon_html_grace_vetoed_agent_default:
+    "Lookups of a page past its lifetime that got no grace window because the page was stored under DaemonHtmlCacheAgentDefaultMaxAge, which gets no automatic grace.",
+  daemon_html_grace_vetoed_unparsed:
+    "Lookups of a page past its lifetime that got no grace window because its stored header block predates C API 1.15 (no policy stamp); it gets grace once stored again.",
   daemon_html_serve_unavailable:
     "HTML responses seen in serve-variants mode while serving is not allowed: the optimizer library is below 1.15, not in a markdown mode, or its agent-optimize is off. It reports only meanwhile. Counts since start.",
   daemon_html_notify_sent:
@@ -167,15 +189,15 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_serve_cached_html_unavailable:
     "HTML responses and Markdown requests seen while the optimizer library is below C API 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served. Counts since start; a warning.",
   daemon_html_agent_class_c1:
-    "Classified requests from a signed or verified agent (class 1).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to a signed or verified agent (class 1; nginx with Web Bot Auth only). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c3:
-    "Classified requests whose User-Agent names a known agent product token (class 3).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers whose User-Agent names a known AI agent (class 3). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c4:
-    "Classified requests that are neither signed nor a known agent (class 4).",
+    "HTML page responses (a 200 of an HTML type) and Markdown answers to everything else: browsers, search engine crawlers and unknown clients (class 4). Counted once per request on every server unless AgentClassCounters is off; no optimizer needed.",
   daemon_html_agent_class_c1_not_ready:
-    "Requests treated as unsigned because the signature check was not ready yet. Part of the class 3 or class 4 count.",
+    "HTML page responses counted as unsigned because the signature check had no verdict yet. Part of the class 3 or class 4 count.",
   daemon_html_agent_class_signature_failed:
-    "Requests that carried a signature which did not verify. Part of the class 3 or class 4 count.",
+    "HTML page responses whose request carried a signature that did not verify. Part of the class 3 or class 4 count.",
   daemon_html_served_html:
     "Stored pages answered to a request, after the page's own rewriting (serve-cached-html). The four counts by class add up to this.",
   daemon_html_served_html_c1:
@@ -366,6 +388,18 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Answers (Markdown or a stored page) the credential policy forbids, refused at the last step. Expected to stay at zero; shown as a warning.",
   daemon_markdown_fallthrough_other:
     "Markdown requests that fell through because the optimizer library could not classify the request, the answer could not be sent, or for a reason this module has no counter for.",
+  daemon_markdown_unconditional_hit:
+    "Unconditional Markdown requests (GET, preferring Markdown, with no If-None-Match or If-Modified-Since) answered with the Markdown copy. Repeats count each time.",
+  daemon_markdown_unconditional_miss_no_copy:
+    "Unconditional Markdown requests for a fresh, servable stored page that had no Markdown copy yet; they got the HTML page.",
+  daemon_markdown_unconditional_miss_no_page:
+    "Unconditional Markdown requests with no servable stored page: none stored, purged, unpaired headers, or recorded for a request with credentials.",
+  daemon_markdown_unconditional_miss_stale_page:
+    "Unconditional Markdown requests whose stored page was past its lifetime. A page that must always be validated, or a request that sent Cache-Control, counts as excluded instead.",
+  daemon_markdown_unconditional_excluded:
+    "Unconditional Markdown requests that the request itself (cookies, credentials, Cache-Control, range, origin) or the configuration ruled out of a Markdown answer.",
+  daemon_markdown_unconditional_unmapped:
+    "Unconditional Markdown requests that ended with a reason this module has no bucket for. Must stay at zero; the first of each reason is logged.",
 
   ipro_daemon_served:
     "In-place requests answered with an optimized variant from the optimizer's shared cache, including not-modified revalidations. This is the hit count for optimizer output.",

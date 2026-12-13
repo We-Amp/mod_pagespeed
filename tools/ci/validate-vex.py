@@ -11,6 +11,10 @@ Walks the given directory for ``*.vex.json`` files. For each file:
   * Each statement must carry ``vulnerability``, ``products``, ``status``,
     and ``status`` must be one of the four values OpenVEX 0.2 defines:
     ``not_affected``, ``affected``, ``fixed``, ``under_investigation``.
+  * Every product must name a version: its ``@id`` is a purl with a
+    non-empty ``@version``. tools/ci/apply-vex.py treats a product without
+    a version as covering every version of the package, so an unversioned
+    statement would keep suppressing the finding after a bump.
   * A ``not_affected`` statement whose ``impact_statement`` carries an
     ``Expires: YYYY-MM-DD`` marker is time-boxed: once that date is in the
     past the file fails validation, so a suppression nobody re-evaluates
@@ -19,6 +23,13 @@ Walks the given directory for ``*.vex.json`` files. For each file:
     impact statement; the marker is optional, and a statement without one
     is open-ended (as every pre-existing statement was). Same convention as
     pagespeed-optimizer's tools/ci/validate-vex.py — keep the two in sync.
+  * When an SPDX SBOM with the same stem sits next to the VEX file
+    (``x.spdx.json`` for ``x.vex.json``), every product naming one of its
+    packages must carry that package's ``versionInfo`` as the purl version.
+    That is the version grype reports for the package and the one
+    tools/ci/apply-vex.py compares, so a statement for any other version
+    silently suppresses nothing. Products the SBOM does not list (lockfile
+    packages, for example) are not checked.
 
 Exit 0 if the directory contains no VEX file (the Pool guards job
 documents that this is allowed and grype will run without suppressions).
@@ -67,6 +78,59 @@ def expiry_of(stmt: dict) -> "datetime.date | None":
     return datetime.date.fromisoformat(m.group(1))
 
 
+def product_has_version(pid) -> bool:
+    """True for a purl ``pkg:type/[ns/]name@version`` with a non-empty version."""
+    if not isinstance(pid, str) or not pid.startswith("pkg:"):
+        return False
+    body = re.split(r"[?#]", pid, maxsplit=1)[0]
+    name, sep, version = body.rpartition("@")
+    return bool(sep and version and "/" in name)
+
+
+def purl_name_version(pid):
+    """pkg:TYPE[/NAMESPACE]/NAME@VERSION -> (lowercased NAME, VERSION or None).
+
+    The same reading as tools/ci/apply-vex.py's _parse_purl.
+    """
+    body = re.sub(r"^pkg:", "", str(pid).split("?", 1)[0].split("#", 1)[0])
+    name, _, version = body.partition("@")
+    return name.rstrip("/").split("/")[-1].lower(), (version or None)
+
+
+def sbom_versions(path):
+    """{lowercased package name: {versionInfo, ...}} of an SPDX JSON SBOM."""
+    with open(path) as f:
+        doc = json.load(f)
+    out = {}
+    for pkg in doc.get("packages", []):
+        if pkg.get("name") and pkg.get("versionInfo"):
+            out.setdefault(pkg["name"].lower(), set()).add(pkg["versionInfo"])
+    return out
+
+
+def check_products_against_sbom(path, statements, sbom_path):
+    """Every product naming an SBOM package carries its versionInfo."""
+    try:
+        versions = sbom_versions(sbom_path)
+    except (OSError, ValueError) as exc:
+        fail(path, f"Cannot read the SBOM {sbom_path}: {exc}")
+        return False
+    ok = True
+    for i, stmt in enumerate(statements):
+        for prod in stmt.get("products") or []:
+            pid = prod.get("@id") if isinstance(prod, dict) else prod
+            name, version = purl_name_version(pid)
+            want = versions.get(name)
+            if want and version not in want:
+                fail(path, f"statements[{i}] product '{pid}' names {name} at "
+                     f"{version!r}, but {os.path.basename(sbom_path)} lists "
+                     f"{name} at {', '.join(sorted(want))}: the version grype "
+                     f"reports and apply-vex compares, so this statement "
+                     f"suppresses nothing. Use @{sorted(want)[0]}.")
+                ok = False
+    return ok
+
+
 def validate(path: str, today: "datetime.date | None" = None) -> bool:
     """Return True if `path` is a structurally valid OpenVEX document.
 
@@ -102,6 +166,21 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
             if required not in stmt:
                 fail(path, f"statements[{i}] missing required field '{required}'")
                 return False
+        products = stmt["products"]
+        if not isinstance(products, list) or not products:
+            fail(path, f"statements[{i}].products must be a non-empty array")
+            return False
+        for prod in products:
+            pid = prod.get("@id") if isinstance(prod, dict) else prod
+            if not product_has_version(pid):
+                fail(
+                    path,
+                    f"statements[{i}] product {pid!r} names no version: use a "
+                    "purl with @<version> equal to the version the scanned "
+                    "SBOM or lockfile reports, so the statement stops "
+                    "applying when the package moves",
+                )
+                return False
         status = stmt["status"]
         if status not in OPENVEX_STATUSES:
             fail(
@@ -132,23 +211,38 @@ def validate(path: str, today: "datetime.date | None" = None) -> bool:
                 )
                 return False
 
+    if path.endswith(".vex.json"):
+        sbom_path = path[: -len(".vex.json")] + ".spdx.json"
+        if os.path.exists(sbom_path) and not check_products_against_sbom(
+                path, statements, sbom_path):
+            return False
+
     print(f"OK: {path} ({len(statements)} statement(s))")
     return True
 
 
-def _vex_doc(impact_statement, status="not_affected"):
+def _vex_doc(impact_statement, status="not_affected",
+             product="pkg:npm/example@1.0.0"):
     return {
         "@context": "https://openvex.dev/ns/v0.2.0",
         "statements": [
             {
                 "vulnerability": {"name": "GHSA-test-0000-0000"},
-                "products": [{"@id": "pkg:npm/example@1.0.0"}],
+                "products": [{"@id": product}],
                 "status": status,
                 "justification": "vulnerable_code_not_in_execute_path",
                 "impact_statement": impact_statement,
             }
         ],
     }
+
+
+_SBOM = {"packages": [
+    {"name": "pcre2", "versionInfo": "10.49", "externalRefs": [
+        {"referenceType": "purl",
+         "referenceLocator": "pkg:github/PCRE2Project/pcre2@pcre2-10.49"}]},
+    {"name": "aom", "versionInfo": "3b624af45b86646a20b11a9ff803aeae588cdee6"},
+]}
 
 
 def self_test() -> int:
@@ -167,13 +261,34 @@ def self_test() -> int:
         ("marker ignored on non-not_affected", _vex_doc("Expires: 2025-01-01.", status="fixed"), True),
         ("absent impact_statement is fine", _vex_doc(None), True),
         ("bad status still fails", _vex_doc("x", status="maybe"), False),
+        ("unversioned purl fails", _vex_doc("x", product="pkg:generic/aom"), False),
+        ("empty version fails", _vex_doc("x", product="pkg:npm/example@"), False),
+        ("scoped npm without version fails", _vex_doc("x", product="pkg:npm/%40nuxt/schema"), False),
+        ("non-purl product fails", _vex_doc("x", product="example"), False),
+        ("scoped npm with version passes", _vex_doc("x", product="pkg:npm/%40nuxt/schema@3.21.11"), True),
+        ("qualifiers after the version pass", _vex_doc("x", product="pkg:generic/aom@3b624af?vcs_url=x"), True),
+        # Products against a sibling SBOM: the purl version must be the
+        # package's versionInfo (what grype reports), not its purl version.
+        ("product at the SBOM versionInfo passes",
+         _vex_doc("x", product="pkg:github/PCRE2Project/pcre2@10.49"), True,
+         _SBOM),
+        ("product at the SBOM purl version fails",
+         _vex_doc("x", product="pkg:github/PCRE2Project/pcre2@pcre2-10.49"),
+         False, _SBOM),
+        ("product at another version fails",
+         _vex_doc("x", product="pkg:generic/aom@v3.12.0"), False, _SBOM),
+        ("product the SBOM does not list is not checked",
+         _vex_doc("x", product="pkg:npm/example@1.0.0"), True, _SBOM),
     ]
     failed = []
     with tempfile.TemporaryDirectory() as d:
-        for n, (name, doc, want) in enumerate(cases):
+        for n, (name, doc, want, *sbom) in enumerate(cases):
             path = os.path.join(d, f"case{n}.vex.json")
             with open(path, "w") as f:
                 json.dump(doc, f)
+            if sbom:
+                with open(os.path.join(d, f"case{n}.spdx.json"), "w") as f:
+                    json.dump(sbom[0], f)
             # Swallow the per-case output: the expected-failure cases emit
             # `::error file=` lines, which GitHub Actions would otherwise turn
             # into annotations on a PASSING step.

@@ -37,9 +37,10 @@ since a fetched copy lives under `$RUNNER_TEMP`.
 |---|---|---|---|
 | PR | `pipeline-pr.yml`, called by `ci.yml` | every pull request and push to `master` | the hosted checks: the guards group (test placement, pytest exit status, the system-test framework's own unit tests, bazelrc language flags, `git_repository` vendoring, the release-note gate, legacy docs, console drift, the SBOM, notices and VEX gates with a grype scan), the blocking and the report-only dependency scans, the browser and console tests, the repository signing key guard, the serf removal guard, the C++ CVE completeness gate and per-pull-request snapshot scan, and the plan half of the upgrade rehearsal; and the build runner legs listed under "Jobs of the PR tier" below. |
 | Full | `pipeline-full.yml`, called by `ci.yml` and `nightly.yml` | push to `master` (unless `FULL_TIER_TRIGGER` is `nightly`), `workflow_dispatch` with `full: true`, a pull request labelled `ci:full`, the scheduled nightly, or a nightly `workflow_dispatch` with `full_tier: true` | its own vendor and Linux x64 build; the sanitizers (ASan with UBSan, TSan); the Apache and nginx system tests; the Windows build of the IIS module, the Windows ASan unit tests and the Windows Application Verifier run; the Linux arm64 build, unit tests and system tests on hosted arm64 runners; the sidecar native pair for x64 and arm64 (path-filtered). See "The full tier" |
-| Nightly | `pipeline-nightly.yml`, called by `nightly.yml` (which also calls the full tier) | 04:17 UTC and `workflow_dispatch` | the sanitizer stress rigs (Apache, nginx, IIS), the offline rebuild of both server modules from the vendored tree with no network, the Apache daemon lane, the shared-cache check, the nginx protocol matrix, the full-tree lint, the four fuzz lanes, the IIS Application Verifier matrix, the NVD scan and the nightly dependency scan (see "The nightly tier") |
+| Nightly | `pipeline-nightly.yml`, called by `nightly.yml` (which also calls the full tier) | 04:17 UTC and `workflow_dispatch` | the sanitizer stress rigs (Apache, nginx, IIS), the offline rebuild of both server modules from the vendored tree with no network, the Apache daemon lane, the shared-cache check, the nginx protocol matrix, the full-tree lint, the four fuzz lanes, the SELinux policy load check, the IIS Application Verifier matrix, the NVD scan and the nightly dependency scan (see "The nightly tier") |
 | Release | `pipeline-release-module.yml`, called by `release.yml` | a pushed tag `module-v*`, or `workflow_dispatch` with a tag and `dry_run` | the module release lane: build, package, smoke, the Windows installer, the release gates and validation, ending in one run artifact with the asset set, `SHA256SUMS` and `manifest.json`; a real run also signs and creates the release, in hosted jobs of the `release` environment. A dry run signs nothing and uses no secret. See `docs/ci/release.md` |
 | Sweep | `pipeline-sweep.yml`, called by `sweep-queued.yml` | hourly and on dispatch | cancels runs that wait for a runner nobody serves (see "The queued-run sweep") |
+| Infra classify | `pipeline-infra-classify.yml` and `pipeline-infra-rerun.yml`, called by `infra-classify.yml` | every `CI` run that completes with `failure` (`workflow_run`) | records failed jobs whose build runner was lost; one rerun of such a pull request run only while `INFRA_RERUN` is `on` (see "Infrastructure failure classification") |
 | Tidy sweep | `pipeline-tidy-sweep.yml`, called by `tidy-sweep.yml` | on dispatch | one clang-tidy check full-tree with `-fix`, or a census of several checks with `fix` off; uploads the patch and the log as artifacts |
 
 The license audit (Apache RAT), the public-tree hygiene gate, the workflow-shape
@@ -59,6 +60,7 @@ tier.
 | `changes` | hosted | | path filters (see below) and the fleet scope (see "CI_SCOPE: the fleet scope of the PR tier") |
 | `guards`, `blocking-dep-scan`, `dep-scan`, `browser-js-tests`, `regen-js-diff`, `console-tests` | hosted | | the hosted checks |
 | `signing-key`, `serf-removed`, `cpp-cve-completeness`, `cpp-cve-snapshot-scan`, `upgrade-rehearsal-plan` | hosted | `changes` | the path-filtered hosted checks |
+| `selinux-policy` | hosted | `changes` | `SELinux policy module loads on EL9` (`tools/ci/check_selinux_policy_loads.sh`): compiles the optimizer daemon's policy module in the dev image with the package build's own recipe (`install/rpm/selinux/build_policy.sh`), installs it into an `almalinux:9` targeted policy store with `semodule -n -i`, and fails when it does not load or its file contexts are missing. Runs on a pull request when the `selinux` filter fires (`install/rpm/selinux/`, `install/rpm/build.sh`, `docker/`, the check script and this pipeline) and on a dispatch, never on a push: the dev image is not published to a registry, so the hosted runner builds it cold. The nightly tier runs the same check every night |
 | `sidecar-tests` | hosted | `changes` | the xunit suite of the ASP.NET Core sidecar (`aspnetcore/`) under .NET 8 and .NET 10 (path-filtered, see "The sidecar native pair") |
 | `upgrade-rehearsal` | hosted | `upgrade-rehearsal-plan` | previous release to the version under test, per distro, in a booted systemd container (hosted because it needs a privileged container, which a build runner never runs); reads the public release assets only |
 | `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact |
@@ -146,9 +148,9 @@ whole entries oldest first. Either directory may be absent.
 ### Path-filtered hosted guards
 
 The `changes` job diffs a pull request against its base and publishes one
-boolean per filter (`signing_key`, `serf`, `cve`, `upgrade`, `fuzz`, `iis`, `sidecar`, `nginx_sys`, `apache_sys`). The jobs that only
+boolean per filter (`signing_key`, `serf`, `cve`, `upgrade`, `fuzz`, `iis`, `sidecar`, `nginx_sys`, `apache_sys`, `selinux`). The jobs that only
 matter when their inputs change run when their filter is true, and are skipped
-otherwise; outside a pull request every filter is true. The aggregate gate
+otherwise; outside a pull request every filter is true, except `selinux`, which is false on a push (the nightly tier runs that check) and true on a dispatch. The aggregate gate
 treats a skipped job as fine. A build runner job that depends on a filter
 narrows its guard as described under "The guard and the kill switch".
 
@@ -453,6 +455,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `linux-offline-build` | fleet-heavy, fleet only | stages the vendored tree in a fresh directory and rebuilds both server modules in the dev image with `--network none`, using the release lane's build flags (`-c opt --config=hardening --config=hardening-cet`): `--repository_disable_download` serves repository-cache hits and refuses every download, `--lockfile_mode=error` asserts the committed lock, and the pinned Bazel is fetched online beforehand into a `BAZELISK_HOME` the offline container mounts. A dependency that stops being vendored fails here and not on a release day, and a failure lists the repositories and URLs the build tried to reach. The build shares no state with the other lanes (fresh directory, own output base, remote cache off) and is always cold, 60-90 minutes on a heavy runner, so like `envoy-filter` it runs nightly only and not on every merge |
 | `apache-asan-stress` | fleet-heavy, fleet only | ASan module under graceful reload and restart load in the Apache rig; the sweep step is the gate |
 | `apache-daemon-lane` | fleet-heavy | the Apache system tests with the daemon lane required, then the admin console's live Playwright project (one worker) against the test server left running; the report is kept on failure |
+| `nginx-daemon-lane` | fleet-heavy | the nginx system tests with the daemon lane required, including the HTML cache conformance table in one unsharded run: a row that skips for a reason the lane does not allow, or fewer rows than the nginx lane keeps, fails the job (`test/system/conftest.py`); the logs are kept on failure |
 | `shared-cache-vary` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, behind nginx `proxy_cache` and Varnish (stock and device-class keyed): fails when a cache hands one client another's image variant (`test/system/shared_cache/run.sh`). By default the packaged install comes from the public package repository, with the fresh library swapped in; the `shared_cache_packages=local` dispatch input installs the module packages built from the tree and the pinned optimizer release (verified against the pin) instead, so the check can run before the pair is published; such a dispatch is titled `Nightly (local packages)` and its job summary names the mode. It does not show repository contents, signatures or the `install.sh` path |
 | `hydration-browser` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, serving pinned React, Next, Vue, Nuxt and Svelte fixtures to real Chromium with detection on and off (`test/browser/hydration/run_module_check.sh`) |
 | `nginx-asan-stress` | fleet-heavy, fleet only | the same for the nginx module |
@@ -465,6 +468,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `envoy-filter` | fleet-heavy, fleet only | builds the Envoy filter against Envoy 1.40 and runs its four unit tests (`tools/ci/envoy-filter-build.sh`), every night. The filter is an experimental port that no package ships and its build is long, so this is its only CI job (not in the PR or full tier). No hosted twin; it fetches into a per-runner repository cache, pruned at job start. A cold run is about an hour on 8 cores |
 | `nvd-scan` | hosted | rebuilds the vendored-dependency CVE snapshot from the live feed and uploads it with the report; no API key, so a rate-limited run skips instead of failing |
 | `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
+| `selinux-policy` | hosted | the PR tier's SELinux policy check (`tools/ci/check_selinux_policy_loads.sh`), every night: the policy module the generic rpm ships, built in the dev image (built cold) with the package build's recipe, must load into an `almalinux:9` targeted policy store; catches drift in either image. Runs with `--require-recipe`, so a missing build recipe fails it |
 | `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
 
 **Where the pin staleness check lives.** The blocking dependency gate of the
@@ -866,6 +870,64 @@ The release lane's gate (`tools/ci/ci_release_gate.sh`) keeps requiring
 skipped is fine after a green first attempt, a failed leg refuses like any
 other failed job, and after a host failure the rule above applies.
 
+## Infrastructure failure classification
+
+A build runner can drop out in the middle of a job: the job fails with no
+failed step and a failure annotation from the runner service saying it lost
+communication with the server. The change did not cause that, but `CI gate`
+goes red all the same.
+
+`infra-classify.yml` runs on `workflow_run` when a `CI` run completes with
+conclusion `failure`. GitHub starts a `workflow_run` workflow from the
+default branch only, so a pull request cannot change what runs. It calls
+`pipeline-infra-classify.yml@master` (and, in live mode, `pipeline-infra-rerun.yml@master`), which run
+`tools/ci/infra_classify.py` on a hosted runner. The script reads the run,
+the jobs of the completed attempt and their annotations through the API; it
+never checks out or runs the pull request's code.
+
+- **Signature `runner-lost`.** Conclusion `failure`, no step with conclusion
+  `failure`, a build runner (`fleet-*` label or runner name), and a failure
+  annotation that starts with the runner service's lost-communication
+  message. Only `Vendor Dependencies`, `Linux Build` and `Windows Build`
+  (under `pr /` and `full /`) count: those jobs run no test suite. The same
+  loss in any other job is recorded as `runner-lost-in-test-job` and never
+  rerun, because a test can take its runner down. Every other failed job is
+  `none`.
+- **Eligible for one rerun** only when every clause holds: the run is a
+  `pull_request` run, attempt 1, not re-run since, from this repository (no
+  fork); the failed jobs, minus `CI gate` and the two jobs that only report
+  on other jobs (`HTML cache conformance ran where the system tests ran`,
+  `IIS system tests ran or were switched off`), are not empty, hold no IIS
+  leg, and are all `runner-lost`; exactly one open pull request has the
+  run's branch as head, at the run's head SHA, not opened by Dependabot; and
+  no other `CI` run of that branch is queued or running. merge_group and push
+  runs are recorded, never rerun: a rerun cannot bring a merge-queue entry
+  back.
+- **Shadow by default.** The `classify` job holds read access only. It
+  writes a table to the job summary and one `::notice title=infra-class::`
+  annotation per job with a signature (run, attempt, event, job, runner,
+  signature, action, reason). The action of an eligible run is
+  `would-rerun`.
+- **Live mode.** With the repository variable `INFRA_RERUN` set to `on`, an
+  eligible run also gets the `rerun` job, the only one that holds `actions:
+  write`. It is a separate reusable workflow, `pipeline-infra-rerun.yml`:
+  GitHub checks every job of a called workflow against the caller job's
+  permissions at startup, so the read-only `classify` call cannot share a
+  file with it. It classifies again and, if the run is still eligible, calls
+  "re-run failed jobs" once. Then it lists the branch's runs again: a newer
+  run that is now cancelled may have been cancelled by the rerun (the PR
+  tier's concurrency group cancels in progress), which is recorded as a
+  `rerun-cancelled-newer-run` warning. Attempt 2 is never rerun.
+- **Tests.** `python3 -I tools/ci/infra_classify.py --self-test` runs every
+  fixture of `tools/ci/testdata/infra-classify/` (API answers of real runs,
+  trimmed, and variants derived from them) in both modes, and fails if the
+  classify path ever asks for a rerun or the rerun path asks in shadow mode.
+  It runs in `CI tooling self-tests` and before each classification.
+- **Before merge, nothing of this can run.** A `workflow_run` workflow only
+  runs from the default branch, and `ci-dev` cannot exercise it either. The
+  self-test is the proof before merge; the notices on real failed runs are
+  the proof after it.
+
 ## Report-only jobs
 
 A job that fails for reasons nobody has fixed yet turns the default branch
@@ -964,8 +1026,8 @@ starts with the step `Classify the merge group`, which runs only on
 fresh by the step, and the group head. The group's own `base_sha` is not the
 range base: in a stacked queue it is the previous entry's queue commit, which
 would hide the entries ahead of it. The classifier refuses unless the default
-branch is an ancestor of the group head, and a range of more than ten entries
-or one with a merge commit. It resolves every pull request in the group, taking
+branch is an ancestor of the group head, and a range of more than 30 commits
+(a sanity bound well above any queue depth seen) or one with a merge commit. It resolves every pull request in the group, taking
 the last `(#N)` of each commit subject plus the number in the group's
 `head_ref` (which must match the head commit), and looks each one up with
 `gh api` (5 tries, 2, 4, 8 and 16 s apart); each must be open, or merged into
@@ -1012,11 +1074,10 @@ that skip with the notice "merge group holds a fork or Dependabot PR".
 | `pull_request` from this repository | `fleet` | fleet | runs (when its other conditions hold) |
 | `push`, `workflow_dispatch` | `fleet` | fleet | runs (when its other conditions hold) |
 
-The post-merge push may skip the fleet jobs only when the merge queue already proved the commit. The scope script (`tools/ci/pr_tier_scope.sh`) therefore looks up the pull request of every commit in the merge group, taken as every commit between the default branch and the group head (the union of the push range and the last ten first-parent commits; the proof's own queue branch names the previous entry's commit in a stacked group, so no base is taken from it; a group holds up to ten entries and the proof covers all of them, not just this push), and allows that skip only when every one is a pull request from this repository that is not from Dependabot; an unusable push range (no previous tip, not an ancestor, a merge commit, more than ten commits), a commit without a number, or any other or unreadable lookup runs the full fleet tier on the push, so a group that ran on hosted runners is never taken as fleet proof.
+The post-merge push may skip the fleet jobs only when the merge queue already proved the commit. The scope script (`tools/ci/pr_tier_scope.sh`) therefore looks up the pull request of every commit in the merge group, taken as every commit between the default branch and the group head (the union of the push range and the last 30 first-parent commits; the proof's own queue branch names the previous entry's commit in a stacked group, so no base is taken from it; the window is as large as the most commits the classifier accepts in a group, so the proof covers every entry of the group, not just this push), and allows that skip only when every one is a pull request from this repository that is not from Dependabot; an unusable push range (no previous tip, not an ancestor, a merge commit, more than ten commits), a commit without a number, or any other or unreadable lookup runs the full fleet tier on the push, so a group that ran on hosted runners is never taken as fleet proof.
 
 A hosted merge-group run is much slower than a fleet one (the hosted legs have
-no hub or remote cache, and the Windows unit tests dominate), and a group of up
-to ten entries runs fully hosted when any of them is a fork pull request. Fork
+no hub or remote cache, and the Windows unit tests dominate), and a group runs fully hosted when any entry is a fork pull request. Fork
 pull requests are rare enough for that to be acceptable.
 
 The classifier is `tools/ci/queue_fork_guard.sh`. The step reads it from
@@ -1178,6 +1239,33 @@ base commit) and the repository variable `DOCS_LANE`.
   requests first, then `gh variable set DOCS_LANE --body on --repo We-Amp/mod_pagespeed`.
   Roll back with `gh variable delete DOCS_LANE --repo We-Amp/mod_pagespeed`; the next run
   takes it.
+
+## Serving-path filter (shadow)
+
+Today the `nginx_sys` and `apache_sys` path filters are positive lists, so a
+change to the engine that no listed path names runs no system test. The
+fail-closed rule replaces that: `tools/ci/serving_path.sh BASE [HEAD]` treats
+every path as serving unless an explicit not-serving allowlist names it
+(documentation, unit tests and corpora, packaging, the other port's sources
+and tests, and `.github/`). Under the rule a lane is needed when today's list
+matches or not every changed path is on that lane's allowlist, so it only ever
+widens today's filter. `tools/ci/` is serving except the release and sweep
+scripts named in the script, their `test_` twins and `tools/ci/testdata/`; a new
+script is serving until someone lists it. A missing or unknown base, a failed
+diff and an empty diff are all serving.
+
+The classifier is in shadow mode. On every pull request and merge group,
+`pr_tier_scope.sh` reads it from the default branch and logs one line (and
+appends it to the job summary):
+
+    serving path: serving=true nginx_sys: would_run=true today_runs=false(differs) apache_sys: would_run=true today_runs=false(differs) paths=3 first_serving=net/...
+
+Nothing reads the result: which jobs run is unchanged. The line marks a lane
+where the rule differs from today's filter with `(differs)`.
+`tools/ci/test_serving_path.sh` covers the rule with fixtures, keeps the copy of
+today's lists in sync with the `Diff against the base commit` step, checks that
+every docs-lane path is off the serving path, and asserts that no `tools/ci/`
+script the lanes reach (comment lines excepted) is on the not-serving list.
 
 ## Required checks
 
@@ -1391,4 +1479,4 @@ We-Amp/mod_pagespeed/.github/workflows/gate-cpanel-smoke.yml@refs/heads/master
 We-Amp/mod_pagespeed/.github/workflows/gate-cpanel-smoke.yml@refs/heads/ci-dev
 ```
 
-Callers (`ci.yml`, `ci-dev.yml`, `nightly.yml`, `sweep-queued.yml`, `release.yml`) never get an entry.
+Callers (`ci.yml`, `ci-dev.yml`, `nightly.yml`, `sweep-queued.yml`, `infra-classify.yml`, `release.yml`) never get an entry.

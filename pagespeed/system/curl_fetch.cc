@@ -37,6 +37,7 @@
 #include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/fetch_limits.h"
 #include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/request_headers.h"
@@ -45,13 +46,10 @@
 
 namespace net_instaweb {
 
-// Maximum sizes to prevent resource exhaustion from malicious origins.
-// Response body: 256 MB — covers all realistic web resources.
-// Header total: 1 MB — far beyond any legitimate response header set.
-static constexpr size_t kMaxResponseBodyBytes =
-    static_cast<const size_t>(256 * 1024 * 1024);
-static constexpr size_t kMaxHeaderBytes =
-    static_cast<const size_t>(1 * 1024 * 1024);
+// Maximum sizes to prevent resource exhaustion from malicious origins,
+// shared with the other fetchers (pagespeed/kernel/http/fetch_limits.h).
+static constexpr size_t kMaxResponseBodyBytes = kMaxFetchResponseBodyBytes;
+static constexpr size_t kMaxHeaderBytes = kMaxFetchResponseHeaderBytes;
 
 // True for "192.0.2.1" and "[2001:db8::1]", the forms GoogleUrl::Host() has
 // for an IP address.

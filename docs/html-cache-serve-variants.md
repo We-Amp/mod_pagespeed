@@ -39,16 +39,22 @@ On IIS, in the configuration file: `pagespeed DaemonHtmlCache report-only`.
   would store it (`daemon_html_evaluated`, `daemon_html_would_store`,
   `daemon_html_refused_<reason>`). It never stores or serves anything, never
   changes a response or its headers, and sends nothing to the optimizer
-  worker. Without such a library, and on Envoy, it does nothing at all: no
-  per-request work, no counters, no log line.
+  worker. Without such a library, and on Envoy, it does no HTML cache work:
+  no per-request work, no HTML cache counters, no log line.
+- **Agent-class counters are separate.** `daemon_html_agent_class_c1`, `_c3`
+  and `_c4` count agent traffic on every server, Envoy included, with or
+  without a library and whatever `DaemonHtmlCache` says: once per client
+  request, for a `200` HTML page response or a Markdown answer, never a
+  `HEAD`, and only where PageSpeed is on. Images, stylesheets and other
+  responses are not counted. `AgentClassCounters off` turns them off.
 - **What it costs** once turned on, on Apache, nginx and IIS with such a
   library:
   - For every request the module handles, images and stylesheets included:
-    the request's `User-Agent` is classified against the built-in list of AI
-    agent tokens and counted in `daemon_html_agent_class_*`; on nginx the main
-    request's URL is parsed and its host checked; on Apache the
-    handler, file, path info and query of the request are noted; on IIS
-    the URL the request executes is read.
+    on nginx the main request's URL is parsed and its host checked; on
+    Apache the handler, file, path info and query of the request are noted;
+    on IIS the URL the request executes is read; and the request's
+    `User-Agent` is classified against the built-in list of AI agent tokens
+    for the decision log (counted only as above).
   - For each HTML response the module rewrites: the request's facts and the
     response's header lines are copied (as the origin sent them and as the
     server sends them; on Apache also a baseline, and a small per-response
@@ -163,10 +169,11 @@ Do the steps in this order.
 3. Set `report-only` first, with `AgentOptimize on`, and let traffic run:
 
    Apache. Set both directives in the `VirtualHost` (or at server level, which
-   virtual hosts inherit). Inside `<Location>`, `<Directory>` or `.htaccess`,
-   `AgentOptimize` does not turn serving on, and `AgentOptimize off` there does
-   not stop it. To keep a path out, turn PageSpeed off there
-   (`ModPagespeed off`) or use `ModPagespeedDisallow`:
+   virtual hosts inherit). `AgentOptimize on` inside `<Location>`,
+   `<Directory>` or `.htaccess` does not turn serving on where the virtual
+   host has it off. To keep a path out, set `ModPagespeedAgentOptimize off`
+   for it (see "Keep a path out" below), turn PageSpeed off there
+   (`ModPagespeed off`), or use `ModPagespeedDisallow`:
 
    ```apache
    ModPagespeedAgentOptimize on
@@ -178,6 +185,30 @@ Do the steps in this order.
    ```nginx
    pagespeed AgentOptimize on;
    pagespeed DaemonHtmlCache report-only;
+   ```
+
+   Keep a path out. With `AgentOptimize on` for the virtual host or `server`
+   block, `AgentOptimize off` for a path keeps it out of the HTML cache: its
+   pages are not stored, no Markdown copy is served for it, and its HTML does
+   not carry `Vary: Accept`. The setting of the location or directory that
+   answers the request decides (after an internal redirect, the one the
+   request ends in). Pages stored for the path before the change are no longer
+   served there. If the path is switched back on, pages stored earlier are
+   served again until they expire or are purged. Its pages are still judged
+   and counted as in `report-only` while it is off.
+   `AgentOptimize on` for a path does not turn serving on where the virtual
+   host or `server` block has it off.
+
+   ```apache
+   <Location /account/>
+     ModPagespeedAgentOptimize off
+   </Location>
+   ```
+
+   ```nginx
+   location /account/ {
+       pagespeed AgentOptimize off;
+   }
    ```
 
    In `report-only` nothing a client receives changes. Each HTML response is
@@ -355,8 +386,8 @@ The Markdown copy is served only for a `GET` or `HEAD` request that prefers it
 (`text/markdown` listed with a q-value at least that of `text/html`). A request
 with cookies, `Authorization`, `Range`, `If-Range` or `Origin` gets the HTML
 page. Access, authentication and authorization run before any Markdown answer.
-A location where PageSpeed is off never serves Markdown, and Markdown is served
-with in-place optimization off.
+A location where PageSpeed is off, or where `AgentOptimize` is off, never serves
+Markdown, and Markdown is served with in-place optimization off.
 
 ### The Markdown response
 
@@ -456,6 +487,94 @@ Consequences to plan for:
 - A `proxy_hide_header` does not hide a `Set-Cookie`, `Cache-Control`, `Vary`
   or `Pragma` from the store decision.
 
+## The grace window (`DaemonHtmlCacheGrace`)
+
+With an optimizer library that publishes C API 1.18, under `DaemonHtmlCache
+serve-cached-html`, a stored page past its lifetime may still be answered for
+a while, inside a grace window, while a later request fetches it from the
+origin again. This is the cache's own `stale-while-revalidate`: nothing in
+the response says so.
+
+```apache
+ModPagespeedDaemonHtmlCacheGrace 600
+```
+
+```nginx
+pagespeed DaemonHtmlCacheGrace 600;
+```
+
+- **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
+  under `all`, and 0 for pages stored through
+  `DaemonHtmlCacheAgentDefaultMaxAge`. A value you set (0 to 86400) applies
+  to every page, and takes effect only under `serve-cached-html`: in any
+  other mode no page is answered stale, except Markdown copies on IIS (see
+  "Ports" below). `DaemonHtmlCacheGrace 0` turns it off and keeps the
+  earlier behaviour: only fresh pages are answered.
+- **Ceiling.** `DaemonHtmlCacheMaxAge` is a hard ceiling for grace: no
+  page, nor its Markdown copy, is answered past its lifetime once its age
+  reaches the cap. Grace adds time only for pages whose lifetime is shorter
+  than the cap (or with no cap). A Markdown copy is also never answered
+  stale past its render lifetime. A fresh Markdown copy keeps its earlier
+  bound (the shorter of the page's lifetime and the copy's render
+  lifetime), which the cap does not shorten.
+- **The origin decides first.** There is no grace for a page whose origin
+  sent `must-revalidate`, `proxy-revalidate` or `no-cache`, for one with
+  `s-maxage` but no `stale-while-revalidate`, or past the origin's own
+  `stale-while-revalidate` when it sent one (a malformed one counts as 0).
+  Grace is never longer than the origin's own `stale-while-revalidate`.
+  Without one, grace is bounded by `DaemonHtmlCacheGrace` and
+  `DaemonHtmlCacheMaxAge` alone.
+- **The client decides too.** A request that sends `max-age` or
+  `min-fresh` in its `Cache-Control`, or a cookie the cache does not ignore,
+  gets no stale page.
+- **Refresh.** Of the requests that would get a page past its lifetime, one
+  per page per 30 seconds in each server process goes to the origin
+  instead, and its answer is stored again (or, if it can no longer be
+  stored, the stale page is removed, see below). That request gets the
+  origin's answer, whatever it is, as it would without grace. A `HEAD`
+  request and a request that prefers Markdown never refresh. A request that
+  an internal redirect sends through a front controller (nginx `try_files`
+  or `index`, an Apache per-directory rewrite) counts once. There is no
+  background fetch: under Apache prefork, with many processes, each process
+  has its own 30-second window, so a page can see up to one refresh request
+  per process per 30 seconds.
+- **Markdown.** Under `serve-cached-html` (on IIS, under `serve-variants`
+  too) a Markdown copy is answered inside the window as well, but a
+  Markdown request never refreshes the page (its answer would change
+  format): a page read only as Markdown is refreshed by its HTML traffic, or
+  when its window ends. A conditional request whose validator matches a
+  Markdown copy answered under grace gets a `304`, as it would for a fresh
+  copy.
+- **Headers.** A stale HTML page is sent with the same headers as a fresh
+  answer of that page, `Cache-Control` included; a `stale-*` directive
+  appears only if the origin sent it. A stale Markdown copy is sent with the
+  same fixed Markdown header set as a fresh one. `Age` is its true age,
+  which a cache in front that honours `Age` takes into account. No `Warning`
+  is added. If a shared cache in front of the server ignores `Age`, an
+  agent's stale answer under the agents scope may reach other visitors
+  through it.
+- **Purges and unsafe methods** end the window at once, as they end a fresh
+  page. The unsafe-method fence lasts the cap plus the grace window, where
+  grace applies.
+- **Revocation.** A page past its lifetime is removed when its origin now
+  answers a clean `GET` with something it would not store: a `200` the
+  store refuses for a reason of the response (`private`, `no-store`,
+  `Set-Cookie`, `Vary`, no lifetime, a content rule), or a `3xx` or `4xx`
+  other than `304` and `429`. This applies only while a grace window is on
+  (`DaemonHtmlCacheGrace` not 0) and `DaemonHtmlCache` is
+  `serve-cached-html` (on IIS, `serve-variants` too). A fresh page, and
+  every page in another mode, keeps the earlier rule (`404`, `410` and the
+  response refusals listed under "Limits").
+- **Ports.** Apache and nginx answer HTML and Markdown inside the window
+  under `serve-cached-html`; IIS answers Markdown only, under
+  `serve-variants` or `serve-cached-html`; Envoy has no HTML cache.
+- **Access log.** Apache sets the note `pagespeed-html-cache` (use
+  `%{pagespeed-html-cache}n` in a `LogFormat`) and nginx the variable
+  `$pagespeed_html_cache`: `fresh`, `grace` (answered past its lifetime) or
+  `refresh` (sent to the origin to refresh the page).
+- **Older libraries.** With an optimizer library below C API 1.18 the
+  setting has no effect: only fresh pages are answered.
+
 ## Purging
 
 A URL purge (the purge method or `?purge=`) removes the stored page and its
@@ -527,8 +646,48 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_encoded_copy_missing`, `daemon_markdown_encoded_copy_unbound`, `daemon_markdown_compress_demand_sent` | Compressed copies a request preferred that were not stored yet or were made from an earlier copy, and the requests to the optimizer to write them. |
 | `daemon_markdown_coded_fallback` | Compressed answers sent as the plain copy because a body filter would have rewritten them (nginx). |
 | `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`). |
+| `daemon_markdown_unconditional_hit`, `_miss_no_copy`, `_miss_no_page`, `_miss_stale_page`, `_excluded` | Unconditional Markdown requests by outcome (see below). Each is counted in exactly one. |
+| `daemon_markdown_unconditional_unmapped` | Unconditional Markdown requests that ended with a reason the module has no bucket for; the first of each reason is logged. Should stay 0. |
 | `daemon_html_sidecar_write_failed`, `daemon_html_epoch_read_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
+| `daemon_html_served_stale_grace_html`, `daemon_html_served_stale_grace_markdown` | Pages and Markdown copies answered inside the grace window (parts of `daemon_html_served_html` and `daemon_markdown_served`). |
+| `daemon_html_grace_refresh` | Requests sent to the origin to refresh a page the grace window would have answered. |
+| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`; a `no-cache` page on the HTML path is not counted here, it falls through as `needs_validation`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `unparsed` (a page whose stored header block predates C API 1.15 and carries no policy stamp; it gets grace once stored again). |
+| `daemon_html_removed_stale_refused`, `daemon_html_removed_stale_status` | Pages past their lifetime removed on a revoking answer: a `200` the store refused, or another final status. |
+
+### Unconditional Markdown requests
+
+An unconditional Markdown request is a `GET` that prefers Markdown and sends
+neither `If-None-Match` nor `If-Modified-Since`. Every such request that is
+counted in `daemon_markdown_served` or a `daemon_markdown_fallthrough_<reason>`
+counter is also counted in one `daemon_markdown_unconditional_*` bucket, so
+the buckets add up to the requests that reach those counters. `HEAD` and
+conditional requests are in none.
+This is not a count of first fetches: an agent that sends no validator is
+counted again on each request.
+
+Some exits are outside the buckets, and so outside their total: a request
+stopped by the mode or serving gates (the configuration does not serve, the
+library or worker does not allow serving, a host that is not configured), an
+internal request, the circuit breaker read again just before the answer is
+sent, the check that refuses a serve the credentialed policy forbids, and a
+server with no cache volume. None of them reaches `daemon_markdown_served` or
+a `daemon_markdown_fallthrough_<reason>` counter either, and none is counted
+in `miss_no_page`. A request whose reads a server could not queue (nginx,
+`daemon_html_fallthrough_serve_queue_full`) is counted in `excluded`.
+
+| Bucket | Reasons |
+|---|---|
+| `hit` | The Markdown copy was sent. |
+| `miss_no_copy` | A fresh, servable page is stored but no Markdown copy is bound to it yet (`absent` with the page stored, `binding_stale`). |
+| `miss_no_page` | No servable stored page: `absent` with no page, `purged`, `sidecar_missing`, `sidecar_unpaired`, or an entry recorded for a request with credentials or under another policy (`credentialed`, `legacy_entry`, `policy_mismatch`). |
+| `miss_stale_page` | The stored page is past its lifetime (`parent_stale`). |
+| `excluded` | The request or the configuration rules a Markdown answer out: request rules (cookies, credentials, `Cache-Control: no-cache`, range, CORS), the mode, scope, a withheld copy, no acceptable coding, and the module's own refusals. Also `parent_stale` when the stored page must always be validated (origin `no-cache` or a lifetime of 0), or when the request sent any `Cache-Control` line (a `max-age` or `min-fresh` in it can rule a fresh page out). |
+
+`needs_validation` and `stale` are reasons of an HTML lookup and do not occur
+for Markdown requests; a Markdown lookup reports them as `parent_stale`.
+`miss_no_copy` per 1000 unconditional requests shows how often an agent got
+HTML for a stored, fresh page that had no Markdown copy yet.
 
 ## IIS
 

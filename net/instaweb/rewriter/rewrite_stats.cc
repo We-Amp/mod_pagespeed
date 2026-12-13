@@ -379,9 +379,21 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // Coded answers the server sent as the plain copy instead, because one of
     // its body filters would have rewritten the coded bytes (nginx).
     "daemon_markdown_coded_fallback",
-    // The agent class of each classified request (daemon_html_agent_class.h):
-    // c1, c3 and c4 partition them; c1_not_ready and signature_failed are
-    // parts of c3 and c4.
+    // Unconditional Markdown requests (a GET that prefers Markdown, with no
+    // If-None-Match or If-Modified-Since), each counted in one bucket where
+    // it is counted as served or as a fall-through.  The buckets come from
+    // pagespeed/system/daemon_markdown_reasons.h; unmapped counts a reason
+    // that has no row there and must stay 0.
+    "daemon_markdown_unconditional_hit",
+    "daemon_markdown_unconditional_miss_no_copy",
+    "daemon_markdown_unconditional_miss_no_page",
+    "daemon_markdown_unconditional_miss_stale_page",
+    "daemon_markdown_unconditional_excluded",
+    "daemon_markdown_unconditional_unmapped",
+    // The agent class of each HTML page response (daemon_html_agent_class.h),
+    // counted once per client request where AgentClassCounters is on (the
+    // default): c1, c3 and c4 partition them; c1_not_ready and
+    // signature_failed are parts of c3 and c4.
     "daemon_html_agent_class_c1",
     "daemon_html_agent_class_c3",
     "daemon_html_agent_class_c4",
@@ -437,6 +449,34 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_breaker_rearm_refused",
     "daemon_html_breaker_file_unreadable",
     "daemon_html_trip_write_failed",
+    // The grace window (DaemonHtmlCacheGrace, C API 1.18): stored pages and
+    // Markdown copies answered past their lifetime inside the window (parts
+    // of served_html and daemon_markdown_served), the requests sent to the
+    // origin to store such a page again (one per page per 30 seconds per
+    // process), and stale entries removed on a revoking answer: a 200 the
+    // store refused for a reason of the response, or another final status.
+    "daemon_html_served_stale_grace_html",
+    "daemon_html_served_stale_grace_markdown",
+    "daemon_html_grace_refresh",
+    "daemon_html_removed_stale_refused",
+    "daemon_html_removed_stale_status",
+    nullptr,
+};
+
+const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
+    // The origin said must-revalidate or proxy-revalidate (a no-cache page
+    // on the HTML path falls through as needs_validation instead).
+    "no_stale",
+    // The origin sent s-maxage without stale-while-revalidate.
+    "s_maxage",
+    // The request sent max-age or min-fresh.
+    "client",
+    // The request carried a blocking cookie.
+    "cookie",
+    // Auto grace for a page stored under DaemonHtmlCacheAgentDefaultMaxAge.
+    "agent_default",
+    // The stored header block could not be evaluated (an older entry).
+    "unparsed",
     nullptr,
 };
 
@@ -446,15 +486,9 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
 // pagespeed/system/daemon_html_serve_gaps.cc, in its order
 // (daemon_html_serve_gaps_test checks).
 const char* const RewriteStats::kDaemonHtmlServeGapCodes[] = {
-    "library_missing",
-    "library_below_1_15",
-    "module_agent_optimize_off",
-    "module_report_only",
-    "worker_config_missing",
-    "worker_agent_optimize_off",
-    "worker_html_mode",
-    "logdir_unset",
-    nullptr,
+    "library_missing",    "library_below_1_15",    "module_agent_optimize_off",
+    "module_report_only", "worker_config_missing", "worker_agent_optimize_off",
+    "worker_html_mode",   "logdir_unset",          nullptr,
 };
 const char RewriteStats::kDaemonOptimizerApiMinor[] =
     "daemon_optimizer_api_minor";
@@ -603,6 +637,10 @@ void RewriteStats::InitStats(Statistics* statistics) {
   for (const char* const* reason = kDaemonHtmlWouldFallthroughReasons;
        *reason != nullptr; ++reason) {
     statistics->AddVariable(StrCat("daemon_html_would_fallthrough_", *reason));
+  }
+  for (const char* const* cause = kDaemonHtmlGraceVetoCauses; *cause != nullptr;
+       ++cause) {
+    statistics->AddVariable(StrCat("daemon_html_grace_vetoed_", *cause));
   }
   // Gauges, set by the HTML cache engine at each reading of its serving
   // conditions; the console reads them raw.

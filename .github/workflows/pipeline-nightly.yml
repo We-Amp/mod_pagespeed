@@ -10,6 +10,7 @@
 # Jobs by class:
 #   fleet-heavy   nightly-vendor (the vendored tree for every Linux job),
 #                 linux-offline-build, apache-asan-stress, apache-daemon-lane,
+#                 nginx-daemon-lane,
 #                 shared-cache-vary, hydration-browser,
 #                 nginx-asan-stress,
 #                 nginx-protocol-matrix, full-tree-lint (3 shards), fuzz-css, fuzz-html,
@@ -794,6 +795,146 @@ jobs:
         with:
           name: nightly-apache-daemon-logs
           path: ${{ runner.temp }}/apache-daemon-logs/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Remove the build container
+        if: always()
+        run: |
+          if [ -n "${CTR:-}" ]; then
+            # Sudo inside the container can leave root-owned files (rig
+            # cores, logs, caches) in the bind-mounted workspace and temp
+            # directory; hand them back to the host user before removal so
+            # the runner's cleanup can delete them.
+            docker exec "${CTR}" bash -c 'sudo chown -R "$(id -u):$(id -g)" /workspace "${RUNNER_TEMP}" 2>/dev/null' >/dev/null 2>&1 || true
+            docker rm -f "${CTR}" >/dev/null 2>&1 || true
+          fi
+
+  nginx-daemon-lane:
+    permissions:
+      contents: read
+    name: nginx system tests (daemon lane)
+    needs: nightly-vendor
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    timeout-minutes: 90
+    steps:
+      - name: Unlock a previous run's vendored toolchain files
+        # bazel vendor leaves read-only toolchain directories under vendor/;
+        # checkout's cleanup cannot remove them on a persistent runner.
+        run: |
+          [ -d "${GITHUB_WORKSPACE}/vendor" ] && chmod -R u+w "${GITHUB_WORKSPACE}/vendor" 2>/dev/null || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore vendored dependencies (cache channel)
+        if: needs.nightly-vendor.outputs.channel == 'cache'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: vendor
+          key: mod-pagespeed-vendor-${{ hashFiles('bazel/repositories.bzl', 'bazel/cyclone.bzl', 'tools/vendor-deps.sh', 'MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion') }}
+          fail-on-cache-miss: true
+
+      - name: Extract the vendored workspace (hub channel)
+        if: needs.nightly-vendor.outputs.channel == 'hub'
+        run: |
+          args=(--sha "${{ needs.nightly-vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
+          if [ -n "${CI_VENDOR_DIR:-}" ]; then
+            args+=(--local "${CI_VENDOR_DIR}/mod_pagespeed-${{ needs.nightly-vendor.outputs.short_sha }}.tar.zst")
+          fi
+          bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
+
+      - name: Stamp GIT_COMMIT
+        run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      - name: Docker daemon gate
+        run: |
+          for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; echo "docker daemon not ready ($i/30)"; sleep 2; done
+          docker info >/dev/null 2>&1 || { echo "::error::the container daemon is unreachable after 60s"; exit 1; }
+
+      - name: Ensure the dev image
+        run: |
+          # Content-hashed tag and a per-host lock around the build
+          # (tools/ci/ensure-dev-image.sh). A hosted runner builds it cold.
+          CONTENT_IMAGE=$(bash tools/ci/ensure-dev-image.sh x64 docker)
+          echo "DOCKER_IMAGE=${CONTENT_IMAGE}" >> "$GITHUB_ENV"
+
+      # One named container per job, started as the host user and removed in
+      # the last step. Later steps run commands in it with docker exec, so
+      # processes a test rig starts stay up between steps. The passwd entry
+      # lets the image's passwordless sudo apply to the host uid.
+      - name: Start the build container
+        run: |
+          set -euo pipefail
+          CTR="nightly-nginx-daemon-lane-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          RAM_GB="${CI_BUILD_RAM_BUDGET_GB:-16}"
+          case "${RAM_GB}" in ''|*[!0-9]*) RAM_GB=16 ;; esac
+          # Per-slot budget (CI_SLOT_CPUS / CI_SLOT_MEM_GB) wins over the older RAM budget.
+          source "${GITHUB_WORKSPACE}/tools/ci/slot-budget.sh"
+          slot_budget "${RAM_GB}g" || exit 1
+          RAM_GB="${SLOT_MEM_GB}"
+          EXTRA=(--cap-add NET_BIND_SERVICE --sysctl net.ipv4.ip_unprivileged_port_start=0)
+          BZL_FLAGS="--config=vendored --config=clang-libstdcxx13 --cxxopt=-std=c++20 --host_cxxopt=-std=c++20 --define=go_build=disabled --nostamp --jobs=${SLOT_JOBS}"
+          if [ -n "${BAZEL_CACHE_HOST:-}" ]; then
+            source "${GITHUB_WORKSPACE}/tools/ci/remote-cache-docker-args.sh"
+            remote_cache_docker_args EXTRA
+            BZL_FLAGS="${BZL_FLAGS} --config=remote-cache"
+          else
+            echo "::notice::BAZEL_CACHE_HOST not set: building without the remote cache (docs/ci/runner-environment.md)"
+          fi
+          BZL_FLAGS="${BZL_FLAGS} --local_ram_resources=$((RAM_GB * 1024 * 3 / 4))"
+          { echo "dev:x:$(id -u):$(id -g)::/tmp/ci-home:/bin/bash"
+            docker run --rm --entrypoint cat "${DOCKER_IMAGE}" /etc/passwd; } > "${RUNNER_TEMP}/ci-passwd"
+          docker rm -f "${CTR}" >/dev/null 2>&1 || true
+          docker run -d --init --name "${CTR}" "${EXTRA[@]}" \
+            ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
+            --memory="${RAM_GB}g" --memory-swap="${RAM_GB}g" \
+            --user "$(id -u):$(id -g)" \
+            -v "${RUNNER_TEMP}/ci-passwd:/etc/passwd:ro" \
+            -e HOME=/tmp/ci-home -e USER=dev \
+            -e "RUNNER_TEMP=${RUNNER_TEMP}" \
+            -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${RUNNER_TEMP}:${RUNNER_TEMP}" \
+            -w /workspace \
+            "${DOCKER_IMAGE}" sleep infinity >/dev/null
+          docker exec "${CTR}" bash -c 'mkdir -p "$HOME" && echo "startup --output_user_root=/tmp/bazel-out" > "$HOME/.bazelrc"'
+          echo "CTR=${CTR}" >> "$GITHUB_ENV"
+          echo "BZL_FLAGS=${BZL_FLAGS}" >> "$GITHUB_ENV"
+
+      # The daemon lane is required here, as in apache-daemon-lane: a worker
+      # that cannot be built (from the optimizer commit
+      # test/system/optimizer-test-pin.json names) or started fails the run.
+      # The run script's default test sets (automatic/, system/, nginx/)
+      # include the HTML cache conformance table, unsharded, so with the lane
+      # required the conformance session checks (test/system/conftest.py)
+      # fail the run when a row skips for a reason the lane does not allow or
+      # when fewer rows ran than the nginx lane keeps. The pull request tier
+      # runs the same table only when the nginx port changes.
+      - name: Run the nginx system tests with the daemon lane required
+        run: |
+          docker exec -i -e BZL_FLAGS -e PAGESPEED_DAEMON_LANE=require "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          unset PAGESPEED_DHC_SHARD PAGESPEED_DHC_PARTIAL
+          BAZEL_CONFIG="${BZL_FLAGS} --action_env=CC=clang --action_env=CXX=clang++" \
+            ./test/system/run_nginx_tests.sh
+          EOS
+
+      - name: Collect the logs on failure
+        if: failure() && env.CTR != ''
+        continue-on-error: true
+        run: |
+          mkdir -p "${RUNNER_TEMP}/nginx-daemon-logs"
+          docker logs --tail 400 "${CTR}" > "${RUNNER_TEMP}/nginx-daemon-logs/container.log" 2>&1 || true
+          docker cp "${CTR}:/tmp/nginx_pagespeed_test/logs/error.log" "${RUNNER_TEMP}/nginx-daemon-logs/error.log" || true
+          docker cp "${CTR}:/tmp/nginx_pagespeed_test/daemon_worker.log" "${RUNNER_TEMP}/nginx-daemon-logs/daemon_worker.log" || true
+
+      - name: Upload the logs on failure
+        if: failure()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nightly-nginx-daemon-logs
+          path: ${{ runner.temp }}/nginx-daemon-logs/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -2910,6 +3051,26 @@ jobs:
             docker rm -f "${CTR}" >/dev/null 2>&1 || true
           fi
 
+  # The SELinux policy module the generic rpm ships, built in the dev image
+  # as the package build builds it, must load into an EL9 targeted policy
+  # store (tools/ci/check_selinux_policy_loads.sh). The PR tier runs it only
+  # for pull requests that touch its paths; here it also catches drift in
+  # the dev image or the EL9 image. Hosted: the dev image is built cold.
+  selinux-policy:
+    permissions:
+      contents: read
+    name: SELinux policy module loads on EL9
+    needs: event-guard
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the shipped SELinux policy module loads on EL9
+        run: bash tools/ci/check_selinux_policy_loads.sh --require-recipe
+
   fuzz-url-arm64:
     permissions:
       contents: read
@@ -4085,6 +4246,8 @@ jobs:
       # anonymous one: a slow run, and a rate-limited one soft-skips.
       - name: Run the vendored-dependency CVE matcher against NVD (rebuild the snapshot)
         id: refresh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
           mkdir -p "${RUNNER_TEMP}/nvd"

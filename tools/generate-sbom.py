@@ -32,6 +32,7 @@ Usage:
     tools/generate-sbom.py --self-test  # assert source-only scoping (Envoy)
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -93,6 +94,14 @@ def read_product_version():
 #                stays a package, so the notices, CPE/NVD matcher and VEX
 #                statements keep matching, but it is an OPTIONAL_DEPENDENCY_OF
 #                the product, not a DEPENDS_ON: no binary artefact contains it.
+#   purl_snapshot_commit  optional; True for a module whose registry version
+#                is an upstream snapshot `<release>-<yymmdd>-<commit>` (Envoy's
+#                registry: brotli 1.2.0-260930-42a2ed4.envoy). The purl then
+#                names that commit, which is a real ref of the repo, and
+#                tracks the resolved version.
+#   bazel_module optional; the MODULE.bazel bazel_dep this entry stands for,
+#                when its name differs (gurl: googleurl). Read by
+#                tools/dependency/validate-deps.py's declared-deps check.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -100,6 +109,12 @@ def read_product_version():
 #                is NOT a dependency of the product: it hangs off the
 #                source-only filter package, see ENVOY_FILTER_SOURCE.
 # downloadLocation is derived from repo (github) or `url` (non-github).
+#
+# Every package carries the identifiers a vulnerability scanner can match it
+# on: a purl (PACKAGE-MANAGER/purl) and, for a dep that has an NVD CPE in
+# tools/dependency/cpe-map.yaml, a versioned CPE (SECURITY/cpe23Type).
+# tools/dependency/validate-deps.py fails when a dep has neither a CPE nor a
+# github purl (the repository OSV's GIT ecosystem matches) and is not exempt.
 # ---------------------------------------------------------------------------
 CPP_DEPS = [
     {"name": "abseil-cpp", "version": {"module": "abseil-cpp"}, "license": "Apache-2.0",
@@ -119,6 +134,15 @@ CPP_DEPS = [
      "holder": "Victor Zverovich", "repo": "fmtlib/fmt", "purl_version": None},
     {"name": "spdlog", "version": {"key": "SPDLOG_VERSION"}, "license": "MIT",
      "holder": "Gabi Melman", "repo": "gabime/spdlog", "purl_version": "v1.17.0"},
+    # brotli is used only by the Envoy filter build (Envoy's own dependency, from
+    # Envoy's registry as a snapshot of upstream master); no binary artefact
+    # contains it. The snapshot is no release, so its CPE names the release
+    # it descends from (cpe_version in cpe-map.yaml); sbom/*.vex.json and
+    # cve-ignore.yaml record the CVEs of that release the snapshot already
+    # fixes. Re-check all three when Envoy moves the snapshot.
+    {"name": "brotli", "version": {"module": "brotli"}, "license": "MIT",
+     "holder": "The Brotli Authors", "repo": "google/brotli", "purl_version": None,
+     "purl_snapshot_commit": True, "source_only": True},
     {"name": "envoy", "version": {"key": "ENVOY_COMMIT"}, "license": "Apache-2.0",
      "holder": "The Envoy Project Authors", "repo": "envoyproxy/envoy", "purl_version": "v1.40.1",
      "source_only": True},
@@ -150,7 +174,7 @@ CPP_DEPS = [
     # --//pagespeed/kernel/http:url_backend=gurl, until it is removed.
     {"name": "gurl", "version": {"key": "GOOGLEURL_COMMIT"}, "license": "BSD-3-Clause",
      "holder": "The Chromium Authors", "repo": "google/gurl", "purl_version": None,
-     "build_option": True},
+     "bazel_module": "googleurl", "build_option": True},
     # ada (WHATWG URL Standard parser), the URL parser behind GoogleUrl in
     # the default build (pagespeed/kernel/http). Built from the release
     # archive with the patches tools/sbom/ada-pin.json records.
@@ -167,6 +191,8 @@ CPP_DEPS = [
      "download": "https://optipng.sourceforge.net/", "purl_version": None},
     {"name": "libjpeg-turbo", "version": {"key": "LIBJPEG_TURBO_VERSION"}, "license": "BSD-3-Clause AND IJG",
      "holder": "D. R. Commander", "repo": "libjpeg-turbo/libjpeg-turbo", "purl_version": None},
+    # apr and apr-util are commit-pinned; the release each commit carries
+    # (for the cpe23Type reference) is cpe_version in cpe-map.yaml.
     {"name": "apr", "version": {"key": "APR_COMMIT"}, "license": "Apache-2.0",
      "holder": "The Apache Software Foundation", "repo": "apache/apr", "purl_version": None},
     {"name": "apr-util", "version": {"key": "APRUTIL_COMMIT"}, "license": "Apache-2.0",
@@ -251,6 +277,21 @@ def parse_bzl_constants():
     return consts
 
 
+# The interface tools/dependency/cve_scan.py reads from this file. The scanner
+# is shared, byte for byte, with other repositories, each of which provides the
+# same two names from its own generate-sbom.py.
+#
+# CVE_SCAN_PRODUCT: the product name in the scan report and its HTTP User-Agent.
+CVE_SCAN_PRODUCT = "mod_pagespeed"
+
+
+def cpp_dep_pins():
+    """[(name, version)] for every CPP_DEPS entry: the dependencies the CVE
+    scan covers, each at its pinned version."""
+    consts = parse_bzl_constants()
+    return [(dep["name"], resolve_version(dep, consts)) for dep in CPP_DEPS]
+
+
 def resolved_module_version(module, resolved):
     if module not in resolved:
         print(f"ERROR: {bzlmod_versions.MODULE_LOCK} selects no registry version "
@@ -305,13 +346,82 @@ def modified_comment(dep):
             f"patches applied: {applied}.")
 
 
+_RELEASE = re.compile(r"^\d+(?:\.\d+)+$")
+_SNAPSHOT_COMMIT = re.compile(r"-([0-9a-f]{7,40})(?:\.envoy)?$")
+
+
+_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+
+class CpeVersionError(Exception):
+    pass
+
+
+def cpe_release(dep, version, purl_ref, meta=None):
+    """Upstream release number for the dep's cpe23Type reference, or None.
+
+    A `cpe_version` in the dep's cpe-map.yaml entry (`meta`) wins, but only
+    for the exact pin recorded next to it in `cpe_version_pin`: a moved pin
+    raises CpeVersionError until someone verifies the release the new pin
+    carries and updates both fields. A pin that is not a commit (a registry
+    snapshot such as brotli's 1.2.0-260930-42a2ed4.envoy) must also start
+    with `<cpe_version>-`. Otherwise the resolved version, then the purl tag,
+    counts when it is a plain release number once a `v`, `release-` or
+    `<name>-` prefix and a `-stable` suffix are dropped and `_` reads as `.`
+    (curl-8_24_0 -> 8.24.0, release-2.1.13-stable -> 2.1.13). A commit or a
+    date is not a release: None.
+    """
+    meta = meta or {}
+    cv, cv_pin = meta.get("cpe_version"), meta.get("cpe_version_pin")
+    if cv or cv_pin:
+        name = dep["name"]
+        if not (cv and cv_pin):
+            raise CpeVersionError(
+                f"{name}: cpe-map.yaml needs both cpe_version and "
+                f"cpe_version_pin (got {cv!r} / {cv_pin!r})")
+        if cv_pin != version:
+            raise CpeVersionError(
+                f"{name}: cpe_version {cv} is recorded for pin {cv_pin}, but "
+                f"the pin is now {version}. Verify which upstream release the "
+                f"new pin carries and update cpe_version and cpe_version_pin "
+                f"in cpe-map.yaml.")
+        if not _COMMIT.match(version) and not version.startswith(cv + "-"):
+            raise CpeVersionError(
+                f"{name}: pin {version} does not start with cpe_version "
+                f"{cv}-, so it does not build on that release.")
+        return cv
+    for cand in (version, purl_ref):
+        if not cand:
+            continue
+        v = cand
+        for prefix in (dep["name"] + "-", "release-", "v"):
+            if v.startswith(prefix):
+                v = v[len(prefix):]
+        v = v.replace("_", ".")
+        if v.endswith("-stable"):
+            v = v[:-len("-stable")]
+        if _RELEASE.match(v):
+            return v
+    return None
+
+
+def load_cpe_map():
+    """{dep: cpe-map.yaml entry} for the deps with a real CPE."""
+    spec = importlib.util.spec_from_file_location(
+        "cve_scan", os.path.join(REPO_ROOT, "tools", "dependency", "cve_scan.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return {name: meta for name, meta in mod.load_cpe_map().items()
+            if meta.get("cpe") not in (None, "N/A")}
+
+
 def sanitize_spdx_id(name):
     """Create a valid SPDX identifier from a package name."""
     return re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
 
 def make_package(name, version, license_expr, copyright_text, supplier,
-                 download_location, purl="", sha256=""):
+                 download_location, purl="", sha256="", cpe23=""):
     """Create an SPDX package dict."""
     spdx_id = f"SPDXRef-Package-{sanitize_spdx_id(name)}"
     pkg = {
@@ -331,6 +441,12 @@ def make_package(name, version, license_expr, copyright_text, supplier,
             "referenceCategory": "PACKAGE-MANAGER",
             "referenceType": "purl",
             "referenceLocator": purl,
+        })
+    if cpe23:
+        pkg["externalRefs"].append({
+            "referenceCategory": "SECURITY",
+            "referenceType": "cpe23Type",
+            "referenceLocator": cpe23,
         })
     if sha256:
         pkg["checksums"] = [{"algorithm": "SHA256", "checksumValue": sha256}]
@@ -387,6 +503,7 @@ def generate_sbom():
         })
 
     # --- C++ dependencies (MODULE.bazel.lock and bazel/repositories.bzl) ---
+    cpe_map = load_cpe_map()
     for dep in CPP_DEPS:
         version = resolve_version(dep, consts, resolved)
         repo = dep.get("repo")
@@ -398,10 +515,34 @@ def generate_sbom():
             purl_ver = dep.get("purl_version") or (dep.get("purl_version_prefix", "") + version)
             if dep.get("purl_module"):
                 purl_ver = "v" + resolved_module_version(dep["purl_module"], resolved)
+            if dep.get("purl_snapshot_commit"):
+                m = _SNAPSHOT_COMMIT.search(version)
+                if not m:
+                    print(f"ERROR: {dep['name']} version {version!r} carries no "
+                          "snapshot commit", file=sys.stderr)
+                    sys.exit(1)
+                purl_ver = m.group(1)
             purl = f"pkg:github/{repo}@{purl_ver}"
             download = download or f"https://github.com/{repo}"
+        cpe23 = ""
+        if dep["name"] in cpe_map:
+            meta = cpe_map[dep["name"]]
+            try:
+                release = cpe_release(dep, version,
+                                      purl.rsplit("@", 1)[-1] if purl else "", meta)
+            except CpeVersionError as e:
+                print(f"ERROR: {e}", file=sys.stderr)
+                sys.exit(1)
+            if release is None:
+                print(f"ERROR: {dep['name']} has a CPE in cpe-map.yaml but no "
+                      f"release number for it (version {version!r}); set "
+                      "cpe_version and cpe_version_pin in cpe-map.yaml",
+                      file=sys.stderr)
+                sys.exit(1)
+            cpe23 = f"{meta['cpe']}:{release}:*:*:*:*:*:*:*"
         pkg = make_package(dep["name"], version, dep["license"], dep["holder"],
-                           dep["holder"], download or "NOASSERTION", purl=purl)
+                           dep["holder"], download or "NOASSERTION", purl=purl,
+                           cpe23=cpe23)
         comments = []
         if dep.get("source_only"):
             comments.append(SOURCE_ONLY_DEP_COMMENT)

@@ -112,6 +112,9 @@ VHOST_KNOBS = frozenset(
         "default_vhost",
         "in_place",
         "pagespeed_off_location",
+        # AgentOptimize off for one location (Apache <Location>, nginx
+        # location) under a server that has it on.
+        "agent_optimize_off_location",
         "compress_markdown",
         "third_party_filter",
         "merge_slashes",
@@ -136,10 +139,11 @@ VHOST_KNOBS = frozenset(
         # block and its variants, over fastcgi_pass to the FastCGI responder
         # (each provider names its shapes).
         "front_controller",
-        # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge
-        # and DaemonHtmlCacheIgnoreCookies.
+        # Serving cached HTML: DaemonHtmlCacheServeScope, DaemonHtmlCacheMaxAge,
+        # DaemonHtmlCacheGrace and DaemonHtmlCacheIgnoreCookies.
         "serve_scope",
         "max_age_s",
+        "grace_s",
         "ignore_cookies",
         # DaemonHtmlCacheAgentDefaultMaxAge and DaemonHtmlMaxBytes (both at
         # the row's server or virtual host).
@@ -295,6 +299,9 @@ EXPECT_KEYS = frozenset(
         "headers_exact",
         "headers_only",
         "headers_absent",
+        # Tokens no Vary line of the response names (compared
+        # case-insensitively; the response may carry no Vary at all).
+        "vary_lacks",
         "stored",
         "stored_lifetime_s",
         "sidecar_absent",
@@ -370,7 +377,7 @@ TOKEN_BINDING_KEYS = frozenset(
 # `tokens`: the line is that comma-separated list, in order, names compared
 # case-insensitively and whitespace around a comma ignored (a server may join
 # list tokens with "," alone: RFC 9110 5.6.1).
-HEADER_EXPECT_KEYS = frozenset(["count", "value", "contains", "tokens"])
+HEADER_EXPECT_KEYS = frozenset(["count", "value", "contains", "lacks", "tokens"])
 MODES = frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
 
 # The mode a row may run in only as a mode-audit rerun (mode_audit_rows); a
@@ -752,10 +759,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 164
-LIVE_ROWS_PENDING = 180
+LIVE_ROWS_THAT_RUN = 167
+LIVE_ROWS_PENDING = 192
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 338
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 353
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -777,9 +784,11 @@ def _prefers_markdown(step: dict) -> bool:
 
 def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
     """The mode audit: every row that runs serve-variants and asks for a
-    Markdown copy, again in serve-cached-html. That mode serves the Markdown
-    copies exactly as serve-variants does (its stored-HTML answer is a request
-    without a Markdown preference), so each row must pass unchanged, with one
+    Markdown copy, again in serve-cached-html, with DaemonHtmlCacheGrace 0.
+    The audit claims parity with serve-variants only at grace 0: there that
+    mode serves the Markdown copies exactly as serve-variants does (its
+    stored-HTML answer is a request without a Markdown preference), so each
+    row must pass unchanged, with one
     exception on a port that serves cached HTML (CACHED_HTML_PORTS): there a
     request without a Markdown preference is also looked up, and the request
     policy that refuses its store refuses that lookup too, so a counter of
@@ -801,6 +810,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
         audit["id"] = f"{row['id']}-in-{AUDIT_MODE}"
         audit["mode_audit"] = row["id"]
         audit["live"]["mode"] = AUDIT_MODE
+        # The grace window is the one way serve-cached-html answers Markdown
+        # copies differently on purpose: it answers a stale copy (or a 304
+        # for it) inside the window. The copy runs with DaemonHtmlCacheGrace
+        # 0, which keeps the earlier behaviour, so it compares like with
+        # like; the grace rows cover the window itself.
+        audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
+        audit["live"]["vhost"].setdefault("grace_s", 0)
         if port in CACHED_HTML_PORTS:
             for step in audit["live"]["steps"]:
                 delta = step.get("expect", {}).get("counter_delta")
@@ -819,13 +835,13 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 # The mode audit's size, and the copies whose counts a lane that serves
 # cached HTML adjusts (pinned, so a row cannot leave the audit, or change how
 # it is audited, unnoticed).
-MODE_AUDIT_ROWS = 140
+MODE_AUDIT_ROWS = 143
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
-MODE_AUDIT_IDS_SHA256 = "09dd75629dad16aaf71d515c2edebc84b93ca3ed5ed3de6ef2e73dddef5a80d4"
+MODE_AUDIT_IDS_SHA256 = "46185c8914243093f981e54c98103379985a3c9b7ba6d90fc9f740ee80d2571b"
 
 
 def pending_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
@@ -1114,6 +1130,11 @@ def validate_row(row: dict, bodies: Dict[str, str]) -> List[str]:
             isinstance(t, str) and t for t in contains
         ):
             errors.append(f"{rid}: {where} body_contains is not a list of strings")
+        lacks = expect.get("vary_lacks", [])
+        if not isinstance(lacks, list) or not all(
+            isinstance(t, str) and t and "," not in t for t in lacks
+        ):
+            errors.append(f"{rid}: {where} vary_lacks is not a list of tokens")
         for key, at in [("decoded_equals_step", expect.get("decoded_equals_step"))] + [
                 ("header_equals_step", v) for v in expect.get("header_equals_step", {}).values()]:
             if at is None:
@@ -1995,6 +2016,8 @@ class RowRunner:
                     fail(f"{name}: {value!r}, expected {spec['value']!r}")
                 if "contains" in spec and spec["contains"] not in value:
                     fail(f"{name}: {value!r} does not contain {spec['contains']!r}")
+                if "lacks" in spec and spec["lacks"] in value:
+                    fail(f"{name}: {value!r} contains {spec['lacks']!r}")
                 if "tokens" in spec and [t.strip().lower() for t in value.split(",")] != [
                         t.lower() for t in spec["tokens"]]:
                     fail(f"{name}: {value!r}, expected the list {', '.join(spec['tokens'])}")
@@ -2012,6 +2035,12 @@ class RowRunner:
         for name in expect.get("headers_absent", []):
             if r.lines(name):
                 fail(f"header {name} present: {r.lines(name)!r}")
+        if expect.get("vary_lacks"):
+            named = {t.strip().lower() for line in r.lines("Vary")
+                     for t in line.split(",") if t.strip()}
+            for token in expect["vary_lacks"]:
+                if token.lower() in named:
+                    fail(f"Vary names {token}: {r.lines('Vary')!r}")
         if "body_ref" in expect:
             want = self.bodies[expect["body_ref"]].encode("utf-8")
             if r.body != want:

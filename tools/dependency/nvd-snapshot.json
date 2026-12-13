@@ -20,6 +20,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "20250127.0"
+      }
+     ],
      "published": "2025-02-21T15:15:11.890"
     }
    }
@@ -44,6 +49,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.597"
     }
    },
@@ -66,6 +74,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.650"
     }
    },
@@ -88,6 +99,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.693"
     }
    },
@@ -110,6 +124,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.733"
     }
    },
@@ -132,6 +149,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.780"
     }
    },
@@ -154,6 +174,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2021-12-02T22:15:08.833"
     }
    },
@@ -176,6 +199,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "2021-04-07"
+      }
+     ],
      "published": "2021-05-06T15:15:07.943"
     }
    },
@@ -198,6 +226,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "2021-03-30"
+      }
+     ],
      "published": "2021-06-02T17:15:08.630"
     }
    },
@@ -220,6 +253,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "2021-03-24"
+      }
+     ],
      "published": "2021-06-04T14:15:07.540"
     }
    },
@@ -242,6 +280,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "3.5.0",
+       "versionStartIncluding": "3.0.0"
+      }
+     ],
      "published": "2023-08-29T17:15:12.633"
     }
    },
@@ -264,6 +308,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "3.7.1"
+      }
+     ],
      "published": "2023-12-27T23:15:07.530"
     }
    }
@@ -288,6 +337,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.8.0",
+      "0.8.1"
+     ],
      "published": "2021-07-01T03:15:08.033"
     }
    },
@@ -310,6 +363,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.0"
+      }
+     ],
      "published": "2025-05-16T05:15:37.213"
     }
    },
@@ -332,6 +390,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.0"
+      }
+     ],
      "published": "2025-05-16T05:15:37.470"
     }
    }
@@ -357,6 +420,31 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.9.1",
+      "0.9.2",
+      "0.9.3",
+      "0.9.4",
+      "0.9.5",
+      "1.0",
+      "1.0.1",
+      "1.0.2",
+      "1.1.0",
+      "1.1.1",
+      "1.1.2",
+      "1.2.1",
+      "1.2.2",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.3.0",
+      "1.3.1",
+      "1.3.2",
+      "1.3.3",
+      {
+       "versionEndIncluding": "1.3.4"
+      }
+     ],
      "published": "2009-06-08T01:00:00.530"
     }
    },
@@ -379,6 +467,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.7"
+      }
+     ],
      "published": "2009-06-08T01:00:00.687"
     }
    },
@@ -402,6 +495,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.3.4"
+      }
+     ],
      "published": "2009-06-08T01:00:00.703"
     }
    },
@@ -425,6 +523,31 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.9.1",
+      "0.9.16",
+      "0.9.2",
+      "0.9.2-dev",
+      "0.9.3",
+      "0.9.3-dev",
+      "0.9.4",
+      "0.9.5",
+      "0.9.6",
+      "0.9.7-dev",
+      "0.9.8",
+      "0.9.9",
+      "1.3.0",
+      "1.3.1",
+      "1.3.2",
+      "1.3.3",
+      "1.3.4",
+      "1.3.4-dev",
+      "1.3.5",
+      "1.3.6",
+      "1.3.6-dev",
+      "1.3.7",
+      "1.3.8"
+     ],
      "published": "2009-08-06T15:30:00.280"
     }
    },
@@ -448,6 +571,53 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.9.1",
+      "0.9.10",
+      "0.9.11",
+      "0.9.12",
+      "0.9.13",
+      "0.9.14",
+      "0.9.15",
+      "0.9.16",
+      "0.9.17",
+      "0.9.18",
+      "0.9.2",
+      "0.9.3",
+      "0.9.4",
+      "0.9.5",
+      "0.9.6",
+      "0.9.7",
+      "0.9.8",
+      "0.9.9",
+      "1.0",
+      "1.0.1",
+      "1.0.2",
+      "1.1.0",
+      "1.1.1",
+      "1.1.2",
+      "1.2.1",
+      "1.2.10",
+      "1.2.12",
+      "1.2.13",
+      "1.2.2",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.3.0",
+      "1.3.1",
+      "1.3.2",
+      "1.3.3",
+      "1.3.4",
+      "1.3.5",
+      "1.3.6",
+      "1.3.7",
+      "1.3.8",
+      {
+       "versionEndIncluding": "1.3.9"
+      }
+     ],
      "published": "2010-10-04T21:00:03.627"
     }
    },
@@ -471,6 +641,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.4.3",
+      "1.4.4"
+     ],
      "published": "2011-05-24T23:55:03.573"
     }
    },
@@ -493,6 +667,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.4",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
      "published": "2026-08-06T15:16:41.890"
     }
    },
@@ -515,6 +695,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.4"
+      }
+     ],
      "published": "2026-08-06T15:16:54.190"
     }
    },
@@ -537,6 +722,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.6.3",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2026-08-06T15:16:54.650"
     }
    },
@@ -559,6 +750,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.4",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2026-08-06T15:16:54.773"
     }
    },
@@ -581,6 +778,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.6.3",
+       "versionStartIncluding": "1.3.0"
+      }
+     ],
      "published": "2026-08-06T15:16:54.920"
     }
    }
@@ -606,6 +809,32 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.9.1",
+      "0.9.16-dev",
+      "0.9.2",
+      "0.9.2-dev",
+      "0.9.3",
+      "0.9.3-dev",
+      "0.9.4",
+      "0.9.5",
+      "0.9.6",
+      "0.9.7",
+      "0.9.7-dev",
+      "0.9.8",
+      "0.9.9",
+      "1.3.0",
+      "1.3.1",
+      "1.3.2",
+      "1.3.3",
+      "1.3.4",
+      "1.3.4-dev",
+      "1.3.5",
+      "1.3.6",
+      "1.3.6-dev",
+      "1.3.7",
+      "1.3.8"
+     ],
      "published": "2009-08-06T15:30:00.280"
     }
    },
@@ -628,6 +857,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.9"
+      }
+     ],
      "published": "2009-10-13T10:30:00.313"
     }
    },
@@ -651,6 +885,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.4.3"
+      }
+     ],
      "published": "2011-05-16T17:55:02.387"
     }
    },
@@ -674,6 +913,45 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.9.1",
+      "0.9.16-dev",
+      "0.9.2",
+      "0.9.2-dev",
+      "0.9.3",
+      "0.9.3-dev",
+      "0.9.4",
+      "0.9.5",
+      "0.9.6",
+      "0.9.7",
+      "0.9.7-dev",
+      "0.9.8",
+      "0.9.9",
+      "1.3.0",
+      "1.3.1",
+      "1.3.10",
+      "1.3.11",
+      "1.3.12",
+      "1.3.13",
+      "1.3.2",
+      "1.3.3",
+      "1.3.4",
+      "1.3.4-dev",
+      "1.3.5",
+      "1.3.6",
+      "1.3.6-dev",
+      "1.3.7",
+      "1.3.8",
+      "1.3.9",
+      "1.4.0",
+      "1.4.1",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      {
+       "versionEndIncluding": "1.4.5"
+      }
+     ],
      "published": "2012-02-10T19:55:02.407"
     }
    },
@@ -696,6 +974,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.7.0"
+      }
+     ],
      "published": "2017-10-24T01:29:02.000"
     }
    },
@@ -718,6 +1001,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.7.0"
+     ],
      "published": "2021-08-23T10:15:07.230"
     }
    },
@@ -740,6 +1026,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.7.0"
+     ],
      "published": "2023-01-31T16:15:08.830"
     }
    },
@@ -762,6 +1051,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.7.0"
+      }
+     ],
      "published": "2023-01-31T16:15:08.977"
     }
    },
@@ -784,6 +1078,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.7.5",
+       "versionStartIncluding": "0.9.0"
+      }
+     ],
      "published": "2024-08-26T14:15:07.050"
     }
    }
@@ -808,6 +1108,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.1.4",
+       "versionStartIncluding": "1.0.18"
+      }
+     ],
      "published": "2023-03-07T18:15:09.247"
     }
    }
@@ -832,6 +1138,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.11.1"
+      }
+     ],
      "published": "2019-08-19T23:15:10.680"
     }
    },
@@ -854,6 +1165,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.1.0",
+      "1.10.0",
+      "1.11.0",
+      "1.11.1",
+      "1.11.2",
+      "1.2.0",
+      "1.3.0",
+      "1.4.0",
+      "1.5.0",
+      "1.6.0",
+      "1.7.0",
+      "1.7.1",
+      "1.8.0",
+      "1.9.0",
+      "1.9.1"
+     ],
      "published": "2019-10-09T16:15:14.687"
     }
    },
@@ -876,6 +1205,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.12.1"
+      }
+     ],
      "published": "2019-12-13T13:15:11.303"
     }
    },
@@ -898,6 +1232,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.12.1"
+      }
+     ],
      "published": "2019-12-13T13:15:11.383"
     }
    },
@@ -920,6 +1259,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.12.0"
+     ],
      "published": "2019-11-11T01:15:10.210"
     }
    },
@@ -942,6 +1284,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.12.1"
+      }
+     ],
      "published": "2019-12-13T13:15:11.443"
     }
    },
@@ -964,6 +1311,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.9.0"
+      }
+     ],
      "published": "2019-04-25T15:29:01.497"
     }
    },
@@ -986,6 +1338,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.9.0"
+      }
+     ],
      "published": "2019-04-25T16:29:01.200"
     }
    },
@@ -1008,6 +1365,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.14.1"
+      }
+     ],
      "published": "2020-04-15T02:15:14.000"
     }
    },
@@ -1030,6 +1392,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.13.2",
+      "1.14.2",
+      {
+       "versionEndIncluding": "1.12.4"
+      }
+     ],
      "published": "2020-07-01T14:15:14.340"
     }
    },
@@ -1052,6 +1421,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.13.2",
+      "1.14.2",
+      {
+       "versionEndIncluding": "1.12.4"
+      }
+     ],
      "published": "2020-07-01T15:15:12.923"
     }
    },
@@ -1074,6 +1450,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.13.2",
+      "1.14.2",
+      {
+       "versionEndIncluding": "1.12.4"
+      }
+     ],
      "published": "2020-07-01T15:15:12.983"
     }
    },
@@ -1096,6 +1479,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.12.6"
+      },
+      {
+       "versionEndExcluding": "1.13.4",
+       "versionStartIncluding": "1.13.0"
+      },
+      {
+       "versionEndExcluding": "1.14.4",
+       "versionStartIncluding": "1.14.0"
+      }
+     ],
      "published": "2020-07-14T22:15:10.937"
     }
    },
@@ -1118,6 +1514,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.12.7"
+      },
+      {
+       "versionEndExcluding": "1.13.4",
+       "versionStartIncluding": "1.13.0"
+      },
+      {
+       "versionEndExcluding": "1.14.4",
+       "versionStartIncluding": "1.14.0"
+      },
+      {
+       "versionEndExcluding": "1.15.1",
+       "versionStartIncluding": "1.15.0"
+      }
+     ],
      "published": "2020-10-01T17:15:13.337"
     }
    },
@@ -1140,6 +1553,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "3b5acb2",
+       "versionStartIncluding": "2d69e30"
+      }
+     ],
      "published": "2020-10-01T17:15:13.387"
     }
    },
@@ -1162,6 +1581,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.16.1"
+      }
+     ],
      "published": "2020-12-15T01:15:13.807"
     }
    },
@@ -1184,6 +1608,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.16.1"
+      }
+     ],
      "published": "2020-12-15T01:15:13.870"
     }
    },
@@ -1206,6 +1635,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.13.0"
+      }
+     ],
      "published": "2020-03-04T21:15:11.340"
     }
    },
@@ -1228,6 +1662,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.12.3"
+      },
+      {
+       "versionEndExcluding": "1.13.1",
+       "versionStartIncluding": "1.13.0"
+      }
+     ],
      "published": "2020-03-04T22:15:11.343"
     }
    },
@@ -1250,6 +1693,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.13.0"
+      }
+     ],
      "published": "2020-03-04T21:15:11.433"
     }
    },
@@ -1272,6 +1720,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.12.4"
+      },
+      {
+       "versionEndIncluding": "1.13.2",
+       "versionStartIncluding": "1.13.0"
+      },
+      {
+       "versionEndIncluding": "1.14.2",
+       "versionStartIncluding": "1.14.0"
+      }
+     ],
      "published": "2020-07-01T15:15:15.877"
     }
    },
@@ -1294,6 +1755,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.13.0"
+      }
+     ],
      "published": "2020-03-04T21:15:11.497"
     }
    },
@@ -1316,6 +1782,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.17.0"
+     ],
      "published": "2021-03-11T03:15:12.163"
     }
    },
@@ -1338,6 +1807,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.14.6",
+      "1.15.3",
+      "1.16.2",
+      "1.17.1"
+     ],
      "published": "2021-05-20T17:15:07.680"
     }
    },
@@ -1360,6 +1835,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.16.2",
+      "1.17.1"
+     ],
      "published": "2021-05-20T17:15:07.713"
     }
    },
@@ -1382,6 +1861,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.14.6",
+      "1.15.3",
+      "1.16.2",
+      "1.17.1"
+     ],
      "published": "2021-05-20T17:15:07.740"
     }
    },
@@ -1404,6 +1889,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.15.5"
+      },
+      {
+       "versionEndExcluding": "1.16.4",
+       "versionStartIncluding": "1.16.0"
+      },
+      {
+       "versionEndExcluding": "1.17.3",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.3",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-05-28T21:15:08.670"
     }
    },
@@ -1426,6 +1928,21 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.16.5",
+       "versionStartIncluding": "1.16.0"
+      },
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-08-24T21:15:06.970"
     }
    },
@@ -1448,6 +1965,21 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.16.5",
+       "versionStartIncluding": "1.16.0"
+      },
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-08-24T21:15:09.553"
     }
    },
@@ -1470,6 +2002,21 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.16.5",
+       "versionStartIncluding": "1.16.0"
+      },
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-08-24T21:15:09.823"
     }
    },
@@ -1492,6 +2039,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-08-24T21:15:09.947"
     }
    },
@@ -1514,6 +2068,21 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.16.5",
+       "versionStartIncluding": "1.16.0"
+      },
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-08-24T21:15:10.157"
     }
    },
@@ -1536,6 +2105,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.18.4"
+      }
+     ],
      "published": "2021-09-09T22:15:09.050"
     }
    },
@@ -1558,6 +2133,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      },
+      {
+       "versionEndIncluding": "1.16.4"
+      }
+     ],
      "published": "2021-09-09T22:15:09.773"
     }
    },
@@ -1580,6 +2169,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.19.0",
+      {
+       "versionEndExcluding": "1.16.5"
+      },
+      {
+       "versionEndExcluding": "1.17.4",
+       "versionStartIncluding": "1.17.0"
+      },
+      {
+       "versionEndExcluding": "1.18.4",
+       "versionStartIncluding": "1.18.0"
+      }
+     ],
      "published": "2021-09-09T23:15:13.980"
     }
    },
@@ -1602,6 +2205,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      },
+      {
+       "versionEndExcluding": "1.21.1",
+       "versionStartIncluding": "1.21.0"
+      }
+     ],
      "published": "2022-02-22T23:15:10.813"
     }
    },
@@ -1624,6 +2244,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      },
+      {
+       "versionEndExcluding": "1.21.1",
+       "versionStartIncluding": "1.21.0"
+      }
+     ],
      "published": "2022-02-22T23:15:10.890"
     }
    },
@@ -1646,6 +2283,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      },
+      {
+       "versionEndExcluding": "1.21.1",
+       "versionStartIncluding": "1.21.0"
+      }
+     ],
      "published": "2022-02-22T23:15:10.957"
     }
    },
@@ -1668,6 +2322,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6",
+       "versionStartIncluding": "1.7.0"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      },
+      {
+       "versionEndExcluding": "1.21.1",
+       "versionStartIncluding": "1.21.0"
+      }
+     ],
      "published": "2022-02-22T23:15:11.103"
     }
    },
@@ -1690,6 +2362,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      },
+      {
+       "versionEndExcluding": "1.21.1",
+       "versionStartIncluding": "1.21.0"
+      }
+     ],
      "published": "2022-02-22T23:15:11.163"
     }
    },
@@ -1712,6 +2401,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.20.2"
+      }
+     ],
      "published": "2022-02-22T23:15:11.223"
     }
    },
@@ -1734,6 +2428,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.18.6"
+      },
+      {
+       "versionEndExcluding": "1.19.3",
+       "versionStartIncluding": "1.19.0"
+      },
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      }
+     ],
      "published": "2022-02-22T23:15:11.277"
     }
    },
@@ -1756,6 +2463,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.21.0",
+      {
+       "versionEndExcluding": "1.20.2",
+       "versionStartIncluding": "1.20.0"
+      }
+     ],
      "published": "2022-02-22T23:15:11.337"
     }
    },
@@ -1778,6 +2492,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.1"
+      }
+     ],
      "published": "2022-06-09T19:15:10.450"
     }
    },
@@ -1800,6 +2519,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.1"
+      }
+     ],
      "published": "2022-06-09T20:15:08.000"
     }
    },
@@ -1822,6 +2546,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.1"
+      }
+     ],
      "published": "2022-06-09T20:15:08.077"
     }
    },
@@ -1844,6 +2573,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.1"
+      }
+     ],
      "published": "2022-06-09T20:15:08.140"
     }
    },
@@ -1866,6 +2600,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.1"
+      }
+     ],
      "published": "2022-06-09T20:15:08.197"
     }
    },
@@ -1888,6 +2627,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T16:15:07.343"
     }
    },
@@ -1910,6 +2666,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T18:15:07.083"
     }
    },
@@ -1932,6 +2705,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T19:15:07.150"
     }
    },
@@ -1954,6 +2744,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T19:15:07.217"
     }
    },
@@ -1976,6 +2783,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T20:15:07.463"
     }
    },
@@ -1998,6 +2822,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.22.9"
+      },
+      {
+       "versionEndExcluding": "1.23.6",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.4",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.3",
+       "versionStartIncluding": "1.25.0"
+      }
+     ],
      "published": "2023-04-04T20:15:07.520"
     }
    },
@@ -2020,6 +2861,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.23.12",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.10",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.9",
+       "versionStartIncluding": "1.25.0"
+      },
+      {
+       "versionEndExcluding": "1.26.4",
+       "versionStartIncluding": "1.26.0"
+      }
+     ],
      "published": "2023-07-25T18:15:10.993"
     }
    },
@@ -2042,6 +2901,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.23.12",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.10",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.9",
+       "versionStartIncluding": "1.25.0"
+      },
+      {
+       "versionEndExcluding": "1.26.4",
+       "versionStartIncluding": "1.26.0"
+      }
+     ],
      "published": "2023-07-25T19:15:11.050"
     }
    },
@@ -2064,6 +2941,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.23.12",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.10",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.9",
+       "versionStartIncluding": "1.25.0"
+      },
+      {
+       "versionEndExcluding": "1.26.4",
+       "versionStartIncluding": "1.26.0"
+      }
+     ],
      "published": "2023-07-25T19:15:11.153"
     }
    },
@@ -2086,6 +2981,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.23.12",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.24.10",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.9",
+       "versionStartIncluding": "1.25.0"
+      },
+      {
+       "versionEndExcluding": "1.26.4",
+       "versionStartIncluding": "1.26.0"
+      }
+     ],
      "published": "2023-07-25T19:15:11.240"
     }
    },
@@ -2108,6 +3021,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.23.11"
+      },
+      {
+       "versionEndExcluding": "1.24.9",
+       "versionStartIncluding": "1.24.0"
+      },
+      {
+       "versionEndExcluding": "1.25.8",
+       "versionStartIncluding": "1.25.0"
+      },
+      {
+       "versionEndExcluding": "1.26.3",
+       "versionStartIncluding": "1.26.0"
+      }
+     ],
      "published": "2023-07-13T21:15:08.880"
     }
    },
@@ -2130,6 +3060,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.24.10",
+      "1.25.9",
+      "1.26.4",
+      "1.27.0"
+     ],
      "published": "2023-10-10T14:15:10.883"
     }
    },
@@ -2152,6 +3088,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.7",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.27.3",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.1",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.1",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-02-09T23:15:08.747"
     }
    },
@@ -2174,6 +3128,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.7",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.27.3",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.1",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.1",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-02-09T23:15:08.977"
     }
    },
@@ -2196,6 +3168,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.7",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.27.3",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.1",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.1",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-02-09T23:15:09.223"
     }
    },
@@ -2218,6 +3208,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.7",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.27.3",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.1",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.1",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-02-09T23:15:09.437"
     }
    },
@@ -2240,6 +3248,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:33.440"
     }
    },
@@ -2262,6 +3287,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.7",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.27.3",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.1",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.1",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-02-09T23:15:09.647"
     }
    },
@@ -2284,6 +3327,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.29.0",
+      "1.29.1"
+     ],
      "published": "2024-04-04T15:15:38.207"
     }
    },
@@ -2306,6 +3353,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.8"
+      },
+      {
+       "versionEndExcluding": "1.27.4",
+       "versionStartIncluding": "1.27.0"
+      },
+      {
+       "versionEndExcluding": "1.28.2",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.3",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-04-04T20:15:08.983"
     }
    },
@@ -2328,6 +3392,21 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.30.0",
+      {
+       "versionEndExcluding": "1.27.5",
+       "versionStartIncluding": "1.13.0"
+      },
+      {
+       "versionEndExcluding": "1.28.3",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.4",
+       "versionStartIncluding": "1.29.0"
+      }
+     ],
      "published": "2024-04-18T15:15:30.670"
     }
    },
@@ -2350,6 +3429,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:33.773"
     }
    },
@@ -2372,6 +3468,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:33.987"
     }
    },
@@ -2394,6 +3507,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6",
+       "versionStartIncluding": "1.18.0"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:34.220"
     }
    },
@@ -2416,6 +3547,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:34.530"
     }
    },
@@ -2438,6 +3586,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:34.743"
     }
    },
@@ -2460,6 +3622,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.27.6"
+      },
+      {
+       "versionEndExcluding": "1.28.4",
+       "versionStartIncluding": "1.28.0"
+      },
+      {
+       "versionEndExcluding": "1.29.5",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.2",
+       "versionStartIncluding": "1.30.0"
+      }
+     ],
      "published": "2024-06-04T21:15:34.977"
     }
    },
@@ -2482,6 +3661,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.27.6",
+      "1.28.4",
+      "1.29.6",
+      "1.30.3"
+     ],
      "published": "2024-07-01T21:15:04.520"
     }
    },
@@ -2504,6 +3689,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.28.7"
+      },
+      {
+       "versionEndExcluding": "1.29.9",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.6",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.2",
+       "versionStartIncluding": "1.31.0"
+      }
+     ],
      "published": "2024-09-20T00:15:02.293"
     }
    },
@@ -2526,6 +3728,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.31.2",
+       "versionStartIncluding": "1.31.0"
+      }
+     ],
      "published": "2024-09-20T00:15:02.520"
     }
    },
@@ -2548,6 +3756,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.28.7"
+      },
+      {
+       "versionEndExcluding": "1.29.9",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.6",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.2",
+       "versionStartIncluding": "1.31.0"
+      }
+     ],
      "published": "2024-09-20T00:15:02.733"
     }
    },
@@ -2570,6 +3795,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.29.9",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.6",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.2",
+       "versionStartIncluding": "1.31.0"
+      }
+     ],
      "published": "2024-09-20T00:15:02.930"
     }
    },
@@ -2592,6 +3831,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.28.7"
+      },
+      {
+       "versionEndExcluding": "1.29.9",
+       "versionStartIncluding": "1.29.0"
+      },
+      {
+       "versionEndExcluding": "1.30.6",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.2",
+       "versionStartIncluding": "1.31.0"
+      }
+     ],
      "published": "2024-09-20T00:15:03.153"
     }
    },
@@ -2614,6 +3870,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.30.8",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.4",
+       "versionStartIncluding": "1.31.0"
+      },
+      {
+       "versionEndExcluding": "1.32.2",
+       "versionStartIncluding": "1.32.0"
+      }
+     ],
      "published": "2024-12-18T20:15:24.127"
     }
    },
@@ -2636,6 +3906,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.29.12"
+      },
+      {
+       "versionEndExcluding": "1.30.9",
+       "versionStartIncluding": "1.30.0"
+      },
+      {
+       "versionEndExcluding": "1.31.5",
+       "versionStartIncluding": "1.31.0"
+      },
+      {
+       "versionEndExcluding": "1.32.3",
+       "versionStartIncluding": "1.32.0"
+      }
+     ],
      "published": "2024-12-18T20:15:24.290"
     }
    },
@@ -2658,6 +3945,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.31.5",
+       "versionStartIncluding": "1.31.0"
+      },
+      {
+       "versionEndIncluding": "1.32.3",
+       "versionStartIncluding": "1.32.0"
+      }
+     ],
      "published": "2024-12-18T20:15:24.433"
     }
    },
@@ -2680,6 +3977,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.33.0",
+      {
+       "versionEndExcluding": "1.30.10"
+      },
+      {
+       "versionEndExcluding": "1.31.6",
+       "versionStartIncluding": "1.31.0"
+      },
+      {
+       "versionEndExcluding": "1.32.4",
+       "versionStartIncluding": "1.32.0"
+      }
+     ],
      "published": "2025-03-21T15:15:43.290"
     }
    },
@@ -2702,6 +4013,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.34.0",
+      {
+       "versionEndExcluding": "1.31.8"
+      },
+      {
+       "versionEndExcluding": "1.32.6",
+       "versionStartIncluding": "1.32.0"
+      },
+      {
+       "versionEndExcluding": "1.33.3",
+       "versionStartIncluding": "1.33.0"
+      }
+     ],
      "published": "2025-05-07T22:15:21.170"
     }
    },
@@ -2724,6 +4049,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.35.0",
+      {
+       "versionEndExcluding": "1.34.5",
+       "versionStartIncluding": "1.34.0"
+      }
+     ],
      "published": "2025-09-03T00:15:30.067"
     }
    },
@@ -2746,6 +4078,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.35.0",
+      {
+       "versionEndExcluding": "1.32.10"
+      },
+      {
+       "versionEndExcluding": "1.34.5",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndIncluding": "1.33.7",
+       "versionStartIncluding": "1.33.0"
+      }
+     ],
      "published": "2025-09-03T20:15:33.697"
     }
    },
@@ -2768,6 +4114,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.36.0",
+      {
+       "versionEndExcluding": "1.33.11"
+      },
+      {
+       "versionEndExcluding": "1.34.9",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.35.5",
+       "versionStartIncluding": "1.35.0"
+      }
+     ],
      "published": "2025-10-16T18:15:39.583"
     }
    },
@@ -2790,6 +4150,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.33.12"
+      },
+      {
+       "versionEndExcluding": "1.34.10",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.35.6",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.2",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2025-10-16T22:15:31.527"
     }
    },
@@ -2812,6 +4189,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.33.13"
+      },
+      {
+       "versionEndExcluding": "1.34.11",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.35.7",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.3",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2025-12-03T18:15:46.863"
     }
    },
@@ -2834,6 +4228,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.33.13"
+      },
+      {
+       "versionEndExcluding": "1.34.11",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.35.7",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.3",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2025-12-03T18:15:47.037"
     }
    },
@@ -2856,6 +4267,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.33.13"
+      },
+      {
+       "versionEndExcluding": "1.34.11",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.35.7",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.3",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2025-12-03T19:15:58.010"
     }
    },
@@ -2878,6 +4306,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.37.8"
+      },
+      {
+       "versionEndExcluding": "1.38.6",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.3",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-10-22T14:17:37.190"
     }
    },
@@ -2900,6 +4341,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.37.0",
+      {
+       "versionEndExcluding": "1.34.13"
+      },
+      {
+       "versionEndExcluding": "1.35.8",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.5",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2026-03-10T20:16:35.707"
     }
    },
@@ -2922,6 +4377,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.37.0",
+      {
+       "versionEndExcluding": "1.34.13"
+      },
+      {
+       "versionEndExcluding": "1.35.8",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.5",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2026-03-10T20:16:35.880"
     }
    },
@@ -2944,6 +4413,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.37.0",
+      {
+       "versionEndExcluding": "1.34.13"
+      },
+      {
+       "versionEndExcluding": "1.35.8",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.5",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2026-03-10T20:16:36.030"
     }
    },
@@ -2966,6 +4449,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.37.0",
+      {
+       "versionEndExcluding": "1.34.13"
+      },
+      {
+       "versionEndExcluding": "1.35.8",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.5",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2026-03-10T20:16:36.183"
     }
    },
@@ -2988,6 +4485,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.37.0",
+      {
+       "versionEndExcluding": "1.34.13"
+      },
+      {
+       "versionEndExcluding": "1.35.8",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.5",
+       "versionStartIncluding": "1.36.0"
+      }
+     ],
      "published": "2026-03-10T20:16:36.360"
     }
    },
@@ -3010,6 +4521,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.26.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:58.673"
     }
    },
@@ -3032,6 +4561,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T19:16:40.853"
     }
    },
@@ -3054,6 +4597,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:58.957"
     }
    },
@@ -3076,6 +4637,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T19:16:41.173"
     }
    },
@@ -3098,6 +4669,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.18.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.087"
     }
    },
@@ -3120,6 +4709,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.220"
     }
    },
@@ -3142,6 +4749,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.38.0",
+      {
+       "versionEndExcluding": "1.35.11"
+      },
+      {
+       "versionEndExcluding": "1.36.7",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.3",
+       "versionStartIncluding": "1.37.0"
+      }
+     ],
      "published": "2026-06-17T18:18:02.643"
     }
    },
@@ -3164,6 +4785,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.11",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.7",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.3",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.1",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.350"
     }
    },
@@ -3186,6 +4825,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.480"
     }
    },
@@ -3208,6 +4864,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.18.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.630"
     }
    },
@@ -3230,6 +4904,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.23.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.767"
     }
    },
@@ -3252,6 +4944,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T19:16:41.590"
     }
    },
@@ -3274,6 +4976,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:16:59.897"
     }
    },
@@ -3296,6 +5015,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:25.463"
     }
    },
@@ -3318,6 +5054,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.34.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:17:00.027"
     }
    },
@@ -3340,6 +5094,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.35.13",
+       "versionStartIncluding": "1.35.0"
+      },
+      {
+       "versionEndExcluding": "1.36.9",
+       "versionStartIncluding": "1.36.0"
+      },
+      {
+       "versionEndExcluding": "1.37.5",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.3",
+       "versionStartIncluding": "1.38.0"
+      }
+     ],
      "published": "2026-06-26T18:17:00.173"
     }
    },
@@ -3362,6 +5134,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:25.970"
     }
    },
@@ -3384,6 +5173,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T21:17:09.207"
     }
    },
@@ -3406,6 +5212,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:27.647"
     }
    },
@@ -3428,6 +5251,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:27.820"
     }
    },
@@ -3450,6 +5290,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.040"
     }
    },
@@ -3472,6 +5329,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.230"
     }
    },
@@ -3494,6 +5368,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.397"
     }
    },
@@ -3516,6 +5407,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.567"
     }
    },
@@ -3538,6 +5446,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.733"
     }
    },
@@ -3560,6 +5485,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T21:17:09.473"
     }
    },
@@ -3582,6 +5524,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T20:17:28.900"
     }
    },
@@ -3604,6 +5563,23 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.36.10"
+      },
+      {
+       "versionEndExcluding": "1.37.6",
+       "versionStartIncluding": "1.37.0"
+      },
+      {
+       "versionEndExcluding": "1.38.4",
+       "versionStartIncluding": "1.38.0"
+      },
+      {
+       "versionEndExcluding": "1.39.1",
+       "versionStartIncluding": "1.39.0"
+      }
+     ],
      "published": "2026-09-21T21:17:09.637"
     }
    }
@@ -3629,6 +5605,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "0.5.38",
+       "versionStartIncluding": "0.1.0"
+      },
+      {
+       "versionEndExcluding": "0.6.39",
+       "versionStartIncluding": "0.6.0"
+      },
+      {
+       "versionEndExcluding": "0.7.62",
+       "versionStartIncluding": "0.7.0"
+      },
+      {
+       "versionEndExcluding": "0.8.15",
+       "versionStartIncluding": "0.8.0"
+      }
+     ],
      "published": "2009-09-15T22:30:00.233"
     }
    },
@@ -3651,6 +5645,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "0.8.22",
+       "versionStartIncluding": "0.1.0"
+      }
+     ],
      "published": "2009-11-09T17:30:00.407"
     }
    },
@@ -3674,6 +5674,290 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.1.0",
+      "0.1.1",
+      "0.1.10",
+      "0.1.11",
+      "0.1.12",
+      "0.1.13",
+      "0.1.14",
+      "0.1.15",
+      "0.1.16",
+      "0.1.17",
+      "0.1.18",
+      "0.1.19",
+      "0.1.2",
+      "0.1.20",
+      "0.1.21",
+      "0.1.22",
+      "0.1.23",
+      "0.1.24",
+      "0.1.25",
+      "0.1.26",
+      "0.1.27",
+      "0.1.28",
+      "0.1.29",
+      "0.1.3",
+      "0.1.30",
+      "0.1.31",
+      "0.1.32",
+      "0.1.33",
+      "0.1.34",
+      "0.1.35",
+      "0.1.36",
+      "0.1.37",
+      "0.1.38",
+      "0.1.39",
+      "0.1.4",
+      "0.1.40",
+      "0.1.41",
+      "0.1.42",
+      "0.1.43",
+      "0.1.44",
+      "0.1.45",
+      "0.1.5",
+      "0.1.6",
+      "0.1.7",
+      "0.1.8",
+      "0.1.9",
+      "0.2.0",
+      "0.2.1",
+      "0.2.2",
+      "0.2.3",
+      "0.2.4",
+      "0.2.5",
+      "0.2.6",
+      "0.3.0",
+      "0.3.1",
+      "0.3.10",
+      "0.3.11",
+      "0.3.12",
+      "0.3.13",
+      "0.3.14",
+      "0.3.15",
+      "0.3.16",
+      "0.3.17",
+      "0.3.18",
+      "0.3.19",
+      "0.3.2",
+      "0.3.20",
+      "0.3.21",
+      "0.3.22",
+      "0.3.23",
+      "0.3.24",
+      "0.3.25",
+      "0.3.26",
+      "0.3.27",
+      "0.3.28",
+      "0.3.29",
+      "0.3.3",
+      "0.3.30",
+      "0.3.31",
+      "0.3.32",
+      "0.3.33",
+      "0.3.34",
+      "0.3.35",
+      "0.3.36",
+      "0.3.37",
+      "0.3.38",
+      "0.3.39",
+      "0.3.4",
+      "0.3.40",
+      "0.3.41",
+      "0.3.42",
+      "0.3.43",
+      "0.3.44",
+      "0.3.45",
+      "0.3.46",
+      "0.3.47",
+      "0.3.48",
+      "0.3.49",
+      "0.3.5",
+      "0.3.50",
+      "0.3.51",
+      "0.3.52",
+      "0.3.53",
+      "0.3.54",
+      "0.3.55",
+      "0.3.56",
+      "0.3.57",
+      "0.3.58",
+      "0.3.59",
+      "0.3.6",
+      "0.3.60",
+      "0.3.61",
+      "0.3.7",
+      "0.3.8",
+      "0.3.9",
+      "0.4.0",
+      "0.4.1",
+      "0.4.10",
+      "0.4.11",
+      "0.4.12",
+      "0.4.13",
+      "0.4.2",
+      "0.4.3",
+      "0.4.4",
+      "0.4.5",
+      "0.4.6",
+      "0.4.7",
+      "0.4.8",
+      "0.4.9",
+      "0.5.0",
+      "0.5.1",
+      "0.5.10",
+      "0.5.11",
+      "0.5.12",
+      "0.5.13",
+      "0.5.14",
+      "0.5.15",
+      "0.5.16",
+      "0.5.17",
+      "0.5.18",
+      "0.5.19",
+      "0.5.2",
+      "0.5.20",
+      "0.5.21",
+      "0.5.22",
+      "0.5.23",
+      "0.5.24",
+      "0.5.25",
+      "0.5.26",
+      "0.5.27",
+      "0.5.28",
+      "0.5.29",
+      "0.5.3",
+      "0.5.30",
+      "0.5.31",
+      "0.5.32",
+      "0.5.33",
+      "0.5.34",
+      "0.5.35",
+      "0.5.36",
+      "0.5.37",
+      "0.5.4",
+      "0.5.5",
+      "0.5.6",
+      "0.5.7",
+      "0.5.8",
+      "0.5.9",
+      "0.6.0",
+      "0.6.1",
+      "0.6.10",
+      "0.6.11",
+      "0.6.12",
+      "0.6.13",
+      "0.6.14",
+      "0.6.15",
+      "0.6.17",
+      "0.6.18",
+      "0.6.19",
+      "0.6.2",
+      "0.6.20",
+      "0.6.21",
+      "0.6.22",
+      "0.6.23",
+      "0.6.24",
+      "0.6.25",
+      "0.6.26",
+      "0.6.27",
+      "0.6.28",
+      "0.6.29",
+      "0.6.3",
+      "0.6.30",
+      "0.6.31",
+      "0.6.32",
+      "0.6.33",
+      "0.6.34",
+      "0.6.35",
+      "0.6.36",
+      "0.6.37",
+      "0.6.38",
+      "0.6.4",
+      "0.6.5",
+      "0.6.6",
+      "0.6.7",
+      "0.6.8",
+      "0.6.9",
+      "0.7.0",
+      "0.7.1",
+      "0.7.10",
+      "0.7.11",
+      "0.7.12",
+      "0.7.13",
+      "0.7.14",
+      "0.7.15",
+      "0.7.16",
+      "0.7.17",
+      "0.7.18",
+      "0.7.19",
+      "0.7.2",
+      "0.7.20",
+      "0.7.21",
+      "0.7.22",
+      "0.7.23",
+      "0.7.24",
+      "0.7.25",
+      "0.7.26",
+      "0.7.27",
+      "0.7.28",
+      "0.7.29",
+      "0.7.3",
+      "0.7.30",
+      "0.7.31",
+      "0.7.32",
+      "0.7.33",
+      "0.7.34",
+      "0.7.35",
+      "0.7.36",
+      "0.7.37",
+      "0.7.38",
+      "0.7.39",
+      "0.7.4",
+      "0.7.40",
+      "0.7.41",
+      "0.7.42",
+      "0.7.43",
+      "0.7.44",
+      "0.7.45",
+      "0.7.46",
+      "0.7.47",
+      "0.7.48",
+      "0.7.49",
+      "0.7.5",
+      "0.7.50",
+      "0.7.51",
+      "0.7.52",
+      "0.7.53",
+      "0.7.54",
+      "0.7.55",
+      "0.7.56",
+      "0.7.57",
+      "0.7.58",
+      "0.7.59",
+      "0.7.6",
+      "0.7.60",
+      "0.7.61",
+      "0.7.7",
+      "0.7.8",
+      "0.7.9",
+      "0.8.0",
+      "0.8.1",
+      "0.8.10",
+      "0.8.11",
+      "0.8.12",
+      "0.8.13",
+      "0.8.14",
+      "0.8.2",
+      "0.8.3",
+      "0.8.4",
+      "0.8.5",
+      "0.8.6",
+      "0.8.7",
+      "0.8.8",
+      "0.8.9"
+     ],
      "published": "2009-11-24T17:30:00.377"
     }
    },
@@ -3697,6 +5981,294 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.1.0",
+      "0.1.1",
+      "0.1.10",
+      "0.1.11",
+      "0.1.12",
+      "0.1.13",
+      "0.1.14",
+      "0.1.15",
+      "0.1.16",
+      "0.1.17",
+      "0.1.18",
+      "0.1.19",
+      "0.1.2",
+      "0.1.20",
+      "0.1.21",
+      "0.1.22",
+      "0.1.23",
+      "0.1.24",
+      "0.1.25",
+      "0.1.26",
+      "0.1.27",
+      "0.1.28",
+      "0.1.29",
+      "0.1.3",
+      "0.1.30",
+      "0.1.31",
+      "0.1.32",
+      "0.1.33",
+      "0.1.34",
+      "0.1.35",
+      "0.1.36",
+      "0.1.37",
+      "0.1.38",
+      "0.1.39",
+      "0.1.4",
+      "0.1.40",
+      "0.1.41",
+      "0.1.42",
+      "0.1.43",
+      "0.1.44",
+      "0.1.45",
+      "0.1.5",
+      "0.1.6",
+      "0.1.7",
+      "0.1.8",
+      "0.1.9",
+      "0.2.0",
+      "0.2.1",
+      "0.2.2",
+      "0.2.3",
+      "0.2.4",
+      "0.2.5",
+      "0.2.6",
+      "0.3.0",
+      "0.3.1",
+      "0.3.10",
+      "0.3.11",
+      "0.3.12",
+      "0.3.13",
+      "0.3.14",
+      "0.3.15",
+      "0.3.16",
+      "0.3.17",
+      "0.3.18",
+      "0.3.19",
+      "0.3.2",
+      "0.3.20",
+      "0.3.21",
+      "0.3.22",
+      "0.3.23",
+      "0.3.24",
+      "0.3.25",
+      "0.3.26",
+      "0.3.27",
+      "0.3.28",
+      "0.3.29",
+      "0.3.3",
+      "0.3.30",
+      "0.3.31",
+      "0.3.32",
+      "0.3.33",
+      "0.3.34",
+      "0.3.35",
+      "0.3.36",
+      "0.3.37",
+      "0.3.38",
+      "0.3.39",
+      "0.3.4",
+      "0.3.40",
+      "0.3.41",
+      "0.3.42",
+      "0.3.43",
+      "0.3.44",
+      "0.3.45",
+      "0.3.46",
+      "0.3.47",
+      "0.3.48",
+      "0.3.49",
+      "0.3.5",
+      "0.3.50",
+      "0.3.51",
+      "0.3.52",
+      "0.3.53",
+      "0.3.54",
+      "0.3.55",
+      "0.3.56",
+      "0.3.57",
+      "0.3.58",
+      "0.3.59",
+      "0.3.6",
+      "0.3.60",
+      "0.3.61",
+      "0.3.7",
+      "0.3.8",
+      "0.3.9",
+      "0.4.0",
+      "0.4.1",
+      "0.4.10",
+      "0.4.11",
+      "0.4.12",
+      "0.4.13",
+      "0.4.2",
+      "0.4.3",
+      "0.4.4",
+      "0.4.5",
+      "0.4.6",
+      "0.4.7",
+      "0.4.8",
+      "0.4.9",
+      "0.5.0",
+      "0.5.1",
+      "0.5.10",
+      "0.5.11",
+      "0.5.12",
+      "0.5.13",
+      "0.5.14",
+      "0.5.15",
+      "0.5.16",
+      "0.5.17",
+      "0.5.18",
+      "0.5.19",
+      "0.5.2",
+      "0.5.20",
+      "0.5.21",
+      "0.5.22",
+      "0.5.23",
+      "0.5.24",
+      "0.5.25",
+      "0.5.26",
+      "0.5.27",
+      "0.5.28",
+      "0.5.29",
+      "0.5.3",
+      "0.5.30",
+      "0.5.31",
+      "0.5.32",
+      "0.5.33",
+      "0.5.34",
+      "0.5.35",
+      "0.5.36",
+      "0.5.37",
+      "0.5.4",
+      "0.5.5",
+      "0.5.6",
+      "0.5.7",
+      "0.5.8",
+      "0.5.9",
+      "0.6.0",
+      "0.6.1",
+      "0.6.10",
+      "0.6.11",
+      "0.6.12",
+      "0.6.13",
+      "0.6.14",
+      "0.6.15",
+      "0.6.17",
+      "0.6.18",
+      "0.6.19",
+      "0.6.2",
+      "0.6.20",
+      "0.6.21",
+      "0.6.22",
+      "0.6.23",
+      "0.6.24",
+      "0.6.25",
+      "0.6.26",
+      "0.6.27",
+      "0.6.28",
+      "0.6.29",
+      "0.6.3",
+      "0.6.30",
+      "0.6.31",
+      "0.6.32",
+      "0.6.33",
+      "0.6.34",
+      "0.6.35",
+      "0.6.36",
+      "0.6.37",
+      "0.6.38",
+      "0.6.4",
+      "0.6.5",
+      "0.6.6",
+      "0.6.7",
+      "0.6.8",
+      "0.6.9",
+      "0.7.0",
+      "0.7.1",
+      "0.7.10",
+      "0.7.11",
+      "0.7.12",
+      "0.7.13",
+      "0.7.14",
+      "0.7.15",
+      "0.7.16",
+      "0.7.17",
+      "0.7.18",
+      "0.7.19",
+      "0.7.2",
+      "0.7.20",
+      "0.7.21",
+      "0.7.22",
+      "0.7.23",
+      "0.7.24",
+      "0.7.25",
+      "0.7.26",
+      "0.7.27",
+      "0.7.28",
+      "0.7.29",
+      "0.7.3",
+      "0.7.30",
+      "0.7.31",
+      "0.7.32",
+      "0.7.33",
+      "0.7.34",
+      "0.7.35",
+      "0.7.36",
+      "0.7.37",
+      "0.7.38",
+      "0.7.39",
+      "0.7.4",
+      "0.7.40",
+      "0.7.41",
+      "0.7.42",
+      "0.7.43",
+      "0.7.44",
+      "0.7.45",
+      "0.7.46",
+      "0.7.47",
+      "0.7.48",
+      "0.7.49",
+      "0.7.5",
+      "0.7.50",
+      "0.7.51",
+      "0.7.52",
+      "0.7.53",
+      "0.7.54",
+      "0.7.55",
+      "0.7.56",
+      "0.7.57",
+      "0.7.58",
+      "0.7.59",
+      "0.7.6",
+      "0.7.60",
+      "0.7.61",
+      "0.7.7",
+      "0.7.8",
+      "0.7.9",
+      "0.8.0",
+      "0.8.1",
+      "0.8.10",
+      "0.8.11",
+      "0.8.12",
+      "0.8.13",
+      "0.8.14",
+      "0.8.15",
+      "0.8.2",
+      "0.8.3",
+      "0.8.4",
+      "0.8.5",
+      "0.8.6",
+      "0.8.7",
+      "0.8.8",
+      "0.8.9",
+      {
+       "versionEndIncluding": "0.7.62"
+      }
+     ],
      "published": "2009-11-24T17:30:00.437"
     }
    },
@@ -3720,6 +6292,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.7.64"
+     ],
      "published": "2010-01-13T20:30:00.357"
     }
    },
@@ -3743,6 +6318,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "0.7.66",
+       "versionStartIncluding": "0.7.52"
+      },
+      {
+       "versionEndIncluding": "0.8.39",
+       "versionStartIncluding": "0.8.0"
+      }
+     ],
      "published": "2010-06-15T14:04:24.313"
     }
    },
@@ -3766,6 +6351,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "0.7.67",
+       "versionStartIncluding": "0.7.52"
+      },
+      {
+       "versionEndIncluding": "0.8.40",
+       "versionStartIncluding": "0.8.0"
+      }
+     ],
      "published": "2010-06-15T14:04:24.420"
     }
    },
@@ -3789,6 +6384,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "0.9.2"
+      }
+     ],
      "published": "2010-12-06T21:05:48.687"
     }
    },
@@ -3812,6 +6412,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.10",
+       "versionStartIncluding": "0.6.18"
+      },
+      {
+       "versionEndIncluding": "1.1.7",
+       "versionStartIncluding": "1.1.0"
+      }
+     ],
      "published": "2011-12-08T20:55:01.000"
     }
    },
@@ -3835,6 +6445,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.3.0",
+      {
+       "versionEndExcluding": "1.2.1",
+       "versionStartIncluding": "0.7.52"
+      }
+     ],
      "published": "2012-07-26T19:55:00.980"
     }
    },
@@ -3857,6 +6474,18 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.7.61",
+      "0.7.62",
+      "0.7.64",
+      "0.7.65",
+      "0.7.66",
+      "0.8.33",
+      "0.8.35",
+      "0.8.36",
+      "0.8.40",
+      "1.2.6"
+     ],
      "published": "2019-11-19T16:15:11.070"
     }
    },
@@ -3880,6 +6509,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.14",
+       "versionStartIncluding": "0.1.0"
+      },
+      {
+       "versionEndExcluding": "1.1.17",
+       "versionStartIncluding": "1.1.0"
+      }
+     ],
      "published": "2012-04-17T21:55:01.227"
     }
    },
@@ -3903,6 +6542,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.0.14",
+       "versionStartIncluding": "1.0.7"
+      },
+      {
+       "versionEndIncluding": "1.1.18",
+       "versionStartIncluding": "1.1.3"
+      }
+     ],
      "published": "2012-04-17T21:55:01.353"
     }
    },
@@ -3926,6 +6575,61 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.2",
+      "1.0.3",
+      "1.0.4",
+      "1.0.5",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.1.0",
+      "1.1.1",
+      "1.1.10",
+      "1.1.11",
+      "1.1.12",
+      "1.1.13",
+      "1.1.14",
+      "1.1.15",
+      "1.1.16",
+      "1.1.17",
+      "1.1.18",
+      "1.1.19",
+      "1.1.2",
+      "1.1.3",
+      "1.1.4",
+      "1.1.5",
+      "1.1.6",
+      "1.1.7",
+      "1.1.8",
+      "1.1.9",
+      "1.2.0",
+      "1.3.0",
+      "1.3.1",
+      "1.3.10",
+      "1.3.11",
+      "1.3.12",
+      "1.3.2",
+      "1.3.3",
+      "1.3.4",
+      "1.3.5",
+      "1.3.6",
+      "1.3.7",
+      "1.3.8",
+      "1.3.9",
+      {
+       "versionEndIncluding": "1.3.13"
+      }
+     ],
      "published": "2013-10-27T00:55:03.713"
     }
    },
@@ -3949,6 +6653,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.4.0",
+       "versionStartIncluding": "1.3.9"
+      }
+     ],
      "published": "2013-07-20T03:37:20.730"
     }
    },
@@ -3972,6 +6682,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.2.8",
+       "versionStartIncluding": "1.1.4"
+      },
+      {
+       "versionEndIncluding": "1.4.0",
+       "versionStartIncluding": "1.3.9"
+      }
+     ],
      "published": "2013-07-20T03:37:25.247"
     }
    },
@@ -3995,6 +6715,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.4.4",
+       "versionStartIncluding": "0.8.41"
+      },
+      {
+       "versionEndIncluding": "1.5.6",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2013-11-23T18:55:04.687"
     }
    },
@@ -4018,6 +6748,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.10"
+     ],
      "published": "2014-04-29T14:38:49.920"
     }
    },
@@ -4041,6 +6774,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.4.7",
+       "versionStartIncluding": "1.3.15"
+      },
+      {
+       "versionEndIncluding": "1.5.11",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2014-03-28T15:55:08.607"
     }
    },
@@ -4064,6 +6807,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.1",
+       "versionStartIncluding": "1.5.6"
+      },
+      {
+       "versionEndExcluding": "1.7.4",
+       "versionStartIncluding": "1.7.0"
+      }
+     ],
      "published": "2014-12-29T20:59:03.943"
     }
    },
@@ -4087,6 +6840,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.2",
+       "versionStartIncluding": "0.5.6"
+      },
+      {
+       "versionEndExcluding": "1.7.5",
+       "versionStartIncluding": "1.7.0"
+      }
+     ],
      "published": "2014-12-08T11:59:03.390"
     }
    },
@@ -4109,6 +6872,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.8.1",
+       "versionStartIncluding": "0.6.18"
+      },
+      {
+       "versionEndExcluding": "1.9.10",
+       "versionStartIncluding": "1.9.0"
+      }
+     ],
      "published": "2016-02-15T19:59:00.107"
     }
    },
@@ -4131,6 +6904,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.9.10",
+       "versionStartIncluding": "1.9.0"
+      },
+      {
+       "versionEndIncluding": "1.8.0",
+       "versionStartIncluding": "0.6.18"
+      }
+     ],
      "published": "2016-02-15T19:59:01.157"
     }
    },
@@ -4153,6 +6936,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.8.1",
+       "versionStartIncluding": "0.6.18"
+      },
+      {
+       "versionEndExcluding": "1.9.10",
+       "versionStartIncluding": "1.9.0"
+      }
+     ],
      "published": "2016-02-15T19:59:02.123"
     }
    },
@@ -4175,6 +6968,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.10.0"
+      },
+      {
+       "versionEndIncluding": "1.10.1"
+      },
+      {
+       "versionEndIncluding": "1.4.3"
+      },
+      {
+       "versionEndIncluding": "1.6.2"
+      }
+     ],
      "published": "2016-11-29T17:59:00.167"
     }
    },
@@ -4197,6 +7004,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.11.0",
+      {
+       "versionEndExcluding": "1.10.1",
+       "versionStartIncluding": "1.3.9"
+      }
+     ],
      "published": "2016-06-07T14:06:14.200"
     }
    },
@@ -4219,6 +7033,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.13.6"
+      }
+     ],
      "published": "2021-06-06T22:15:08.417"
     }
    },
@@ -4241,6 +7060,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.12.1",
+       "versionStartIncluding": "0.5.6"
+      },
+      {
+       "versionEndIncluding": "1.13.2",
+       "versionStartIncluding": "1.13.0"
+      }
+     ],
      "published": "2017-07-13T13:29:00.220"
     }
    },
@@ -4263,6 +7092,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.14.1",
+       "versionStartExcluding": "1.9.5"
+      },
+      {
+       "versionEndExcluding": "1.15.6",
+       "versionStartExcluding": "1.15.0"
+      }
+     ],
      "published": "2018-11-07T14:29:00.777"
     }
    },
@@ -4285,6 +7124,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.14.1",
+       "versionStartIncluding": "1.9.5"
+      },
+      {
+       "versionEndExcluding": "1.15.6",
+       "versionStartIncluding": "1.15.0"
+      }
+     ],
      "published": "2018-11-07T14:29:00.837"
     }
    },
@@ -4307,6 +7156,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.0.15",
+       "versionStartIncluding": "1.0.7"
+      },
+      {
+       "versionEndIncluding": "1.15.5",
+       "versionStartIncluding": "1.1.3"
+      }
+     ],
      "published": "2018-11-07T14:29:00.883"
     }
    },
@@ -4329,6 +7188,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.17.7"
+      }
+     ],
      "published": "2020-01-09T21:15:12.027"
     }
    },
@@ -4351,6 +7215,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.16.1",
+       "versionStartIncluding": "1.9.5"
+      },
+      {
+       "versionEndIncluding": "1.17.2",
+       "versionStartIncluding": "1.17.0"
+      }
+     ],
      "published": "2019-08-13T21:15:12.223"
     }
    },
@@ -4373,6 +7247,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.16.1",
+       "versionStartIncluding": "1.9.5"
+      },
+      {
+       "versionEndIncluding": "1.17.2",
+       "versionStartIncluding": "1.17.0"
+      }
+     ],
      "published": "2019-08-13T21:15:12.380"
     }
    },
@@ -4395,6 +7279,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.16.1",
+       "versionStartIncluding": "1.9.5"
+      },
+      {
+       "versionEndIncluding": "1.17.2",
+       "versionStartIncluding": "1.17.0"
+      }
+     ],
      "published": "2019-08-13T21:15:12.583"
     }
    },
@@ -4417,6 +7311,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.20.1",
+       "versionStartIncluding": "0.6.18"
+      }
+     ],
      "published": "2021-06-01T13:15:07.853"
     }
    },
@@ -4439,6 +7339,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.21.0"
+      }
+     ],
      "published": "2022-03-23T20:15:09.833"
     }
    },
@@ -4461,6 +7366,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.23.0",
+      "1.23.1",
+      "r1",
+      "r2",
+      {
+       "versionEndIncluding": "1.22.0",
+       "versionStartIncluding": "1.1.3"
+      },
+      {
+       "versionEndIncluding": "r27",
+       "versionStartIncluding": "r22"
+      }
+     ],
      "published": "2022-10-19T22:15:12.647"
     }
    },
@@ -4483,6 +7402,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.23.0",
+      "1.23.1",
+      "r1",
+      "r2",
+      {
+       "versionEndIncluding": "1.22.0",
+       "versionStartIncluding": "1.1.3"
+      },
+      {
+       "versionEndIncluding": "r27",
+       "versionStartIncluding": "r22"
+      }
+     ],
      "published": "2022-10-19T22:15:12.717"
     }
    },
@@ -4505,6 +7438,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.25.2",
+       "versionStartIncluding": "1.9.5"
+      }
+     ],
      "published": "2023-10-10T14:15:10.883"
     }
    },
@@ -4527,6 +7466,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.26.3",
+       "versionStartIncluding": "1.11.4"
+      },
+      {
+       "versionEndExcluding": "1.27.4",
+       "versionStartIncluding": "1.27.0"
+      }
+     ],
      "published": "2025-02-05T18:15:33.347"
     }
    }
@@ -4551,6 +7500,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "4.1.0"
+      }
+     ],
      "published": "2018-02-09T23:29:01.837"
     }
    }
@@ -4575,6 +7529,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.15.2"
+      }
+     ],
      "published": "2025-06-16T22:16:41.250"
     }
    }
@@ -4599,6 +7558,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "5.1.1"
+      }
+     ],
      "published": "2016-04-13T15:59:03.103"
     }
    },
@@ -4621,6 +7585,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.1.2"
+     ],
      "published": "2017-01-23T21:59:01.267"
     }
    },
@@ -4643,6 +7610,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "5.1.2"
+      }
+     ],
      "published": "2016-04-21T14:59:02.250"
     }
    },
@@ -4665,6 +7637,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "3.1.1",
+       "versionStartIncluding": "3.0"
+      }
+     ],
      "published": "2018-05-26T18:29:00.213"
     }
    },
@@ -4687,6 +7665,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "3.1.1",
+       "versionStartIncluding": "3.0"
+      }
+     ],
      "published": "2018-05-26T18:29:00.277"
     }
    },
@@ -4709,6 +7693,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "5.1.7"
+      }
+     ],
      "published": "2019-08-17T18:15:10.767"
     }
    },
@@ -4731,6 +7720,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "5.1.4"
+      }
+     ],
      "published": "2021-04-21T18:15:08.347"
     }
    },
@@ -4753,6 +7747,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.1.4"
+     ],
      "published": "2022-06-14T11:15:10.470"
     }
    },
@@ -4775,6 +7772,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.2.1"
+     ],
      "published": "2022-04-25T13:15:49.727"
     }
    },
@@ -4797,6 +7797,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.2.1"
+     ],
      "published": "2023-08-25T14:15:09.763"
     }
    },
@@ -4819,6 +7822,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.2.1"
+     ],
      "published": "2023-11-22T06:15:43.123"
     }
    },
@@ -4841,6 +7847,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.2.2"
+     ],
      "published": "2024-09-30T17:15:04.473"
     }
    },
@@ -4863,6 +7872,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "6.1.1",
+       "versionStartIncluding": "5.0.0"
+      }
+     ],
      "published": "2026-03-10T20:16:25.517"
     }
    },
@@ -4885,6 +7900,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "5.2.2"
+     ],
      "published": "2026-03-18T18:16:26.220"
     }
    }
@@ -4909,7 +7927,77 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "2018-06-14"
+      }
+     ],
      "published": "2018-06-15T02:29:00.610"
+    }
+   }
+  ],
+  "cpe:2.3:a:google:brotli": [
+   {
+    "cve": {
+     "descriptions": [
+      {
+       "lang": "en",
+       "value": "A buffer overflow exists in the Brotli library versions prior to 1.0.8 where an attacker controlling the input length of a \"one-shot\" decompression request to a script can trigger a crash, which happens when copying over chunks of data larger than 2 GiB. It is recommended to update your Brotli library to 1.0.8 or later. If one cannot update, we recommend to use the \"streaming\" API as opposed to the \"one-shot\" API, and impose chunk size limits."
+      }
+     ],
+     "id": "CVE-2020-8927",
+     "metrics": {
+      "cvssMetricV31": [
+       {
+        "cvssData": {
+         "baseScore": 5.3,
+         "baseSeverity": "MEDIUM"
+        }
+       }
+      ]
+     },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.8"
+      }
+     ],
+     "published": "2020-09-15T10:15:12.887"
+    }
+   },
+   {
+    "cve": {
+     "descriptions": [
+      {
+       "lang": "en",
+       "value": "A buffer overflow vulnerability in the Brotli decoder (c/dec/decode.c) in Google Brotli versions 1.0.3 through 1.2.0 on all platforms allows a remote unauthenticated attacker to corrupt adjacent decoder state memory, disclose sensitive memory contents, cause a denial of service, or potentially execute arbitrary code using a crafted Brotli-compressed stream.      Users need to update any Brotli libraries or binaries between 1.0.3 through 1.2.0 to the latest available version: 1.0.10 or 1.1.1 or 1.2.1."
+      }
+     ],
+     "id": "CVE-2026-111497",
+     "metrics": {
+      "cvssMetricV31": [
+       {
+        "cvssData": {
+         "baseScore": 9.8,
+         "baseSeverity": "CRITICAL"
+        }
+       }
+      ]
+     },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.10",
+       "versionStartIncluding": "1.0.3"
+      },
+      {
+       "versionEndExcluding": "1.1.1",
+       "versionStartIncluding": "1.1.0"
+      },
+      {
+       "versionEndExcluding": "1.2.1",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
+     "published": "2026-10-22T14:17:37.190"
     }
    }
   ],
@@ -4933,6 +8021,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "3.1.0"
+      }
+     ],
      "published": "2017-09-25T17:29:00.397"
     }
    },
@@ -4955,6 +8048,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "3.15.0"
+      }
+     ],
      "published": "2022-01-26T14:15:08.067"
     }
    },
@@ -4977,6 +8075,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "4.25.0",
+       "versionStartIncluding": "4.22.0"
+      }
+     ],
      "published": "2024-05-03T13:15:21.700"
     }
    },
@@ -4999,6 +8103,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "3.25.5"
+      },
+      {
+       "versionEndExcluding": "4.27.5",
+       "versionStartIncluding": "4.0.0"
+      },
+      {
+       "versionEndExcluding": "4.28.2",
+       "versionStartIncluding": "4.28.0"
+      }
+     ],
      "published": "2024-09-19T01:15:10.963"
     }
    },
@@ -5021,6 +8138,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "33.4"
+      }
+     ],
      "published": "2026-01-23T15:16:06.840"
     }
    }
@@ -5045,6 +8167,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.10.7",
+       "versionStartIncluding": "7.1.0"
+      }
+     ],
      "published": "2018-08-23T19:29:00.220"
     }
    },
@@ -5067,6 +8195,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.12.1"
+     ],
      "published": "2005-05-02T04:00:00.000"
     }
    },
@@ -5090,6 +8221,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.23.1",
+       "versionStartIncluding": "7.10.6"
+      }
+     ],
      "published": "2011-09-06T19:55:03.197"
     }
    },
@@ -5113,6 +8250,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1"
+     ],
      "published": "2013-03-08T22:55:01.123"
     }
    },
@@ -5136,6 +8279,111 @@
        }
       ]
      },
+     "nvd_affected": [
+      "6.0",
+      "6.1",
+      "6.2",
+      "6.3",
+      "6.3.1",
+      "6.4",
+      "6.5",
+      "6.5.1",
+      "6.5.2",
+      "7.1",
+      "7.1.1",
+      "7.10",
+      "7.10.1",
+      "7.10.2",
+      "7.10.3",
+      "7.10.4",
+      "7.10.5",
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.2",
+      "7.2.1",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.3",
+      "7.4",
+      "7.4.1",
+      "7.4.2",
+      "7.5.1",
+      "7.5.2",
+      "7.6",
+      "7.6.1",
+      "7.7",
+      "7.7.1",
+      "7.7.2",
+      "7.7.3",
+      "7.8",
+      "7.8.1",
+      "7.9",
+      "7.9.1",
+      "7.9.2",
+      "7.9.3",
+      "7.9.4",
+      "7.9.5",
+      "7.9.6",
+      "7.9.7",
+      "7.9.8",
+      {
+       "versionEndIncluding": "7.29.0"
+      }
+     ],
      "published": "2013-04-29T22:55:08.560"
     }
    },
@@ -5159,6 +8407,89 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10",
+      "7.10.1",
+      "7.10.2",
+      "7.10.3",
+      "7.10.4",
+      "7.10.5",
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.7",
+      "7.7.1",
+      "7.7.2",
+      "7.7.3",
+      "7.8",
+      "7.8.1",
+      "7.9",
+      "7.9.1",
+      "7.9.2",
+      "7.9.3",
+      "7.9.4",
+      "7.9.5",
+      "7.9.6",
+      "7.9.7",
+      "7.9.8"
+     ],
      "published": "2013-07-31T13:20:25.267"
     }
    },
@@ -5182,6 +8513,42 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0"
+     ],
      "published": "2013-11-23T11:55:04.740"
     }
    },
@@ -5205,6 +8572,72 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0"
+     ],
      "published": "2014-02-02T00:55:05.317"
     }
    },
@@ -5228,6 +8661,73 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0"
+     ],
      "published": "2014-04-15T14:55:04.107"
     }
    },
@@ -5251,6 +8751,73 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0"
+     ],
      "published": "2014-04-15T14:55:04.137"
     }
    },
@@ -5274,6 +8841,18 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0"
+     ],
      "published": "2014-04-18T22:14:38.587"
     }
    },
@@ -5297,6 +8876,18 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.37.0",
+      {
+       "versionEndIncluding": "7.37.1"
+      }
+     ],
      "published": "2014-11-18T15:59:00.140"
     }
    },
@@ -5320,6 +8911,18 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.37.0",
+      {
+       "versionEndIncluding": "7.37.1"
+      }
+     ],
      "published": "2014-11-18T15:59:01.390"
     }
    },
@@ -5343,6 +8946,79 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.37.1",
+      "7.38.0",
+      "7.39.0",
+      "7.40.0",
+      "7.41.0"
+     ],
      "published": "2015-04-24T14:59:08.187"
     }
    },
@@ -5366,6 +9042,14 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.37.0",
+      "7.37.1",
+      "7.38.0",
+      "7.39.0",
+      "7.40.0",
+      "7.41.0"
+     ],
      "published": "2015-04-24T14:59:09.203"
     }
    },
@@ -5389,6 +9073,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.37.0",
+      "7.37.1",
+      "7.38.0",
+      "7.39.0",
+      "7.40.0",
+      "7.41.0"
+     ],
      "published": "2015-04-24T14:59:10.157"
     }
    },
@@ -5412,6 +9110,80 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.10.6",
+      "7.10.7",
+      "7.10.8",
+      "7.11.0",
+      "7.11.1",
+      "7.11.2",
+      "7.12.0",
+      "7.12.1",
+      "7.12.2",
+      "7.12.3",
+      "7.13.0",
+      "7.13.1",
+      "7.13.2",
+      "7.14.0",
+      "7.14.1",
+      "7.15.0",
+      "7.15.1",
+      "7.15.2",
+      "7.15.3",
+      "7.15.4",
+      "7.15.5",
+      "7.16.0",
+      "7.16.1",
+      "7.16.2",
+      "7.16.3",
+      "7.16.4",
+      "7.17.0",
+      "7.17.1",
+      "7.18.0",
+      "7.18.1",
+      "7.18.2",
+      "7.19.0",
+      "7.19.1",
+      "7.19.2",
+      "7.19.3",
+      "7.19.4",
+      "7.19.5",
+      "7.19.6",
+      "7.19.7",
+      "7.20.0",
+      "7.20.1",
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.37.0",
+      "7.37.1",
+      "7.38.0",
+      "7.39.0",
+      "7.40.0",
+      "7.41.0"
+     ],
      "published": "2015-04-24T14:59:11.000"
     }
    },
@@ -5435,6 +9207,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.42.0"
+      }
+     ],
      "published": "2015-05-01T15:59:05.817"
     }
    },
@@ -5458,6 +9235,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.40.0",
+      "7.41.0",
+      "7.42.0",
+      "7.42.1"
+     ],
      "published": "2015-06-22T19:59:03.683"
     }
    },
@@ -5481,6 +9264,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.40.0",
+      "7.41.0",
+      "7.42.0",
+      "7.42.1"
+     ],
      "published": "2015-06-22T19:59:04.653"
     }
    },
@@ -5503,6 +9292,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.46.0"
+      }
+     ],
      "published": "2016-01-29T20:59:04.780"
     }
    },
@@ -5525,6 +9319,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.46.0"
+      }
+     ],
      "published": "2016-01-29T20:59:05.653"
     }
    },
@@ -5547,6 +9346,45 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.21.0",
+      "7.21.1",
+      "7.21.2",
+      "7.21.3",
+      "7.21.4",
+      "7.21.5",
+      "7.21.6",
+      "7.21.7",
+      "7.22.0",
+      "7.23.0",
+      "7.23.1",
+      "7.24.0",
+      "7.25.0",
+      "7.26.0",
+      "7.27.0",
+      "7.28.0",
+      "7.28.1",
+      "7.29.0",
+      "7.30.0",
+      "7.31.0",
+      "7.32.0",
+      "7.33.0",
+      "7.34.0",
+      "7.35.0",
+      "7.36.0",
+      "7.38.0",
+      "7.39.0",
+      "7.40.0",
+      "7.41.0",
+      "7.42.0",
+      "7.42.1",
+      "7.43.0",
+      "7.44.0",
+      "7.45.0",
+      "7.46.0",
+      "7.47.0",
+      "7.48.0"
+     ],
      "published": "2016-05-20T14:59:05.450"
     }
    },
@@ -5569,6 +9407,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.49.1"
+      }
+     ],
      "published": "2020-02-21T02:15:10.970"
     }
    },
@@ -5591,6 +9434,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.49.0"
+      }
+     ],
      "published": "2016-06-24T17:59:00.160"
     }
    },
@@ -5613,6 +9461,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.227"
     }
    },
@@ -5635,6 +9488,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.287"
     }
    },
@@ -5657,6 +9515,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-07-31T22:29:00.250"
     }
    },
@@ -5679,6 +9542,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-07-31T21:29:00.270"
     }
    },
@@ -5701,6 +9569,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.350"
     }
    },
@@ -5723,6 +9596,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.397"
     }
    },
@@ -5745,6 +9623,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-07-31T22:29:00.297"
     }
    },
@@ -5767,6 +9650,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.443"
     }
    },
@@ -5789,6 +9677,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-07-31T21:29:00.367"
     }
    },
@@ -5811,6 +9704,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.51.0"
+      }
+     ],
      "published": "2018-08-01T06:29:00.490"
     }
    },
@@ -5833,6 +9731,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.52.0"
+      }
+     ],
      "published": "2018-04-23T18:29:00.537"
     }
    },
@@ -5855,6 +9758,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.52.1"
+      }
+     ],
      "published": "2018-04-23T19:29:00.233"
     }
    },
@@ -5877,6 +9785,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.51.0",
+       "versionStartIncluding": "7.30.0"
+      }
+     ],
      "published": "2018-03-12T21:29:00.500"
     }
    },
@@ -5899,6 +9813,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.51.0",
+       "versionStartIncluding": "7.30.0"
+      }
+     ],
      "published": "2018-03-12T21:29:00.563"
     }
    },
@@ -5921,6 +9841,40 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.35.0",
+      "7.36.0",
+      "7.37.0",
+      "7.37.1",
+      "7.38.0",
+      "7.39.0",
+      "7.4.1",
+      "7.40.0",
+      "7.41.0",
+      "7.42.0",
+      "7.42.1",
+      "7.43.0",
+      "7.44.0",
+      "7.45.0",
+      "7.46.0",
+      "7.47.0",
+      "7.47.1",
+      "7.48.0",
+      "7.49.0",
+      "7.49.1",
+      "7.50.0",
+      "7.50.1",
+      "7.50.2",
+      "7.50.3",
+      "7.51.0",
+      "7.52.0",
+      "7.52.1",
+      "7.53.0",
+      "7.53.1",
+      "7.54.0",
+      "7.54.1",
+      "7.55.0"
+     ],
      "published": "2017-10-05T01:29:04.103"
     }
    },
@@ -5943,6 +9897,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.19.7"
+     ],
      "published": "2018-03-12T15:29:00.490"
     }
    },
@@ -5965,6 +9922,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.53.0"
+      }
+     ],
      "published": "2018-07-27T19:29:00.440"
     }
    },
@@ -5987,6 +9949,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.53.1"
+     ],
      "published": "2017-04-03T20:59:00.247"
     }
    },
@@ -6009,6 +9974,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.56.1",
+       "versionStartExcluding": "7.36.0"
+      }
+     ],
      "published": "2017-11-29T18:29:00.300"
     }
    },
@@ -6031,6 +10002,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.56.1",
+       "versionStartIncluding": "7.21.0"
+      }
+     ],
      "published": "2017-11-29T18:29:00.347"
     }
    },
@@ -6053,6 +10030,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.56.0",
+      "7.56.1"
+     ],
      "published": "2017-11-29T18:29:00.380"
     }
    },
@@ -6075,6 +10056,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.54.0"
+      }
+     ],
      "published": "2017-06-14T13:29:00.747"
     }
    },
@@ -6097,6 +10083,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.60.0",
+       "versionStartIncluding": "7.54.1"
+      }
+     ],
      "published": "2018-07-11T13:29:00.317"
     }
    },
@@ -6119,6 +10111,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.57.0",
+       "versionStartIncluding": "7.1"
+      }
+     ],
      "published": "2018-01-24T22:29:00.353"
     }
    },
@@ -6141,6 +10139,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.58.0",
+       "versionStartIncluding": "7.12.3"
+      }
+     ],
      "published": "2018-03-14T18:29:00.233"
     }
    },
@@ -6163,6 +10167,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.58.0",
+       "versionStartIncluding": "7.21.0"
+      }
+     ],
      "published": "2018-03-14T18:29:00.327"
     }
    },
@@ -6185,6 +10195,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.58.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2018-03-14T18:29:00.373"
     }
    },
@@ -6207,6 +10223,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.59.0",
+       "versionStartIncluding": "7.54.1"
+      }
+     ],
      "published": "2018-05-24T13:29:01.337"
     }
    },
@@ -6229,6 +10251,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.59.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2018-05-24T13:29:01.383"
     }
    },
@@ -6251,6 +10279,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.61.1",
+       "versionStartIncluding": "7.33.0"
+      }
+     ],
      "published": "2018-10-31T18:29:00.230"
     }
    },
@@ -6273,6 +10307,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.62.0",
+       "versionStartIncluding": "7.59.0"
+      }
+     ],
      "published": "2018-10-31T18:29:00.307"
     }
    },
@@ -6295,6 +10335,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.61.1",
+       "versionStartIncluding": "7.14.1"
+      }
+     ],
      "published": "2018-10-31T19:29:00.690"
     }
    },
@@ -6317,6 +10363,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.64.1",
+       "versionStartIncluding": "7.62.0"
+      }
+     ],
      "published": "2019-05-28T19:29:06.080"
     }
    },
@@ -6339,6 +10391,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.65.1"
+      }
+     ],
      "published": "2019-07-02T19:15:10.790"
     }
    },
@@ -6361,6 +10418,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.65.3",
+       "versionStartIncluding": "7.52.0"
+      }
+     ],
      "published": "2019-09-16T19:15:10.587"
     }
    },
@@ -6383,6 +10446,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.65.3",
+       "versionStartIncluding": "7.19.4"
+      }
+     ],
      "published": "2019-09-16T19:15:10.633"
     }
    },
@@ -6405,6 +10474,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.65.2"
+     ],
      "published": "2023-08-22T19:16:06.480"
     }
    },
@@ -6427,6 +10499,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.70.0",
+       "versionStartIncluding": "7.62.0"
+      }
+     ],
      "published": "2020-12-14T20:15:13.357"
     }
    },
@@ -6449,6 +10527,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.70.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2020-12-14T20:15:13.497"
     }
    },
@@ -6471,6 +10555,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.73.0"
+      }
+     ],
      "published": "2020-12-14T20:15:13.903"
     }
    },
@@ -6493,6 +10582,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.76.1",
+       "versionStartIncluding": "7.61.0"
+      }
+     ],
      "published": "2021-06-11T16:15:10.963"
     }
    },
@@ -6515,6 +10610,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.76.1",
+       "versionStartIncluding": "7.7"
+      }
+     ],
      "published": "2021-06-11T16:15:11.043"
     }
    },
@@ -6537,6 +10638,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.76.1",
+       "versionStartIncluding": "7.75.0"
+      }
+     ],
      "published": "2021-06-11T16:15:11.120"
     }
    },
@@ -6559,6 +10666,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.78.0",
+       "versionStartIncluding": "7.27.0"
+      }
+     ],
      "published": "2021-08-05T21:15:11.173"
     }
    },
@@ -6581,6 +10694,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.78.0",
+       "versionStartIncluding": "7.27.0"
+      }
+     ],
      "published": "2021-08-05T21:15:11.293"
     }
    },
@@ -6603,6 +10722,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.78.0",
+       "versionStartIncluding": "7.7"
+      }
+     ],
      "published": "2021-08-05T21:15:11.467"
     }
    },
@@ -6625,6 +10750,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.78.0",
+       "versionStartIncluding": "7.33.0"
+      }
+     ],
      "published": "2021-08-05T21:15:11.553"
     }
    },
@@ -6647,6 +10778,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.79.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2021-09-29T20:15:08.187"
     }
    },
@@ -6669,6 +10806,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.79.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2021-09-29T20:15:08.253"
     }
    },
@@ -6691,6 +10834,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.0",
+       "versionStartIncluding": "7.33.0"
+      }
+     ],
      "published": "2022-05-26T17:15:09.077"
     }
    },
@@ -6713,6 +10862,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.82.0",
+       "versionStartIncluding": "4.9"
+      }
+     ],
      "published": "2022-06-02T14:15:43.317"
     }
    },
@@ -6735,6 +10890,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.82.0",
+       "versionStartIncluding": "7.65.0"
+      }
+     ],
      "published": "2022-06-02T14:15:43.510"
     }
    },
@@ -6757,6 +10918,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.0"
+      }
+     ],
      "published": "2022-06-02T14:15:43.713"
     }
    },
@@ -6779,6 +10945,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.83.0"
+     ],
      "published": "2022-06-02T14:15:43.903"
     }
    },
@@ -6801,6 +10970,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.1",
+       "versionStartIncluding": "7.82.0"
+      }
+     ],
      "published": "2022-06-02T14:15:44.093"
     }
    },
@@ -6823,6 +10998,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.1",
+       "versionStartIncluding": "7.80.0"
+      }
+     ],
      "published": "2022-06-02T14:15:44.267"
     }
    },
@@ -6845,6 +11026,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.1"
+      }
+     ],
      "published": "2022-06-02T14:15:44.467"
     }
    },
@@ -6867,6 +11053,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.1"
+      }
+     ],
      "published": "2022-06-02T14:15:44.663"
     }
    },
@@ -6889,6 +11080,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.83.1",
+       "versionStartIncluding": "7.82.0"
+      }
+     ],
      "published": "2022-06-02T14:15:51.507"
     }
    },
@@ -6911,6 +11108,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.84.0",
+       "versionStartIncluding": "7.71.0"
+      }
+     ],
      "published": "2022-07-07T13:15:08.277"
     }
    },
@@ -6933,6 +11136,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.84.0"
+      }
+     ],
      "published": "2022-07-07T13:15:08.340"
     }
    },
@@ -6955,6 +11163,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.84.0",
+       "versionStartIncluding": "7.69.0"
+      }
+     ],
      "published": "2022-07-07T13:15:08.403"
     }
    },
@@ -6977,6 +11191,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.84.0",
+       "versionStartIncluding": "7.16.4"
+      }
+     ],
      "published": "2022-07-07T13:15:08.467"
     }
    },
@@ -6999,6 +11219,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.86.0"
+      }
+     ],
      "published": "2022-12-05T22:15:10.343"
     }
    },
@@ -7021,6 +11246,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.85.0"
+      }
+     ],
      "published": "2022-09-23T14:15:12.323"
     }
    },
@@ -7043,6 +11273,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.86.0",
+       "versionStartIncluding": "7.84.0"
+      }
+     ],
      "published": "2022-12-05T22:15:10.743"
     }
    },
@@ -7065,6 +11301,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.86.0",
+       "versionStartIncluding": "7.77.0"
+      }
+     ],
      "published": "2022-10-29T20:15:09.700"
     }
    },
@@ -7087,6 +11329,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.86.0",
+       "versionStartIncluding": "7.77.0"
+      }
+     ],
      "published": "2022-10-29T02:15:09.047"
     }
    },
@@ -7109,6 +11357,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.87.0",
+       "versionStartIncluding": "7.77.0"
+      }
+     ],
      "published": "2022-12-23T15:15:15.777"
     }
    },
@@ -7131,6 +11385,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.87.0"
+      }
+     ],
      "published": "2023-02-09T20:15:10.950"
     }
    },
@@ -7153,6 +11412,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.88.0",
+       "versionStartIncluding": "7.77.0"
+      }
+     ],
      "published": "2023-02-23T20:15:13.637"
     }
    },
@@ -7175,6 +11440,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.88.0",
+       "versionStartIncluding": "7.77.0"
+      }
+     ],
      "published": "2023-02-23T20:15:13.703"
     }
    },
@@ -7197,6 +11468,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "7.88.0",
+       "versionStartIncluding": "7.57.0"
+      }
+     ],
      "published": "2023-02-23T20:15:13.777"
     }
    },
@@ -7219,6 +11496,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.881",
+       "versionStartIncluding": "7.0.0"
+      }
+     ],
      "published": "2023-03-30T20:15:07.373"
     }
    },
@@ -7241,6 +11524,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "7.88.1",
+       "versionStartIncluding": "7.18.0"
+      }
+     ],
      "published": "2023-03-30T20:15:07.427"
     }
    },
@@ -7263,6 +11552,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.1.0"
+      }
+     ],
      "published": "2023-05-26T21:15:10.020"
     }
    },
@@ -7285,6 +11579,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.1.0"
+      }
+     ],
      "published": "2023-05-26T21:15:15.937"
     }
    },
@@ -7307,6 +11606,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.1.0"
+      }
+     ],
      "published": "2023-05-26T21:15:16.020"
     }
    },
@@ -7329,6 +11633,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.1.0"
+      }
+     ],
      "published": "2023-05-26T21:15:16.153"
     }
    },
@@ -7351,6 +11660,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.3.0",
+       "versionStartIncluding": "7.84.0"
+      }
+     ],
      "published": "2023-09-15T04:15:10.127"
     }
    },
@@ -7373,6 +11688,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "8.4.0",
+       "versionStartIncluding": "7.46.0"
+      }
+     ],
      "published": "2023-12-07T01:15:07.160"
     }
    },
@@ -7395,6 +11716,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.5.0",
+       "versionStartIncluding": "7.84.0"
+      }
+     ],
      "published": "2023-12-12T02:15:06.990"
     }
    },
@@ -7417,6 +11744,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "8.5.0"
+     ],
      "published": "2024-02-03T14:15:50.850"
     }
    },
@@ -7439,6 +11769,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.11.1",
+       "versionStartIncluding": "7.76.0"
+      }
+     ],
      "published": "2024-12-11T08:15:05.307"
     }
    },
@@ -7461,6 +11797,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.7.0",
+       "versionStartIncluding": "7.85.0"
+      }
+     ],
      "published": "2024-03-27T08:15:41.173"
     }
    },
@@ -7483,6 +11825,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "8.6.0"
+     ],
      "published": "2024-03-27T08:15:41.230"
     }
    },
@@ -7505,6 +11850,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.7.0",
+       "versionStartIncluding": "7.44.0"
+      }
+     ],
      "published": "2024-03-27T08:15:41.283"
     }
    },
@@ -7527,6 +11878,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.7.0",
+       "versionStartIncluding": "8.5.0"
+      }
+     ],
      "published": "2024-03-27T08:15:41.343"
     }
    },
@@ -7549,6 +11906,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.10.0",
+       "versionStartIncluding": "7.41.0"
+      }
+     ],
      "published": "2024-09-11T10:15:02.883"
     }
    },
@@ -7571,6 +11934,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.11.0",
+       "versionStartIncluding": "7.74.0"
+      }
+     ],
      "published": "2024-11-06T08:15:03.740"
     }
    },
@@ -7593,6 +11962,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.12.0",
+       "versionStartIncluding": "7.76.0"
+      }
+     ],
      "published": "2025-02-05T10:15:22.710"
     }
    },
@@ -7615,6 +11990,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "8.11.1"
+     ],
      "published": "2025-02-05T10:15:22.857"
     }
    },
@@ -7637,6 +12015,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.12.0",
+       "versionStartIncluding": "7.10.5"
+      }
+     ],
      "published": "2025-02-05T10:15:22.980"
     }
    },
@@ -7659,6 +12043,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.16.0",
+       "versionStartIncluding": "8.11.0"
+      }
+     ],
      "published": "2025-09-12T06:15:40.020"
     }
    },
@@ -7681,6 +12071,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.17.0",
+       "versionStartIncluding": "7.69.0"
+      }
+     ],
      "published": "2025-11-07T08:15:39.617"
     }
    },
@@ -7725,6 +12121,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "8.8.0"
+      }
+     ],
      "published": "2026-01-08T10:15:45.407"
     }
    },
@@ -7747,6 +12149,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.17.0"
+      }
+     ],
      "published": "2026-01-08T10:15:45.667"
     }
    },
@@ -7769,6 +12177,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.33.0"
+      }
+     ],
      "published": "2026-01-08T10:15:46.607"
     }
    },
@@ -7791,6 +12205,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.87.0"
+      }
+     ],
      "published": "2026-01-08T10:15:46.730"
     }
    },
@@ -7813,6 +12233,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.58.0"
+      }
+     ],
      "published": "2026-01-08T10:15:47.100"
     }
    },
@@ -7835,6 +12261,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.58.0"
+      }
+     ],
      "published": "2026-01-08T10:15:47.207"
     }
    },
@@ -7857,6 +12289,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.14.0",
+       "versionStartIncluding": "8.8.0"
+      }
+     ],
      "published": "2025-05-28T07:15:24.780"
     }
    },
@@ -7879,6 +12317,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.14.0",
+       "versionStartIncluding": "8.5.0"
+      }
+     ],
      "published": "2025-05-28T07:15:24.910"
     }
    },
@@ -7901,6 +12345,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.14.1",
+       "versionStartIncluding": "8.13.0"
+      }
+     ],
      "published": "2025-06-07T08:15:20.687"
     }
    },
@@ -7923,6 +12373,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.16.0",
+       "versionStartIncluding": "8.13.0"
+      }
+     ],
      "published": "2025-09-12T06:15:44.100"
     }
    },
@@ -7945,6 +12401,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.88.0"
+      }
+     ],
      "published": "2026-07-03T07:16:23.563"
     }
    },
@@ -7967,6 +12429,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.18.0"
+      }
+     ],
      "published": "2026-07-03T07:16:23.693"
     }
    },
@@ -7989,6 +12457,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.17.0"
+      }
+     ],
      "published": "2026-07-03T07:16:23.790"
     }
    },
@@ -8011,6 +12485,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.16.0"
+      }
+     ],
      "published": "2026-07-03T07:16:23.883"
     }
    },
@@ -8033,6 +12513,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.10.6"
+      }
+     ],
      "published": "2026-07-03T07:16:23.973"
     }
    },
@@ -8055,6 +12541,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.81.0"
+      }
+     ],
      "published": "2026-07-03T07:16:24.217"
     }
    },
@@ -8077,6 +12569,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.82.0"
+      }
+     ],
      "published": "2026-09-06T18:17:19.810"
     }
    },
@@ -8099,6 +12597,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.44.0"
+      }
+     ],
      "published": "2026-09-06T18:17:20.553"
     }
    },
@@ -8121,6 +12625,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.19.0",
+       "versionStartIncluding": "7.10.6"
+      }
+     ],
      "published": "2026-03-11T11:15:59.177"
     }
    },
@@ -8143,6 +12653,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.64.1"
+      }
+     ],
      "published": "2026-09-06T18:17:20.733"
     }
    },
@@ -8165,6 +12681,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.19.0",
+       "versionStartIncluding": "7.33.0"
+      }
+     ],
      "published": "2026-03-11T11:16:00.080"
     }
    },
@@ -8187,6 +12709,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.18.0",
+       "versionStartIncluding": "7.7"
+      }
+     ],
      "published": "2026-03-11T11:16:00.437"
     }
    },
@@ -8209,6 +12737,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.19.0",
+       "versionStartIncluding": "8.13.0"
+      }
+     ],
      "published": "2026-03-11T11:16:00.967"
     }
    },
@@ -8231,6 +12765,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.20.0"
+      }
+     ],
      "published": "2026-05-13T13:01:55.893"
     }
    },
@@ -8253,6 +12793,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.10.6"
+      }
+     ],
      "published": "2026-05-13T13:01:56.190"
     }
    },
@@ -8275,6 +12821,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.40.0"
+      }
+     ],
      "published": "2026-05-13T13:01:56.307"
     }
    },
@@ -8297,6 +12849,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.14.1"
+      }
+     ],
      "published": "2026-05-13T13:01:56.570"
     }
    },
@@ -8319,6 +12877,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.71.0"
+      }
+     ],
      "published": "2026-05-13T13:01:56.800"
     }
    },
@@ -8341,6 +12905,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.14.0"
+      }
+     ],
      "published": "2026-05-13T13:01:56.930"
     }
    },
@@ -8363,6 +12933,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "8.17.0"
+      }
+     ],
      "published": "2026-05-13T13:01:57.100"
     }
    },
@@ -8385,6 +12961,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.12.0"
+      }
+     ],
      "published": "2026-05-13T13:01:57.200"
     }
    },
@@ -8407,6 +12989,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "8.14.0"
+      }
+     ],
      "published": "2026-09-06T18:17:22.217"
     }
    },
@@ -8429,6 +13017,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.45.0"
+      }
+     ],
      "published": "2026-09-06T18:17:22.327"
     }
    },
@@ -8451,6 +13045,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.71.0"
+      }
+     ],
      "published": "2026-09-06T18:17:22.500"
     }
    },
@@ -8473,6 +13073,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "8.13.0"
+      }
+     ],
      "published": "2026-09-06T18:17:22.623"
     }
    },
@@ -8495,6 +13101,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "8.9.1"
+      }
+     ],
      "published": "2026-09-06T18:17:22.733"
     }
    },
@@ -8517,6 +13129,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.22.0",
+       "versionStartIncluding": "7.46.0"
+      }
+     ],
      "published": "2026-09-06T18:17:22.847"
     }
    },
@@ -8539,6 +13157,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.30.0"
+      }
+     ],
      "published": "2026-07-03T07:16:24.453"
     }
    },
@@ -8561,6 +13185,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.20.0",
+       "versionStartIncluding": "7.46.0"
+      }
+     ],
      "published": "2026-07-03T07:16:24.630"
     }
    },
@@ -8583,6 +13213,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.46.0"
+      }
+     ],
      "published": "2026-07-03T07:16:24.793"
     }
    },
@@ -8605,6 +13241,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.15.0"
+      }
+     ],
      "published": "2026-07-03T07:16:24.950"
     }
    },
@@ -8627,6 +13269,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.11.1"
+      }
+     ],
      "published": "2026-07-03T07:16:25.037"
     }
    },
@@ -8649,6 +13297,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.12.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.123"
     }
    },
@@ -8671,6 +13325,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.7"
+      }
+     ],
      "published": "2026-07-03T07:16:25.363"
     }
    },
@@ -8693,6 +13353,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.8.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.620"
     }
    },
@@ -8715,6 +13381,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.13.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.713"
     }
    },
@@ -8737,6 +13409,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.11.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.807"
     }
    },
@@ -8759,6 +13437,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "8.18.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.893"
     }
    },
@@ -8781,6 +13465,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "8.21.0",
+       "versionStartIncluding": "7.69.0"
+      }
+     ],
      "published": "2026-07-03T07:16:25.990"
     }
    }
@@ -8807,6 +13497,48 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.11",
+      "1.4.12",
+      "1.4.13",
+      "1.4.14",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "2.0.1",
+      "2.0.10",
+      "2.0.11",
+      "2.0.12",
+      "2.0.13",
+      "2.0.14",
+      "2.0.15",
+      "2.0.16",
+      "2.0.17",
+      "2.0.18",
+      "2.0.19",
+      "2.0.2",
+      "2.0.20",
+      "2.0.21",
+      "2.0.3",
+      "2.0.4",
+      "2.0.5",
+      "2.0.6",
+      "2.0.7",
+      "2.0.8",
+      "2.0.9",
+      "2.1.1",
+      "2.1.2",
+      "2.1.3",
+      "2.1.4"
+     ],
      "published": "2015-08-24T14:59:01.353"
     }
    },
@@ -8830,6 +13562,33 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1",
+      "2.0.10",
+      "2.0.11",
+      "2.0.12",
+      "2.0.13",
+      "2.0.14",
+      "2.0.15",
+      "2.0.16",
+      "2.0.17",
+      "2.0.18",
+      "2.0.19",
+      "2.0.2",
+      "2.0.20",
+      "2.0.21",
+      "2.0.3",
+      "2.0.4",
+      "2.0.5",
+      "2.0.6",
+      "2.0.7",
+      "2.0.8",
+      "2.0.9",
+      "2.1.1",
+      "2.1.2",
+      "2.1.3",
+      "2.1.4"
+     ],
      "published": "2015-08-24T14:59:14.133"
     }
    },
@@ -8852,6 +13611,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "2.1.5"
+      }
+     ],
      "published": "2017-03-15T15:59:00.390"
     }
    },
@@ -8874,6 +13638,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "2.1.5"
+      }
+     ],
      "published": "2017-03-15T15:59:00.437"
     }
    },
@@ -8896,6 +13665,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "2.1.5"
+      }
+     ],
      "published": "2017-03-15T15:59:00.500"
     }
    }
@@ -8921,6 +13695,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.1"
+      }
+     ],
      "published": "2013-11-19T04:50:56.250"
     }
    },
@@ -8943,6 +13722,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.2.90"
+      }
+     ],
      "published": "2017-10-10T13:29:00.200"
     }
    },
@@ -8965,6 +13749,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "7.4"
+     ],
      "published": "2017-02-13T18:59:00.487"
     }
    },
@@ -8987,6 +13774,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.2"
+     ],
      "published": "2017-10-11T03:29:00.197"
     }
    },
@@ -9009,6 +13799,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.90"
+     ],
      "published": "2018-06-18T14:29:00.323"
     }
    },
@@ -9031,6 +13824,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.5.90"
+      }
+     ],
      "published": "2019-03-07T23:29:00.487"
     }
    },
@@ -9053,6 +13851,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2018-11-29T08:29:00.347"
     }
    },
@@ -9075,6 +13876,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.1"
+     ],
      "published": "2018-12-21T09:29:00.247"
     }
    },
@@ -9097,6 +13901,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.2"
+     ],
      "published": "2019-07-18T19:15:11.600"
     }
    },
@@ -9119,6 +13926,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.4"
+     ],
      "published": "2020-06-03T19:15:10.817"
     }
    },
@@ -9141,6 +13951,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "2.0.4"
+      }
+     ],
      "published": "2021-06-01T15:15:07.417"
     }
    },
@@ -9163,6 +13978,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.5"
+     ],
      "published": "2022-08-31T16:15:09.040"
     }
    },
@@ -9185,6 +14003,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.90"
+     ],
      "published": "2021-03-10T17:15:15.033"
     }
    },
@@ -9207,6 +14028,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.0.90"
+     ],
      "published": "2023-08-22T19:16:20.237"
     }
    },
@@ -9229,6 +14053,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "2.0.90",
+       "versionStartExcluding": "1.5.3"
+      }
+     ],
      "published": "2022-06-18T16:15:08.110"
     }
    },
@@ -9251,6 +14081,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "2.1.90"
+     ],
      "published": "2023-05-25T22:15:09.443"
     }
    }
@@ -9276,6 +14109,25 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.5",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.2",
+      "1.2.3",
+      "1.2.4",
+      "1.2.5"
+     ],
      "published": "2004-08-18T04:00:00.000"
     }
    },
@@ -9299,6 +14151,70 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      {
+       "versionEndIncluding": "1.2.15"
+      }
+     ],
      "published": "2011-08-31T23:55:00.973"
     }
    },
@@ -9322,6 +14238,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.0.28"
+      },
+      {
+       "versionEndIncluding": "1.2.20",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
      "published": "2007-10-08T21:17:00.000"
     }
    },
@@ -9345,6 +14270,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.2.21"
+      }
+     ],
      "published": "2007-10-08T21:17:00.000"
     }
    },
@@ -9368,6 +14298,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.29"
+      },
+      {
+       "versionEndExcluding": "1.2.21",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
      "published": "2007-10-08T21:17:00.000"
     }
    },
@@ -9391,6 +14330,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.28",
+      {
+       "versionEndIncluding": "1.2.20"
+      }
+     ],
      "published": "2007-10-08T21:17:00.000"
     }
    },
@@ -9414,6 +14359,61 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.3",
+      "1.2.4",
+      "1.2.5",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.4"
+     ],
      "published": "2008-04-14T16:05:00.000"
     }
    },
@@ -9437,6 +14437,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.4.0",
+      {
+       "versionEndExcluding": "1.2.32"
+      }
+     ],
      "published": "2008-09-11T01:13:47.633"
     }
    },
@@ -9460,6 +14466,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.42"
+      },
+      {
+       "versionEndExcluding": "1.2.34",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
      "published": "2009-01-15T17:30:00.453"
     }
    },
@@ -9483,6 +14498,42 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.4",
+      "1.2.5",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.4.0"
+     ],
      "published": "2009-02-20T17:30:03.157"
     }
    },
@@ -9506,6 +14557,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.43"
+      },
+      {
+       "versionEndExcluding": "1.2.35",
+       "versionStartIncluding": "1.2.0"
+      }
+     ],
      "published": "2009-02-22T22:30:00.203"
     }
    },
@@ -9529,6 +14589,57 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.89c",
+      "0.95",
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.33",
+      "1.2.34",
+      {
+       "versionEndIncluding": "1.2.35"
+      }
+     ],
      "published": "2009-06-12T20:30:00.203"
     }
    },
@@ -9552,6 +14663,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.2.39",
+      {
+       "versionEndIncluding": "1.2.38"
+      }
+     ],
      "published": "2011-08-31T23:55:01.020"
     }
    },
@@ -9575,6 +14692,20 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.53",
+       "versionStartIncluding": "1.0.0"
+      },
+      {
+       "versionEndExcluding": "1.2.43",
+       "versionStartIncluding": "1.2.0"
+      },
+      {
+       "versionEndExcluding": "1.4.1",
+       "versionStartIncluding": "1.4.0"
+      }
+     ],
      "published": "2010-03-03T19:30:00.493"
     }
    },
@@ -9597,6 +14728,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.2.44"
+      },
+      {
+       "versionEndExcluding": "1.4.3",
+       "versionStartIncluding": "1.4.0"
+      }
+     ],
      "published": "2010-06-30T18:30:01.333"
     }
    },
@@ -9619,6 +14759,15 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.2.44"
+      },
+      {
+       "versionEndExcluding": "1.4.3",
+       "versionStartIncluding": "1.4.0"
+      }
+     ],
      "published": "2010-06-30T18:30:01.847"
     }
    },
@@ -9642,6 +14791,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.0"
+     ],
      "published": "2011-01-18T18:03:08.423"
     }
    },
@@ -9664,6 +14816,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.55",
+       "versionStartIncluding": "1.0.0"
+      },
+      {
+       "versionEndExcluding": "1.2.45",
+       "versionStartIncluding": "1.2.0"
+      },
+      {
+       "versionEndExcluding": "1.4.8",
+       "versionStartIncluding": "1.4.0"
+      },
+      {
+       "versionEndExcluding": "1.5.4",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2011-07-17T20:55:01.483"
     }
    },
@@ -9686,6 +14856,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.55",
+       "versionStartIncluding": "1.0.0"
+      },
+      {
+       "versionEndExcluding": "1.2.45",
+       "versionStartIncluding": "1.2.0"
+      },
+      {
+       "versionEndExcluding": "1.4.8",
+       "versionStartIncluding": "1.4.0"
+      },
+      {
+       "versionEndExcluding": "1.5.4",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2011-07-17T20:55:01.530"
     }
    },
@@ -9708,6 +14896,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.55",
+       "versionStartIncluding": "1.0.0"
+      },
+      {
+       "versionEndExcluding": "1.2.45",
+       "versionStartIncluding": "1.2.0"
+      },
+      {
+       "versionEndExcluding": "1.4.8",
+       "versionStartIncluding": "1.4.0"
+      },
+      {
+       "versionEndExcluding": "1.5.4",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2011-07-17T20:55:01.577"
     }
    },
@@ -9730,6 +14936,24 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.55",
+       "versionStartIncluding": "1.0.0"
+      },
+      {
+       "versionEndExcluding": "1.2.45",
+       "versionStartIncluding": "1.2.0"
+      },
+      {
+       "versionEndExcluding": "1.4.8",
+       "versionStartIncluding": "1.4.0"
+      },
+      {
+       "versionEndExcluding": "1.5.4",
+       "versionStartIncluding": "1.5.0"
+      }
+     ],
      "published": "2011-07-17T20:55:01.623"
     }
    },
@@ -9752,6 +14976,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.5.10"
+      }
+     ],
      "published": "2012-03-22T16:55:01.160"
     }
    },
@@ -9775,6 +15004,135 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.55",
+      "1.0.56",
+      "1.0.57",
+      "1.0.58",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.34",
+      "1.2.35",
+      "1.2.36",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.40",
+      "1.2.41",
+      "1.2.42",
+      "1.2.43",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.48",
+      "1.2.5",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.2",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9"
+     ],
      "published": "2012-05-29T20:55:04.993"
     }
    },
@@ -9798,6 +15156,16 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.0",
+      "1.5.1",
+      "1.5.2",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7"
+     ],
      "published": "2012-07-22T17:55:01.163"
     }
    },
@@ -9821,6 +15189,133 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.55",
+      "1.0.56",
+      "1.0.57",
+      "1.0.6",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.34",
+      "1.2.35",
+      "1.2.36",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.40",
+      "1.2.41",
+      "1.2.42",
+      "1.2.43",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.48",
+      "1.2.5",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.4.0",
+      "1.4.1",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.2",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9"
+     ],
      "published": "2012-08-13T20:55:09.207"
     }
    },
@@ -9843,6 +15338,19 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.0",
+      "1.6.1",
+      "1.6.2",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      {
+       "versionEndIncluding": "1.6.8"
+      }
+     ],
      "published": "2014-01-12T18:34:55.893"
     }
    },
@@ -9865,6 +15373,25 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.11",
+      "1.5.12",
+      "1.5.13",
+      "1.5.2",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9",
+      {
+       "versionEndIncluding": "1.5.13"
+      }
+     ],
      "published": "2014-05-06T14:55:05.010"
     }
    },
@@ -9887,6 +15414,25 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.11",
+      "1.5.12",
+      "1.5.13",
+      "1.5.2",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9",
+      {
+       "versionEndIncluding": "1.5.13"
+      }
+     ],
      "published": "2014-05-06T14:55:05.043"
     }
    },
@@ -9910,6 +15456,18 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.0",
+      "1.6.1",
+      "1.6.2",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      "1.6.8",
+      "1.6.9"
+     ],
      "published": "2014-02-27T20:55:04.850"
     }
    },
@@ -9932,6 +15490,27 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.0",
+      "1.6.1",
+      "1.6.10",
+      "1.6.11",
+      "1.6.12",
+      "1.6.13",
+      "1.6.14",
+      "1.6.15",
+      "1.6.2",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      "1.6.8",
+      "1.6.9",
+      {
+       "versionEndIncluding": "1.5.20"
+      }
+     ],
      "published": "2015-01-10T19:59:00.047"
     }
    },
@@ -9954,6 +15533,27 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.0",
+      "1.6.1",
+      "1.6.10",
+      "1.6.11",
+      "1.6.12",
+      "1.6.13",
+      "1.6.14",
+      "1.6.15",
+      "1.6.2",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      "1.6.8",
+      "1.6.9",
+      {
+       "versionEndIncluding": "1.5.20"
+      }
+     ],
      "published": "2015-01-18T18:59:03.020"
     }
    },
@@ -9977,6 +15577,140 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.55",
+      "1.0.56",
+      "1.0.57",
+      "1.0.58",
+      "1.0.59",
+      "1.0.6",
+      "1.0.60",
+      "1.0.61",
+      "1.0.62",
+      "1.0.63",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.34",
+      "1.2.35",
+      "1.2.36",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.40",
+      "1.2.41",
+      "1.2.42",
+      "1.2.43",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.48",
+      "1.2.49",
+      "1.2.5",
+      "1.2.50",
+      "1.2.51",
+      "1.2.52",
+      "1.2.53",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.11",
+      "1.4.12",
+      "1.4.13",
+      "1.4.14",
+      "1.4.15",
+      "1.4.16",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9"
+     ],
      "published": "2015-11-24T20:59:15.017"
     }
    },
@@ -10000,6 +15734,27 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.64"
+      },
+      {
+       "versionEndExcluding": "1.2.54",
+       "versionStartIncluding": "1.1.1"
+      },
+      {
+       "versionEndExcluding": "1.4.17",
+       "versionStartIncluding": "1.3.0"
+      },
+      {
+       "versionEndExcluding": "1.5.24",
+       "versionStartIncluding": "1.5.0"
+      },
+      {
+       "versionEndExcluding": "1.6.19",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2015-11-13T03:59:05.917"
     }
    },
@@ -10022,6 +15777,121 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.0.64",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.34",
+      "1.2.35",
+      "1.2.36",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.40",
+      "1.2.41",
+      "1.2.42",
+      "1.2.43",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.48",
+      "1.2.49",
+      "1.2.50",
+      "1.2.51",
+      "1.2.52",
+      "1.2.53",
+      "1.2.54",
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.11",
+      "1.4.12",
+      "1.4.13",
+      "1.4.14",
+      "1.4.15",
+      "1.4.16",
+      "1.4.17",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "1.5.1",
+      "1.5.10",
+      "1.5.11",
+      "1.5.12",
+      "1.5.13",
+      "1.5.14",
+      "1.5.15",
+      "1.5.16",
+      "1.5.17",
+      "1.5.18",
+      "1.5.19",
+      "1.5.2",
+      "1.5.20",
+      "1.5.21",
+      "1.5.22",
+      "1.5.23",
+      "1.5.24",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9",
+      "1.6.0",
+      "1.6.1",
+      "1.6.10",
+      "1.6.11",
+      "1.6.12",
+      "1.6.13",
+      "1.6.14",
+      "1.6.15",
+      "1.6.16",
+      "1.6.17",
+      "1.6.18",
+      "1.6.19",
+      "1.6.2",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      "1.6.8",
+      "1.6.9"
+     ],
      "published": "2016-01-21T15:59:00.117"
     }
    },
@@ -10044,6 +15914,180 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.90",
+      "0.95",
+      "0.96",
+      "0.97",
+      "0.98",
+      "0.99",
+      "1.0.0",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.55",
+      "1.0.56",
+      "1.0.57",
+      "1.0.58",
+      "1.0.59",
+      "1.0.6",
+      "1.0.60",
+      "1.0.61",
+      "1.0.62",
+      "1.0.63",
+      "1.0.64",
+      "1.0.65",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.1.1",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.11",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.15",
+      "1.2.16",
+      "1.2.17",
+      "1.2.18",
+      "1.2.19",
+      "1.2.2",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.23",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.28",
+      "1.2.29",
+      "1.2.3",
+      "1.2.30",
+      "1.2.31",
+      "1.2.32",
+      "1.2.33",
+      "1.2.34",
+      "1.2.35",
+      "1.2.36",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.40",
+      "1.2.41",
+      "1.2.42",
+      "1.2.43",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.48",
+      "1.2.49",
+      "1.2.5",
+      "1.2.50",
+      "1.2.51",
+      "1.2.52",
+      "1.2.53",
+      "1.2.54",
+      "1.2.55",
+      "1.2.6",
+      "1.2.7",
+      "1.2.8",
+      "1.2.9",
+      "1.3.0",
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.11",
+      "1.4.12",
+      "1.4.13",
+      "1.4.14",
+      "1.4.15",
+      "1.4.16",
+      "1.4.17",
+      "1.4.18",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.11",
+      "1.5.12",
+      "1.5.13",
+      "1.5.14",
+      "1.5.15",
+      "1.5.16",
+      "1.5.17",
+      "1.5.18",
+      "1.5.19",
+      "1.5.2",
+      "1.5.20",
+      "1.5.21",
+      "1.5.22",
+      "1.5.23",
+      "1.5.24",
+      "1.5.25",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9"
+     ],
      "published": "2016-04-14T14:59:03.287"
     }
    },
@@ -10066,6 +16110,258 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.71",
+      "0.8",
+      "0.81",
+      "0.82",
+      "0.85",
+      "0.86",
+      "0.87",
+      "0.88",
+      "0.89",
+      "0.89c",
+      "0.90",
+      "0.95",
+      "0.96",
+      "0.97",
+      "0.98",
+      "0.99",
+      "0.99a",
+      "0.99b",
+      "0.99c",
+      "0.99d",
+      "0.99e",
+      "0.99f",
+      "0.99g",
+      "0.99h",
+      "1.0.0",
+      "1.0.0a",
+      "1.0.0b",
+      "1.0.1",
+      "1.0.10",
+      "1.0.11",
+      "1.0.12",
+      "1.0.13",
+      "1.0.14",
+      "1.0.15",
+      "1.0.16",
+      "1.0.17",
+      "1.0.18",
+      "1.0.19",
+      "1.0.1a",
+      "1.0.1b",
+      "1.0.1c",
+      "1.0.1d",
+      "1.0.1e",
+      "1.0.2",
+      "1.0.20",
+      "1.0.21",
+      "1.0.22",
+      "1.0.23",
+      "1.0.24",
+      "1.0.25",
+      "1.0.26",
+      "1.0.27",
+      "1.0.28",
+      "1.0.29",
+      "1.0.2a",
+      "1.0.3",
+      "1.0.30",
+      "1.0.31",
+      "1.0.32",
+      "1.0.33",
+      "1.0.34",
+      "1.0.35",
+      "1.0.37",
+      "1.0.38",
+      "1.0.39",
+      "1.0.3a",
+      "1.0.3b",
+      "1.0.3d",
+      "1.0.4",
+      "1.0.40",
+      "1.0.41",
+      "1.0.42",
+      "1.0.43",
+      "1.0.44",
+      "1.0.45",
+      "1.0.46",
+      "1.0.47",
+      "1.0.48",
+      "1.0.4a",
+      "1.0.4b",
+      "1.0.4c",
+      "1.0.4d",
+      "1.0.4e",
+      "1.0.4f",
+      "1.0.5",
+      "1.0.50",
+      "1.0.51",
+      "1.0.52",
+      "1.0.53",
+      "1.0.54",
+      "1.0.55",
+      "1.0.56",
+      "1.0.57",
+      "1.0.58",
+      "1.0.59",
+      "1.0.5a",
+      "1.0.5b",
+      "1.0.5c",
+      "1.0.5d",
+      "1.0.5e",
+      "1.0.5f",
+      "1.0.5g",
+      "1.0.5h",
+      "1.0.5i",
+      "1.0.5j",
+      "1.0.5k",
+      "1.0.5l",
+      "1.0.5m",
+      "1.0.5n",
+      "1.0.5o",
+      "1.0.5p",
+      "1.0.5q",
+      "1.0.5r",
+      "1.0.5s",
+      "1.0.5t",
+      "1.0.5u",
+      "1.0.5v",
+      "1.0.6",
+      "1.0.60",
+      "1.0.61",
+      "1.0.62",
+      "1.0.63",
+      "1.0.64",
+      "1.0.65",
+      "1.0.66",
+      "1.0.6d",
+      "1.0.6e",
+      "1.0.6f",
+      "1.0.6g",
+      "1.0.6h",
+      "1.0.6i",
+      "1.0.6j",
+      "1.0.7",
+      "1.0.8",
+      "1.0.9",
+      "1.00",
+      "1.2.0",
+      "1.2.1",
+      "1.2.10",
+      "1.2.12",
+      "1.2.13",
+      "1.2.14",
+      "1.2.16",
+      "1.2.18",
+      "1.2.20",
+      "1.2.21",
+      "1.2.22",
+      "1.2.24",
+      "1.2.25",
+      "1.2.26",
+      "1.2.27",
+      "1.2.29",
+      "1.2.3",
+      "1.2.32",
+      "1.2.33",
+      "1.2.35",
+      "1.2.37",
+      "1.2.38",
+      "1.2.39",
+      "1.2.4",
+      "1.2.41",
+      "1.2.42",
+      "1.2.44",
+      "1.2.45",
+      "1.2.46",
+      "1.2.47",
+      "1.2.50",
+      "1.2.51",
+      "1.2.52",
+      "1.2.53",
+      "1.2.54",
+      "1.2.55",
+      "1.2.56",
+      "1.2.6",
+      "1.2.8",
+      "1.4.0",
+      "1.4.1",
+      "1.4.10",
+      "1.4.11",
+      "1.4.12",
+      "1.4.13",
+      "1.4.14",
+      "1.4.15",
+      "1.4.16",
+      "1.4.17",
+      "1.4.18",
+      "1.4.19",
+      "1.4.2",
+      "1.4.3",
+      "1.4.4",
+      "1.4.5",
+      "1.4.6",
+      "1.4.7",
+      "1.4.8",
+      "1.4.9",
+      "1.5.0",
+      "1.5.1",
+      "1.5.10",
+      "1.5.11",
+      "1.5.12",
+      "1.5.13",
+      "1.5.14",
+      "1.5.15",
+      "1.5.16",
+      "1.5.17",
+      "1.5.18",
+      "1.5.19",
+      "1.5.2",
+      "1.5.20",
+      "1.5.21",
+      "1.5.22",
+      "1.5.23",
+      "1.5.24",
+      "1.5.25",
+      "1.5.26",
+      "1.5.27",
+      "1.5.3",
+      "1.5.4",
+      "1.5.5",
+      "1.5.6",
+      "1.5.7",
+      "1.5.8",
+      "1.5.9",
+      "1.6.0",
+      "1.6.1",
+      "1.6.10",
+      "1.6.11",
+      "1.6.12",
+      "1.6.13",
+      "1.6.14",
+      "1.6.15",
+      "1.6.16",
+      "1.6.17",
+      "1.6.18",
+      "1.6.19",
+      "1.6.2",
+      "1.6.20",
+      "1.6.21",
+      "1.6.22",
+      "1.6.23",
+      "1.6.24",
+      "1.6.25",
+      "1.6.26",
+      "1.6.3",
+      "1.6.4",
+      "1.6.5",
+      "1.6.6",
+      "1.6.7",
+      "1.6.8",
+      "1.6.9"
+     ],
      "published": "2017-01-30T22:59:00.280"
     }
    },
@@ -10088,6 +16384,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.6.19"
+      }
+     ],
      "published": "2016-07-11T01:59:51.870"
     }
    },
@@ -10110,6 +16411,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.32"
+      }
+     ],
      "published": "2019-07-10T15:15:10.993"
     }
    },
@@ -10132,6 +16438,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.34"
+     ],
      "published": "2018-07-09T13:29:00.443"
     }
    },
@@ -10154,6 +16463,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.34"
+     ],
      "published": "2018-07-13T16:29:00.377"
     }
    },
@@ -10176,6 +16488,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.35"
+     ],
      "published": "2019-07-10T12:15:10.750"
     }
    },
@@ -10198,6 +16513,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.36"
+     ],
      "published": "2019-01-11T05:29:01.640"
     }
    },
@@ -10220,6 +16538,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.37",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2019-02-04T08:29:00.447"
     }
    },
@@ -10242,6 +16566,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "1.6.0"
+     ],
      "published": "2022-08-24T16:15:10.037"
     }
    },
@@ -10264,6 +16591,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.6.46",
+       "versionStartIncluding": "1.6.43"
+      }
+     ],
      "published": "2026-01-27T16:16:14.630"
     }
    },
@@ -10286,6 +16619,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "1.6.46",
+       "versionStartIncluding": "1.6.43"
+      }
+     ],
      "published": "2026-01-27T16:16:14.760"
     }
    },
@@ -10308,6 +16647,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.51"
+      }
+     ],
      "published": "2025-11-25T00:15:47.133"
     }
    },
@@ -10330,6 +16674,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.51",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2025-11-25T00:15:47.300"
     }
    },
@@ -10352,6 +16702,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.51",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2025-11-25T00:15:47.460"
     }
    },
@@ -10374,6 +16730,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.51",
+       "versionStartIncluding": "1.6.0"
+      }
+     ],
      "published": "2025-11-25T00:15:47.610"
     }
    },
@@ -10396,6 +16758,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.52"
+      }
+     ],
      "published": "2025-12-03T21:15:53.060"
     }
    },
@@ -10418,6 +16785,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.54",
+       "versionStartIncluding": "1.6.51"
+      }
+     ],
      "published": "2026-01-12T23:15:52.597"
     }
    },
@@ -10440,6 +16813,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.54",
+       "versionStartIncluding": "1.6.26"
+      }
+     ],
      "published": "2026-01-12T23:15:52.907"
     }
    },
@@ -10462,6 +16841,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.55"
+      }
+     ],
      "published": "2026-02-10T18:16:37.817"
     }
    },
@@ -10484,6 +16868,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.56",
+       "versionStartIncluding": "1.2.1"
+      }
+     ],
      "published": "2026-03-26T17:16:38.443"
     }
    },
@@ -10506,6 +16896,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.56",
+       "versionStartIncluding": "1.6.36"
+      }
+     ],
      "published": "2026-03-26T17:16:41.477"
     }
    },
@@ -10528,6 +16924,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.6.57",
+       "versionStartIncluding": "1.0.9"
+      }
+     ],
      "published": "2026-04-09T15:16:11.003"
     }
    }
@@ -10553,6 +16955,10 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.6",
+      "0.6.1"
+     ],
      "published": "2008-11-17T18:18:47.967"
     }
    },
@@ -10576,6 +16982,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.7.0",
+      "0.7.1",
+      "0.7.2",
+      "hg"
+     ],
      "published": "2012-10-01T03:26:16.353"
     }
    },
@@ -10598,6 +17010,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.7.2"
+     ],
      "published": "2016-04-13T16:59:11.130"
     }
    }
@@ -10622,6 +17037,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.10"
+     ],
      "published": "2016-12-13T16:59:00.187"
     }
    },
@@ -10644,6 +17062,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.10"
+     ],
      "published": "2016-12-13T16:59:02.220"
     }
    },
@@ -10666,6 +17087,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "10.21"
+      }
+     ],
      "published": "2016-03-17T23:59:01.447"
     }
    },
@@ -10688,6 +17114,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.23"
+     ],
      "published": "2017-03-20T00:59:00.190"
     }
    },
@@ -10710,6 +17139,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "10.30"
+      }
+     ],
      "published": "2017-05-01T18:59:00.403"
     }
    },
@@ -10732,6 +17166,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.23"
+     ],
      "published": "2017-05-05T00:29:00.213"
     }
    },
@@ -10754,6 +17191,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "10.34",
+       "versionStartIncluding": "10.31"
+      }
+     ],
      "published": "2020-02-14T14:15:10.593"
     }
    },
@@ -10776,6 +17219,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "10.40"
+      }
+     ],
      "published": "2022-05-16T21:15:07.793"
     }
    },
@@ -10798,6 +17246,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "10.40"
+      }
+     ],
      "published": "2022-05-16T21:15:07.847"
     }
    },
@@ -10820,6 +17273,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "10.41"
+      }
+     ],
      "published": "2023-07-18T14:15:12.197"
     }
    },
@@ -10842,6 +17300,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.45"
+     ],
      "published": "2025-08-27T19:15:37.560"
     }
    },
@@ -10864,6 +17325,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48"
+      }
+     ],
      "published": "2026-09-11T04:18:03.230"
     }
    },
@@ -10886,6 +17353,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48",
+       "versionStartIncluding": "10.30"
+      }
+     ],
      "published": "2026-09-11T04:18:03.753"
     }
    },
@@ -10908,6 +17382,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48"
+      }
+     ],
      "published": "2026-09-11T04:18:03.970"
     }
    },
@@ -10930,6 +17410,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48",
+       "versionStartIncluding": "10.34"
+      }
+     ],
      "published": "2026-09-11T04:18:04.343"
     }
    },
@@ -10952,6 +17439,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48"
+      }
+     ],
      "published": "2026-09-11T04:18:04.470"
     }
    },
@@ -10974,6 +17467,13 @@
        }
       ]
      },
+     "nvd_affected": [
+      "10.48",
+      {
+       "versionEndExcluding": "10.48",
+       "versionStartIncluding": "10.45"
+      }
+     ],
      "published": "2026-09-11T05:16:38.697"
     }
    }
@@ -10998,6 +17498,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "0.14.0"
+      }
+     ],
      "published": "2020-01-16T04:15:11.617"
     }
    }
@@ -11022,6 +17527,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.2.0"
+      }
+     ],
      "published": "2023-05-10T05:15:12.190"
     }
    },
@@ -11044,6 +17554,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.4.0"
+      }
+     ],
      "published": "2024-02-19T11:15:08.817"
     }
    }
@@ -11068,6 +17583,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndIncluding": "0.5.2"
+      }
+     ],
      "published": "2017-02-03T15:59:00.727"
     }
    },
@@ -11090,6 +17610,9 @@
        }
       ]
      },
+     "nvd_affected": [
+      "0.5.1"
+     ],
      "published": "2019-05-23T18:29:00.327"
     }
    },
@@ -11112,6 +17635,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.007"
     }
    },
@@ -11134,6 +17662,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.050"
     }
    },
@@ -11156,6 +17689,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.090"
     }
    },
@@ -11178,6 +17716,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.127"
     }
    },
@@ -11200,6 +17743,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.163"
     }
    },
@@ -11222,6 +17770,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.203"
     }
    },
@@ -11244,6 +17797,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.270"
     }
    },
@@ -11266,6 +17824,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.313"
     }
    },
@@ -11288,6 +17851,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.353"
     }
    },
@@ -11310,6 +17878,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.397"
     }
    },
@@ -11332,6 +17905,11 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.0.1"
+      }
+     ],
      "published": "2021-05-21T17:15:08.443"
     }
    },
@@ -11354,6 +17932,12 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.1",
+       "versionStartIncluding": "0.4.2"
+      }
+     ],
      "published": "2023-06-20T12:15:09.600"
     }
    },
@@ -11376,12 +17960,63 @@
        }
       ]
      },
+     "nvd_affected": [
+      {
+       "versionEndExcluding": "1.3.2"
+      }
+     ],
      "published": "2023-09-12T15:15:24.327"
     }
    }
   ]
  },
- "generated": "2026-12-12T04:50:22Z",
+ "generated": "2026-12-13T14:06:57Z",
+ "osv_commits": {
+  "12731092979c6d07f42da27da673a9f6c7b13586": [],
+  "1be298e1bd68957e4cd352e1f676f00e07dcfb57": [],
+  "2065f4ded0558c6f89fee67c8e5228feb4eb960e": [],
+  "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25": [],
+  "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03": [],
+  "3b624af45b86646a20b11a9ff803aeae588cdee6": [],
+  "427ec40cc8edc545253289232e885708c409e5ea": [],
+  "42a2ed4355bc6287da6bb6319f090b499cba4550": [],
+  "42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa": [],
+  "44241952659c5db27da3d9db85d910c2b6904216": [],
+  "6f9d7c1373262c541324a16a358785b33ef116cf": [
+   {
+    "id": "OSV-2026-343",
+    "published": "2026-03-03T00:19:45.153716Z",
+    "severity_label": "HIGH",
+    "summary": "Heap-buffer-overflow in pcre2_compile_32"
+   }
+  ],
+  "75f282df6bdc87dcb8c1e0b25065915cbe1b4a28": [],
+  "79524ddd08a4ec981b7fea76afd08ee05f83755d": [],
+  "79ddfb460847999b807cba76d04e73891f29c6ee": [],
+  "86af01fdec40c31d025c495a4aa303c4126b2fd0": [],
+  "89e2973c754a9c02a49974d839779b151e95afd6": [],
+  "9217719d3a58633923b096af4c1d50d304768a64": [
+   {
+    "id": "OSV-2026-1068",
+    "published": "2026-07-28T07:15:29.610817Z",
+    "severity_label": "MEDIUM",
+    "summary": "UNKNOWN READ in jpeg_abort"
+   }
+  ],
+  "927f5d53caf8111721e734cf24724686bb745f55": [],
+  "92d18858b417309f6bdee6bce464a4f3d6a375fd": [],
+  "a4d7a715337ded4451fec90ff8ce79728e04126c": [],
+  "b1f19fab4aebe607805620d25a5e42566ce46a0e": [],
+  "ba4c49a205408845834b1648ad23c15ee09f722b": [],
+  "bad0c4dbde7d8b9bb116002fe10235c663949730": [],
+  "bd2a0d9ed676183212e3d998800fa1429ea4921c": [],
+  "c5240fc79fe5c2407e10afd35f5505ef6333ea49": [],
+  "cd952f49f95bb27154ae77dbb103032d95f6e580": [],
+  "d7a4f5be56969ebb5d2f9d093e17eb39dd016693": [],
+  "e6c272102e0554e02c1bb317edff927ee56c7d0b": [],
+  "e84766b621302deca6061aa5687a24e73bfaabbe": [],
+  "eb1f0c8ebd4f9633c327f595746933da6349dded": []
+ },
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
    {
@@ -17548,6 +24183,188 @@
    }
   ]
  },
- "schema": 2,
+ "osv_pins": {
+  "abseil-cpp": {
+   "commit": "2065f4ded0558c6f89fee67c8e5228feb4eb960e",
+   "pin": "20260817.0",
+   "ref": "20260817.0",
+   "repo": "https://github.com/abseil/abseil-cpp"
+  },
+  "ada": {
+   "commit": "75f282df6bdc87dcb8c1e0b25065915cbe1b4a28",
+   "pin": "4.1.1",
+   "ref": "v4.1.1",
+   "repo": "https://github.com/ada-url/ada"
+  },
+  "aom": {
+   "commit": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "pin": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "ref": "3b624af45b86646a20b11a9ff803aeae588cdee6",
+   "repo": "https://aomedia.googlesource.com/aom"
+  },
+  "apr": {
+   "commit": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "pin": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "ref": "d7a4f5be56969ebb5d2f9d093e17eb39dd016693",
+   "repo": "https://github.com/apache/apr"
+  },
+  "apr-util": {
+   "commit": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "pin": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "ref": "eb1f0c8ebd4f9633c327f595746933da6349dded",
+   "repo": "https://github.com/apache/apr-util"
+  },
+  "boringssl": {
+   "commit": "427ec40cc8edc545253289232e885708c409e5ea",
+   "pin": "0.20260929.0",
+   "ref": "0.20260929.0",
+   "repo": "https://github.com/google/boringssl"
+  },
+  "brotli": {
+   "commit": "42a2ed4355bc6287da6bb6319f090b499cba4550",
+   "pin": "1.2.0-260930-42a2ed4.envoy",
+   "ref": "42a2ed4",
+   "repo": "https://github.com/google/brotli"
+  },
+  "curl": {
+   "commit": "e84766b621302deca6061aa5687a24e73bfaabbe",
+   "pin": "8.24.0",
+   "ref": "curl-8_24_0",
+   "repo": "https://github.com/curl/curl"
+  },
+  "cyclone": {
+   "commit": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "pin": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "ref": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+   "repo": "https://github.com/We-Amp/cyclone-cache"
+  },
+  "dav1d": {
+   "commit": "42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa",
+   "pin": "1.5.1",
+   "ref": "1.5.1",
+   "repo": "https://github.com/videolan/dav1d"
+  },
+  "ed25519": {
+   "commit": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "pin": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "ref": "b1f19fab4aebe607805620d25a5e42566ce46a0e",
+   "repo": "https://github.com/orlp/ed25519"
+  },
+  "envoy": {
+   "commit": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "pin": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "ref": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
+   "repo": "https://github.com/envoyproxy/envoy"
+  },
+  "fmt": {
+   "commit": "1be298e1bd68957e4cd352e1f676f00e07dcfb57",
+   "pin": "12.2.0",
+   "ref": "12.2.0",
+   "repo": "https://github.com/fmtlib/fmt"
+  },
+  "giflib": {
+   "commit": "44241952659c5db27da3d9db85d910c2b6904216",
+   "pin": "5.2.2",
+   "ref": "5.2.2",
+   "repo": "https://git.code.sf.net/p/giflib/code"
+  },
+  "gurl": {
+   "commit": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "pin": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "ref": "e6c272102e0554e02c1bb317edff927ee56c7d0b",
+   "repo": "https://github.com/google/gurl"
+  },
+  "hiredis": {
+   "commit": "bad0c4dbde7d8b9bb116002fe10235c663949730",
+   "pin": "1.3.1",
+   "ref": "v1.3.1",
+   "repo": "https://github.com/redis/hiredis"
+  },
+  "jsoncpp": {
+   "commit": "89e2973c754a9c02a49974d839779b151e95afd6",
+   "pin": "1.9.6",
+   "ref": "1.9.6",
+   "repo": "https://github.com/open-source-parsers/jsoncpp"
+  },
+  "libavif": {
+   "commit": "c5240fc79fe5c2407e10afd35f5505ef6333ea49",
+   "pin": "1.4.2",
+   "ref": "v1.4.2",
+   "repo": "https://github.com/AOMediaCodec/libavif"
+  },
+  "libevent": {
+   "commit": "79ddfb460847999b807cba76d04e73891f29c6ee",
+   "pin": "2.1.13-stable",
+   "ref": "release-2.1.13-stable",
+   "repo": "https://github.com/libevent/libevent"
+  },
+  "libjpeg-turbo": {
+   "commit": "9217719d3a58633923b096af4c1d50d304768a64",
+   "pin": "3.1.4.1",
+   "ref": "3.1.4.1",
+   "repo": "https://github.com/libjpeg-turbo/libjpeg-turbo"
+  },
+  "libmemcached": {
+   "commit": "92d18858b417309f6bdee6bce464a4f3d6a375fd",
+   "pin": "1.1.4",
+   "ref": "1.1.4",
+   "repo": "https://github.com/awesomized/libmemcached"
+  },
+  "libpng": {
+   "commit": "cd952f49f95bb27154ae77dbb103032d95f6e580",
+   "pin": "1.6.59",
+   "ref": "v1.6.59",
+   "repo": "https://github.com/glennrp/libpng"
+  },
+  "libpsl": {
+   "commit": "ba4c49a205408845834b1648ad23c15ee09f722b",
+   "pin": "0.21.5",
+   "ref": "0.21.5",
+   "repo": "https://github.com/rockdaboot/libpsl"
+  },
+  "libwebp": {
+   "commit": "a4d7a715337ded4451fec90ff8ce79728e04126c",
+   "pin": "1.5.0",
+   "ref": "v1.5.0",
+   "repo": "https://github.com/webmproject/libwebp"
+  },
+  "nginx": {
+   "commit": "21dca23bb2faa1addffc4ba9b8fa0ff0e41f0a25",
+   "pin": "1.30.9",
+   "ref": "release-1.30.9",
+   "repo": "https://github.com/nginx/nginx"
+  },
+  "pcre2": {
+   "commit": "6f9d7c1373262c541324a16a358785b33ef116cf",
+   "pin": "10.49",
+   "ref": "pcre2-10.49",
+   "repo": "https://github.com/PCRE2Project/pcre2"
+  },
+  "protobuf": {
+   "commit": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "pin": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "ref": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+   "repo": "https://github.com/protocolbuffers/protobuf"
+  },
+  "re2": {
+   "commit": "927f5d53caf8111721e734cf24724686bb745f55",
+   "pin": "2025-11-05",
+   "ref": "2025-11-05",
+   "repo": "https://github.com/google/re2"
+  },
+  "spdlog": {
+   "commit": "79524ddd08a4ec981b7fea76afd08ee05f83755d",
+   "pin": "1.17.0",
+   "ref": "v1.17.0",
+   "repo": "https://github.com/gabime/spdlog"
+  },
+  "zlib-ng": {
+   "commit": "12731092979c6d07f42da27da673a9f6c7b13586",
+   "pin": "2.3.3",
+   "ref": "2.3.3",
+   "repo": "https://github.com/zlib-ng/zlib-ng"
+  }
+ },
+ "schema": 3,
  "source": "https://services.nvd.nist.gov/rest/json/cves/2.0"
 }
