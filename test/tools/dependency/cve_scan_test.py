@@ -1511,6 +1511,33 @@ class DeclaredDepsTest(unittest.TestCase):
         self.assert_fails("unrecognised top-level call evil()",
                           extra={"MODULE.bazel": '\nevil(name = "evil")\n'})
 
+    def test_external_load_in_extension_files_fails(self):
+        self.assert_fails('load("@rules_evil//:fetch.bzl") in bazel/nginx.bzl',
+                          extra={"bazel/nginx.bzl":
+                                 '\nload("@rules_evil//:fetch.bzl", "fetch")\n'})
+        # Bazel's own repository rules stay allowed; files the extension does
+        # not load are not limited.
+        ok, err = self.check(extra={
+            "bazel/nginx.bzl":
+            '\nload("@bazel_tools//tools/build_defs/repo:utils.bzl", "maybe")\n',
+            "bazel/version.bzl": '\nload("@rules_cc//cc:defs.bzl", "cc_library")\n'})
+        self.assertTrue(ok, err)
+
+    def test_name_squatting_fails(self):
+        for snippet, needle in (
+                # Named after a key-pinned dep, without its constant.
+                ('    http_archive(name = "libpng", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'libpng'"),
+                # Named after a literal-pinned dep, without the literal.
+                ('    http_archive(name = "pcre2", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'pcre2'"),
+                # Named after a bazel_dep module.
+                ('    http_archive(name = "re2", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 're2'")):
+            with self.subTest(needle=needle):
+                self.assert_fails(needle, extra={
+                    "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+
     def test_stale_acknowledgement_fails(self):
         self.assert_fails("'single_version_override openssl' matches nothing",
                           replace={"MODULE.bazel": ('module_name = "openssl"',

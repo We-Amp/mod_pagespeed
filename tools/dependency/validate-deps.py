@@ -232,6 +232,9 @@ RULE_NAME = r"(?:bazel_dep|http_file|http_jar|\w*_archive|\w*_repository)"
 BINDING_RE = re.compile(
     r"^[ \t]*(\w+)\s*=\s*(?:use_repo_rule|repository_rule)\s*\(", re.M)
 LOAD_RE = re.compile(r"\bload\s*\(")
+# The only load() from another repository allowed in a file the module
+# extension loads: Bazel's own repository rules.
+BAZEL_TOOLS_REPO_RULES = "@bazel_tools//tools/build_defs/repo:"
 USE_REPO_RE = re.compile(r"\buse_repo\s*\(")
 
 
@@ -359,6 +362,13 @@ MODULE_ACKNOWLEDGED = {
     "archive_override envoy": "Envoy is listed",
     "archive_override envoy_api": "the API protos from the same Envoy archive",
 }
+# Repositories named after a listed dependency whose call carries no pin, with
+# the reason. Every other such repository must use the dependency's pin.
+NAMED_WITHOUT_PIN = {
+    "nginx": "a local source tree (NGINX_PATH or the third_party/nginx "
+             "submodule), not fetched; the version the SBOM lists is "
+             "NGINX_VERSION in bazel/nginx.bzl",
+}
 # Top-level MODULE.bazel calls that declare nothing by themselves.
 MODULE_PLAIN_CALLS = {"module", "bazel_dep", "use_repo", "override_repo",
                       "register_toolchains", "register_execution_platforms"}
@@ -480,7 +490,9 @@ def declarations(texts):
         comprehension, a **kwargs call: anything the parser cannot name);
       * a load() renames a rule;
       * in a file the module extension loads, a call with a name argument is
-        not a recognised repository rule (a custom or aliased rule);
+        not a recognised repository rule (a custom or aliased rule), or a
+        load() comes from another repository than Bazel's own repository
+        rules;
       * a top-level MODULE.bazel statement is not allow-listed, or a
         use_extension / use_repo_rule / include / *_override is not in
         MODULE_ACKNOWLEDGED (or an acknowledged one is gone).
@@ -565,6 +577,16 @@ def declarations(texts):
             if span is None:
                 errors.append(f"{line_of(m.start())}: unbalanced load(")
                 continue
+            label = (_literal_args(text, m_text, span) or [None])[0]
+            if path in ext_files and label is not None and \
+                    label.startswith("@") and \
+                    not label.startswith(BAZEL_TOOLS_REPO_RULES):
+                errors.append(
+                    f"{line_of(m.start())}: load(\"{label}\") in {path}, "
+                    f"which the module extension loads: only the "
+                    f"{BAZEL_TOOLS_REPO_RULES} repository rules may come from "
+                    f"another repository, because rules from elsewhere are "
+                    f"not checked here")
             for key, value in top_level_kwargs(text, m_text, *span).items():
                 target = string_literal(value) or ""
                 if rule_targets.fullmatch(target) and key != target:
@@ -636,6 +658,8 @@ def check_declared(decls, cpp_deps, not_bundled):
     is a CPP_DEPS entry's name or module, or its call uses the entry's version
     constant as an identifier (never a bare version string, which another
     archive could contain); each entry may be claimed by one repository only.
+    A repository named after an entry must also use that entry's pin (its
+    version constant or literal), unless NAMED_WITHOUT_PIN gives the reason.
     A bazel_dep is covered when the entry is named after it, resolves its
     version from it, or names it in `bazel_module`. A use_repo name must be a
     repository a scanned file declares, or be listed in not_bundled. Returns
@@ -657,9 +681,12 @@ def check_declared(decls, cpp_deps, not_bundled):
         kind, name = d["kind"], d["name"]
         if kind == "use_repo" and name in declared_repos:
             continue
-        if (kind, name) in seen:
+        # Each repository call is checked on its own: a second declaration
+        # of a listed name must carry the pin as well.
+        key = (kind, name, d["where"] if kind == "repository" else "")
+        if key in seen:
             continue
-        seen.add((kind, name))
+        seen.add(key)
         hit = module_names.get(name) if kind != "use_repo" else None
         if hit is None and kind == "repository":
             body = mask(d["body"])
@@ -669,6 +696,26 @@ def check_declared(decls, cpp_deps, not_bundled):
                 err(f"{d['where']}: repository '{name}' uses the version "
                     f"constants of {', '.join(hits)}; the check cannot tell "
                     f"which dependency it is.")
+                ok = False
+                continue
+        if kind == "repository" and hit and hit == module_names.get(name) \
+                and name not in NAMED_WITHOUT_PIN:
+            # Named after a listed dependency: it must also carry that
+            # dependency's pin, or any archive could take the name.
+            spec = next(dep["version"] for dep in cpp_deps
+                        if dep["name"] == hit)
+            if "key" in spec:
+                carries = re.search(dict(keys)[hit], mask(d["body"]))
+            elif "literal" in spec:
+                carries = spec["literal"] in d["body"]
+            else:
+                carries = False  # a bazel_dep module, not a repository
+            if not carries:
+                err(f"{d['where']}: repository '{name}' is named after the "
+                    f"CPP_DEPS dependency '{hit}' but does not use its pin "
+                    f"({spec.get('key') or spec.get('literal') or 'a bazel_dep module'}); "
+                    f"the SBOM would describe a different source. Use the "
+                    f"dependency's version constant, or rename it and list it.")
                 ok = False
                 continue
         if kind == "repository" and hit:
