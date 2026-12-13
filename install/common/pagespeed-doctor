@@ -1764,7 +1764,17 @@ check_agent_chain() {
       elif [ "$_m" -lt 15 ]; then
         add_check D13 "$_title" fail library_below_1_15 S13 "$(gap_text library_below_1_15 what): C API 1.$_m" "$(gap_text library_below_1_15 fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       else
-        add_check D13 "$_title" pass "" S13 "optimizer library C API 1.$_m" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+        # A grace window set under serve-cached-html needs C API 1.18; an
+        # older library answers stored pages only while they are fresh.
+        _gr=""
+        _gs=$(corpus_values DaemonHtmlCacheGrace | tail -n 1)
+        if [ "$_m" -lt 18 ] && [ "$AG_MODE" = serve-cached-html ]; then
+          case "$_gs" in
+            ''|0|*[!0-9]*) ;;
+            *) _gr="; DaemonHtmlCacheGrace $_gs needs C API 1.18, so stored pages are answered only while fresh" ;;
+          esac
+        fi
+        add_check D13 "$_title" pass "" S13 "optimizer library C API 1.$_m$_gr" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
       fi
     else
       # No statistic (statistics off, or a module older than the statistic):

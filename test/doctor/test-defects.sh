@@ -179,6 +179,15 @@ check "agent: C API 1.14: D13 fails library_below_1_15" "[ \"\$(field D13 '.code
 check "agent: C API 1.14: the fix is the table's" "[ \"\$(field D13 '.fix.hint')\" = \"\$(gap_fix library_below_1_15)\" ]"
 agent_stats 0; run_agent
 check "agent: no library: D13 fails library_missing" "[ \"\$(field D13 '.code')\" = library_missing ]"
+# A grace window under serve-cached-html needs C API 1.18: D13 passes and says so.
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-cached-html" "DaemonHtmlCacheGrace 600" "LogDir $A/logs"
+agent_stats 17; run_agent
+check "agent: grace below C API 1.18: D13 passes and names DaemonHtmlCacheGrace" \
+  "[ \"\$(field D13 '.status')\" = pass ] && field D13 '.message' | grep -q 'DaemonHtmlCacheGrace 600 needs C API 1.18'"
+agent_stats 18; run_agent
+check "agent: grace with C API 1.18: D13 passes without the note" \
+  "[ \"\$(field D13 '.status')\" = pass ] && ! field D13 '.message' | grep -q DaemonHtmlCacheGrace"
+agent_conf "AgentOptimize on" "DaemonHtmlCache serve-variants" "LogDir $A/logs"
 agent_stats 17
 rm -f "$A/stats.json"; run_agent
 check "agent: no statistics, no package: D13 warns library_unknown" "[ \"\$(field D13 '.code')\" = library_unknown ]"
