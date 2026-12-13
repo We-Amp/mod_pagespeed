@@ -56,6 +56,7 @@ for module installation on each platform.
   geo $purge_client {
       default 0;
       127.0.0.1 1;
+      ::1 1;
       10.0.0.0/8 1;
   }
   map "$request_method:$purge_client" $purge_refused {
