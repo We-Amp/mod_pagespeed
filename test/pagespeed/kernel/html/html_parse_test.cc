@@ -790,6 +790,37 @@ TEST_F(HtmlParseTestNoBodyNoHtml, HiddenEndTagPassesThroughPastTheSizeLimit) {
   EXPECT_EQ(StrCat(head, rest), output_buffer_);
 }
 
+// A switch to pass-through that was asked for after a start tag, when that
+// start tag is the one at which the size limit stops the parse, passes
+// nothing through: the rest is dropped as on any size-limit stop, and the open
+// elements get their end tags.
+TEST_F(HtmlParseTestNoBodyNoHtml, PassThroughAskedForAtTheSizeLimitStop) {
+  // A <textarea> with a <select> open in SVG content asks for pass-through
+  // after its start tag; as a literal element it does not return to the
+  // start state, where the switch would happen.
+  const GoogleString head = "<html><body><svg><foreignObject><select>";
+  const GoogleString rest =
+      "<textarea>x</textarea></select></foreignObject></svg></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/pass_through_asked_at_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_FALSE(html_parse_.passing_through());
+  // The page up to the <textarea> start tag, then the end tags of the
+  // elements open there; the textarea's text and the rest are dropped.
+  const GoogleString start = StrCat(head, "<textarea>");
+  ASSERT_GE(output_buffer_.size(), start.size());
+  EXPECT_EQ(start, output_buffer_.substr(0, start.size())) << output_buffer_;
+  const GoogleString tail = output_buffer_.substr(start.size());
+  EXPECT_EQ(GoogleString::npos, tail.find('x')) << output_buffer_;
+  EXPECT_TRUE(StringPiece(tail).starts_with("</textarea>")) << output_buffer_;
+  EXPECT_TRUE(StringPiece(tail).ends_with("</body></html>")) << output_buffer_;
+}
+
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
   GoogleString input =
       "<html><body><p>before</p><img src=\"data:image/png;base64,";
