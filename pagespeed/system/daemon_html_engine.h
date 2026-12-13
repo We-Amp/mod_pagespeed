@@ -96,6 +96,7 @@
 #include "pagespeed/system/daemon_html_breaker.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
+#include "pagespeed/system/daemon_markdown_reasons.h"
 #include "pagespeed/system/serve_host_names.h"
 
 namespace net_instaweb {
@@ -974,7 +975,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // A server that reads off its event thread (nginx) could not queue a
   // pending serve's reads: the request goes to the origin as a fall-through
   // with reason serve_queue_full (daemon_html_fallthrough_serve_queue_full),
-  // and the pending serve is dropped unread.
+  // and the pending serve is dropped unread.  A Markdown request among them
+  // is counted in daemon_markdown_unconditional_excluded when unconditional.
   void NoteServeQueueFull(PendingServe pending);
   // Runs on the reading thread at the start of every serve's volume reads
   // (PendingServe::Read, and an inline read in FinishServe), for a port that
@@ -1286,7 +1288,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // Markdown copy (1.16).
   void DemandCompress(const DaemonHtmlRequestFacts& facts,
                       const GoogleString& url, const GoogleString& hostname);
-  void CountFallThrough(const GoogleString& reason);
+  // A Markdown request's fall-through: counted under
+  // daemon_markdown_fallthrough_<reason> and, for an unconditional request,
+  // in its bucket (CountUnconditional).  `page` says what was read.
+  void CountFallThrough(
+      const DaemonHtmlRequestFacts& facts, const GoogleString& reason,
+      const DaemonMarkdownBucketFacts& page = DaemonMarkdownBucketFacts());
+  // An unconditional Markdown request (a GET with neither If-None-Match nor
+  // If-Modified-Since) counted in the bucket daemon_markdown_reasons.h gives
+  // `reason`; one without a row in daemon_markdown_unconditional_unmapped,
+  // logged once per name.  Anything else counts nothing.
+  void CountUnconditional(const DaemonHtmlRequestFacts& facts,
+                          const GoogleString& reason,
+                          const DaemonMarkdownBucketFacts& page);
   // A fall-through of an HTML lookup: counted under daemon_html_fallthrough_
   // when the reason has such a counter, never under the Markdown counters.
   void CountHtmlFallThrough(const GoogleString& reason);
@@ -1348,6 +1362,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool unavailable_logged_ = false;
   // When this engine last stamped the gap gauges.
   std::atomic<int64> gap_stamped_ms_{0};
+  // The reason names counted as unmapped that were logged.
+  std::set<GoogleString> unmapped_logged_;
   // The 1.15 set, and why it is absent (empty while bound).
   bool set15_bound_ = false;
   GoogleString set15_reason_;

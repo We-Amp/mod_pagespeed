@@ -379,6 +379,17 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // Coded answers the server sent as the plain copy instead, because one of
     // its body filters would have rewritten the coded bytes (nginx).
     "daemon_markdown_coded_fallback",
+    // Unconditional Markdown requests (a GET that prefers Markdown, with no
+    // If-None-Match or If-Modified-Since), each counted in one bucket where
+    // it is counted as served or as a fall-through.  The buckets come from
+    // pagespeed/system/daemon_markdown_reasons.h; unmapped counts a reason
+    // that has no row there and must stay 0.
+    "daemon_markdown_unconditional_hit",
+    "daemon_markdown_unconditional_miss_no_copy",
+    "daemon_markdown_unconditional_miss_no_page",
+    "daemon_markdown_unconditional_miss_stale_page",
+    "daemon_markdown_unconditional_excluded",
+    "daemon_markdown_unconditional_unmapped",
     // The agent class of each HTML page response (daemon_html_agent_class.h),
     // counted once per client request where AgentClassCounters is on (the
     // default): c1, c3 and c4 partition them; c1_not_ready and

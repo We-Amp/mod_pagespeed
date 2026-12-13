@@ -1366,6 +1366,10 @@ struct DaemonHtmlEngine::Counters {
       fallthrough[*reason] =
           s->GetVariable(StrCat("daemon_markdown_fallthrough_", *reason));
     }
+    for (size_t i = 0; i < kDaemonMarkdownBucketCount; ++i) {
+      unconditional[i] =
+          s->GetVariable(kDaemonMarkdownUnconditionalCounters[i]);
+    }
     for (const char* const* reason = RewriteStats::kDaemonHtmlRefusedReasons;
          *reason != nullptr; ++reason) {
       refused_by_reason[*reason] =
@@ -1433,6 +1437,8 @@ struct DaemonHtmlEngine::Counters {
   // Coded answers a port replaced by the plain copy (a body filter).
   Variable* coded_fallback;
   std::map<GoogleString, Variable*> fallthrough;
+  // Unconditional Markdown requests, indexed by DaemonMarkdownBucket.
+  Variable* unconditional[kDaemonMarkdownBucketCount];
   // The report's, in every mode.
   Variable* evaluated;
   Variable* would_store;
@@ -2671,7 +2677,10 @@ void DaemonHtmlEngine::Hook(const char* point) {
   if (test_hooks_ != nullptr) test_hooks_->AtPoint(point);
 }
 
-void DaemonHtmlEngine::CountFallThrough(const GoogleString& reason) {
+void DaemonHtmlEngine::CountFallThrough(const DaemonHtmlRequestFacts& facts,
+                                        const GoogleString& reason,
+                                        const DaemonMarkdownBucketFacts& page) {
+  CountUnconditional(facts, reason, page);
   // The stored entry's own record, for either body.
   if (ValueIn(reason, kEntryRecordReasons)) {
     CountHtmlFallThrough(reason);
@@ -2682,6 +2691,32 @@ void DaemonHtmlEngine::CountFallThrough(const GoogleString& reason) {
     it = counters_->fallthrough.find("other");
   }
   it->second->Add(1);
+}
+
+void DaemonHtmlEngine::CountUnconditional(
+    const DaemonHtmlRequestFacts& facts, const GoogleString& reason,
+    const DaemonMarkdownBucketFacts& page) {
+  if (facts.method != "GET" || facts.has_if_none_match ||
+      facts.has_if_modified_since) {
+    return;
+  }
+  DaemonMarkdownBucketFacts bucket_facts = page;
+  bucket_facts.request_cache_control = facts.has_cache_control;
+  const DaemonMarkdownBucket bucket =
+      DaemonMarkdownBucketFor(reason.c_str(), bucket_facts);
+  counters_->unconditional[static_cast<size_t>(bucket)]->Add(1);
+  if (bucket != DaemonMarkdownBucket::kUnmapped) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!unmapped_logged_.insert(reason).second) return;
+  }
+  if (deps_.handler != nullptr) {
+    deps_.handler->Message(
+        kWarning,
+        "DaemonHtmlCache: the Markdown serve reason \"%s\" has no bucket; "
+        "counted in daemon_markdown_unconditional_unmapped",
+        reason.c_str());
+  }
 }
 
 void DaemonHtmlEngine::CountHtmlFallThrough(const GoogleString& reason) {
@@ -3917,7 +3952,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // Under the Markdown counters only for a Markdown request, so the
     // counter means one.
     result.reason = "url_disagree";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason);
     return pending;
   }
   EvaluateRequestPolicy(facts, &s.policy);
@@ -3931,7 +3966,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     if (!reason.empty()) {
       NoteRequestRefused(facts, s.policy, reason, detail, nullptr);
       result.reason = reason;
-      if (markdown_request) CountFallThrough(result.reason);
+      if (markdown_request) CountFallThrough(facts, result.reason);
       return pending;
     }
   } else if (!facts.ajax_marker.empty()) {
@@ -3940,7 +3975,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // for a library without the request policy; below 1.15 serving stops
     // before this point, Serve15SetMissing.)
     result.reason = "request_header";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason);
     if (abi->VersionMinor() >= kRequestHeaderReasonMinor) {
       LogServeSide("refuse", "request_header", facts.host, facts.path, 0, 0, 0,
                    nullptr, -1);
@@ -4012,6 +4047,12 @@ void DaemonHtmlEngine::ReadForServe(DaemonHtmlPendingServe::State* s) {
 void DaemonHtmlEngine::NoteServeQueueFull(PendingServe pending) {
   if (pending.state_ == nullptr) return;
   CountHtmlFallThrough("serve_queue_full");
+  // A Markdown request is in the unconditional counters' population too
+  // (excluded), though not under daemon_markdown_fallthrough_<reason>.
+  if (pending.state_->kind == DaemonHtmlPendingServe::State::kMarkdown) {
+    CountUnconditional(pending.state_->facts, "serve_queue_full",
+                       DaemonMarkdownBucketFacts());
+  }
 }
 
 DaemonHtmlServeResult DaemonHtmlEngine::FinishServe(PendingServe pending) {
@@ -4025,7 +4066,9 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishServe(PendingServe pending) {
     TrackUnpaired(s->url, s->hostname, s->facts.scheme);
     if (s->kind == State::kShadow) return s->result;  // still `scope`
     s->result.reason = "sidecar_unpaired";
-    if (s->kind == State::kMarkdown) CountFallThrough(s->result.reason);
+    if (s->kind == State::kMarkdown) {
+      CountFallThrough(s->facts, s->result.reason);
+    }
     return s->result;
   }
   return s->kind == State::kMarkdown ? FinishMarkdownServe(s)
@@ -4239,7 +4282,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
                                reads.original, reads.markdown, reads.withheld,
                                sidecar_present ? 1 : 0, &stored);
     if (facts_rc != 0) {
-      CountFallThrough(result.reason);
+      CountFallThrough(facts, result.reason);
       return result;
     }
     if ((stored.flags & kPsHtmlFactsPresent) != 0) {
@@ -4266,7 +4309,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     memset(&verdict, 0, sizeof(verdict));
     verdict.struct_size = HtmlServeVerdictSize(*abi);
     if (abi->HtmlServeClassify(&request, &stored, &verdict) != 0) {
-      CountFallThrough(result.reason);
+      CountFallThrough(facts, result.reason);
       return result;
     }
     if (requested == kPsMarkdownEncodingIdentity ||
@@ -4283,6 +4326,13 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
          StringPiece(name) == StringPiece("no_acceptable_encoding"));
     if (!not_bound) break;
   }
+  // What the unconditional counters' buckets read of the stored page.
+  DaemonMarkdownBucketFacts page;
+  page.page_present =
+      reads.original != nullptr && (stored.flags & kPsHtmlFactsPresent) != 0;
+  page.page_always_validates =
+      page.page_present && ((stored.flags & kPsHtmlFactsNeedsValidation) != 0 ||
+                            stored.lifetime_s == 0);
   // The copy was admitted (served in some coding, or refused only for its
   // coding): the coded copies that could not be sent count, and the
   // worker is asked once for them when the plain copy goes out instead.
@@ -4330,7 +4380,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       }
       result.reason = "other";
     }
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason, page);
     // The lost copy: a present, fresh page this module's store wrote, with
     // no copy bound to it, asks the worker once per limiter window.
     if ((result.reason == "absent" || result.reason == "binding_stale") &&
@@ -4418,7 +4468,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // The library said serve without a preference: a defect, never sent.
     counters_->served_without_preference->Add(1);
     result.reason = "other";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason, page);
     return result;
   }
   // The coding to send: identity, or the one copy that was read and found
@@ -4429,7 +4479,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   if (coded_body && (coded_read == nullptr || static_cast<uint32_t>(coding) !=
                                                   request.markdown_encoding)) {
     result.reason = "other";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason, page);
     return result;
   }
   const uint8_t* markdown = nullptr;
@@ -4446,7 +4496,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // The plain copy stands behind every coded answer (a port may send it
     // instead): without it nothing is sent.
     result.reason = "absent";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason, page);
     return result;
   }
   void* const body_read = coded_body ? coded_read : reads.markdown;
@@ -4455,7 +4505,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
       markdown_len == 0) {
     // Never an empty answer for a copy that cannot be read.
     result.reason = "absent";
-    CountFallThrough(result.reason);
+    CountFallThrough(facts, result.reason, page);
     return result;
   }
 
@@ -4550,7 +4600,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
   if (!port->ClearAndEmitAllowlisted(result, head)) {
     DaemonHtmlServeResult fall_through;
     fall_through.reason = "other";
-    CountFallThrough(fall_through.reason);
+    CountFallThrough(facts, fall_through.reason, page);
     return fall_through;
   }
   // A port that sent the plain copy in place of the coded one.
@@ -4562,6 +4612,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     counters_->markdown_not_modified->Add(1);
   } else {
     counters_->markdown_served->Add(1);
+    CountUnconditional(facts, result.reason, page);
     if (facts.front_controller_hop || facts.target_rewritten) {
       counters_->markdown_internal_served->Add(1);
     }

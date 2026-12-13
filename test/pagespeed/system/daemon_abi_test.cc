@@ -36,6 +36,7 @@
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/system/daemon_markdown_reasons.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/system/daemon_stub_test_util.h"
 
@@ -1114,6 +1115,23 @@ class HtmlServe17SetTest : public HtmlServe16SetTest {
     EXPECT_EQ(-1, abi.ReadSharedConfigModuleMarkdown("/unused"));
   }
 };
+
+// Every serve reason the library names has a row in the unconditional
+// Markdown counters' table (daemon_markdown_reasons.h): a reason a newer
+// library adds fails here until it is given a bucket.
+TEST_F(HtmlServe17SetTest, EveryServeReasonHasAMarkdownBucket) {
+  std::unique_ptr<DaemonAbi> abi =
+      Load("17", "libdaemon_stub_html_serve_17.so");
+  ASSERT_TRUE(abi != nullptr) << error_;
+  int named = 0;
+  for (int reason = 0; reason < 256; ++reason) {
+    const char* name = abi->HtmlServeReasonName(reason);
+    if (name == nullptr) break;
+    ++named;
+    EXPECT_NE(nullptr, DaemonMarkdownReasonFor(name)) << name;
+  }
+  EXPECT_EQ(28, named);
+}
 
 TEST_F(HtmlServe17SetTest, ASeventeenLibraryBindsEverySet) {
   std::unique_ptr<DaemonAbi> abi =

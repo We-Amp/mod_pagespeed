@@ -30,6 +30,7 @@
     type HtmlCacheMode,
     type HtmlCacheSettings,
   } from "$lib/utils/html-cache";
+  import { MARKDOWN_UNCONDITIONAL_TEXT as mdText, markdownUnconditionalView } from "$lib/utils/markdown-unconditional";
 
   const { api } = useConsole();
   let mode: HtmlCacheMode = null;
@@ -62,11 +63,17 @@
     const breaker = servesFromStore(mode)
       ? await api.getHtmlCacheBreaker().then(htmlCacheBreakerView, () => null)
       : null;
-    return { result, breaker, gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()) };
+    return {
+      result,
+      breaker,
+      gaps: htmlCacheGaps(variables, stats.timestamp_ms ?? Date.now()),
+      unconditional: markdownUnconditionalView(variables),
+    };
   });
   const view = $derived(poll.data?.result);
   const gaps: HtmlCacheGaps | null = $derived(poll.data?.gaps ?? null);
   const breaker = $derived(poll.data?.breaker ?? null);
+  const unconditional = $derived(poll.data?.unconditional ?? null);
   let rearmNote: string | null = $state(null);
   let rearming = $state(false);
   async function rearm(b: HtmlCacheBreakerView) {
@@ -256,6 +263,14 @@
             <li>{text.codedFallback}: {formatCount(view.codedFallback)}</li>
           {/if}
         </ul>
+        {#if unconditional}
+          <ul class="report-list" data-testid="html-cache-unconditional-markdown" aria-label={mdText.heading}>
+            <li><strong>{mdText.heading}</strong>: {formatCount(unconditional.total)}{#if unconditional.hitPercent !== null}; {mdText.hitRate} {unconditional.hitPercent}%{/if}{#if unconditional.missNoCopyPerThousand !== null}; {mdText.missNoCopyRate}: {unconditional.missNoCopyPerThousand}{/if}</li>
+            <li>{mdText.hit}: {formatCount(unconditional.hit)}; {mdText.missNoCopy}: {formatCount(unconditional.missNoCopy)}; {mdText.missNoPage}: {formatCount(unconditional.missNoPage)}; {mdText.missStalePage}: {formatCount(unconditional.missStalePage)}; {mdText.excluded}: {formatCount(unconditional.excluded)}</li>
+            {#if unconditional.unmapped > 0}<li>{mdText.unmapped}: {formatCount(unconditional.unmapped)}</li>{/if}
+            <li class="note">{mdText.note}</li>
+          </ul>
+        {/if}
         {#if view.storeRefusals.length > 0}
           <table class="data-inline report-table">
             <caption>{text.storeRefusals}</caption>

@@ -558,8 +558,44 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_encoded_copy_missing`, `daemon_markdown_encoded_copy_unbound`, `daemon_markdown_compress_demand_sent` | Compressed copies a request preferred that were not stored yet or were made from an earlier copy, and the requests to the optimizer to write them. |
 | `daemon_markdown_coded_fallback` | Compressed answers sent as the plain copy because a body filter would have rewritten them (nginx). |
 | `daemon_markdown_fallthrough_<reason>` | Requests that preferred Markdown and got HTML, by reason (for example `absent`, `stale`, `withheld`, `url_disagree`, `request_header`, `no_acceptable_encoding`). |
+| `daemon_markdown_unconditional_hit`, `_miss_no_copy`, `_miss_no_page`, `_miss_stale_page`, `_excluded` | Unconditional Markdown requests by outcome (see below). Each is counted in exactly one. |
+| `daemon_markdown_unconditional_unmapped` | Unconditional Markdown requests that ended with a reason the module has no bucket for; the first of each reason is logged. Should stay 0. |
 | `daemon_html_sidecar_write_failed`, `daemon_html_epoch_read_failed`, `daemon_html_epoch_write_failed`, `daemon_html_purge_remove_failed` | Failures to investigate. |
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
+
+### Unconditional Markdown requests
+
+An unconditional Markdown request is a `GET` that prefers Markdown and sends
+neither `If-None-Match` nor `If-Modified-Since`. Every such request that is
+counted in `daemon_markdown_served` or a `daemon_markdown_fallthrough_<reason>`
+counter is also counted in one `daemon_markdown_unconditional_*` bucket, so
+the buckets add up to the requests that reach those counters. `HEAD` and
+conditional requests are in none.
+This is not a count of first fetches: an agent that sends no validator is
+counted again on each request.
+
+Some exits are outside the buckets, and so outside their total: a request
+stopped by the mode or serving gates (the configuration does not serve, the
+library or worker does not allow serving, a host that is not configured), an
+internal request, the circuit breaker read again just before the answer is
+sent, the check that refuses a serve the credentialed policy forbids, and a
+server with no cache volume. None of them reaches `daemon_markdown_served` or
+a `daemon_markdown_fallthrough_<reason>` counter either, and none is counted
+in `miss_no_page`. A request whose reads a server could not queue (nginx,
+`daemon_html_fallthrough_serve_queue_full`) is counted in `excluded`.
+
+| Bucket | Reasons |
+|---|---|
+| `hit` | The Markdown copy was sent. |
+| `miss_no_copy` | A fresh, servable page is stored but no Markdown copy is bound to it yet (`absent` with the page stored, `binding_stale`). |
+| `miss_no_page` | No servable stored page: `absent` with no page, `purged`, `sidecar_missing`, `sidecar_unpaired`, or an entry recorded for a request with credentials or under another policy (`credentialed`, `legacy_entry`, `policy_mismatch`). |
+| `miss_stale_page` | The stored page is past its lifetime (`parent_stale`). |
+| `excluded` | The request or the configuration rules a Markdown answer out: request rules (cookies, credentials, `Cache-Control: no-cache`, range, CORS), the mode, scope, a withheld copy, no acceptable coding, and the module's own refusals. Also `parent_stale` when the stored page must always be validated (origin `no-cache` or a lifetime of 0), or when the request sent any `Cache-Control` line (a `max-age` or `min-fresh` in it can rule a fresh page out). |
+
+`needs_validation` and `stale` are reasons of an HTML lookup and do not occur
+for Markdown requests; a Markdown lookup reports them as `parent_stale`.
+`miss_no_copy` per 1000 unconditional requests shows how often an agent got
+HTML for a stored, fresh page that had no Markdown copy yet.
 
 ## IIS
 
