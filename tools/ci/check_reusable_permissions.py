@@ -197,7 +197,7 @@ def parse(text):
             pending = (cur, key, child, indent)
             last_scalar = None
         elif re.match(r"^[|>][+-]?\d*$", val):
-            cur[key] = ""
+            cur[key] = Unreadable("block scalar") if key in ("uses", "permissions") else ""
             skip_gt, skip_kind = indent, "block"
             pending, last_scalar = None, None
         else:
@@ -264,14 +264,16 @@ class Checker:
         self.repo = (repo or "").lower()
         self.default = DEFAULT_CEILING if default_ceiling is None else default_ceiling
         self.cache = {}
-        self.problems = []
+        self.structure = []  # unreadable or hidden structure
+        self.widen = []      # a called job asks for more than its caller grants
+        self.reached = set()
         self.notes = []
 
     def _perm(self, v, where):
         try:
             return perm_map(v)
         except ValueError as e:
-            self.problems.append("%s: %s" % (where, e))
+            self.structure.append("%s: %s" % (where, e))
             return BAD
 
     def load(self, rel):
@@ -286,7 +288,7 @@ class Checker:
             self.cache[rel] = None
             return None
         for e in errs:
-            self.problems.append("%s: %s" % (rel, e))
+            self.structure.append("%s: %s" % (rel, e))
         on = wf.get("on", wf.get("true"))
         if isinstance(on, str) and not isinstance(on, Unreadable):
             triggers = {on}
@@ -298,17 +300,17 @@ class Checker:
                 "called_only": triggers == {"workflow_call"}}
         jobs = wf.get("jobs")
         if (not isinstance(jobs, dict) or isinstance(jobs, FlowMap) or not jobs):
-            self.problems.append(
+            self.structure.append(
                 "%s: `jobs` is not a non-empty block mapping (flow style hides jobs from this gate)" % rel)
             jobs = {}
         for jid, job in jobs.items():
             where = "%s:%s" % (rel, jid)
             if not isinstance(job, dict) or isinstance(job, FlowMap) or isinstance(job, Unreadable):
-                self.problems.append("%s: job is not a block mapping" % where)
+                self.structure.append("%s: job is not a block mapping" % where)
                 continue
             uses = job.get("uses")
             if uses is not None and (not isinstance(uses, str) or isinstance(uses, Unreadable)):
-                self.problems.append("%s: unreadable uses" % where)
+                self.structure.append("%s: unreadable uses" % where)
                 uses = None
             info["jobs"][jid] = (self._perm(job.get("permissions"), where + ":permissions"), uses)
         self.cache[rel] = info
@@ -336,9 +338,10 @@ class Checker:
         if rel in chain:
             self.notes.append("%s: recursive call of %s, skipped" % (where, rel))
             return
+        self.reached.add(rel)
         info = self.load(rel)
         if info is None:
-            self.problems.append("%s: called file %s not found in the tree" % (where, rel))
+            self.structure.append("%s: called file %s not found in the tree" % (where, rel))
             return
         top = info["top"]
         for jid, (jp, nested) in info["jobs"].items():
@@ -348,7 +351,7 @@ class Checker:
                 continue
             if eff is not None:
                 for scope, asked, allowed in widenings(eff, ceiling):
-                    self.problems.append(
+                    self.widen.append(
                         "%s -> %s: %s: asked %s, allowed %s"
                         % (where, callee, scope, NAME[asked], NAME[allowed]))
             else:
@@ -381,8 +384,19 @@ class Checker:
                         "%s: no permissions on the job or the workflow; checked against the "
                         "restricted default %s" % (where, fmt(self.default)))
                 self.check_call(where, uses, ceiling, frozenset({rel}))
-        self.problems = list(dict.fromkeys(self.problems))
+        for rel in rels:
+            info = self.cache.get(rel)
+            if info and info["called_only"] and rel not in self.reached:
+                self.notes.append(
+                    "%s: only a workflow_call file and no caller in this repository reaches it; "
+                    "its jobs were not checked against any ceiling" % rel)
+        self.structure = list(dict.fromkeys(self.structure))
+        self.widen = list(dict.fromkeys(self.widen))
         return not self.problems
+
+    @property
+    def problems(self):
+        return self.structure + self.widen
 
 
 def fmt(pm):
@@ -427,8 +441,12 @@ def main(argv):
     if ok:
         print("reusable-workflow permissions: ok (repo %s)" % (repo or "unknown"))
         return 0
-    print("%d permission widening(s): a called job may not ask for more than its "
-          "caller job grants, whatever its if: says." % len(c.problems))
+    if c.structure:
+        print("%d structure error(s): the gate cannot read this, so it cannot vouch for it."
+              % len(c.structure))
+    if c.widen:
+        print("%d permission widening(s): a called job may not ask for more than its "
+              "caller job grants, whatever its if: says." % len(c.widen))
     return 1
 
 
@@ -640,6 +658,25 @@ def self_test():
         "a.yml": caller(P(["actions: write", "contents: read"]), "./.github/workflows/sub/c.yml"),
         "sub/c.yml": sub("sub/d.yml"), "sub/d.yml": leaf},
         False, "sub/d.yml:leaf: actions: asked write, allowed none")
+    # --- follow-ups
+    expect("block scalar uses", {"a.yml": "on: push\njobs:\n  j:\n    permissions: {}\n    uses: >-\n"
+           "      ./.github/workflows/c.yml\n"}, False, "unreadable uses")
+    ex = "on:\n  workflow_call:\njobs:\n  j:\n    permissions:\n      issues: write\n    runs-on: x\n"
+    expect("caller top-level above the default ceiling", {
+        "a.yml": "on: push\npermissions:\n  contents: read\n  issues: write\njobs:\n  call:\n"
+                 "    uses: ./.github/workflows/c.yml\n", "c.yml": ex}, True)
+    expect("default ceiling does not grant contents: write", {
+        "a.yml": caller("", "./.github/workflows/c.yml"),
+        "c.yml": "on:\n  workflow_call:\njobs:\n  j:\n    permissions:\n      contents: write\n    runs-on: x\n"},
+        False, "contents: asked write, allowed read")
+    expect("unreadable triggers are not called-only", {
+        "a.yml": "on: push\njobs:\n  k:\n    runs-on: x\n",
+        "c.yml": "on: [workflow_call]\njobs:\n  mid:\n    uses: ./.github/workflows/d.yml\n",
+        "d.yml": leaf}, False, "d.yml:leaf: actions: asked write, allowed none")
+    expect("empty jobs block", {"a.yml": "on: push\njobs:\n"}, False, "not a non-empty block mapping")
+    expect("unreached called-only file is noted", {
+        "a.yml": "on: push\njobs:\n  k:\n    runs-on: x\n", "c.yml": ex}, True, None,
+        "c.yml: only a workflow_call file and no caller")
     if failures:
         print("self-test FAILED:\n  " + "\n  ".join(failures))
         return 1
