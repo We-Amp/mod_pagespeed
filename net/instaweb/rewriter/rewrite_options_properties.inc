@@ -576,7 +576,7 @@
     kRejectBlacklistedStatusCode, kDirectoryScope, nullptr, false) \
   X(kDefaultBlockingRewriteKey, blocking_rewrite_key_, "blrw", \
     kXPsaBlockingRewrite, kServerScope, \
-    "If the X-PSA-Pagespeed-Blocking-Rewrite header is present, and " \
+    "If the X-PSA-Blocking-Rewrite header is present, and " \
     "its value matches the configured value, ensure that all " \
     "rewrites are completed before sending the response to the " \
     "client.", false) \
