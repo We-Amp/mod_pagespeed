@@ -145,6 +145,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Stored copies removed because the origin now answers with a response the policy refuses. Counted as removed too, unless the copy was already gone.",
   daemon_html_removed_rule_off:
     "Stored copies removed because a DaemonHtmlCachePolicy off rule now covers their path, at the first plain request for each. Counted as removed too.",
+  daemon_html_rule_positive_ignored:
+    "Responses whose path a DaemonHtmlCachePolicy rule with grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's grace and scope applied instead. An off rule still applies to such paths.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
   daemon_html_epoch_read_failed:
