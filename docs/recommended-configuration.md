@@ -14,13 +14,47 @@ for module installation on each platform.
 
 - **`PurgeMethod`.** On Apache and nginx, when `EnableCachePurge` is on and
   `PurgeMethod` names a request method (for example `PURGE`), the module
-  answers every request that uses that method as a cache purge, ahead of the
-  admin access options (`StrictAdminAccess`, the per-handler access
-  settings). On IIS the purge verb follows `InfoUrlsLocalOnly`, and a purge
-  it refuses is answered `403` instead of being passed on to the site; Envoy
-  has no `PurgeMethod`. A URL ending in `*` purges the whole cache. Restrict the verb
-  at the web server, for example with `<LimitExcept>` or `Require` in Apache,
-  or `limit_except` in nginx, so only the hosts that should purge can send it.
+  answers every request that uses that method as a cache purge. The purge
+  method is not covered by the admin access settings (`StrictAdminAccess`
+  and the `AdminDomains`, `GlobalAdminDomains`, `StatisticsDomains`,
+  `GlobalStatisticsDomains`, `MessagesDomains` and `ConsoleDomains`
+  options), so restrict it with web server rules, as in the examples below.
+  A URL ending in `*` purges the whole cache, which the virtual hosts that
+  share it all use. On IIS the purge verb follows `InfoUrlsLocalOnly`, and a
+  purge it refuses is answered `403` instead of being passed on to the site;
+  Envoy has no `PurgeMethod`.
+
+  Apache: allow the purge method only from the hosts that should send it.
+  List the methods your site uses; every method not listed is restricted by
+  the `Require` line.
+
+  ```apache
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+
+  <Location "/">
+      <LimitExcept GET HEAD POST PUT DELETE PATCH OPTIONS>
+          Require ip 127.0.0.1 10.0.0.0/8
+      </LimitExcept>
+  </Location>
+  ```
+
+  nginx: the same with `limit_except`. The module answers a purge after
+  nginx's access phase (nginx 1.13.4 or later), so `allow` and `deny` apply.
+
+  ```nginx
+  pagespeed EnableCachePurge on;
+  pagespeed PurgeMethod PURGE;
+
+  location / {
+      limit_except GET HEAD POST PUT DELETE PATCH OPTIONS {
+          allow 127.0.0.1;
+          allow 10.0.0.0/8;
+          deny all;
+      }
+  }
+  ```
+
 - **Expensive console reads.** The graphs and console JSON, the configuration
   dump, the plain message history, cache lookups and the whole-server cache
   listing run one at a time per kind per virtual host in each server process.
