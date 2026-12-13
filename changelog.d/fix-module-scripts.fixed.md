@@ -4,7 +4,10 @@
   its original name, the browser fetched and ran it a second time: apps built
   with Vite, Rollup and similar bundlers mounted twice and split their state.
   `rewrite_javascript` and `extend_cache` no longer rename external module
-  scripts; inline modules are still minified.
+  scripts; inline modules are still minified. A page's own
+  `<link rel=modulepreload>` for such a module is now kept: it was removed
+  only because the module's URL changed, and the `Link: rel=modulepreload`
+  hint that `hint_preload_subresources` sends now names the original URL.
 - **`combine_javascript` no longer drops script attributes that matter.** A
   combined script was written as a bare `<script>`, so `nomodule` was lost
   (legacy bundles then ran in modern browsers as well), and `crossorigin`,
