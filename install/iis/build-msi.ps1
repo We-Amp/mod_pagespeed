@@ -172,15 +172,19 @@ if ($LASTEXITCODE -ne 0) {
 # --- Check the licence files in the package ---
 # The File table names each installed file "short|long" (or just the name);
 # a lost notice file fails the build rather than shipping.
+# Direct method calls with plain typed arguments: Windows PowerShell 5.1 passes
+# a PSObject-wrapped value through InvokeMember as a VARIANT the installer
+# object cannot coerce (DISP_E_TYPEMISMATCH), and OpenDatabase wants a full path.
+$msiFullPath = [string](Resolve-Path -LiteralPath $MsiPath).ProviderPath
 $installer = New-Object -ComObject WindowsInstaller.Installer
-$db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @($MsiPath, 0))
-$view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @("SELECT ``FileName`` FROM ``File``"))
-$view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+$db = $installer.OpenDatabase($msiFullPath, [int]0)
+$view = $db.OpenView([string]"SELECT ``FileName`` FROM ``File``")
+$view.Execute()
 $packaged = @()
-while ($record = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
-    $packaged += ($record.GetType().InvokeMember('StringData', 'GetProperty', $null, $record, 1) -split '\|')[-1]
+while ($record = $view.Fetch()) {
+    $packaged += ([string]$record.StringData(1) -split '\|')[-1]
 }
-$view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+$view.Close()
 [System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) | Out-Null
 [System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
 $wantFiles = @("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES")

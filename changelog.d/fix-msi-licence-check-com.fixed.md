@@ -1,0 +1,1 @@
+- **The Windows installer build no longer fails its licence-file check under Windows PowerShell 5.1.** The check that confirms the installer carries the licence and notice files opened the package database with arguments that PowerShell 5.1 could not pass to the Windows Installer object, so the installer build stopped with a type mismatch. It now passes plain typed arguments.
