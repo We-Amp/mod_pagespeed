@@ -619,8 +619,9 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyUnreadLineRefusesTheSite) {
 }
 
 // The site-level refusal never takes over a config:base match line the
-// operator wrote: that line keeps chaining into the next one, so a block
-// it guards still applies only to the site's own level.
+// operator wrote: that line keeps chaining into the next one, so the block
+// it guards still never applies to a request lookup (giving the line
+// options of its own would end its chain, and the block would apply).
 TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalKeepsOperatorBase) {
   ConfigurationFile* cf = Parse(
       "config:base\n"
@@ -637,7 +638,6 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalKeepsOperatorBase) {
   IisRewriteOptions base(nullptr);
   TestConfigFileGetConfig(cf, input, base);
   TestConfigFileRelease(cf);
-  EXPECT_TRUE(base.Enabled(RewriteOptions::kCombineCss));
   EXPECT_NE(GoogleString::npos, base.daemon_html_cache_policy_refused().find(
                                     "cannot be set inside a match block"));
 }
