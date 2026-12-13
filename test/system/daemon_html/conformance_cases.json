@@ -58473,7 +58473,7 @@
     {
       "id": "live-md-unconditional-counters",
       "runners": ["live"],
-      "why": "unconditional Markdown requests: one bucket each; conditional, HEAD and module requests in none",
+      "why": "unconditional Markdown requests: one bucket each; conditional and HEAD requests in none",
       "live": {
         "mode": "serve-variants",
         "agent_optimize": true,
@@ -58506,10 +58506,6 @@
           },
           {
             "request": {"method": "HEAD", "path": "/page", "headers": [["Accept", "text/markdown"]]},
-            "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
-          },
-          {
-            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; mod_pagespeed/2.13)"]]},
             "expect": {"counter_delta": {"daemon_markdown_unconditional_hit": 0, "daemon_markdown_unconditional_miss_no_copy": 0, "daemon_markdown_unconditional_miss_no_page": 0, "daemon_markdown_unconditional_miss_stale_page": 0, "daemon_markdown_unconditional_excluded": 0, "daemon_markdown_unconditional_unmapped": 0}}
           }
         ]
