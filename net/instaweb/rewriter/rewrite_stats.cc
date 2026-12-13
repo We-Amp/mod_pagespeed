@@ -446,15 +446,9 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
 // pagespeed/system/daemon_html_serve_gaps.cc, in its order
 // (daemon_html_serve_gaps_test checks).
 const char* const RewriteStats::kDaemonHtmlServeGapCodes[] = {
-    "library_missing",
-    "library_below_1_15",
-    "module_agent_optimize_off",
-    "module_report_only",
-    "worker_config_missing",
-    "worker_agent_optimize_off",
-    "worker_html_mode",
-    "logdir_unset",
-    nullptr,
+    "library_missing",    "library_below_1_15",    "module_agent_optimize_off",
+    "module_report_only", "worker_config_missing", "worker_agent_optimize_off",
+    "worker_html_mode",   "logdir_unset",          nullptr,
 };
 const char RewriteStats::kDaemonOptimizerApiMinor[] =
     "daemon_optimizer_api_minor";
