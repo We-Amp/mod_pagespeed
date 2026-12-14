@@ -1361,11 +1361,11 @@ jobs:
           bazel --version
           bash tools/ci/check-bazel-version.sh
 
-      # Cache channel (hosted, or a fleet runner without hub configuration):
-      # vendor/ rides actions/cache between jobs, keyed on the dependency
-      # manifest so a dependency bump re-vendors exactly once.
+      # Every channel: vendor/ is restored from and saved to actions/cache, so a
+      # job on a hosted runner can restore it even when the hub channel carries
+      # the tree to the build runners.
+      # vendor/ is keyed on the dependency manifest, so a dependency bump re-vendors exactly once.
       - name: Restore vendored dependencies (cache channel)
-        if: steps.renv.outputs.channel == 'cache'
         id: vendor-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -2420,7 +2420,7 @@ jobs:
     name: JS Minify Corpus
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2433,7 +2433,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2445,7 +2445,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2454,7 +2454,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2595,7 +2595,7 @@ jobs:
     name: HTML Parse Corpus Goldens
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2608,7 +2608,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2620,7 +2620,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2629,7 +2629,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
