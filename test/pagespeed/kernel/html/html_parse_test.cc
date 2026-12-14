@@ -752,6 +752,73 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
   EXPECT_EQ(input, output_buffer_);
 }
 
+// A parse-size limit that the input has passed when the rest is passed
+// through changes nothing: the passed-through text holds the end tags of the
+// elements that were open where it began, so none are added after it.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><script>var a = \"";
+  GoogleString rest(kTestMaxTokenSize + 2, 'A');
+  rest += "\";</script><div id=\"marker\">visible</div></body></html>";
+  // Exceeded with the second piece, inside the script.
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/huge_script_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
+// The same for an end tag that browsers read as the end of a noscript
+// element, met in a literal element after the size limit was exceeded.
+TEST_F(HtmlParseTestNoBodyNoHtml, HiddenEndTagPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><noscript><style>";
+  const GoogleString rest =
+      "a</noscript><img id=M></style></noscript></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/hidden_end_tag_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
+// A switch to pass-through that was asked for after a start tag, when that
+// start tag is the one at which the size limit stops the parse, passes
+// nothing through: the rest is dropped as on any size-limit stop, and the open
+// elements get their end tags.
+TEST_F(HtmlParseTestNoBodyNoHtml, PassThroughAskedForAtTheSizeLimitStop) {
+  // A <textarea> with a <select> open in SVG content asks for pass-through
+  // after its start tag; as a literal element it does not return to the
+  // start state, where the switch would happen.
+  const GoogleString head = "<html><body><svg><foreignObject><select>";
+  const GoogleString rest =
+      "<textarea>x</textarea></select></foreignObject></svg></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/pass_through_asked_at_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_FALSE(html_parse_.passing_through());
+  // The page up to the <textarea> start tag, then the end tags of the six
+  // elements open there (a <textarea> does not close a <select> in this
+  // parser); the textarea's text and the rest are dropped.
+  EXPECT_EQ(StrCat(head,
+                   "<textarea></textarea></select></foreignObject>"
+                   "</svg></body></html>"),
+            output_buffer_);
+}
+
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
   GoogleString input =
       "<html><body><p>before</p><img src=\"data:image/png;base64,";
