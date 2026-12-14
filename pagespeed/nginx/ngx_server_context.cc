@@ -221,7 +221,7 @@ DaemonHtmlEngine* NgxServerContext::daemon_html_engine() {
         options == nullptr ? GoogleString() : options->log_dir(),
         daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi(),
         statistics(), timer(), message_handler(),
-        global_options()->agent_optimize());
+        global_options()->agent_optimize(), global_options());
   });
   return daemon_html_engine_.get();
 }

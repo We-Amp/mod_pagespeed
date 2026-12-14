@@ -95,6 +95,7 @@
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_ipro_recorder.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/system/file_owner.h"
@@ -1950,6 +1951,29 @@ char* ps_merge_srv_conf(ngx_conf_t* cf, void* parent, void* child) {
   const bool sets_own_fragment =
       cfg_s->options != nullptr && !cfg_s->options->cache_fragment().empty();
 
+  // A server block that sets any DaemonHtmlCachePolicy rule replaces the
+  // http block's rules: said once, a warning when an inherited off rule no
+  // longer applies.
+  if (parent_cfg_s->options != nullptr && cfg_s->options != nullptr) {
+    GoogleString note;
+    bool warning = false;
+    const ngx_http_core_srv_conf_t* core =
+        static_cast<ngx_http_core_srv_conf_t*>(
+            ngx_http_conf_get_module_srv_conf(cf, ngx_http_core_module));
+    const GoogleString name(
+        reinterpret_cast<const char*>(core->server_name.data),
+        core->server_name.len);
+    if (DaemonHtmlPolicyMergeNote(
+            parent_cfg_s->options->daemon_html_cache_policy(),
+            cfg_s->options->daemon_html_cache_policy(),
+            cfg_s->options->daemon_html_cache_policy_was_set(),
+            StrCat("server \"", name, "\""), "the http block", &note,
+            &warning)) {
+      ngx_conf_log_error(warning ? NGX_LOG_WARN : NGX_LOG_INFO, cf, 0, "%s",
+                         note.c_str());
+    }
+  }
+
   ps_merge_options(parent_cfg_s->options, &cfg_s->options);
 
   if (cfg_s->options == nullptr) {
@@ -3060,6 +3084,9 @@ struct PsDaemonHtmlClientSlot {
   // $pagespeed_html_cache (a static string, or nullptr).
   DaemonHtmlGraceDecision grace = DaemonHtmlGraceDecision::kUndecided;
   const char* html_cache_answer = nullptr;
+  // The DaemonHtmlCachePolicy rule that matched, "<index>:<id>", for
+  // $pagespeed_html_cache_rule; empty when none did.
+  GoogleString html_cache_rule;
 };
 
 void ps_daemon_html_client_slot_cleanup(void* data) {
@@ -3898,6 +3925,10 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
     slot->html_cache_answer = strcmp(answer, "grace") == 0     ? "grace"
                               : strcmp(answer, "refresh") == 0 ? "refresh"
                                                                : "fresh";
+  }
+  void NoteHtmlCacheRule(const GoogleString& rule) override {
+    PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r_);
+    if (slot != nullptr) slot->html_cache_rule = rule;
   }
 
   void RunBlocking(DaemonHtmlCommit commit) override {
@@ -7524,6 +7555,26 @@ ngx_int_t ps_html_cache_variable(ngx_http_request_t* r,
   return NGX_OK;
 }
 
+// $pagespeed_html_cache_rule: the DaemonHtmlCachePolicy rule that matched
+// the client request's path ("<index>:<id>": its position and a short id),
+// for a log_format; not found when none did.
+ngx_int_t ps_html_cache_rule_variable(ngx_http_request_t* r,
+                                      ngx_http_variable_value_t* v,
+                                      uintptr_t /*data*/) {
+  const PsDaemonHtmlClientSlot* slot = ps_daemon_html_client_slot(r);
+  if (slot == nullptr || slot->html_cache_rule.empty()) {
+    v->not_found = 1;
+    return NGX_OK;
+  }
+  v->data = reinterpret_cast<u_char*>(
+      const_cast<char*>(slot->html_cache_rule.data()));
+  v->len = slot->html_cache_rule.size();
+  v->valid = 1;
+  v->no_cacheable = 1;
+  v->not_found = 0;
+  return NGX_OK;
+}
+
 // Called before configuration.
 ngx_int_t ps_pre_init(ngx_conf_t* cf) {
   // Directories queued by an earlier configuration (one that failed before
@@ -7554,6 +7605,14 @@ ngx_int_t ps_pre_init(ngx_conf_t* cf) {
     return NGX_ERROR;
   }
   html_cache_var->get_handler = ps_html_cache_variable;
+
+  ngx_str_t html_cache_rule_name = ngx_string("pagespeed_html_cache_rule");
+  ngx_http_variable_t* html_cache_rule_var = ngx_http_add_variable(
+      cf, &html_cache_rule_name, NGX_HTTP_VAR_NOCACHEABLE);
+  if (html_cache_rule_var == nullptr) {
+    return NGX_ERROR;
+  }
+  html_cache_rule_var->get_handler = ps_html_cache_rule_variable;
 
   return NGX_OK;
 }

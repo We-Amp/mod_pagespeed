@@ -316,6 +316,27 @@ TEST_F(ApacheConfigTest, DaemonHtmlCacheLaterReleaseSettingsAreDirectives) {
   }
 }
 
+// DaemonHtmlCachePolicy takes two arguments, at server scope only (never
+// .htaccess, <Directory> or <Location>), and is not printed in the clear.
+TEST_F(ApacheConfigTest, DaemonHtmlCachePolicyIsAServerDirective) {
+  const RewriteOptions::PropertyBase* property =
+      RewriteOptions::LookupOptionByName("DaemonHtmlCachePolicy");
+  ASSERT_NE(nullptr, property);
+  EXPECT_EQ(RewriteOptions::kServerScope, property->scope());
+  EXPECT_FALSE(property->safe_to_print());
+
+  NullMessageHandler handler;
+  GoogleString msg;
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            config_.ParseAndSetOptionFromName2(
+                "DaemonHtmlCachePolicy", "/Cart*", "off", &msg, &handler));
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            config_.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/a",
+                                               "of", &msg, &handler));
+  EXPECT_EQ("/cart* off", config_.daemon_html_cache_policy());
+  EXPECT_NE("", config_.daemon_html_cache_policy_refused());
+}
+
 TEST_F(ApacheConfigTest, DaemonPathsDefaultToUnconfigured) {
   EXPECT_TRUE(config_.daemon_socket_path().empty());
   EXPECT_TRUE(config_.daemon_volume_path().empty());
