@@ -882,6 +882,24 @@ class ProxiedPageSpeedClient(PageSpeedClient):
         self.proxy_host = proxy_host
         self.proxy_port = proxy_port
 
+    def with_webp(self) -> "ProxiedPageSpeedClient":
+        """Return a proxied client configured for WebP image requests.
+
+        Keeps the proxy, so requests made through the result still go through
+        it; otherwise like PageSpeedClient.with_webp().
+        """
+        client = ProxiedPageSpeedClient(
+            host=self.host,
+            port=self.port,
+            proxy_host=self.proxy_host,
+            proxy_port=self.proxy_port,
+            timeout=self._raw_timeout,
+            user_agent=WEBP_USER_AGENT,
+        )
+        client.use_https = self.use_https
+        client.accept = WEBP_ACCEPT
+        return client
+
     def _make_connection(self) -> http.client.HTTPConnection:
         """Create connection to the proxy."""
         return http.client.HTTPConnection(
