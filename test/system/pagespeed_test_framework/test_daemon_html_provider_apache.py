@@ -20,6 +20,7 @@ reread the configuration); the configuration load has a cap of its own.
 Run with: python -m pytest -v test_daemon_html_provider_apache.py
 """
 
+import json
 import os
 import tempfile
 import threading
@@ -27,6 +28,7 @@ import time
 
 import pytest
 
+from pagespeed_test_framework import daemon_html_conformance as conf
 from pagespeed_test_framework import daemon_html_provider_apache as apache
 from pagespeed_test_framework.daemon_html_provider_apache import ApacheProvider
 
@@ -459,6 +461,119 @@ def test_the_error_log_is_read_from_exactly_the_offset(log_path, error_log, monk
     p = _reloading_provider(log_path, [], monkeypatch, error_log)
     assert p._error_log_since(len(head)) == tail
     assert p._error_log_since(0) == head + tail
+
+
+
+# rearm_breaker: the trip is re-armed only once the record holds it, and the
+# answer must say it re-armed (a refused or failed re-arm answers 200 too).
+
+def _status(state, record_state="armed", generation="0", trip_time_s=0,
+            pending=None, unreadable=False):
+    s = {"available": True, "persisted": True, "state": state,
+         "mode": "report-only", "unreadable": unreadable,
+         "record": {"generation": generation, "state": record_state,
+                    "counter": "none" if record_state == "armed" else
+                    "daemon_html_hit_forbidden_header",
+                    "trip_time_s": trip_time_s},
+         "write_pending": pending is not None}
+    if pending is not None:
+        s["pending"] = pending
+    return s
+
+
+def _rearm_provider(statuses, answers):
+    """A provider whose breaker GETs answer `statuses` in turn (the last one
+    repeats) and whose re-arm POSTs answer `answers` in turn."""
+    p = ApacheProvider.__new__(ApacheProvider)
+    p.posted = []
+    seen = iter(statuses)
+    last = [None]
+
+    def breaker():
+        last[0] = next(seen, last[0])
+        return last[0]
+
+    def send(method, path, host, headers, process=None, count=True):
+        assert method == "POST"
+        p.posted.append(path)
+        status, body = answers[len(p.posted) - 1]
+        return conf.Response(status, [], json.dumps(body).encode())
+
+    p._breaker = breaker
+    p._send = send
+    return p
+
+
+REARMED = {"success": True, "outcome": "rearmed", "message": "re-armed"}
+PENDING = {"generation": "0", "state": "content",
+           "counter": "daemon_html_hit_forbidden_header", "trip_time_s": 1765000000}
+
+
+def test_rearm_waits_for_a_trip_that_is_not_written_yet(monkeypatch):
+    # The process that tripped runs tripped at once, but its record is still
+    # the armed one until its write lands: re-arming that names 0:0 and
+    # re-arms nothing.
+    monkeypatch.setattr(apache.time, "sleep", lambda s: None)
+    p = _rearm_provider(
+        [_status("content", pending=PENDING),
+         _status("content", pending=PENDING),
+         _status("content", "content", "0", 1765000000)],
+        [(200, REARMED)])
+    p.rearm_breaker()
+    assert p.posted == ["/pagespeed_admin/html_cache_breaker?rearm=0:1765000000"]
+
+
+def test_rearm_names_the_record_of_another_process(monkeypatch):
+    monkeypatch.setattr(apache.time, "sleep", lambda s: None)
+    p = _rearm_provider([_status("hit-path", "hit-path", "3", 1765000123)],
+                        [(200, REARMED)])
+    p.rearm_breaker()
+    assert p.posted == ["/pagespeed_admin/html_cache_breaker?rearm=3:1765000123"]
+
+
+def test_rearm_clears_an_unreadable_record_by_naming_zero(monkeypatch):
+    monkeypatch.setattr(apache.time, "sleep", lambda s: None)
+    p = _rearm_provider([_status("content", unreadable=True)], [(200, REARMED)])
+    p.rearm_breaker()
+    assert p.posted == ["/pagespeed_admin/html_cache_breaker?rearm=0:0"]
+
+
+@pytest.mark.parametrize("answer", [
+    {"success": False, "outcome": "refused", "message": "refused: ..."},
+    {"success": False, "outcome": "failed", "message": "failed: ... try again"},
+    {"success": True, "outcome": "not_tripped", "message": "nothing to re-arm"},
+])
+def test_a_rearm_that_did_not_rearm_fails_the_row(monkeypatch, answer):
+    monkeypatch.setattr(apache.time, "sleep", lambda s: None)
+    p = _rearm_provider([_status("content", "content", "0", 1765000000)],
+                        [(200, answer)])
+    with pytest.raises(AssertionError, match=answer["outcome"]):
+        p.rearm_breaker()
+
+
+def test_a_trip_that_never_reaches_the_record_fails_the_row(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(apache.time, "monotonic", lambda: clock[0])
+
+    def sleep(s):
+        clock[0] += s
+    monkeypatch.setattr(apache.time, "sleep", sleep)
+    p = _rearm_provider([_status("content", pending=PENDING)], [])
+    with pytest.raises(AssertionError, match="never showed a trip"):
+        p.rearm_breaker()
+    assert p.posted == []
+
+
+def test_the_rearm_target_follows_the_console_rule():
+    assert conf.breaker_rearm_target({"available": False}) is None
+    assert conf.breaker_rearm_target(_status("armed")) is None
+    assert conf.breaker_rearm_target(_status("content", pending=PENDING)) is None
+    assert conf.breaker_rearm_target(_status("content", unreadable=True)) == "0:0"
+    assert conf.breaker_rearm_target(
+        _status("content", "content", "18446744073709551614", 7)) == "18446744073709551614:7"
+    assert conf.rearm_answer_failure("0:7", 200, json.dumps(REARMED).encode()) is None
+    assert "answered 200" in conf.rearm_answer_failure("0:7", 200, b"not json")
+    assert "answered 403" in conf.rearm_answer_failure("0:7", 403, json.dumps(REARMED).encode())
 
 
 if __name__ == "__main__":
