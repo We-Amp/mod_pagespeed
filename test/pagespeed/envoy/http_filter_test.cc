@@ -984,5 +984,124 @@ TEST_F(HttpFilterTest, HtmlResponseWithTrailersKeepsItsBody) {
   filter.reset();
 }
 
+// A response recorded in place that ends with trailers is stored when the
+// trailers arrive, not dropped when the filter goes away.
+TEST_F(HttpFilterTest, InPlaceRecordingCompletesAtTrailers) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+
+  Statistics* stats = server_context_->statistics();
+  const int64 inserted_before =
+      stats->GetVariable("ipro_recorder_inserted_into_cache")->Get();
+  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, nullptr /* proxy_fetch_factory */);
+  filter->setDecoderFilterCallbacks(decoder_callbacks_);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                {":path", "/trailers.css"},
+                                                {":authority", "example.com"}};
+  ASSERT_EQ(FilterHeadersStatus::StopIteration,
+            filter->decodeHeaders(request, true));
+  for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+  fake_dispatcher.runAllPendingCallbacks();
+
+  GoogleString date;
+  ASSERT_TRUE(ConvertTimeToString(server_context_->timer()->NowMs(), &date));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"},
+      {"content-type", "text/css"},
+      {"date", date},
+      {"cache-control", "public, max-age=600"}};
+  EXPECT_EQ(FilterHeadersStatus::Continue,
+            filter->encodeHeaders(response, false));
+  Envoy::Buffer::OwnedImpl body("a{color:red}");
+  EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
+            filter->encodeData(body, false));
+  Envoy::Http::TestResponseTrailerMapImpl trailers{{"x-checksum", "abc"}};
+  EXPECT_EQ(Envoy::Http::FilterTrailersStatus::Continue,
+            filter->encodeTrailers(trailers));
+  // Stored before the filter goes away.
+  EXPECT_EQ(1, stats->GetVariable("ipro_recorder_inserted_into_cache")->Get() -
+                   inserted_before);
+  filter.reset();
+}
+
+// A response to HEAD is passed through, not rewritten, even when its headers
+// do not end the stream.
+TEST_F(HttpFilterTest, HeadResponseIsNotRewritten) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  testing::MockStreamEncoderFilterCallbacks encoder_callbacks;
+  ON_CALL(encoder_callbacks, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(encoder_callbacks, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, requestHeaders())
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  // Nothing is buffered or sent in place of the upstream response.
+  EXPECT_CALL(encoder_callbacks, addEncodedData(::testing::_, ::testing::_))
+      .Times(0);
+  EXPECT_CALL(encoder_callbacks, continueEncoding()).Times(0);
+
+  ProxyFetchFactory proxy_fetch_factory(server_context_);
+  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, &proxy_fetch_factory);
+  filter->setDecoderFilterCallbacks(decoder_callbacks_);
+  filter->setEncoderFilterCallbacks(encoder_callbacks);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "HEAD"},
+                                                {":path", "/page.html"},
+                                                {":authority", "example.com"}};
+  ASSERT_EQ(FilterHeadersStatus::Continue,
+            filter->decodeHeaders(request, true));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"}, {"content-type", "text/html"}};
+  EXPECT_EQ(FilterHeadersStatus::Continue,
+            filter->encodeHeaders(response, false));
+  Envoy::Buffer::OwnedImpl empty;
+  EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
+            filter->encodeData(empty, true));
+  filter.reset();
+}
+
 }  // namespace
 }  // namespace net_instaweb
