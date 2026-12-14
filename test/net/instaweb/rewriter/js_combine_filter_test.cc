@@ -2383,4 +2383,41 @@ TEST_F(JsCombineFilterTest, ModuleBarrierCombiningResumes) {
   VerifyUse(scripts[6], kJsUrl4);
 }
 
+// A script whose text passes the 10 MB token limit is closed before that
+// text, which is passed through with its end tag. It is a barrier: combining
+// it would replace its start tag and leave its text as page content. (The
+// <base> keeps the page's base URL known past the passed-through text.)
+TEST_F(JsCombineFilterTest, HugeScriptIsCombinationBarrier) {
+  GoogleString input = StrCat("<head><base href=\"", kTestDomain,
+                              "\"></head><script src=", kJsUrl1,
+                              "></script><script src=", kJsUrl2, ">var a = \"");
+  input.append(10 * 1024 * 1024 + 2, 'A');
+  input += "\";</script>";
+  Parse("huge_script", input);
+  EXPECT_EQ(GoogleString::npos, output_buffer_.find("eval("));
+  EXPECT_TRUE(AddHtmlBody(input) == output_buffer_)
+      << output_buffer_.substr(0, 200);
+}
+
+// A debug comment about such a script goes before it, not into its text.
+TEST_F(JsCombineFilterTest, DebugCommentGoesBeforeHugeScript) {
+  // Can't use EnableDebug since fixture uses SoftEnableFilterForTesting.
+  options()->ClearSignatureForTesting();
+  options()->SoftEnableFilterForTesting(RewriteOptions::kDebug);
+  server_context()->ComputeSignature(options());
+
+  static const char kCsp[] =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"script-src *\">";
+  GoogleString script = StrCat("<script src=", kJsUrl1, ">var a = \"");
+  script.append(10 * 1024 * 1024 + 2, 'A');
+  script += "\";</script>";
+  Parse("huge_script_csp", StrCat(kCsp, script));
+  EXPECT_TRUE(AddHtmlBody(StrCat(kCsp,
+                                 "<!--Not considering JS combining since CSP "
+                                 "forbids eval or inline scripts-->",
+                                 script)) == output_buffer_)
+      << output_buffer_.substr(0, 300);
+}
+
 }  // namespace net_instaweb
