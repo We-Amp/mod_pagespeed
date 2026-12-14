@@ -453,6 +453,11 @@ class HtmlParse {
   void AddElement(HtmlElement* element, int line_number);
   void CloseElement(HtmlElement* element, HtmlElement::Style style,
                     int line_number);
+  // Removes element, a literal element that the lexer has just closed with
+  // no text in it, from the event stream; filters never see it.  Returns
+  // false, and changes nothing, if the element is not whole in the event
+  // window.
+  bool RemoveLiteralElement(HtmlElement* element);
 
   // Run a filter on the current queue of parse nodes.
   void ApplyFilter(HtmlFilter* filter);

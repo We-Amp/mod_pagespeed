@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/html/html_parse.h"
 
+#include <iterator>
 #include <list>
 #include <new>
 #include <vector>
@@ -1303,6 +1304,23 @@ void HtmlParse::CloseElement(HtmlElement* element, HtmlElement::Style style,
   AddEvent(end_event);
   element->set_end(Last());
   element->set_end_line_number(line_number);
+}
+
+bool HtmlParse::RemoveLiteralElement(HtmlElement* element) {
+  if (!IsRewritableIgnoringDeferral(element) ||
+      std::next(element->begin()) != element->end()) {
+    return false;
+  }
+  HtmlEventListIterator begin = element->begin();
+  HtmlEventListIterator end = element->end();
+  delete *begin;
+  queue_.erase(begin);
+  delete *end;
+  queue_.erase(end);
+  element->MarkAsDead(queue_.end());
+  need_sanity_check_ = true;
+  need_coalesce_characters_ = true;
+  return true;
 }
 
 HtmlName HtmlParse::MakeName(HtmlName::Keyword keyword) {

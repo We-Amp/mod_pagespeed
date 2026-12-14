@@ -336,8 +336,14 @@ class HtmlLexer {
   // Starts passing the input through from the middle of the token being
   // read, as PassThroughFromHiddenEndTag() does: the bytes of that token,
   // in literal_, go out as text with the rest of the input, and a literal
-  // element being read is closed without an end tag.
-  void PassThroughFromMidToken();
+  // element being read is closed without an end tag.  With
+  // literal_element_as_text, such an element is taken back out of the event
+  // stream instead, and its start tag goes out as text before its text, so
+  // no filter can remove or move the element apart from that text.
+  void PassThroughFromMidToken(bool literal_element_as_text = false);
+  // Takes element, the literal element just popped, back out of the event
+  // stream, and puts its start tag before literal_.
+  void TakeBackLiteralElement(HtmlElement* element);
   // Closes the literal element whose end tag had attributes, at the '>' that
   // ends them (or at the end of the input).
   void EmitPendingLiteralClose();
@@ -442,6 +448,8 @@ class HtmlLexer {
   int tag_start_line_;  // line at which we last transitioned to TAG state
   GoogleString id_;
   GoogleString literal_close_;  // specific tag go close, e.g </script>
+  // The start tag of the literal element being read, as it came in.
+  GoogleString literal_start_tag_;
 
   // Tracks HTML comment escape state within <script> elements.
   // See http://wiki.whatwg.org/wiki/CDATA_Escapes
