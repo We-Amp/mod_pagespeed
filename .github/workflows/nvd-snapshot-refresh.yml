@@ -76,8 +76,8 @@ jobs:
           cp -- "${SNAPSHOT}" "${RUNNER_TEMP}/nvd/nvd-snapshot.json"
           # Scanner output is shown as plain text: the runner does not act on
           # workflow commands between the stop-commands markers.
-          token="$(openssl rand -hex 16)"
-          echo "::stop-commands::${token}"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           python3 tools/dependency/cve_scan.py \
             --severity medium \
             --refresh \
@@ -85,7 +85,7 @@ jobs:
             --json "${RUNNER_TEMP}/nvd/report.json" \
             | tee "${RUNNER_TEMP}/nvd/scan.txt"
           rc="${PIPESTATUS[0]}"
-          echo "::${token}::"
+          echo "::${marker}::"
           if [ "$rc" -eq 3 ]; then
             echo "::error::NVD unreachable or rate limited: no snapshot to propose this run"
             exit 1
@@ -114,10 +114,10 @@ jobs:
             --snapshot "${RUNNER_TEMP}/nvd/nvd-snapshot.json" \
             > "${RUNNER_TEMP}/nvd/validate.txt" 2>&1
           echo "$?" > "${RUNNER_TEMP}/nvd/validate.rc"
-          token="$(openssl rand -hex 16)"
-          echo "::stop-commands::${token}"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           cat "${RUNNER_TEMP}/nvd/validate.txt"
-          echo "::${token}::"
+          echo "::${marker}::"
 
       # A CVE the matcher stops reporting because NVD's new ranges exclude the
       # pin is listed in the pull request body, so the reviewer sees every
@@ -132,8 +132,8 @@ jobs:
             --severity medium --json "${RUNNER_TEMP}/nvd/report-old.json" \
             > "${RUNNER_TEMP}/nvd/scan-old.txt" 2>&1
           echo "Scan against master's snapshot exited $?."
-          token="$(openssl rand -hex 16)"
-          echo "::stop-commands::${token}"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           python3 - "${RUNNER_TEMP}/nvd/report-old.json" \
             "${RUNNER_TEMP}/nvd/report.json" \
             > "${RUNNER_TEMP}/nvd/outside-new.txt" <<'PY'
@@ -150,18 +150,18 @@ jobs:
               print(f"{dep} {version}  {cve}  NVD: {bounds}")
           PY
           rc=$?
-          echo "::${token}::"
+          echo "::${marker}::"
           echo "$rc" > "${RUNNER_TEMP}/nvd/outside.rc"
           if [ "$rc" -ne 0 ]; then
             echo "::warning::could not list the CVEs newly outside NVD's affected range (exit ${rc}); the pull request body says so"
           fi
-          token="$(openssl rand -hex 16)"
-          echo "::stop-commands::${token}"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           if [ "$rc" -ne 0 ]; then
             tail -n 20 "${RUNNER_TEMP}/nvd/scan-old.txt" || true
           fi
           cat "${RUNNER_TEMP}/nvd/outside-new.txt"
-          echo "::${token}::"
+          echo "::${marker}::"
 
       - name: Job summary
         if: always()
@@ -218,12 +218,12 @@ jobs:
         run: |
           set -euo pipefail
           # Its messages quote snapshot content: shown as plain text.
-          token="$(openssl rand -hex 16)"
-          echo "::stop-commands::${token}"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           rc=0
           python3 -I tools/dependency/check_snapshot_refresh.py \
             "$NEW" "$SNAPSHOT" --max-bytes "$MAX_SNAPSHOT_BYTES" || rc=$?
-          echo "::${token}::"
+          echo "::${marker}::"
           exit "$rc"
 
       - name: Commit to the bot branch, then open or update the pull request
