@@ -538,6 +538,60 @@ TEST_F(IisConfigurationTest, DaemonOptionInMatchBlockRefused) {
 }
 
 // ==========================================================================
+// DaemonHtmlCachePolicy (server scope, two arguments)
+// ==========================================================================
+
+// Both forms parse, into the one stored line, pattern lowercased.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyBothForms) {
+  IisRewriteOptions rwo(nullptr);
+  ParseAndGetConfig(
+      "pagespeed DaemonHtmlCachePolicy /Cart* off\n"
+      "DaemonHtmlCachePolicy /account/* off\n",
+      "", &rwo);
+  EXPECT_EQ("/cart* off /account/* off", rwo.daemon_html_cache_policy());
+  EXPECT_EQ("", rwo.daemon_html_cache_policy_refused());
+}
+
+// A refused line is recorded, so the site's HTML cache runs report-only
+// instead of serving with a rule missing.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalSticks) {
+  for (const char* line : {
+           "pagespeed DaemonHtmlCachePolicy /cart* of\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* off extra\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* default-max-age=600\n",
+           "DaemonHtmlCachePolicy /cart?x off\n",
+       }) {
+    IisRewriteOptions rwo(nullptr);
+    ParseAndGetConfig(line, "", &rwo);
+    EXPECT_NE("", rwo.daemon_html_cache_policy_refused()) << line;
+  }
+}
+
+// Inside a match block the line is refused with the parser's warning, and
+// the refusal reaches the site's own options, whatever host is asked for.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyInMatchBlockRefusesTheSite) {
+  for (const char* text : {
+           "host:example\\.com\npagespeed DaemonHtmlCachePolicy /cart* off\n",
+           "host:example\\.com\nDaemonHtmlCachePolicy /cart* off\n",
+       }) {
+    RecordingMessageHandler recorder;
+    ConfigurationFile* cf =
+        CreateTestConfigFile(text, &recorder, global_config_, nullptr);
+    std::map<std::string, std::string> input;
+    input["config"] = "base";
+    IisRewriteOptions rwo(nullptr);
+    TestConfigFileGetConfig(cf, input, rwo);
+    TestConfigFileRelease(cf);
+    EXPECT_EQ(1, recorder.CountContaining("cannot be set inside a match block"))
+        << text;
+    EXPECT_EQ("", rwo.daemon_html_cache_policy()) << text;
+    EXPECT_NE(GoogleString::npos, rwo.daemon_html_cache_policy_refused().find(
+                                      "cannot be set inside a match block"))
+        << text;
+  }
+}
+
+// ==========================================================================
 // The rule_packs options (server scope)
 // ==========================================================================
 

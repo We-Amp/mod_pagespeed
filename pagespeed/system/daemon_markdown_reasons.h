@@ -111,6 +111,10 @@ inline constexpr DaemonMarkdownReasonRow kDaemonMarkdownReasons[] = {
     {"serve_queue_full", DaemonMarkdownRule::kExcluded, true},
     {"size", DaemonMarkdownRule::kExcluded, true},
     {"grace_refresh", DaemonMarkdownRule::kExcluded, true},
+    // A path a DaemonHtmlCachePolicy off rule keeps out of the HTML cache,
+    // and, with rules configured, a path not in canonical form: never read.
+    {"rule_off", DaemonMarkdownRule::kExcluded, true},
+    {"rule_noncanonical", DaemonMarkdownRule::kExcluded, true},
     {"other", DaemonMarkdownRule::kExcluded, true},
     {"unknown", DaemonMarkdownRule::kExcluded, true},
 };

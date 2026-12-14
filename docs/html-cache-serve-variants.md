@@ -615,6 +615,83 @@ pagespeed DaemonHtmlCacheGrace 600;
 - **Older libraries.** With an optimizer library below C API 1.18 the
   setting has no effect: only fresh pages are answered.
 
+## Path rules (`DaemonHtmlCachePolicy`)
+
+`DaemonHtmlCachePolicy <pattern> <keys>` sets a rule for the pages whose path
+matches `<pattern>`. This release has one key, `off`: the HTML cache neither
+looks up nor stores those pages, in every mode (report-only included, where
+they are counted as refused).
+
+```apache
+ModPagespeedDaemonHtmlCachePolicy /cart* off
+ModPagespeedDaemonHtmlCachePolicy /account/* off
+```
+
+```nginx
+pagespeed DaemonHtmlCachePolicy /cart* off;
+pagespeed DaemonHtmlCachePolicy /account/* off;
+```
+
+On IIS the line is `DaemonHtmlCachePolicy /cart* off` in the site's
+configuration.
+
+- **Patterns.** A pattern starts with `/`, or is `*` (every path). `*` matches
+  any run of characters, `/` included, so `/cart*` also matches `/cartography`;
+  write `/cart/*` to cover only the pages under `/cart/`. A pattern is matched
+  against the request path without its query string, ignoring ASCII case. Write
+  it decoded: a pattern with `%`, `?`, `#`, a space, a control character or a
+  byte outside ASCII is refused. At most 8 `*` per pattern, 512 bytes per
+  pattern and 64 rules per server or virtual host.
+- **First match wins.** Rules are tried in the order they are written; the
+  first that matches decides.
+- **Path parameters.** A path with `;` parameters (`/cart;jsessionid=...`) is
+  matched with them. For an `off` rule on such a path, end the pattern with
+  `*` (`/cart*`, not `/cart`), so the rule covers every spelling.
+- **Paths not in plain form.** While any rule is set, a request whose path has
+  an encoded byte (`%`), a `.` or `..` segment or an empty segment (`//`) is
+  neither looked up nor stored, because no pattern can be trusted to match all
+  of its spellings. Without rules nothing changes.
+- **Removal.** A page stored before an `off` rule covered its path is removed
+  at the next plain `GET` for it (no cookie, no credentials, no conditional or
+  range header), at most once a minute per server process. A lookup never
+  answers it in the meantime.
+- **Server and virtual host only.** The directive is refused in `.htaccess`,
+  `<Directory>` and `<Location>` on Apache, in `location` on nginx, and inside
+  a match block on IIS.
+- **A virtual host's rules replace the inherited ones.** The first
+  `DaemonHtmlCachePolicy` line in a virtual host (an nginx `server` block, an
+  IIS site) starts a new list; the rules of the server configuration (the
+  nginx `http` block, the IIS global configuration) no longer apply there. The
+  server logs a warning at startup when a virtual host drops inherited `off`
+  rules this way, naming them.
+- **A refused line stops the HTML cache.** A line with an unknown or malformed
+  key, a bad pattern or a 65th rule is refused when the configuration is read:
+  the server logs the line and the reason, and that configuration runs
+  report-only, storing and serving nothing, until the line is corrected and the
+  server restarted. The serving gap `policy_rule_refused` names it. On IIS a
+  refusal stays in force until the next restart, as the other IIS
+  configuration refusals do.
+- **Which rule matched.** Apache sets the note `pagespeed-html-cache-rule`
+  (`%{pagespeed-html-cache-rule}n` in a `LogFormat`) and nginx the variable
+  `$pagespeed_html_cache_rule` to `<index>:<id>` for a request a rule
+  matched: the rule's position in its list, counted from 0, and a short id of
+  8 hexadecimal digits computed from the rule's text, which stays the same
+  when other rules are added or moved. With optimizer C API 1.19 or later the decision log carries
+  the same value as `rule=`, and its lines for these pages give the reason
+  `rule_off` or `rule_noncanonical`; with an older library those lines are left
+  out of the decision log and only counted.
+- **Diagnostics bundle.** The rules name paths of your site, so the admin
+  console's diagnostics bundle replaces their values, and the value of a
+  refused line, like other values not known to be safe to share.
+
+Counters: `daemon_html_refused_rule_off` and
+`daemon_html_refused_rule_noncanonical` at the store,
+`daemon_html_fallthrough_rule_off` and
+`daemon_html_fallthrough_rule_noncanonical` at lookups, and
+`daemon_html_removed_rule_off` for pages removed because an `off` rule now
+covers them (also counted in `daemon_html_removed`; a page removed because its
+path is not in canonical form counts in `daemon_html_removed` only).
+
 ## Purging
 
 A URL purge (the purge method or `?purge=`) removes the stored page and its

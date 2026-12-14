@@ -85,6 +85,32 @@ class ConfigurationFile:public ReferenceCounter
 		return iis_config_util::tokenize(s, fp);
 	}
 
+	// The options of the file's own (site or server) level: the base line,
+	// which every lookup of the site's options merges (config=base). Made,
+	// at the front, when the file has none yet. Used for a refusal that must
+	// reach the options the site's HTML cache engine is built from, not only
+	// a match block's.
+	IisRewriteOptions* SiteOptions()
+	{
+		for (ConfigLine* line : matchLines)
+		{
+			if (line->key == "config" && line->valuematch.pattern() == "base")
+			{
+				if (!line->rewriteoptions)
+				{
+					line->rewriteoptions = new IisRewriteOptions(nullptr);
+				}
+				line->mode |= 8;
+				return line->rewriteoptions;
+			}
+		}
+		ConfigLine* base = new ConfigLine(std::string("config"), std::string("base"), 3);
+		base->rewriteoptions = new IisRewriteOptions(nullptr);
+		base->mode |= 8;
+		matchLines.push_front(base);
+		return base->rewriteoptions;
+	}
+
 	// R2: Extracted from LoadFile. Parses config text into matchLines.
 	// R3: expand_env allows injection of environment variable expansion
 	// for testing. When nullptr, uses real ExpandEnvironmentStringsA.
@@ -291,6 +317,16 @@ class ConfigurationFile:public ReferenceCounter
 									currewriteoptions->GetOptionScope(scope_directive) >
 										RewriteOptions::kDirectoryScope) {
 									mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", svalue.c_str());
+									// A path rule dropped here would leave the path
+									// cacheable: the refusal closes the site's HTML cache.
+									if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+										GoogleString rule_args;
+										for (size_t i = 1; i < tokens.size(); ++i) {
+											StrAppend(&rule_args, i > 1 ? " " : "", tokens[i]);
+										}
+										SiteOptions()->RefuseDaemonHtmlCachePolicy(
+											rule_args, "cannot be set inside a match block");
+									}
 								} else {
 									currewriteoptions->ParseAndSetOptions(tokens, mh, global_config);
 								}
@@ -307,6 +343,16 @@ class ConfigurationFile:public ReferenceCounter
 								currewriteoptions->GetOptionScope(scope_directive) >
 									RewriteOptions::kDirectoryScope) {
 								mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", option.c_str());
+								if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+									SiteOptions()->RefuseDaemonHtmlCachePolicy(
+										svalue, "cannot be set inside a match block");
+								}
+							} else if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+								// The bare form, "DaemonHtmlCachePolicy /cart* off": the
+								// same argument dispatch as the pagespeed form.
+								vector<string> args = tokenize(svalue, isspace);
+								args.insert(args.begin(), option);
+								currewriteoptions->ParseAndSetOptions(args, mh, global_config);
 							} else {
 								GoogleString msg;
 								RewriteOptions::OptionSettingResult r =

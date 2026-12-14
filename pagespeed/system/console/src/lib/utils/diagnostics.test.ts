@@ -15,8 +15,10 @@ import {
   diagnosticsText,
   healthChecks,
   KEY_COUNTERS,
+  cutPolicyText,
   lastWarnings,
   maskClientAddresses,
+  POLICY_TEXT_REMOVED,
   optimizerLine,
   redactConfig,
   scrubSecrets,
@@ -52,6 +54,44 @@ const data = (over: Partial<DiagnosticsData> = {}): DiagnosticsData => ({
   configText: "",
   messages: [],
   ...over,
+});
+
+describe("cutPolicyText", () => {
+  // The messages that quote DaemonHtmlCachePolicy text, as the module logs them.
+  const shapes: Array<[string, string]> = [
+    [
+      "[Sun, 13 Dec 2026 21:00:00 GMT] [Error] [4242] DaemonHtmlCachePolicy /members-only* of: unknown key of; " +
+        "DaemonHtmlCache neither stores nor serves for this configuration and runs report-only",
+      "[Sun, 13 Dec 2026 21:00:00 GMT] [Error] [4242] ",
+    ],
+    [
+      "Directive [pagespeed daemonhtmlcachepolicy /secret-launch/* off] cannot be set inside a match block; ignoring.",
+      "Directive [pagespeed ",
+    ],
+    [
+      "Error handling config line [DaemonHtmlCachePolicy /account/private-orders/* off extra]: " +
+        "[/account/private-orders/* off extra: takes a path pattern and a key list]",
+      "Error handling config line [",
+    ],
+    [
+      'DaemonHtmlCachePolicy: server "shop.example" replaces the 2 rules inherited from the http block; ' +
+        "these inherited off rules no longer apply: /cart*, /checkout/*",
+      "",
+    ],
+  ];
+  it("keeps the text before the option's name and drops the rest, in any letter case", () => {
+    for (const [message, kept] of shapes) {
+      expect(cutPolicyText(message)).toBe(`${kept}${POLICY_TEXT_REMOVED}`);
+    }
+    expect(cutPolicyText("[Warning] slow fetch of /cart")).toBe("[Warning] slow fetch of /cart");
+  });
+  it("leaves no rule pattern in a bundle's warnings", () => {
+    const text = diagnosticsText(data({ messages: shapes.map(([m]) => msg("warning", m)) }), WHOLE);
+    for (const p of ["/members-only", "/secret-launch", "/account/private-orders", "/cart*", "/checkout"]) {
+      expect(text.includes(p), p).toBe(false);
+    }
+    expect(text.split(POLICY_TEXT_REMOVED).length - 1).toBe(4);
+  });
 });
 
 describe("lastWarnings", () => {
@@ -278,6 +318,25 @@ describe("diagnosticsText", () => {
 });
 
 describe("redactConfig", () => {
+  it("leaves no DaemonHtmlCachePolicy pattern in a bundle, on any line", () => {
+    const patterns = ["/cart*", "/account/private-orders/*", "/members-only*", "/secret-launch/*"];
+    const config = [
+      "Options",
+      "  DaemonHtmlCache (dhc)  serve-cached-html",
+      `  DaemonHtmlCachePolicy (dhcp)  ${patterns[0]} off ${patterns[1]} off ${patterns[2]} off`,
+      `  DaemonHtmlCachePolicyRefused (dhcpr)  ${patterns[3]} of: unknown key of`,
+      "  FileCachePath (afcp)  /var/cache/x",
+    ].join("\n");
+    const redacted = redactConfig(config);
+    expect(redacted).toContain("  DaemonHtmlCachePolicy (dhcp)  [redacted]");
+    expect(redacted).toContain("  DaemonHtmlCachePolicyRefused (dhcpr)  [redacted]");
+    expect(redacted).toContain("  FileCachePath (afcp)  /var/cache/x");
+    const bundle = diagnosticsText(data({ configText: config }), WHOLE, { queryStrings: false, configText: true });
+    for (const p of patterns) {
+      expect(redacted.includes(p), p).toBe(false);
+      expect(bundle.includes(p), p).toBe(false);
+    }
+  });
   it("keeps only the values of options known to be safe to share, in the module's option list", () => {
     expect(redactConfig("  FileCachePath (afcp)  /var/cache/x\n  SslCertDirectory (assld)  /etc/ssl")).toBe(
       "  FileCachePath (afcp)  /var/cache/x\n  SslCertDirectory (assld)  /etc/ssl",

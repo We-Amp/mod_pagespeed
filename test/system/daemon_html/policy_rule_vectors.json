@@ -1,0 +1,48 @@
+{
+  "comment": "DaemonHtmlCachePolicy matching vectors, shared by the module's matcher (test/pagespeed/system/daemon_html_path_rules_test.cc) and pagespeed-doctor's resolver (test/doctor/policy_rule_vectors.sh). Each set lists its rules in configuration order; each case gives a request path (query string included) and the index of the first rule that matches it, or -1, and whether the path is kept out of the cache (off: an off rule, or a path not in canonical form).",
+  "sets": [
+    {
+      "rules": [["/cart*", "off"], ["/account/*", "off"], ["/blog/*/print", "off"], ["*", "off"]],
+      "cases": [
+        {"path": "/cart", "rule": 0, "off": "rule_off"},
+        {"path": "/cart/", "rule": 0, "off": "rule_off"},
+        {"path": "/cartoon", "rule": 0, "off": "rule_off"},
+        {"path": "/CART/items", "rule": 0, "off": "rule_off"},
+        {"path": "/cart?step=2", "rule": 0, "off": "rule_off"},
+        {"path": "/account", "rule": 3, "off": "rule_off"},
+        {"path": "/account/orders", "rule": 1, "off": "rule_off"},
+        {"path": "/Account/Orders/7", "rule": 1, "off": "rule_off"},
+        {"path": "/blog/2026/print", "rule": 2, "off": "rule_off"},
+        {"path": "/blog/a/b/print", "rule": 2, "off": "rule_off"},
+        {"path": "/blog/a/print/x", "rule": 3, "off": "rule_off"},
+        {"path": "/", "rule": 3, "off": "rule_off"},
+        {"path": "/index.html?cart=1", "rule": 3, "off": "rule_off"}
+      ]
+    },
+    {
+      "rules": [["/cart*", "off"], ["/checkout/", "off"]],
+      "cases": [
+        {"path": "/", "rule": -1, "off": null},
+        {"path": "/blog/cart", "rule": -1, "off": null},
+        {"path": "/checkout", "rule": -1, "off": null},
+        {"path": "/checkout/", "rule": 1, "off": "rule_off"},
+        {"path": "/checkout/x", "rule": -1, "off": null},
+        {"path": "/index.php?route=/cart", "rule": -1, "off": null},
+        {"path": "/a//cart", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/./b", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/../cart", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/..", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/cart%2f", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/b/", "rule": -1, "off": null},
+        {"path": "/a.b/c..d", "rule": -1, "off": null}
+      ]
+    },
+    {
+      "rules": [],
+      "cases": [
+        {"path": "/a//b", "rule": -1, "off": null},
+        {"path": "/cart%2f", "rule": -1, "off": null}
+      ]
+    }
+  ]
+}
