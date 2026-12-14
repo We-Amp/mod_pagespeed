@@ -1037,9 +1037,9 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
             "trip was kept; try again";
       } else if (trip_unwritten) {
         result.message =
-            "failed: this server process has a trip that could not be "
-            "written to the record yet, so nothing was cleared; reload and "
-            "try again once the trip shows in the record";
+            "failed: this server process has a trip that is not in the "
+            "record yet, so nothing was cleared; reload and try again once "
+            "the trip shows in the record";
       } else {
         result.message =
             "failed: the trip record could not be written; try again";

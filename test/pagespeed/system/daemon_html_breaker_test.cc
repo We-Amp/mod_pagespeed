@@ -841,7 +841,7 @@ TEST(DaemonHtmlBreakerTest, AReArmOverATripThatCannotBeWrittenFails) {
   const DaemonHtmlRearmResult r = a->Rearm(0, 0, AlwaysPurged);
   EXPECT_EQ(DaemonHtmlRearmOutcome::kFailed, r.outcome);
   EXPECT_NE(GoogleString::npos,
-            r.message.find("has a trip that could not be written"));
+            r.message.find("has a trip that is not in the record yet"));
   EXPECT_TRUE(a->Status().write_pending);
   EXPECT_EQ(State::kContent, a->state());
   EXPECT_EQ(0, h.Count("daemon_html_breaker_rearmed"));
