@@ -202,3 +202,30 @@ for (const c of PART_CASES) {
     await expect(result).toHaveText(c.says);
   });
 }
+
+test("the Statistics header stays in view while the page scrolls; other pages scroll it away", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  const search = page.getByRole("searchbox", { name: "Search statistics" });
+  await expect(search).toBeVisible();
+  // Make the page long enough to scroll whatever the mock data holds.
+  await page.addStyleTag({ content: "main { padding-bottom: 4000px; }" });
+  await page.evaluate(() => window.scrollTo(0, 1500));
+  await expect(search).toBeInViewport();
+  // The header sits under the top bar, not over it.
+  const bar = await page.locator(".topbar").boundingBox();
+  const head = await page.locator("main .page-header").boundingBox();
+  expect(head!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+
+  // The other pages keep the header in the flow.
+  await openConsole(page, "pagespeed_admin", "#/caches");
+  await expect(page.locator("main .page-header")).toHaveCount(1);
+  await expect(page.locator("main .page-header")).toHaveCSS("position", "static");
+});
+
+test("on a phone the Statistics header scrolls with the page", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await mockAdmin(page, "pagespeed_admin", F.allReplies());
+  await openConsole(page, "pagespeed_admin", "#/statistics");
+  await expect(page.locator("main .page-header")).toHaveCSS("position", "static");
+});

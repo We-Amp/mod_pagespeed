@@ -764,3 +764,32 @@ test.describe("the default charts", () => {
     ).toBe(true);
   });
 });
+
+test("the dash pattern follows the pixel ratio after a zoom", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: (n: number) => flushing(100 + n * 10),
+    graphs: F.graphsReply(["num_flushes", "cache_hits"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const chart = page.getByTestId("graph-card-num_flushes").locator(".ts-chart");
+  await expect(chart).toHaveAttribute("data-dash-ratio", "1");
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 2, mobile: false });
+  await expect(chart).toHaveAttribute("data-dash-ratio", "2");
+  await session.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 800, deviceScaleFactor: 1.5, mobile: false });
+  await expect(chart).toHaveAttribute("data-dash-ratio", "1.5");
+});
+
+test("under forced colours the grid is dotted, in the normal palette it is solid", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    config: F.CONFIG_VHOST,
+    stats_json: (n: number) => flushing(100 + n * 10),
+    graphs: F.graphsReply(["num_flushes", "cache_hits"]),
+  });
+  await openConsole(page, "pagespeed_admin", "#/graphs?counters=all");
+  const chart = page.getByTestId("graph-card-num_flushes").locator(".ts-chart");
+  await expect(chart).toHaveAttribute("data-grid-dash", "[]");
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(chart).not.toHaveAttribute("data-grid-dash", "[]");
+});
