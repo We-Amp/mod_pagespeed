@@ -397,13 +397,15 @@ none of it is set the job runs slower, and never fails for that reason.
 facility and run on a hosted runner (`ubuntu-24.04`) in every run, not only
 for fork and Dependabot pull requests. Their `runs-on` is the plain hosted
 label, so they do not read the route and the kill switch does not move them.
-They still `need` `vendor`. The `vendor` job restores `vendor/` from, and saves
-it to, `actions/cache` whatever its distribution channel is, so a hosted job
-always finds the tree under the key that hashes the dependency manifest
-(`fail-on-cache-miss`); a job on a build runner keeps using the hub channel
-and skips the cache steps (`runner.environment` tells the two apart). A run
-re-started long after `vendor` finished can find the cache entry evicted; re-run
-the whole workflow then.
+They still `need` `vendor`. The `vendor` job saves `vendor/` to
+`actions/cache` on a miss whatever its distribution channel is: on the hub
+channel it only looks the key up (nothing is downloaded), vendors fresh and
+publishes the tarball as before. A hosted job restores the tree under the key
+that hashes the dependency manifest (`fail-on-cache-miss`); a job on a build
+runner keeps using the hub channel and skips the cache steps
+(`runner.environment` tells the two apart). When the entry is missing (for
+example evicted after a long wait before a re-run of the failed jobs) the
+hosted job fails; re-run the whole workflow then.
 
 ### Hosted twins and joins
 
@@ -1189,9 +1191,14 @@ and the whole full tier run as before.
   tries, 2 and 4 s apart; an empty or unparseable answer after the last try
   counts as no proof). A change to the PR tier: any path under
   `.github/actions/` or `tools/ci/`, or `.github/workflows/pipeline-pr.yml` or
-  `.github/workflows/ci.yml`, in the pushed commit; a commit without a parent
-  counts as one. The callers grant `checks: read` to the `pr` job for the
-  lookup.
+  `.github/workflows/ci.yml`, or any input of the vendored-tree cache key
+  (`MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `bazel/`,
+  `third_party/`, `tools/vendor-deps.sh`), in the pushed commit; a commit
+  without a parent counts as one. The key paths are there so that a push which
+  changes them always runs `vendor`, which saves the new tree to
+  `actions/cache` on the default branch, where the hosted jobs of later pull
+  requests can restore it. The callers grant `checks: read` to the `pr` job
+  for the lookup.
 - **Log lines.** The script writes one line
   `fleet scope: event=<event> scope=<level> fleet=<bool> heavy=<bool> reason=<text>`
   and, on every push whatever the level,

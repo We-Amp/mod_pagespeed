@@ -1361,14 +1361,18 @@ jobs:
           bazel --version
           bash tools/ci/check-bazel-version.sh
 
-      # Every channel: vendor/ is restored from and saved to actions/cache, so a
+      # Every channel saves vendor/ to actions/cache when the key is missing, so a
       # job on a hosted runner can restore it even when the hub channel carries
-      # the tree to the build runners.
+      # the tree to the build runners. The hub channel only looks the key up
+      # (nothing is downloaded) and always vendors fresh.
       # vendor/ is keyed on the dependency manifest, so a dependency bump re-vendors exactly once.
-      - name: Restore vendored dependencies (cache channel)
+      - name: Vendored-tree cache (restore; look up only on the hub channel)
         id: vendor-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # On the hub channel nothing is downloaded: the tree is vendored
+          # fresh and the post step saves it only when the key is missing.
+          lookup-only: ${{ steps.renv.outputs.channel == 'hub' }}
           path: vendor
           key: mps-vendor-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion', 'bazel/**', 'third_party/**', 'tools/vendor-deps.sh') }}
           restore-keys: |
@@ -1379,7 +1383,7 @@ jobs:
       # below (scoped to this step through the environment) sends it over
       # https and no credential of any kind is needed.
       - name: Vendor all dependencies
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        if: steps.vendor-cache.outputs.cache-hit != 'true' || steps.renv.outputs.channel == 'hub'
         env:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
