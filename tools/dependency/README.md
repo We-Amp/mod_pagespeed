@@ -53,7 +53,17 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    commit pin, a date-shaped bound), when the CPE is in a negated node, and
    when the dep's upstream feed lists the pin as affected or cannot be
    ordered against it. A CVE with no configuration for the CPE (not yet
-   analysed by NVD) is decided by the release date alone.
+   analysed by NVD) is decided by the release date alone. A range whose
+   bounds are all dates (NVD's form for a project without release numbers,
+   such as some older libaom records) is compared with the dep's
+   `release_date`, even for a commit pin.
+
+   A library NVD files under more than one vendor name lists the further
+   names in `cpe_aliases`. Each name is queried and kept in the snapshot, a
+   record filed under several names counts once, its range is read under
+   every name it was found under (it is outside NVD's range only when every
+   name's range excludes the pin), and the SBOM carries a versioned `cpe23Type`
+   reference for every name.
 
    "Fails closed" covers versions the check cannot compare. It does not
    cover NVD data that is wrong or incomplete: a range NVD drew too narrow
@@ -244,6 +254,31 @@ stamp: older than `SNAPSHOT_WARN_AGE_DAYS` (14) it warns, older than
 `SNAPSHOT_MAX_AGE_DAYS` (30), or with no readable stamp, it exits 2 without
 scanning. An old mirror misses every CVE published after it was built, so it
 must not pass the gate silently.
+
+**Hand edits.** A pull request that changes the snapshot gets the same
+no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
+skips only the age limit on the stamp, and rejects a stamp earlier than the
+base snapshot's, so an older list entry cannot be reused by backdating the
+stamp): a dropped CPE, CVE id, feed entry or
+OSV pin record fails it, with the ids listed. A removal NVD made passes only
+when both hold:
+
+- every dropped item is listed in
+  [`nvd-snapshot-removals.json`](nvd-snapshot-removals.json) with the date
+  of the new snapshot's `generated` stamp and the reason (the CPE and the
+  CVE id; `feed <url>` and the entry id; `OSV <dep>` and the record id; id
+  `*` for a whole CPE, feed or pin). An entry for another snapshot date does
+  not count, so each removal is reviewed once, for the snapshot that makes
+  it, and the list keeps the record. `validate-deps.py` checks the file's
+  shape on every run;
+- the pull request carries the label `nvd-snapshot-removal-reviewed`, added
+  by the reviewer after checking the entries (re-run the job after
+  labelling).
+
+Neither waives a drop that is not listed, or a malformed, stale-schema or
+oversized file. Whether a problem is a drop is decided where the check
+finds it, never from the message text. The check compares ids: a kept record whose range, date or
+score is edited by hand is not detected, by this check or by the refresh.
 
 **Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:
 a larger snapshot goes to a release asset, or is compressed and filtered

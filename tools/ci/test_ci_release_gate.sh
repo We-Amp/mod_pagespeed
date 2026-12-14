@@ -41,8 +41,28 @@ tier_jobs() {
   ' "$1"
 }
 
+# PR-tier jobs that run on a hosted runner (no fleet- label) but are still
+# required by the release gate. Job ids as in pipeline-pr.yml. Every id here
+# must exist there: the check below fails otherwise, so the list cannot rot.
+HOSTED_REQUIRED_PR_IDS="js-minify-corpus html-parse-corpus"
+pr_ids="$(tier_jobs "${WF}/pipeline-pr.yml" | cut -d'|' -f1)"
+for hid in ${HOSTED_REQUIRED_PR_IDS}; do
+  case "
+${pr_ids}
+" in
+    *"
+${hid}
+"*) ;;
+    *)
+      echo "FAIL: HOSTED_REQUIRED_PR_IDS names '${hid}', which is not a job id in pipeline-pr.yml" >&2
+      exit 1
+      ;;
+  esac
+done
+
 # The release-relevant jobs of the two tiers, as the gate must require them:
-# every PR-tier job that runs on a fleet- class but the IIS retry, every
+# every PR-tier job that runs on a fleet- class (plus the hosted ones named in
+# HOSTED_REQUIRED_PR_IDS above) but the IIS retry, every
 # full-tier job but the bookkeeping ones.
 {
   tier_jobs "${WF}/pipeline-pr.yml" | while IFS='|' read -r id name ro; do
@@ -50,6 +70,9 @@ tier_jobs() {
     # its normal conclusion (the gate refuses its failure as any other's).
     case "$id" in iis-sys-tests-retry) continue ;; esac
     case "$ro" in *fleet-*) echo "pr / ${name}" ;; esac
+    case " ${HOSTED_REQUIRED_PR_IDS} " in
+      *" ${id} "*) case "$ro" in *fleet-*) ;; *) echo "pr / ${name}" ;; esac ;;
+    esac
   done
   tier_jobs "${WF}/pipeline-full.yml" | while IFS='|' read -r id name ro; do
     case "$id" in event-guard|changes|fleet-off-notice) continue ;; esac
