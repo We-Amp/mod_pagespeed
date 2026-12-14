@@ -1064,6 +1064,8 @@ jobs:
         run: python3 tools/dependency/validate-deps.py
       - name: Unit tests (matcher, OSV feed rule, ignore-list checks)
         run: python3 test/tools/dependency/cve_scan_test.py -v
+      - name: Unit tests (Envoy filter dependency report)
+        run: python3 test/tools/dependency/envoy_filter_deps_test.py -v
 
   # Per-pull-request CVE scan against the committed snapshot
   # (tools/dependency/nvd-snapshot.json): offline, reproducible, blocking at
@@ -1863,6 +1865,7 @@ jobs:
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -1871,6 +1874,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 test ${BAZEL_CONFIG} --disk_cache=/cache \
+                --test_tmpdir=/testtmp \
                 --test_output=errors \
                 --action_env=CC=clang --action_env=CXX=clang++ \
                 --keep_going \
@@ -2090,6 +2094,7 @@ jobs:
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
             -v "${BAZEL_CACHE_DIR}:/cache" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -2098,6 +2103,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out \
                 test ${BAZEL_CONFIG} --disk_cache=/cache \
+                --test_tmpdir=/testtmp \
                 --test_output=errors \
                 --action_env=CC=clang --action_env=CXX=clang++ \
                 --keep_going \
@@ -4074,6 +4080,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\Build-OptimizerPin_test.ps1
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Build-OptimizerPin self-test failed (exit $LASTEXITCODE)"; exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\OptimizerWorkerOwner_test.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::OptimizerWorkerOwner self-test failed (exit $LASTEXITCODE)"; exit 1 }
           .\tools\ci\Build-OptimizerPin.ps1
           exit $LASTEXITCODE
 
