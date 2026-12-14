@@ -12,15 +12,25 @@
 #
 # - The command's output (stdout and stderr, merged) streams through tee to
 #   the job log and to a temp file that is read once the command exits.
-# - Exit 0: done. A non-zero exit is retried only when the output names a
-#   resolve failure ("Unknown host" or "Temporary failure in name resolution")
-#   AND names no other failure class (checksum or integrity mismatch, an HTTP
-#   4xx, not found, unauthorized, forbidden). Anything else fails at once with
-#   the command's own exit status.
+# - Exit 0: done. A non-zero exit is retried only when all of these hold for
+#   the output, WARNING: lines left out (Bazel logs a download it then
+#   recovers from through a mirror as a warning):
+#     1. some line names a resolve failure ("Unknown host" or "Temporary
+#        failure in name resolution");
+#     2. every download error line ("Error downloading", "Error in download",
+#        "failed to fetch", "download failed") names a resolve failure, so a
+#        download that failed any other way fails closed, whatever its
+#        wording;
+#     3. no line names another failure class: a checksum or integrity
+#        mismatch, an HTTP status (4xx/5xx), a timeout, a TLS or certificate
+#        failure, an authentication or permission failure, a missing target,
+#        an out-of-date lock file.
+#   Anything else fails at once with the command's own exit status.
 # - At most 3 attempts. Between them it sleeps RESOLVE_RETRY_SLEEPS seconds
 #   (default "10 30", one value per retry; tests set "0 0"). Each retry prints
 #   a ::warning:: line; giving up prints an ::error:: line and returns the
-#   last attempt's exit status.
+#   last attempt's exit status. INT or TERM ends it at once (status 130 or
+#   143), the backoff included.
 set -uo pipefail
 
 if [ "$#" -lt 1 ]; then
@@ -29,33 +39,57 @@ if [ "$#" -lt 1 ]; then
 fi
 
 RESOLVE_RE='Unknown host|Temporary failure in name resolution'
-# Failure classes a retry must never paper over, even when a resolve error
-# appears next to them in the same output.
-OTHER_RE='[Cc]hecksum|[Hh]ash mismatch|sha256 mismatch|[Ii]ntegrity|returned 4[0-9][0-9]|(^|[^0-9])40[0-9] [A-Z]|Not Found|[Uu]nauthorized|[Ff]orbidden'
+# A warning line, optionally behind color codes.
+WARNING_RE="^[[:space:]]*($(printf '\033')\\[[0-9;]*m)*WARNING:"
+DOWNLOAD_ERROR_RE='Error downloading|Error in download|[Ff]ailed to fetch|[Dd]ownload failed'
+# Failure classes a retry must never paper over, even next to a resolve error.
+OTHER_RE='[Cc]hecksum (was|mismatch|did not match|verification failed)|[Hh]ash mismatch|[Ss]ha256 mismatch|[Ii]ntegrity (check )?(failed|mismatch)|does not match the expected|returned [1-5][0-9][0-9]|[Ss]tatus( code)?:? [1-5][0-9][0-9]|Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error|Too Many Requests|Not Found|[Uu]nauthorized|[Ff]orbidden|[Tt]imed out|SocketTimeout|[Cc]onnect(ion)? timeout|[Rr]ead timeout|[Tt]imeout (expired|exceeded)|PKIX|SSLHandshake|SSLException|SSL_ERROR|TLS handshake|handshake_failure|[Cc]ertificate|[Aa]uthentication failed|[Pp]ermission denied|could not read Username|no such target|lock(file)? is no longer up-to-date'
 
 read -r -a sleeps <<< "${RESOLVE_RETRY_SLEEPS:-10 30}"
 max=3
 log="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/resolve-retry.XXXXXX")" || exit 1
-trap 'rm -f "$log"' EXIT
+body="${log}.body"
+sleeper=""
+trap 'rm -f "$log" "$body"' EXIT
+trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 130' INT
+trap '[ -z "$sleeper" ] || kill "$sleeper" 2>/dev/null; exit 143' TERM
+
+# 0 when the output in $log is a name-resolution failure and nothing else.
+resolve_only() {
+  grep -vE "$WARNING_RE" "$log" > "$body"
+  grep -qE "$RESOLVE_RE" "$body" || return 1
+  if awk -v d="$DOWNLOAD_ERROR_RE" -v r="$RESOLVE_RE" \
+      '$0 ~ d && $0 !~ r { f = 1 } END { exit !f }' "$body"; then
+    return 2
+  fi
+  if grep -qE "$OTHER_RE" "$body"; then
+    return 2
+  fi
+  return 0
+}
 
 attempt=1
 while :; do
   "$@" 2>&1 | tee "$log"
   rc="${PIPESTATUS[0]}"
   [ "$rc" -eq 0 ] && exit 0
-  if ! grep -qE "$RESOLVE_RE" "$log"; then
-    exit "$rc"
-  fi
-  if grep -qE "$OTHER_RE" "$log"; then
-    echo "::error::$1 failed with a name-resolution error AND another download error (not retried)" >&2
-    exit "$rc"
-  fi
+  resolve_only
+  case $? in
+    0) ;;
+    1) exit "$rc" ;;
+    *)
+      echo "::error::$1 failed with a name-resolution error AND another error (not retried)" >&2
+      exit "$rc" ;;
+  esac
   if [ "$attempt" -ge "$max" ]; then
     echo "::error::$1 failed on name resolution in all $max attempts" >&2
     exit "$rc"
   fi
   s="${sleeps[$((attempt - 1))]:-30}"
   echo "::warning::$1 failed on a name-resolution error (attempt $attempt of $max), retrying in ${s}s" >&2
-  sleep "$s"
+  sleep "$s" &
+  sleeper=$!
+  wait "$sleeper"
+  sleeper=""
   attempt=$((attempt + 1))
 done

@@ -5,9 +5,11 @@
 # Test for tools/ci/retry_on_resolve_failure.sh with a fake command: no
 # network, no bazel. A resolve failure followed by success is retried and
 # passes with a ::warning::; three resolve failures give up after 3 attempts;
-# a checksum mismatch, a 404, an auth failure, any other failure and a resolve
-# error mixed with a checksum mismatch are not retried and keep the command's
-# own exit status.
+# a checksum mismatch, a 404, an auth failure, any other failure, a resolve
+# error next to any other failure class, a download error worded any other
+# way, and a resolve error seen only on a WARNING: line are not retried and
+# keep the command's own exit status. A TERM during the backoff ends it at
+# once.
 #
 # Run: tools/ci/test_retry_on_resolve_failure.sh
 
@@ -113,6 +115,68 @@ check "mixed resolve + 404: 1 attempt" 1 "$tries"
 run_plan "1:${RESOLVE_MSG}
 9:${SUM_MSG}"
 check "resolve then checksum: exit 9" 9 "$rc"; check "resolve then checksum: 2 attempts" 2 "$tries"
+
+# A resolve error next to any other failure class: not retried.
+for msg in 'ERROR: Error downloading [https://example.invalid/a.tar.gz]: GET returned 503 Service Unavailable' \
+  'ERROR: upstream said 502 Bad Gateway' \
+  'ERROR: java.net.SocketTimeoutException: Read timed out' \
+  'ERROR: PKIX path building failed: unable to find valid certification path' \
+  'ERROR: request failed with status code 401' \
+  'fatal: Authentication failed for https://example.invalid/r.git/' \
+  'git@example.invalid: Permission denied (publickey).' \
+  "ERROR: no such target '//:nope': target 'nope' not declared in package ''" \
+  'ERROR: MODULE.bazel.lock is no longer up-to-date because: the root module changed' \
+  'ERROR: Error downloading [https://example.invalid/a.tar.gz]: something else went wrong'; do
+  run_plan "1:${RESOLVE_MSG}\n${msg}"
+  check "resolve + other, 1 attempt: ${msg:0:48}" 1 "$tries"
+  check "resolve + other, rc kept: ${msg:0:48}" 1 "$rc"
+done
+
+# A resolve error only on a WARNING: line (a download Bazel recovered from
+# through a mirror), then an unrelated failure: not retried. Also with color.
+WARN_MSG='WARNING: Download from https://mirror.invalid/a.tar.gz failed: class com.google.devtools.build.lib.bazel.repository.downloader.UnrecoverableHttpException Unknown host: mirror.invalid'
+run_plan "4:${WARN_MSG}\n${OTHER_MSG}"
+check "warning-only resolve + other: exit 4" 4 "$rc"; check "warning-only resolve + other: 1 attempt" 1 "$tries"
+run_plan "4:\033[35m${WARN_MSG}\033[0m\nERROR: Build did NOT complete successfully"
+check "colored warning-only resolve: 1 attempt" 1 "$tries"
+
+# A pure resolve failure next to benign lines (byte counts, target counts,
+# the integrity hint, the generic build summary): retried.
+run_plan "1:${WARN_MSG}\nINFO: 1,405 KiB downloaded; 403 MiB in cache\nINFO: Analyzed 400 Targets (12 packages loaded)\nDEBUG: Rule 'x' indicated that a canonical reproducible form can be obtained by modifying arguments integrity = \"sha256-abc=\"\n${RESOLVE_MSG}\nERROR: Build did NOT complete successfully
+0:"
+check "resolve + benign lines: exit 0" 0 "$rc"; check "resolve + benign lines: 2 attempts" 2 "$tries"
+
+# TERM during the backoff: the helper ends at once with a failure status, its
+# sleep is gone and the temp files are removed. 7331 s is a marker no other
+# process uses; only the helper's own pid is signalled.
+export FAKE_LOG="${WORK}/log" FAKE_PLAN="1:${RESOLVE_MSG}" RESOLVE_RETRY_SLEEPS="7331 7331" RUNNER_TEMP="${WORK}/sig"
+mkdir -p "${RUNNER_TEMP}"
+: > "${FAKE_LOG}"
+bash "${SCRIPT}" "${WORK}/fake" fetch > "${WORK}/sig.out" 2>&1 &
+pid=$!
+i=0
+while ! grep -q '::warning::' "${WORK}/sig.out" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+sleep 0.2
+kids="$(pgrep -P "$pid" | tr '\n' ' ')"
+kill -TERM "$pid"
+# A helper that defers the signal until its sleep ends would hang here: give
+# it 5 s, then stop it and its own children (pids recorded above) for good.
+i=0
+while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+if kill -0 "$pid" 2>/dev/null; then
+  # shellcheck disable=SC2086 # a list of pids
+  kill -KILL "$pid" ${kids} 2>/dev/null
+fi
+wait "$pid"
+rc=$?
+check "TERM in backoff: exit 143" 143 "$rc"
+check "TERM in backoff: 1 attempt" 1 "$(wc -l < "${FAKE_LOG}" | tr -d ' ')"
+check "TERM in backoff: temp files removed" 0 "$(find "${RUNNER_TEMP}" -type f | wc -l | tr -d ' ')"
+check "TERM in backoff: its sleep is gone" 0 "$(pgrep -fx 'sleep 7331' | wc -l | tr -d ' ')"
+# Leave nothing behind if the helper did: only its own children, by pid.
+# shellcheck disable=SC2086 # a list of pids
+[ -z "${kids}" ] || kill ${kids} 2>/dev/null
+export RESOLVE_RETRY_SLEEPS="0 0" RUNNER_TEMP="${WORK}"
 
 # Success at once: one attempt; arguments are passed through.
 run_plan "0:"
