@@ -24,7 +24,13 @@ native Envoy stream filter. Rewrites HTML, CSS, JS, and images in-flight.
 `HttpPageSpeedDecoderFilterConfig` (registered as `"pagespeed"`) implements
 `NamedHttpFilterConfigFactory`. On the first `createFilterFactoryFromProto`
 call it lazily initializes the global `EnvoyProcessContext` singleton, which
-owns the `EnvoyRewriteDriverFactory` and `EnvoyServerContext`.
+owns the `EnvoyRewriteDriverFactory` and `EnvoyServerContext`. The same
+first call registers `CallOnMainThreadExit` (a thread-local slot whose
+main-thread object runs a callback when it is destroyed): at exit Envoy
+destroys it in `InstanceImpl::shutdownThread()` on the main thread, after
+`stopWorkers()` and while the worker dispatchers still exist, and the
+callback calls `EnvoyProcessContext::ShutDown()`. `ShutDown()` stops the
+driver factory but keeps the `ProxyFetchFactory`, which filters point to.
 
 The returned `Http::FilterFactoryCb` lambda captures the proto config and
 creates a new `HttpPageSpeedDecoderFilter` per stream, wired to the

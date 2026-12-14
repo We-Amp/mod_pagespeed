@@ -68,5 +68,6 @@ docker run --rm --init "${EXTRA_DOCKER[@]}" \
       //test/pagespeed/envoy:envoy_vhost_config_test \
       //test/pagespeed/envoy:envoy_html_rewriter_test \
       //test/pagespeed/envoy:envoy_server_context_test \
+      //test/pagespeed/envoy:envoy_process_context_test \
       //test/pagespeed/envoy:http_filter_test
   '
