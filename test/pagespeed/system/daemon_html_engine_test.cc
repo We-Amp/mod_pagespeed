@@ -5049,6 +5049,98 @@ TEST_F(DaemonHtmlRuleFillTest, ACookieRequestNeverGetsARuleFilledEntry) {
   EXPECT_EQ(refused + 1, Count("daemon_html_served_credentialed_refused"));
 }
 
+// Under explicit-public a cookie request reaches the library for an origin
+// entry; the library's cookie_request refusal is counted as an HTML
+// fall-through, not as a refused answer.
+TEST_F(DaemonHtmlRuleFillTest, ALibraryCookieRefusalIsCounted) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
+  config_.path_rules = PolicyRules("/docs/* default-max-age=300,scope=all");
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  abi_.mutable_injection()->verdict.reason = 3;  // cookie_request
+  DaemonHtmlRequestFacts cookie = AnalyticsCookieRequest();
+  cookie.path = "/docs/a";
+  cookie.accept_lines = {"text/html"};
+  const int64 counted = Count("daemon_html_fallthrough_cookie_request");
+  const int64 refused = Count("daemon_html_served_credentialed_refused");
+  RecordedServeRequest sent;
+  GoogleString reason;
+  ASSERT_TRUE(Lookup(cookie, kOwn, &sent, &reason));
+  EXPECT_NE(0u, sent.request_flags & kPsHtmlServeRequestHasCookie);
+  EXPECT_EQ("cookie_request", reason);
+  EXPECT_EQ(counted + 1, Count("daemon_html_fallthrough_cookie_request"));
+  EXPECT_EQ(refused, Count("daemon_html_served_credentialed_refused"));
+  EXPECT_EQ(0, Count("daemon_html_fallthrough_other"));
+}
+
+// Every fall-through the library gives for a stored page is counted exactly
+// once under daemon_html_fallthrough_: its own counter, or "other" for a
+// reason with none (a name this module does not know, or no name at all).
+TEST_F(DaemonHtmlRuleFillTest, EveryLibraryFallThroughIsCounted) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  auto total = [this] {
+    int64 sum = 0;
+    for (const char* const* r = RewriteStats::kDaemonHtmlFallthroughReasons;
+         *r != nullptr; ++r) {
+      sum += Count(StrCat("daemon_html_fallthrough_", *r).c_str());
+    }
+    return sum;
+  };
+  std::vector<GoogleString> library;
+  for (const char* name : abi_.mutable_injection()->reason_names) {
+    library.push_back(name);
+  }
+  const int kNoName = static_cast<int>(library.size());
+  for (int code = 0; code <= kNoName; ++code) {
+    abi_.mutable_injection()->verdict.reason = code;
+    const GoogleString name = code < kNoName ? library[code] : "other";
+    GoogleString counter = StrCat("daemon_html_fallthrough_", name);
+    if (stats_.FindVariable(counter) == nullptr) {
+      counter = "daemon_html_fallthrough_other";
+    }
+    const int64 before = Count(counter.c_str());
+    const int64 sum = total();
+    RecordedServeRequest sent;
+    GoogleString reason;
+    ASSERT_TRUE(Lookup(Html("/docs/a", 3), kOwn, &sent, &reason)) << name;
+    EXPECT_EQ(name, reason) << name;
+    EXPECT_EQ(before + 1, Count(counter.c_str())) << name;
+    EXPECT_EQ(sum + 1, total()) << name;
+  }
+  // Each reason the library gives on the HTML path has its own counter.
+  const char* const kHtmlPath[] = {"mode",
+                                   "auth_request",
+                                   "cookie_request",
+                                   "client_no_cache",
+                                   "needs_validation",
+                                   "stale",
+                                   "headers_not_reproducible",
+                                   "sidecar_missing",
+                                   "purged",
+                                   "absent",
+                                   "method",
+                                   "range",
+                                   "cors",
+                                   "no_transform",
+                                   "skew",
+                                   "scope",
+                                   "capped",
+                                   "conditional",
+                                   "credentialed",
+                                   "legacy_entry",
+                                   "policy_mismatch"};
+  for (const char* name : kHtmlPath) {
+    EXPECT_NE(nullptr,
+              stats_.FindVariable(StrCat("daemon_html_fallthrough_", name)))
+        << name;
+  }
+}
+
 // Auto grace gives a rule-filled entry none (its lifetime is the
 // configuration's guess), counted as a rule_fill veto; an explicit grace,
 // the rule's or the virtual host's, applies to it.

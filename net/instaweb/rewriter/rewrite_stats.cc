@@ -567,6 +567,25 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     // canonical form.  Never read.
     "rule_off",
     "rule_noncanonical",
+    // serve-cached-html: the optimizer library's other fall-throughs for a
+    // stored page (ps_html_serve_reason_name, in its order), and "other"
+    // for a reason this module has no counter for.
+    "mode",
+    "auth_request",
+    "cookie_request",
+    "client_no_cache",
+    "needs_validation",
+    "stale",
+    "headers_not_reproducible",
+    "sidecar_missing",
+    "purged",
+    "absent",
+    "method",
+    "range",
+    "cors",
+    "no_transform",
+    "skew",
+    "other",
     nullptr,
 };
 

@@ -1550,7 +1550,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                           const GoogleString& reason,
                           const DaemonMarkdownBucketFacts& page);
   // A fall-through of an HTML lookup: counted under daemon_html_fallthrough_
-  // when the reason has such a counter, never under the Markdown counters.
+  // (a reason with no counter of its own under "other"), never under the
+  // Markdown counters.
   void CountHtmlFallThrough(const GoogleString& reason);
   void Hook(const char* point);
 

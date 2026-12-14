@@ -74643,6 +74643,7 @@
                 "daemon_html_breaker_tripped_hit_path": 0,
                 "daemon_html_log_dropped": 0,
                 "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
                 "daemon_html_fallthrough_credentialed": 0
               }
             }
@@ -74807,6 +74808,7 @@
                 "daemon_html_breaker_tripped_hit_path": 0,
                 "daemon_html_log_dropped": 0,
                 "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
                 "daemon_html_fallthrough_credentialed": 0
               }
             }
@@ -74903,6 +74905,7 @@
                 "daemon_html_breaker_tripped_hit_path": 0,
                 "daemon_html_log_dropped": 0,
                 "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
                 "daemon_html_fallthrough_credentialed": 0
               }
             }

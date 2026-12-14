@@ -2887,8 +2887,13 @@ void DaemonHtmlEngine::CountUnconditional(
 }
 
 void DaemonHtmlEngine::CountHtmlFallThrough(const GoogleString& reason) {
+  // Every fall-through is counted: a reason with no counter of its own (a
+  // library newer than this module) under "other".
   auto html = counters_->html_fallthrough.find(reason);
-  if (html != counters_->html_fallthrough.end()) html->second->Add(1);
+  if (html == counters_->html_fallthrough.end()) {
+    html = counters_->html_fallthrough.find("other");
+  }
+  html->second->Add(1);
 }
 
 void DaemonHtmlEngine::CountUnavailable() { counters_->unavailable->Add(1); }

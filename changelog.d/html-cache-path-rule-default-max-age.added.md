@@ -15,5 +15,9 @@
   and `pagespeed-doctor --html-cache-path` shows the default lifetime a path
   gets. On IIS a `ModPagespeedDaemonHtmlCachePolicy:` line, read as a match
   line, is now refused like the plain form, and `pagespeed-doctor` no longer
-  reports a rule inside an Apache `<Macro>` as refused. See
+  reports a rule inside an Apache `<Macro>` as refused. In
+  `serve-cached-html`, `daemon_html_fallthrough_<reason>` now also counts the
+  optimizer library's reasons for not answering an HTML request from the
+  cache (for example `absent`, `stale`, `cookie_request`), and `other` for a
+  reason with no counter of its own. See
   `docs/html-cache-serve-variants.md`.
