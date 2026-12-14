@@ -1550,6 +1550,31 @@ TEST_F(CssFlattenImportsTest, NoFlattenUnparseableLayerImport) {
       kExpectSuccess | kNoClearFetcher | kFlattenImportsUnparseableImport);
 }
 
+// The bare "layer" keyword (an anonymous layer) and a supports() condition
+// are not media: flattening must not wrap the imported rules in a "layer"
+// medium that never matches. The @import is kept as it is.
+TEST_F(CssFlattenImportsTest, NoFlattenAnonymousLayerOrSupportsImport) {
+  // Turn on debug to get the flattening failure reason in an HTML comment.
+  DebugWithMessage("<!--Flattening failed: Unparseable @import in inline-->");
+
+  SetResponseWithDefaultHeaders("child.css", kContentTypeCss,
+                                ".background_blue{background-color:#00f}", 100);
+
+  ValidateRewriteExternalCss(
+      "no_flatten_anonymous_layer_import",
+      "@import url(http://test.com/child.css) layer;a{color:red}",
+      "@import url(http://test.com/child.css) layer;a{color:red}",
+      kExpectSuccess | kNoClearFetcher | kFlattenImportsUnparseableImport);
+
+  ValidateRewriteExternalCss(
+      "no_flatten_supports_import",
+      "@import url(http://test.com/child.css) supports(display: grid);"
+      "a{color:red}",
+      "@import url(http://test.com/child.css) supports(display: grid);"
+      "a{color:red}",
+      kExpectSuccess | kNoClearFetcher | kFlattenImportsUnparseableImport);
+}
+
 // Still don't flatten when the unparseable @import is in the child CSS.
 TEST_F(CssFlattenImportsTest, NoFlattenUnparseableLayerImportChild) {
   // Turn on debug to get the flattening failure reason in an HTML comment.

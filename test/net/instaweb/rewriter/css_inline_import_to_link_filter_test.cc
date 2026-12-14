@@ -421,6 +421,24 @@ TEST_F(CssInlineImportToLinkFilterTest, MediaQueries) {
       "@import url(assets/styles.css) screen;</style>");
 }
 
+TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertLayerOrSupportsImport) {
+  AddFilter(RewriteOptions::kInlineImportToLink);
+  // A <link> cannot express a cascade layer or a supports() condition, and
+  // "layer" is not a media type: the style is left alone.
+  ValidateStyleUnchanged(
+      "<style>@import url(assets/styles.css) layer;</style>");
+  ValidateStyleUnchanged(
+      "<style>@import url(assets/styles.css) layer(base);</style>");
+  ValidateStyleUnchanged(
+      "<style>@import url(assets/styles.css) supports(display: grid);"
+      "</style>");
+  // One layered import keeps the plain ones before it in the style too, so
+  // their order relative to it is not changed.
+  ValidateStyleUnchanged(
+      "<style>@import url(assets/a.css);"
+      "@import url(assets/styles.css) layer;</style>");
+}
+
 TEST_F(CssInlineImportToLinkFilterTest, DoNotConvertBadStyle) {
   AddFilter(RewriteOptions::kInlineImportToLink);
   // These all are problematic in some way so are not changed at all.

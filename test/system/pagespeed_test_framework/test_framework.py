@@ -59,7 +59,12 @@ from pagespeed_test_framework.require import (
     require_no_auth_gate,
 )
 from pagespeed_test_framework.pytest_main import run_pytest
-from pagespeed_test_framework.client import PageSpeedClient, VhostClient, WEBP_USER_AGENT
+from pagespeed_test_framework.client import (
+    PageSpeedClient,
+    ProxiedPageSpeedClient,
+    VhostClient,
+    WEBP_USER_AGENT,
+)
 from pagespeed_test_framework import flush_origin
 from pagespeed_test_framework.streaming import fetch_chunks
 
@@ -2184,6 +2189,18 @@ if __name__ == "__main__":
 
 
 class TestPageSpeedClientWebp:
+    def test_proxied_with_webp_keeps_the_proxy(self, capture_server):
+        client = ProxiedPageSpeedClient(
+            "origin.example", 8080, "127.0.0.1", capture_server.server_address[1]
+        )
+        client.with_webp().get("/x")
+        request = capture_server.captured[0]
+        # Reaching the capture server at all means the proxy was used; the
+        # request line names the origin, as a proxied request must.
+        assert request[0] == "GET http://origin.example:8080/x HTTP/1.1"
+        assert _header_lines(request, "Accept") == ["Accept: image/webp"]
+        assert _header_lines(request, "User-Agent") == [f"User-Agent: {WEBP_USER_AGENT}"]
+
     def test_with_webp_sends_user_agent_and_accept(self, capture_server):
         client = PageSpeedClient("127.0.0.1", capture_server.server_address[1])
         client.with_webp().get("/x")
