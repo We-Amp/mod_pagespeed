@@ -217,11 +217,15 @@ class ConfigurationFile:public ReferenceCounter
 				while(*ptr && *ptr!='\n' && *ptr!='\r') ptr++;
 				if (mode==1)
 				{
-					// "DaemonHtmlCachePolicy:/cart* off" reads as a match line
-					// on a header named DaemonHtmlCachePolicy: the rule it was
-					// meant to be is missing.
-					if (StringCaseEqual(StringPiece(startline, endid - startline),
-					                    RewriteOptions::kDaemonHtmlCachePolicy))
+					// "DaemonHtmlCachePolicy:/cart* off" (or with the
+					// ModPagespeed prefix) reads as a match line on a header
+					// of that name: the rule it was meant to be is missing.
+					StringPiece header(startline, endid - startline);
+					StringPiece mod_pagespeed_prefix("ModPagespeed");
+					if (StringCaseStartsWith(header, mod_pagespeed_prefix)) {
+						header.remove_prefix(mod_pagespeed_prefix.size());
+					}
+					if (StringCaseEqual(header, RewriteOptions::kDaemonHtmlCachePolicy))
 					{
 						RefuseUnreadPolicyLine(startline, ptr);
 					}
