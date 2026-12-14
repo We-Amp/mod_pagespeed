@@ -383,9 +383,11 @@ void DomainRewriteFilter::ParseSetCookieAttributes(
 
 namespace {
 
-// The category of the resource a <link rel=modulepreload> or
-// <link rel=preload as=script|style|image> preloads, so the hint is rewritten
-// to the same host as that resource. kUndefined for anything else.
+// kScript for a <link rel=modulepreload> whose destination is a script (as
+// absent or as=script), so the hint is rewritten to the same host as the
+// module script it preloads; kUndefined for anything else. rel=preload hints
+// are left alone: their consumer may be a stylesheet or a script-injected URL
+// that is not rewritten.
 semantic_type::Category PreloadCategory(const HtmlElement* element) {
   if (element->keyword() != HtmlName::kLink) {
     return semantic_type::kUndefined;
@@ -395,24 +397,15 @@ semantic_type::Category PreloadCategory(const HtmlElement* element) {
     return semantic_type::kUndefined;
   }
   const char* as = element->AttributeValue(HtmlName::kAs);
+  if (as != nullptr && !StringCaseEqual(as, "script")) {
+    // Module workers and other destinations are not rewritten.
+    return semantic_type::kUndefined;
+  }
   StringPieceVector values;
   SplitStringPieceToVector(rel, " ", &values, true /* skip empty */);
   for (auto value : values) {
     if (StringCaseEqual(value, "modulepreload")) {
-      // as defaults to script; module workers are not rewritten.
-      if (as == nullptr || StringCaseEqual(as, "script")) {
-        return semantic_type::kScript;
-      }
-    } else if (StringCaseEqual(value, "preload") && as != nullptr) {
-      if (StringCaseEqual(as, "script")) {
-        return semantic_type::kScript;
-      }
-      if (StringCaseEqual(as, "style")) {
-        return semantic_type::kStylesheet;
-      }
-      if (StringCaseEqual(as, "image")) {
-        return semantic_type::kImage;
-      }
+      return semantic_type::kScript;
     }
   }
   return semantic_type::kUndefined;
@@ -440,8 +433,9 @@ void DomainRewriteFilter::StartElementImpl(HtmlElement* element) {
   }
   resource_tag_scanner::UrlCategoryVector attributes;
   resource_tag_scanner::ScanElement(element, options, &attributes);
-  // A preload hint follows its resource to the host it is rewritten to;
-  // otherwise the browser fetches the resource once per host.
+  // A modulepreload hint follows its module script to the host it is
+  // rewritten to; otherwise the browser fetches the module once per host.
+  // The integrity= skip below applies to the link as it does to a script.
   const semantic_type::Category preload_category = PreloadCategory(element);
   if (preload_category != semantic_type::kUndefined) {
     HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
