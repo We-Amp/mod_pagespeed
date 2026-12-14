@@ -22,6 +22,7 @@
 #include <memory>
 #include <utility>
 
+#include "envoy/event/dispatcher.h"
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
 #include "net/instaweb/rewriter/public/rewrite_options.h"
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
@@ -46,6 +47,12 @@ EnvoyBaseFetch::EnvoyBaseFetch(StringPiece url,
       request_options_(std::move(request_options)),
       options_(request_options_ != nullptr ? request_options_.get() : options) {
   decoder_.store(decoder, std::memory_order_release);
+  if (decoder != nullptr && decoder->decoderCallbacks() != nullptr) {
+    // Constructed on the request's dispatcher thread, so this is the
+    // dispatcher every callback must be posted to.  It outlives the filter,
+    // which may be destroyed while a PageSpeed thread completes this fetch.
+    dispatcher_ = &decoder->decoderCallbacks()->dispatcher();
+  }
 }
 
 bool EnvoyBaseFetch::HandleWrite(const StringPiece& sp, MessageHandler*) {
@@ -61,9 +68,10 @@ void EnvoyBaseFetch::HandleHeadersComplete() {
   // all writes made before any DetachDecoder() call.
   auto* decoder = decoder_.load(std::memory_order_acquire);
 
-  // Check if decoder is still valid before accessing it.
-  // It may have been detached if the filter was destroyed.
-  if (decoder == nullptr) {
+  // Nothing is posted once the filter is gone.  The filter itself is only
+  // used on the dispatcher thread, inside the posted callbacks, which check
+  // again.
+  if (decoder == nullptr || dispatcher_ == nullptr) {
     return;
   }
 
@@ -79,7 +87,7 @@ void EnvoyBaseFetch::HandleHeadersComplete() {
     // Post prepareForIproRecording to the dispatcher thread since this
     // callback may be running on a PageSpeed worker thread, but the filter
     // state must only be accessed from the main Envoy thread.
-    decoder->decoderCallbacks()->dispatcher().post([this, self]() {
+    dispatcher_->post([this, self]() {
       // Re-check decoder_ inside the callback in case the filter was
       // destroyed between posting and execution.
       auto* dec = decoder_.load(std::memory_order_acquire);
@@ -105,7 +113,7 @@ void EnvoyBaseFetch::HandleHeadersComplete() {
       IncrementRefCount();
       std::shared_ptr<EnvoyBaseFetch> self(
           this, [](EnvoyBaseFetch* f) { f->DecrementRefCount(); });
-      decoder->decoderCallbacks()->dispatcher().post([this, self]() {
+      dispatcher_->post([this, self]() {
         auto* dec = decoder_.load(std::memory_order_acquire);
         if (dec != nullptr) {
           dec->decoderCallbacks()->continueDecoding();
@@ -148,8 +156,8 @@ void EnvoyBaseFetch::HandleDone(bool success) {
   // all writes made before any DetachDecoder() call.
   auto* decoder = decoder_.load(std::memory_order_acquire);
 
-  // Check if decoder is still valid before accessing it.
-  if (decoder == nullptr) {
+  // Nothing is posted once the filter is gone (see HandleHeadersComplete).
+  if (decoder == nullptr || dispatcher_ == nullptr) {
     DecrefAndDeleteIfUnreferenced();
     return;
   }
@@ -159,14 +167,14 @@ void EnvoyBaseFetch::HandleDone(bool success) {
     std::shared_ptr<EnvoyBaseFetch> self(
         this, [](EnvoyBaseFetch* f) { f->DecrementRefCount(); });
     if (!success) {
-      decoder->decoderCallbacks()->dispatcher().post([this, self]() {
+      dispatcher_->post([this, self]() {
         auto* dec = decoder_.load(std::memory_order_acquire);
         if (dec != nullptr) {
           dec->decoderCallbacks()->continueDecoding();
         }
       });
     } else {
-      decoder->decoderCallbacks()->dispatcher().post([this, self]() {
+      dispatcher_->post([this, self]() {
         auto* dec = decoder_.load(std::memory_order_acquire);
         if (dec != nullptr) {
           dec->sendReply(response_headers(), buffer_);

@@ -53,6 +53,12 @@ export const NOT_OPTIMIZED: readonly Reason[] = [
     option: ["ImageMaxRewritesAtOnce", "8"],
   },
   {
+    counter: "image_norewrites_high_resolution",
+    label: "Images over the resolution limit",
+    fix: "These images are larger than ImageResolutionLimitBytes allows (four bytes per pixel) and are served as they are. Raise the limit if the server has the memory to decode them. An image whose size cannot be read counts here too.",
+    option: ["ImageResolutionLimitBytes", "33554432"],
+  },
+  {
     counter: "image_rewrites_dropped_mime_type_unknown",
     label: "Image format unknown",
     fix: "Check that those URLs serve real, intact images; Logs names them.",

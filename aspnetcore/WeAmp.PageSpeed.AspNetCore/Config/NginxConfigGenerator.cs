@@ -445,6 +445,7 @@ public class NginxConfigGenerator
         "ImageJpegNumProgressiveScans", "ImageJpegNumProgressiveScansForSmallScreens", "MaxCombinedCssBytes",
         "MaxCombinedJsBytes", "MaxHtmlParseBytes", "MaxImageSizeLowResolutionBytes", "ImageResolutionLimitBytes",
         "ImageLimitOptimizedPercent", "ImageLimitResizeAreaPercent", "ImageLimitRenderedAreaPercent",
+        "ImageResizeTargetDensityPercent",
         "ProgressiveJpegMinBytes", "ModifyCachingHeaders", "RespectVary", "FlushHtml", "ImplicitCacheTtlMs",
         "OverrideCachingTtlMs", "MinResourceCacheTimeToRewriteMs", "MaxCacheableContentLength", "MaxHtmlCacheTimeMs",
         "MaxSegmentLength", "MaxUrlSize", "WebpTimeoutMs", "FlushBufferLimitBytes", "IdleFlushTimeMs",

@@ -29,6 +29,9 @@
 #include "pagespeed/kernel/http/headers.h"
 
 namespace Envoy {
+namespace Event {
+class Dispatcher;
+}
 namespace Http {
 class HttpPageSpeedDecoderFilter;
 }
@@ -91,6 +94,9 @@ class EnvoyBaseFetch : public AsyncFetch {
   // Atomic pointer to avoid race between worker threads and dispatcher thread.
   // Use memory_order_acquire for loads, memory_order_release for stores.
   std::atomic<Envoy::Http::HttpPageSpeedDecoderFilter*> decoder_{nullptr};
+  // The dispatcher of the worker that owns the request; outlives the filter.
+  // PageSpeed threads post to it without touching the filter.
+  Envoy::Event::Dispatcher* dispatcher_{nullptr};
 
   EnvoyBaseFetch(const EnvoyBaseFetch&) = delete;
   EnvoyBaseFetch& operator=(const EnvoyBaseFetch&) = delete;

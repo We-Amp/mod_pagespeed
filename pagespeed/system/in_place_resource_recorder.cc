@@ -190,6 +190,7 @@ bool InPlaceResourceRecorder::Write(const StringPiece& contents,
   // once failure_ is set, so this fires at most once per recording.
   failure_ = !inflating_fetch_.Write(contents, handler_);
   if (failure_) {
+    body_write_failed_ = true;
     handler_->Message(kWarning,
                       "IPRO: failed to record %s: write/inflate error",
                       url_.c_str());
@@ -450,6 +451,16 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
         kWarning, "IPRO: failed to record %s: incomplete/truncated response",
         url_.c_str());
     Fail();
+  } else if (!failure_ && inflating_fetch_.InflatedBodyIncomplete()) {
+    // The whole response arrived, but its compressed body stops before the
+    // end of the compressed stream: what was inflated may be only part of
+    // the resource. Counted as failed, like a truncated response.
+    handler_->Message(kWarning,
+                      "IPRO: failed to record %s: compressed body ends "
+                      "before the end of its stream",
+                      url_.c_str());
+    body_write_failed_ = true;
+    Fail();
   }
 
   if (!failure_ && !full_response_headers_considered_) {
@@ -478,6 +489,13 @@ void InPlaceResourceRecorder::DoneAndSetHeaders(
   }
 
   if (failure_) {
+    if (body_write_failed_) {
+      // The same origin answer would fail the same way: do not record the
+      // URL again, inflating and warning on every request, until the
+      // remembered failure expires.
+      cache_->RememberFailure(url_, fragment_, kFetchStatusOtherError,
+                              handler_);
+    }
     // num_failed_ counts genuine recording malfunctions only. Every expected
     // or policy outcome above recorded a specific counter and set
     // specific_outcome_recorded_, so only write/inflate errors and truncated

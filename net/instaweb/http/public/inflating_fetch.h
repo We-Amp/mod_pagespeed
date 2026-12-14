@@ -80,6 +80,11 @@ class InflatingFetch : public SharedAsyncFetch {
                         HTTPValue* compressed_value, ResponseHeaders* headers,
                         MessageHandler* handler);
 
+  // Whether the body being inflated stopped before the end of its compressed
+  // stream (or its trailer): it may be only part of the resource. False when
+  // nothing is being inflated, or no body arrived.
+  bool InflatedBodyIncomplete() const;
+
   // A memory-mapped (zero-copy) serve must not bypass inflation: de-alias
   // with the verified copy (CopyMappedVerified), then run the copying
   // Write() so HandleWrite can inflate when required.  The inflater (and
@@ -134,6 +139,9 @@ class InflatingFetch : public SharedAsyncFetch {
   // Whether any kind of error happened to the inflater. Once set to true, never
   // gets reset.
   bool inflate_failure_;
+
+  // Whether the inflater has been given any of the body.
+  bool inflater_saw_input_ = false;
 
   // Largest size this fetch lets a body inflate to.
   int64 max_inflated_bytes_;

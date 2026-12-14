@@ -288,8 +288,8 @@ A page is stored only when all of these hold:
   A request the server and the module read differently (merged slashes,
   percent-escaped paths, dot segments, a request line naming another host than
   `Host`) is left to the server. A page reached through an internal redirect is
-  neither stored nor served (on Apache, `DirectoryIndex` is the exception; see
-  below).
+  neither stored nor served, except a front-controller page and, on Apache, a
+  `DirectoryIndex` page; see the Apache and nginx notes below.
 
 A page whose response carries a `CDN-Cache-Control` or `Surrogate-Control`
 header added by your server configuration is refused, so a site that adds one
@@ -446,10 +446,28 @@ Consequences to plan for:
 
 ### Apache
 
-- A page reached through an internal redirect (a `.htaccess` front controller
-  such as WordPress, Drupal or Laravel with a rewrite to `index.php`) is not
-  stored or served as Markdown, and counts `daemon_html_refused_url_disagree`.
-  `DirectoryIndex` works: `/` served as `index.html` is stored and served.
+- A front-controller page (WordPress, Drupal or Laravel: a `RewriteRule` in
+  `.htaccess` or in a `<Directory>` block sends the request to a local
+  `index.php`) is stored and served under the URL the client asked for, as
+  Markdown (and, in `serve-cached-html`, as HTML), with optimizer C API 1.15
+  or later (below 1.15 nothing is stored or served; see What you need). The stored page is bound to
+  the handler, file, path info and query string that ran, so a rule that sends
+  some visitors to another script (by cookie, user agent, header, client
+  address or path info) never gives them the other target's page, and the
+  server's own access rules for the target (`Require`, `<Files>`,
+  authentication) run before a cached page is served. A `POST`, `PUT`,
+  `DELETE` or `PATCH` that ends in a front controller invalidates the client's
+  URL once. A script that varies its answer for the same target on something
+  the rule does not change (an environment variable set by `SetEnvIf`, for
+  example) shares one stored page, as any page that personalises without
+  `Vary` does.
+- Other internal redirects are not stored or served: a second rewrite, an
+  `ErrorDocument`, an `Action` handler behind a rewrite, a CGI script's local
+  redirect and subrequests. They count `daemon_html_internal_refused`, and the
+  decision log names the cause. A script that sends its own `Cache-Control`
+  while `mod_expires` adds a second line is never stored, with or without a
+  rewrite.
+- `DirectoryIndex` works: `/` served as `index.html` is stored and served.
 - A decoded path containing `?`, `#`, a space, a control byte or DEL is neither
   stored nor served.
 - A compressed copy is written as stored and never encoded again. A stage
@@ -464,9 +482,31 @@ Consequences to plan for:
 
 ### nginx
 
-- Pages reached through an internal redirect (`index`, `try_files` to another
-  file or a named location, `error_page`, `X-Accel-Redirect`) are not stored, so
-  a directory URL such as `/` gets no Markdown on nginx yet.
+- A front-controller page (`try_files $uri $uri/ /index.php?$args;`, or
+  `index` for a directory URL such as `/`) is stored and served under the URL
+  the client asked for, as Markdown (and, in `serve-cached-html`, as HTML),
+  with nginx 1.13.10 or later and optimizer C API 1.15 or later (below
+  either version nothing is stored or served). The stored page is bound to the URI the redirect ran,
+  its arguments and the file that URI maps to under the location's `root` or
+  `alias`, so a request the server sends to another target, or to the same
+  URI under another document root, never gets that page. The page is served in
+  the target's location, after its access phase, so `allow`/`deny`,
+  `auth_basic` and `auth_request` there apply to a cached page as they apply
+  to the origin's answer. A `POST` that `error_page` sends on as a `GET`
+  invalidates the client's URL once and is never answered from the cache.
+  A header, cookie or `geo` value that reaches the application (through a
+  `fastcgi_param` or to a `proxy_pass` upstream) without changing the URI or
+  the file does not separate pages: requests that differ only in it share one
+  stored page, as pages that personalise without `Vary` do. A redirect a
+  script makes in the content phase (Lua `ngx.exec`, njs
+  `r.internalRedirect`) looks like a front-controller hop and is treated as
+  one, so the script still runs on every request before a cached answer is
+  given.
+- Other internal redirects are not stored or served: `error_page ... =200`,
+  `X-Accel-Redirect`, a named location (`try_files ... @app`), a `rewrite`
+  before the front controller, and more than one internal redirect for a
+  request. They count
+  `daemon_html_internal_refused`, and the decision log names the cause.
 - A static file nginx serves without an upstream `Cache-Control` has no
   lifetime of its own, because `expires` is applied after the store decision.
   Such pages are never served as Markdown on nginx.

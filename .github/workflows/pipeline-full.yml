@@ -14,7 +14,9 @@
 #
 # Jobs by class:
 #   hosted         event-guard, changes (the sidecar pair's path filter)
-#   fleet-heavy    vendor, linux-build, linux-asan, linux-tsan, sidecar-pair
+#   fleet-heavy    vendor, linux-build, sidecar-pair
+#   fleet-heavy-fast  linux-asan, linux-tsan (the long sanitizer jobs, on a
+#                  subset of the heavy runners)
 #   fleet-light    nginx-sys-tests
 #   fleet-light-native  apache-sys-tests (light runners on native Linux)
 #   fleet-windows  windows-build, win-asan
@@ -481,7 +483,7 @@ jobs:
     name: Linux ASan + UBSan
     needs: [vendor, linux-build]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     timeout-minutes: 120
     steps:
       - name: Unlock a previous run's vendored toolchain files
@@ -603,6 +605,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -610,6 +613,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out-asan \
                 test ${BAZEL_CONFIG} --config=ci-asan --nocache_test_results \
+                --test_tmpdir=/testtmp \
                 --test_env=REDIS_HOST="${REDIS_HOST}" \
                 --test_env=REDIS_PORT=6379 \
                 --test_env=MEMCACHED_HOST="${MEMCACHED_HOST}" \
@@ -641,7 +645,7 @@ jobs:
     name: Linux TSan
     needs: [vendor, linux-build]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     timeout-minutes: 180
     steps:
       - name: Unlock a previous run's vendored toolchain files
@@ -765,6 +769,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -772,6 +777,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out-tsan \
                 test ${BAZEL_CONFIG} --config=ci-tsan --nocache_test_results \
+                --test_tmpdir=/testtmp \
                 --test_env=REDIS_HOST="${REDIS_HOST}" \
                 --test_env=REDIS_PORT=6379 \
                 --test_env=MEMCACHED_HOST="${MEMCACHED_HOST}" \

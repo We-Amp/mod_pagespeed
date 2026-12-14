@@ -1929,6 +1929,7 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kPreserveImageProvenance,
       RewriteOptions::kImageProvenanceCarry,
       RewriteOptions::kImageRecompressionQuality,
+      RewriteOptions::kImageResizeTargetDensityPercent,
       RewriteOptions::kImageResolutionLimitBytes,
       RewriteOptions::kImageWebpQualityForSaveData,
       RewriteOptions::kImageWebpRecompressionQuality,
@@ -5082,6 +5083,46 @@ TEST_F(RewriteOptionsTest, ImageMaxAnimatedFramesNotSettableFromQuery) {
                 RewriteOptions::kImageMaxAnimatedFrames, "50",
                 RewriteOptions::kDirectoryScope, &msg, &handler));
   EXPECT_EQ(50, options.image_max_animated_frames());
+}
+
+// ImageResizeTargetDensityPercent defaults to 100 (the displayed size) and
+// parses as an integer percent.
+TEST_F(RewriteOptionsTest, ImageResizeTargetDensityPercent) {
+  NullMessageHandler handler;
+  GoogleString msg;
+  RewriteOptions options(&thread_system_);
+  EXPECT_EQ(100, RewriteOptions::kDefaultImageResizeTargetDensityPercent);
+  EXPECT_EQ(100, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "200", &msg, &handler));
+  EXPECT_EQ(200, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionOk,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "150", &msg, &handler));
+  EXPECT_EQ(150, options.image_resize_target_density_percent());
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            options.ParseAndSetOptionFromName1(
+                "ImageResizeTargetDensityPercent", "2x", &msg, &handler));
+  EXPECT_EQ(150, options.image_resize_target_density_percent());
+  // Values outside [100,300] are rejected at parse time and leave the
+  // setting as it was.
+  for (const char* value : {"99", "50", "0", "-100", "301", "1000"}) {
+    msg.clear();
+    EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+              options.ParseAndSetOptionFromName1(
+                  "ImageResizeTargetDensityPercent", value, &msg, &handler))
+        << value;
+    EXPECT_NE(GoogleString::npos, msg.find("[100,300]")) << msg;
+    EXPECT_EQ(150, options.image_resize_target_density_percent()) << value;
+  }
+  for (const char* value : {"100", "300"}) {
+    EXPECT_EQ(RewriteOptions::kOptionOk,
+              options.ParseAndSetOptionFromName1(
+                  "ImageResizeTargetDensityPercent", value, &msg, &handler))
+        << value;
+  }
+  EXPECT_EQ(300, options.image_resize_target_density_percent());
 }
 
 // How long a fetch with a negative rewrite deadline waits is set in the server

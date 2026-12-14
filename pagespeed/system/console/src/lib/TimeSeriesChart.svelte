@@ -122,11 +122,15 @@
   function buildOptions(width: number, plot: number): uPlot.Options {
     const colours = chartColours();
     const text = colours.text;
-    const grid = { stroke: colours.grid, width: 1 };
+    // Forced colours have no "fainter" shade: GrayText can be as bright as the
+    // data in a dark palette, so the grid is dotted to stay behind the series.
+    // uPlot scales line widths to device pixels, but not dash patterns.
+    const ratio = window.devicePixelRatio || 1;
+    const grid = { stroke: colours.grid, width: 1, ...(colours.forced ? { dash: [ratio, 3 * ratio] } : {}) };
+    container.dataset.gridDash = JSON.stringify(grid.dash ?? []);
     const ticks = { stroke: colours.grid, width: 1 };
     const border = { show: true, stroke: colours.axis, width: 1 };
-    // uPlot scales line widths to device pixels, but not dash patterns.
-    const ratio = uPlot.pxRatio || 1;
+    container.dataset.dashRatio = String(ratio);
     const font = axisFont(cssVar("--ps-font-mono", "monospace"));
     return {
       width,
@@ -194,8 +198,23 @@
     if (chart !== null) draw();
   }
 
+  // A browser zoom or a move to another screen changes the device pixel
+  // ratio, which the dash lengths were computed from: draw again, and watch
+  // for the next change (a resolution query matches one ratio only).
+  let ratioQuery: MediaQueryList | null = null;
+  function watchPixelRatio(): void {
+    ratioQuery?.removeEventListener("change", onRatioChange);
+    ratioQuery = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    ratioQuery.addEventListener("change", onRatioChange);
+  }
+  function onRatioChange(): void {
+    watchPixelRatio();
+    if (chart !== null) draw();
+  }
+
   onMount(() => {
     draw();
+    watchPixelRatio();
     for (const query of [DARK, FORCED]) {
       const list = matchMedia(query);
       list.addEventListener("change", onSchemeChange);
@@ -217,6 +236,7 @@
 
   onDestroy(() => {
     for (const list of schemeQueries) list.removeEventListener("change", onSchemeChange);
+    ratioQuery?.removeEventListener("change", onRatioChange);
     observer?.disconnect();
     chart?.destroy();
     chart = null;

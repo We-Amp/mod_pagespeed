@@ -12,6 +12,11 @@
 #   RUNNER_TEMP       holds ci-passwd (the container identity)
 #   BAZEL_CACHE_HOST  optional: the remote cache host
 #   CI_SLOT_CPUS / CI_SLOT_MEM_GB  optional: the slot budget
+#   ENVOY_FILTER_DEPS_OUT  optional: a path under the workspace; after the
+#                     tests, the C/C++ targets the filter links (target
+#                     configuration) are written there as cquery labels, for
+#                     tools/dependency/envoy_filter_deps.py. A failed query
+#                     only warns.
 #
 # Every target in pagespeed/envoy and test/pagespeed/envoy is tagged manual,
 # so the filter's deliverables and tests are named here.
@@ -48,6 +53,7 @@ docker run --rm --init "${EXTRA_DOCKER[@]}" \
   -e HOME=/workspace -e USER=dev \
   -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   -e BAZEL_CONFIG="${BAZEL_CONFIG}${SLOT_CPUS:+ --jobs=${SLOT_CPUS}}" \
+  -e ENVOY_FILTER_DEPS_OUT="${ENVOY_FILTER_DEPS_OUT:-}" \
   -v "${WS}:/workspace" \
   -v "${REPO_CACHE_DIR}:/repo-cache" \
   -w /workspace \
@@ -69,4 +75,16 @@ docker run --rm --init "${EXTRA_DOCKER[@]}" \
       //test/pagespeed/envoy:envoy_html_rewriter_test \
       //test/pagespeed/envoy:envoy_server_context_test \
       //test/pagespeed/envoy:http_filter_test
+    if [ -n "${ENVOY_FILTER_DEPS_OUT}" ]; then
+      # The build flags of the test above.
+      # shellcheck disable=SC2086
+      bazel --output_user_root=/tmp/bazel-out-envoy \
+        cquery ${BAZEL_CONFIG} \
+        --repository_cache=/repo-cache \
+        --action_env=CC=clang --action_env=CXX=clang++ \
+        --output=label \
+        "config(kind(\"cc_\", deps(//pagespeed/envoy:pagespeed_filter.so)), target)" \
+        > "${ENVOY_FILTER_DEPS_OUT}" \
+        || echo "::warning::the cquery of the Envoy filter dependencies failed; the dependency report is skipped"
+    fi
   '

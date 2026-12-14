@@ -60,9 +60,6 @@ namespace {
 const char kInlineCspMessage[] =
     "Avoiding modifying inline script with CSP present";
 
-const char kModuleCrossHostMessage[] =
-    "Not rewriting module script: rewritten URL would be on another host";
-
 // What an XML 1.0 parser makes of the text of a script element: character
 // data, CDATA sections and, where `xml_comments` is set, comments.
 struct XmlScriptShape {
@@ -543,33 +540,13 @@ void JavascriptFilter::StartElementImpl(HtmlElement* element) {
       }
       break;
     case ScriptTagScanner::kJavaScriptModule:
-      if (script_src != nullptr) {
-        // Unlike classic scripts, kCanonicalizeJavascriptLibraries does not
-        // enter the flow here: module fetches are CORS-mode (a canonical CDN
-        // URL without CORS headers fails to load at all) and import.meta.url
-        // plus relative-import resolution change with the host. Minification
-        // is safe: it strips whitespace/comments only, never rewrites import
-        // specifiers, and the rewritten URL stays in the source directory.
-        if (options->Enabled(RewriteOptions::kRewriteJavascriptExternal)) {
-          // The same host-sensitivity applies to the rewritten URL: it is
-          // encoded with UrlNamer::kSharded and rendered back into the
-          // element (unless js_preserve_urls keeps the original src), so
-          // MapRewriteDomain or ShardDomain would relocate the module to
-          // another host. Skip the rewrite in that case; a same-host rewrite
-          // keeps relative imports resolving against the right host.
-          if (!options->js_preserve_urls() &&
-              script_src->DecodedValueOrNull() != nullptr) {
-            GoogleUrl script_gurl(driver()->base_url(),
-                                  script_src->DecodedValueOrNull());
-            if (options->domain_lawyer()->WillDomainChange(script_gurl)) {
-              driver()->InsertDebugComment(kModuleCrossHostMessage, element);
-              break;
-            }
-          }
-          script_type_ = kExternalScript;
-          RewriteExternalScript(element, script_src);
-        }
-      } else if (options->Enabled(RewriteOptions::kRewriteJavascriptInline)) {
+      // An external module keeps its src. Browsers key modules by URL, and
+      // other modules (lazy chunks, dynamic imports) import the entry by its
+      // original name; a renamed entry is fetched and evaluated twice, so
+      // the app runs twice with split state. In-place resource optimization
+      // can still serve smaller bytes under the original URL.
+      if (script_src == nullptr &&
+          options->Enabled(RewriteOptions::kRewriteJavascriptInline)) {
         script_type_ = kInlineScript;
       }
       break;
