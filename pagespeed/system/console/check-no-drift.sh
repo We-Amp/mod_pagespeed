@@ -189,6 +189,15 @@ self_test() {
   expect pass "changed-from + stale: both warnings, exit 0" 'lags the console source' --changed-from "$tmp/files-bundle.txt"
 
   expect fail "unknown option" 'unknown option' --bogus
+  expect fail "changed-from without a file is a usage error" '--changed-from needs a file' --changed-from
+
+  # Product facts that drifted from their canonical file still fail in the
+  # advisory (default) mode: only a lagging snapshot is advisory.
+  setup source fresh
+  echo 'export const FACTS = 2;' > "$tmp/canonical-facts.mjs"
+  expect fail "advisory: product-facts drift still blocks" 'product-facts.mjs and the canonical'
+  expect fail "require-fresh: product-facts drift blocks" 'product-facts.mjs and the canonical' --require-fresh
+  cp "$tmp/src/lib/data/product-facts.mjs" "$tmp/canonical-facts.mjs"
 
   if [ "$fails" -ne 0 ]; then
     echo "self-test: $fails failure(s)"
