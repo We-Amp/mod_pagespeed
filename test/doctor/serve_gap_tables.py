@@ -102,6 +102,12 @@ COPIES = [
         "rows": "module",
         "fields": FIELDS,
     },
+    {
+        "path": "install/common/pagespeed-doctor",
+        "read": read_pipe_block,
+        "rows": "all",
+        "fields": FIELDS,
+    },
 ]
 
 
