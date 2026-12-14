@@ -1422,22 +1422,24 @@ class ApacheProvider(conf.Provider):
         return json.loads(r.body)
 
     def rearm_breaker(self) -> None:
-        # The server shows the trip once its process has read the record
-        # (at most one breaker tick); then it is re-armed by name.
+        # The trip is re-armed by name once the record holds it: the process
+        # that tripped runs tripped at once but writes the record later, and
+        # the others read it at their next breaker tick (conf.
+        # breaker_rearm_target). The answer must say it re-armed.
         deadline = time.monotonic() + 10
         while True:
             status = self._breaker()
-            if status.get("state") != "armed":
+            rearm = conf.breaker_rearm_target(status)
+            if rearm is not None:
                 break
             if time.monotonic() > deadline:
-                raise AssertionError(f"the breaker never showed a trip: {status!r}")
+                raise AssertionError(f"the breaker record never showed a trip: {status!r}")
             time.sleep(0.2)
-        record = status["record"]
-        rearm = f"{record['generation']}:{record['trip_time_s']}"
         r = self._send("POST", "/pagespeed_admin/html_cache_breaker?rearm=" + rearm, HOST,
                        ADMIN_HEADERS)
-        if r.status != 200:
-            raise AssertionError(f"re-arm {rearm} answered {r.status}: {r.body[:200]!r}")
+        failure = conf.rearm_answer_failure(rearm, r.status, r.body)
+        if failure is not None:
+            raise AssertionError(failure)
 
     def write_hit_path_trip(self) -> None:
         path = f"{self.volume}.html-trip.{self._site_id()}"

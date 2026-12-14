@@ -66,10 +66,6 @@ const char CacheExtender::kNotCacheable[] = "not_cacheable";
 // that is already cached for a month.
 const int64 kMinThresholdMs = Timer::kMonthMs;
 
-const char kModuleCrossHostMessage[] =
-    "Not cache-extending module script: rewritten URL would be on another "
-    "host";
-
 const char kIntegrityCrossHostMessage[] =
     "Not cache-extending resource with integrity: rewritten URL would be on "
     "another host";
@@ -213,25 +209,16 @@ void CacheExtender::StartElementImpl(HtmlElement* element) {
       case semantic_type::kScript: {
         may_load = driver()->MayCacheExtendScripts();
         input_role = RewriteDriver::InputRole::kScript;
-        // A cache-extended URL is encoded with UrlNamer::kSharded, so under
-        // MapRewriteDomain or ShardDomain it lands on another host. Module
-        // fetches are CORS-mode: a relocated module fails to load without
-        // CORS headers, and its relative imports re-resolve against the
-        // wrong host. Leave a module that would be relocated untouched.
-        // js_preserve_urls is no escape hatch here: kExtendCacheScripts can
-        // override it, and the slot would still render the new URL.
+        // A module keeps its src. Browsers key modules by URL, and other
+        // modules import the entry by its original name, so a renamed entry
+        // is fetched and evaluated twice. (Under MapRewriteDomain or
+        // ShardDomain the new URL would also move it to another host, where
+        // its CORS-mode fetch and relative imports break.)
         HtmlElement::Attribute* script_src;
         ScriptTagScanner scanner(driver());
-        if (may_load && attribute.url->DecodedValueOrNull() != nullptr &&
-            scanner.ParseScriptElement(element, &script_src) ==
-                ScriptTagScanner::kJavaScriptModule) {
-          GoogleUrl script_gurl(driver()->base_url(),
-                                attribute.url->DecodedValueOrNull());
-          if (driver()->options()->domain_lawyer()->WillDomainChange(
-                  script_gurl)) {
-            driver()->InsertDebugComment(kModuleCrossHostMessage, element);
-            may_load = false;
-          }
+        if (may_load && scanner.ParseScriptElement(element, &script_src) ==
+                            ScriptTagScanner::kJavaScriptModule) {
+          may_load = false;
         }
         break;
       }
@@ -255,8 +242,8 @@ void CacheExtender::StartElementImpl(HtmlElement* element) {
     // script or stylesheet fetch gets an opaque response from the new host,
     // and the browser blocks a subresource whose integrity cannot be
     // enforced — even when the bytes match. Leave a resource carrying
-    // integrity= on its origin host. (Modules are handled above: their
-    // fetches are CORS-mode and break for the inverse reason.)
+    // integrity= on its origin host. (Modules are never extended; see
+    // above.)
     if (may_load && attribute.url->DecodedValueOrNull() != nullptr &&
         (attribute.category == semantic_type::kScript ||
          attribute.category == semantic_type::kStylesheet) &&

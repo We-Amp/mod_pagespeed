@@ -170,6 +170,8 @@ const char RewriteOptions::kImageLimitResizeAreaPercent[] =
     "ImageLimitResizeAreaPercent";
 const char RewriteOptions::kImageMaxRewritesAtOnce[] = "ImageMaxRewritesAtOnce";
 const char RewriteOptions::kImagePreserveURLs[] = "ImagePreserveURLs";
+const char RewriteOptions::kImageResizeTargetDensityPercent[] =
+    "ImageResizeTargetDensityPercent";
 const char RewriteOptions::kImageProvenanceCarry[] = "ImageProvenanceCarry";
 const char RewriteOptions::kImageRecompressionQuality[] =
     "ImageRecompressionQuality";
@@ -524,6 +526,9 @@ const int64 RewriteOptions::kDefaultImageJpegNumProgressiveScans = -1;
 // unconditionally retain images if they save any bytes at all.
 const int RewriteOptions::kDefaultImageLimitOptimizedPercent = 100;
 const int RewriteOptions::kDefaultImageLimitResizeAreaPercent = 100;
+// Resized images keep the displayed size. 200 keeps up to twice that, for
+// high-density screens, at about double the image bytes for 1x visitors.
+const int RewriteOptions::kDefaultImageResizeTargetDensityPercent = 100;
 
 // Percentage limit on image wxh reduction for the rendered dimensions to be
 // stored in the property cache. This is kept at default 95 after

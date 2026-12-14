@@ -403,6 +403,7 @@ class RewriteOptions {
   static const char kImageMaxAnimatedFrames[];
   static const char kImageMaxRewritesAtOnce[];
   static const char kImagePreserveURLs[];
+  static const char kImageResizeTargetDensityPercent[];
   static const char kImageProvenanceCarry[];
   static const char kImageRecompressionQuality[];
   static const char kImageResolutionLimitBytes[];
@@ -961,6 +962,7 @@ class RewriteOptions {
   static const int kDefaultImageLimitOptimizedPercent;
   static const int kDefaultImageLimitRenderedAreaPercent;
   static const int kDefaultImageLimitResizeAreaPercent;
+  static const int kDefaultImageResizeTargetDensityPercent;
   static const int64 kDefaultImageResolutionLimitBytes;
   static const int64 kDefaultImageJpegNumProgressiveScans;
   static const int64 kDefaultImageWebpQualityForSaveData;
@@ -2541,6 +2543,17 @@ class RewriteOptions {
   }
   void set_image_limit_resize_area_percent(int x) {
     set_option(x, &image_limit_resize_area_percent_);
+  }
+  // Pixel density, in percent of the displayed (CSS) size, that resized
+  // images target. 100 (the default) sizes images to the displayed size;
+  // 200 keeps up to twice the displayed width and height for high-density
+  // screens, at about double the bytes for 1x visitors. Never upscales the
+  // original.
+  int image_resize_target_density_percent() const {
+    return image_resize_target_density_percent_.value();
+  }
+  void set_image_resize_target_density_percent(int x) {
+    set_option(x, &image_resize_target_density_percent_);
   }
 
   int image_limit_rendered_area_percent() const {
@@ -4245,6 +4258,7 @@ class RewriteOptions {
   // Options governing when to retain optimized images vs keep original
   Option<int> image_limit_optimized_percent_;
   Option<int> image_limit_resize_area_percent_;
+  RangeBoundedOption<int, 100, 300> image_resize_target_density_percent_;
   Option<int> image_limit_rendered_area_percent_;
 
   // Options related to webp compression.

@@ -34,6 +34,8 @@
 #ifndef TEST_PAGESPEED_ENVOY_MOCKS_H_
 #define TEST_PAGESPEED_ENVOY_MOCKS_H_
 
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -192,8 +194,11 @@ class FakeDispatcher : public Envoy::Event::MockDispatcher {
     // Override post() to collect callbacks.
     ON_CALL(*this, post(::testing::_))
         .WillByDefault([this](Envoy::Event::PostCb callback) {
-          std::lock_guard<std::mutex> lock(mutex_);
-          pending_callbacks_.push_back(std::move(callback));
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_callbacks_.push_back(std::move(callback));
+          }
+          posted_.notify_all();
         });
 
     // Override createTimer() to return FakeTimers.
@@ -234,6 +239,14 @@ class FakeDispatcher : public Envoy::Event::MockDispatcher {
     return pending_callbacks_.size();
   }
 
+  // Waits until at least one callback is pending, or the timeout passes.
+  // Returns whether one is pending.
+  bool waitForPendingCallback(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return posted_.wait_for(lock, timeout,
+                            [this]() { return !pending_callbacks_.empty(); });
+  }
+
   // Get created timers for test inspection.
   const std::vector<FakeTimer*>& created_timers() const {
     return created_timers_;
@@ -250,6 +263,7 @@ class FakeDispatcher : public Envoy::Event::MockDispatcher {
 
  private:
   mutable std::mutex mutex_;
+  std::condition_variable posted_;
   std::vector<Envoy::Event::PostCb> pending_callbacks_;
   std::vector<FakeTimer*> created_timers_;
 };
