@@ -378,12 +378,57 @@ MODULE_ACKNOWLEDGED = {
     "archive_override envoy_api": "the API protos from the same Envoy archive",
 }
 # Repositories named after a listed dependency whose call carries no pin, with
-# the reason. Every other such repository must use the dependency's pin.
+# the reason, keyed by (name, rule, file): only that one call is exempt, so
+# the same name declared by another rule or in another file still needs the
+# pin. Every other such repository must use the dependency's pin.
 NAMED_WITHOUT_PIN = {
-    "nginx": "a local source tree (NGINX_PATH or the third_party/nginx "
-             "submodule), not fetched; the version the SBOM lists is "
-             "NGINX_VERSION in bazel/nginx.bzl",
+    ("nginx", "nginx_repository", "bazel/nginx.bzl"):
+        "a local source tree (NGINX_PATH or the third_party/nginx "
+        "submodule), not fetched; the version the SBOM lists is "
+        "NGINX_VERSION in bazel/nginx.bzl",
 }
+# The repository-rule arguments a literal pin must appear in. Anywhere else
+# in the call (a comment, a patch name, a build file) does not pin the
+# source.
+PIN_KWARGS = ("urls", "url", "strip_prefix", "tag", "version")
+
+
+def string_values(text):
+    """The contents of the string literals in `text`, comments skipped."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c in "\"'":
+            q = text[i:i + 3] if text[i:i + 3] in ('"' * 3, "'" * 3) else c
+            j, buf = i + len(q), []
+            while j < n and not text.startswith(q, j):
+                if text[j] == "\\":
+                    buf.append(text[j:j + 2])
+                    j += 2
+                    continue
+                buf.append(text[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + len(q)
+            continue
+        i += 1
+    return out
+
+
+def carries_literal(body, literal):
+    """True when `literal` is a whole token of a string in one of the
+    PIN_KWARGS arguments of the call whose argument text is `body`."""
+    kwargs = top_level_kwargs(body, mask(body), 0, len(body))
+    # A whole token: 1.2 matches "x-1.2.tar.gz" and "v1.2", not "11.2",
+    # "1.23" or "1.2.1".
+    token = re.compile(r"(?:(?<![0-9A-Za-z.])|(?<=(?<![0-9A-Za-z])v))"
+                       + re.escape(literal) + r"(?![0-9A-Za-z]|\.[0-9])")
+    return any(token.search(v) for k in PIN_KWARGS if k in kwargs
+               for v in string_values(kwargs[k]))
 # Top-level MODULE.bazel calls that declare nothing by themselves.
 MODULE_PLAIN_CALLS = {"module", "bazel_dep", "use_repo", "override_repo",
                       "register_toolchains", "register_execution_platforms"}
@@ -620,7 +665,8 @@ def declarations(texts):
             decls.append({
                 "kind": "bazel_dep" if func == "bazel_dep" else "repository",
                 "name": value, "where": line_of(m.start()),
-                "body": text[span[0]:span[1]]})
+                "rule": first.group(1) if func == "maybe" else func,
+                "path": path, "body": text[span[0]:span[1]]})
         # Every rule token must be one of the occurrences read above.
         for m in token_re.finditer(m_text):
             if re.match(r"\s*=(?!=)", m_text[m.end():]) and \
@@ -914,7 +960,10 @@ def check_declared(decls, cpp_deps, not_bundled):
     constant as an identifier (never a bare version string, which another
     archive could contain); each entry may be claimed by one repository only.
     A repository named after an entry must also use that entry's pin (its
-    version constant or literal), unless NAMED_WITHOUT_PIN gives the reason.
+    version constant, or its literal inside a url, urls, strip_prefix, tag or
+    version argument), unless NAMED_WITHOUT_PIN gives the reason for that
+    name, rule and file. An entry marked "bazel": False may not be declared
+    as a repository at all.
     A bazel_dep is covered when the entry is named after it, resolves its
     version from it, or names it in `bazel_module`. A use_repo name must be a
     repository a scanned file declares, or be listed in not_bundled. Returns
@@ -930,6 +979,7 @@ def check_declared(decls, cpp_deps, not_bundled):
             if m:
                 module_names.setdefault(m, dep["name"])
     declared_repos = {d["name"] for d in decls if d["kind"] == "repository"}
+    exempted = set()
     claimed = {}
     seen = set()
     for d in decls:
@@ -953,16 +1003,27 @@ def check_declared(decls, cpp_deps, not_bundled):
                     f"which dependency it is.")
                 ok = False
                 continue
+        exempt = (name, d.get("rule"), d.get("path")) in NAMED_WITHOUT_PIN
+        if exempt:
+            exempted.add((name, d.get("rule"), d.get("path")))
+        dep = next((dep for dep in cpp_deps if dep["name"] == hit), {})
+        if kind != "use_repo" and hit and dep.get("bazel") is False:
+            err(f"{d['where']}: {kind} '{name}' declares the CPP_DEPS "
+                f"dependency '{hit}', which Bazel never fetches (it is built "
+                f"outside Bazel, from its own pin); the SBOM would describe "
+                f"a different source. Rename it and list it, or drop "
+                f"'bazel': False from the entry if Bazel now builds it.")
+            ok = False
+            continue
         if kind == "repository" and hit and hit == module_names.get(name) \
-                and name not in NAMED_WITHOUT_PIN:
+                and not exempt:
             # Named after a listed dependency: it must also carry that
             # dependency's pin, or any archive could take the name.
-            spec = next(dep["version"] for dep in cpp_deps
-                        if dep["name"] == hit)
+            spec = dep["version"]
             if "key" in spec:
                 carries = re.search(dict(keys)[hit], mask(d["body"]))
             elif "literal" in spec:
-                carries = spec["literal"] in d["body"]
+                carries = carries_literal(d["body"], spec["literal"])
             else:
                 carries = False  # a bazel_dep module, not a repository
             if not carries:
@@ -1006,6 +1067,10 @@ def check_declared(decls, cpp_deps, not_bundled):
         elif not reason.strip():
             err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
             ok = False
+    for key in sorted(set(NAMED_WITHOUT_PIN) - exempted):
+        err(f"NAMED_WITHOUT_PIN entry {key} matches no repository call "
+            f"(stale). Prune it.")
+        ok = False
     names = {d["name"] for d in decls}
     for name in sorted(set(not_bundled) - names):
         err(f"cpe-map.yaml not_bundled entry '{name}' matches no repository "

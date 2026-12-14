@@ -1796,14 +1796,101 @@ class DeclaredDepsTest(unittest.TestCase):
                 ('    http_archive(name = "libpng", url = "https://x/evil.tgz")\n',
                  "named after the CPP_DEPS dependency 'libpng'"),
                 # Named after a literal-pinned dep, without the literal.
-                ('    http_archive(name = "pcre2", url = "https://x/evil.tgz")\n',
-                 "named after the CPP_DEPS dependency 'pcre2'"),
+                ('    http_archive(name = "ed25519", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'ed25519'"),
                 # Named after a bazel_dep module.
                 ('    http_archive(name = "re2", url = "https://x/evil.tgz")\n',
                  "named after the CPP_DEPS dependency 're2'")):
             with self.subTest(needle=needle):
                 self.assert_fails(needle, extra={
                     "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+
+    ED25519_PIN = "b1f19fab4aebe607805620d25a5e42566ce46a0e"
+    ED25519_URL = ('url = "https://github.com/orlp/ed25519/archive/'
+                   'b1f19fab4aebe607805620d25a5e42566ce46a0e.tar.gz",')
+    ED25519_PREFIX = ('strip_prefix = "ed25519-'
+                      'b1f19fab4aebe607805620d25a5e42566ce46a0e",')
+
+    def test_literal_pin_counts_only_in_source_arguments(self):
+        # The pin in a comment, a patch name or the build file is not the
+        # source: with url and strip_prefix pointing elsewhere, it fails.
+        path = "bazel/repositories.bzl"
+        for elsewhere in (f'url = "https://x/evil.tgz",  # {self.ED25519_PIN}',
+                          f'url = "https://x/evil.tgz", patches = '
+                          f'["{self.ED25519_PIN}.patch"],',
+                          f'url = "https://x/evil.tgz", build_file_content = '
+                          f'"{self.ED25519_PIN}",'):
+            with self.subTest(elsewhere=elsewhere):
+                texts = dict(self.texts)
+                text = texts[path].replace(self.ED25519_PREFIX,
+                                           'strip_prefix = "evil",', 1)
+                texts[path] = text.replace(self.ED25519_URL, elsewhere, 1)
+                self.assertNotEqual(texts[path], self.texts[path])
+                decls, errors = validate_deps.declarations(texts)
+                self.assertEqual(errors, [])
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    ok = validate_deps.check_declared(
+                        decls, validate_deps._gen.CPP_DEPS,
+                        validate_deps.load_not_bundled())
+                self.assertFalse(ok)
+                self.assertIn("named after the CPP_DEPS dependency 'ed25519'",
+                              buf.getvalue())
+        # Negative control: the pin in the url alone (strip_prefix moved)
+        # still passes.
+        ok, err = self.check(replace={path: (self.ED25519_PREFIX,
+                                             'strip_prefix = "src",')})
+        self.assertTrue(ok, err)
+
+    def test_carries_literal_is_a_whole_token(self):
+        yes = ('url = "https://x/pcre2-10.49.tar.gz"',
+               'urls = ["https://x/a.tgz", "https://y/pcre2-10.49.tgz"]',
+               'tag = "v10.49"', 'version = "10.49"')
+        no = ('url = "https://x/e.tgz"  # 10.49',
+              'url = "https://x/pcre2-110.49.tgz"',
+              'url = "https://x/pcre2-10.491.tgz"',
+              'url = "https://x/pcre2-10.49.1.tgz"',
+              'url = "https://x/pcre2-dev10.49.tgz"',
+              'urls = [\n  # "https://x/pcre2-10.49.tgz",\n  "https://x/e.tgz"]',
+              'build_file_content = "10.49", url = "e"')
+        for body in yes:
+            self.assertTrue(validate_deps.carries_literal(
+                f'name = "x", {body}', "10.49"), body)
+        for body in no:
+            self.assertFalse(validate_deps.carries_literal(
+                f'name = "x", {body}', "10.49"), body)
+
+    def test_dep_built_outside_bazel_cannot_be_declared(self):
+        # pcre2 is marked "bazel": False: a repository or bazel_dep with its
+        # name fails even when it carries the pin.
+        self.assert_fails("which Bazel never fetches", extra={
+            "bazel/repositories.bzl":
+            '\ndef _probe():\n    http_archive(name = "pcre2", url = '
+            '"https://x/pcre2-10.49.tar.gz", strip_prefix = "pcre2-10.49")\n'})
+        self.assert_fails("which Bazel never fetches", extra={
+            "MODULE.bazel": '\nbazel_dep(name = "pcre2", version = "10.49")\n'})
+        self.assertIs(next(d for d in validate_deps._gen.CPP_DEPS
+                           if d["name"] == "pcre2").get("bazel"), False)
+
+    def test_nginx_exemption_is_bound_to_its_call(self):
+        # The same name from another file, or another rule in the same
+        # file, still needs the pin.
+        self.assert_fails("named after the CPP_DEPS dependency 'nginx'", extra={
+            "bazel/repositories.bzl":
+            '\ndef _probe():\n    http_archive(name = "nginx", url = '
+            '"https://x/evil.tgz")\n'})
+        self.assert_fails("named after the CPP_DEPS dependency 'nginx'",
+                          replace={"bazel/nginx.bzl": (
+                              'nginx_repository(\n        name = "nginx",',
+                              'http_archive(\n        name = "nginx", '
+                              'url = "https://x/evil.tgz",')})
+        # The entry goes stale when its call is gone.
+        self.assert_fails("NAMED_WITHOUT_PIN entry ('nginx', "
+                          "'nginx_repository', 'bazel/nginx.bzl') matches no",
+                          replace={"bazel/nginx.bzl": (
+                              'nginx_repository(\n        name = "nginx",',
+                              'http_archive(\n        name = "nginx", '
+                              'url = "https://x/evil.tgz",')})
 
     def test_stale_acknowledgement_fails(self):
         self.assert_fails("'single_version_override openssl' matches nothing",
