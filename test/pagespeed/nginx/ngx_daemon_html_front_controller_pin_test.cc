@@ -182,9 +182,32 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, PolicyMergeNoteAndRuleVariable) {
             src.find("ngx_string(\"pagespeed_html_cache_rule\")"));
   EXPECT_NE(GoogleString::npos, src.find("html_cache_rule_var->get_handler="
                                          "ps_html_cache_rule_variable;"));
+  // Two ports override NoteHtmlCacheRule, so each is found inside its class.
+  // The serve port writes the request's slot itself.
+  const char kNoteRule[] =
+      "voidNoteHtmlCacheRule(constGoogleString&rule)override";
+  const GoogleString serve_port =
+      Body(src, "classNgxDaemonHtmlServePort:publicDaemonHtmlPort");
+  ASSERT_FALSE(serve_port.empty());
   EXPECT_NE(GoogleString::npos,
-            Body(src, "voidNoteHtmlCacheRule(constGoogleString&rule)override")
-                .find("slot->html_cache_rule=rule;"));
+            Body(serve_port, kNoteRule).find("slot->html_cache_rule=rule;"));
+
+  // The store port forwards to note_rule, which the recording's start sets
+  // to write the same slot.
+  const GoogleString store_port =
+      Body(src, "classNgxDaemonHtmlStorePort:publicDaemonHtmlPort");
+  ASSERT_FALSE(store_port.empty());
+  EXPECT_NE(GoogleString::npos,
+            Body(store_port, kNoteRule).find("if(note_rule)note_rule(rule);"));
+  const GoogleString start =
+      Body(src,
+           "std::unique_ptr<DaemonHtmlRecording>ps_start_daemon_html_"
+           "recording(");
+  ASSERT_FALSE(start.empty());
+  EXPECT_NE(
+      GoogleString::npos,
+      Body(start, "state->store_port.note_rule=[r](constGoogleString&rule)")
+          .find("slot->html_cache_rule=rule;"));
 }
 
 }  // namespace
