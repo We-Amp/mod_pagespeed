@@ -364,7 +364,7 @@ CUR=push-unparseable-body-runs
 run_scope CI_SCOPE=push FAKE_GH_BODY='<html>'
 check "${CUR}" true "proof=error"
 
-for p in .github/workflows/pipeline-pr.yml .github/workflows/ci.yml .github/actions/x/action.yml tools/ci/a.sh; do
+for p in .github/workflows/pipeline-pr.yml .github/workflows/ci.yml .github/actions/x/action.yml tools/ci/a.sh MODULE.bazel MODULE.bazel.lock .bazelversion bazel/x.bzl third_party/a/b tools/vendor-deps.sh; do
   make_repo "${p}"
   CUR="push-pipeline-change-runs (${p})"
   run_scope CI_SCOPE=push
@@ -390,6 +390,11 @@ run_scope CI_SCOPE=push
 check "${CUR}" true "pipeline_change=true"
 
 # A path that only looks like a pipeline path is not one.
+make_repo docs/bazel/a.md
+CUR=push-lookalike-vendor-path-skips
+run_scope CI_SCOPE=push
+check "${CUR}" false "pipeline_change=false"
+
 make_repo docs/tools/ci/a.md
 CUR=push-lookalike-path-skips
 run_scope CI_SCOPE=push

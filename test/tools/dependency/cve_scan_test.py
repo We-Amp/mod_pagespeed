@@ -536,6 +536,112 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
         new["cpes"] = {}
         self.assertTrue(self.problems(new))
 
+    def test_pr_mode_skips_only_the_stamp_age(self):
+        old = self.doc(generated="2026-11-01T00:00:00Z")
+        base = self.doc(generated="2026-10-01T00:00:00Z")
+        self.assertTrue(self.problems(old))
+        self.assertEqual(check_snapshot_refresh.check(
+            old, base, now=self.NOW, pr=True), [])
+        # Every no-loss rule and the stamp's form still apply.
+        for new in (self.doc(curl=("CVE-1",), generated="2026-11-01T00:00:00Z"),
+                    self.doc(feed=("A",)), self.doc(generated="")):
+            self.assertTrue(check_snapshot_refresh.check(
+                new, self.doc(), now=self.NOW, pr=True), new)
+        new = self.doc()
+        del new["cpes"][self.ZLIB]
+        self.assertIn(f"{self.ZLIB}: CPE dropped", check_snapshot_refresh.check(
+            new, self.doc(), now=self.NOW, pr=True))
+
+    def test_pr_mode_rejects_a_stamp_older_than_the_base(self):
+        # A backdated stamp could reuse an older removals entry; --pr
+        # rejects it, and it is not a loss, so no removals entry waives it.
+        base = self.doc(generated="2026-12-10T00:00:00Z")
+        for g in ("2026-12-09T23:59:59Z", "2026-01-01T00:00:00Z"):
+            p = check_snapshot_refresh.check(self.doc(generated=g), base,
+                                             now=self.NOW, pr=True)
+            self.assertTrue(any("earlier than the base" in x for x in p), p)
+            self.assertFalse(any(check_snapshot_refresh.is_loss(x)
+                                 for x in p), p)
+        # Negative controls: the same stamp, a later one, and an unreadable
+        # base stamp are accepted.
+        for g in ("2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z"):
+            self.assertEqual(check_snapshot_refresh.check(
+                self.doc(generated=g), base, now=self.NOW, pr=True), [], g)
+        self.assertEqual(check_snapshot_refresh.check(
+            self.doc(generated="2026-01-01T00:00:00Z"),
+            self.doc(generated="junk"), now=self.NOW, pr=True), [])
+
+    def test_every_loss_is_classified_as_one(self):
+        new = self.doc(curl=(), feed=("A",))
+        del new["cpes"][self.ZLIB]
+        new["osv_pins"] = {}
+        cur = self.doc()
+        cur["osv_pins"] = {"x": {"pin": "1", "commit": "c"}}
+        cur["osv_commits"] = {"c": [{"id": "OSV-1"}]}
+        p = self.problems(new, cur)
+        self.assertTrue(p)
+        self.assertTrue(all(check_snapshot_refresh.is_loss(x) for x in p), p)
+        self.assertTrue(all(x.items for x in p), p)
+        items = {it for x in p for it in x.items}
+        self.assertIn((self.ZLIB, "*"), items)
+        self.assertIn((self.CURL, "CVE-1"), items)
+        self.assertIn((f"feed {FEED_URL}", "B"), items)
+        self.assertIn(("OSV x", "*"), items)
+        # A feed that only lost duplicate entries has no item to list, so
+        # no removals file can waive it.
+        p = self.problems(self.doc(feed=("A", "B")), self.doc(feed=("A", "A", "B")))
+        self.assertEqual(len(p), 1)
+        self.assertTrue(check_snapshot_refresh.is_loss(p[0]))
+        self.assertEqual(p[0].items, ())
+        self.assertEqual(check_snapshot_refresh.waivable(
+            p, {(f"feed {FEED_URL}", "A", "2026-12-12")}, "2026-12-12"), (False, []))
+        # Text that reads like a loss is not one: only the tag counts.
+        self.assertFalse(check_snapshot_refresh.is_loss("x: 1 CVE(s) dropped: y"))
+        new = self.doc()
+        new["schema"] = 99
+        new["cpes"][self.CURL].append({"cve": {}})
+        p = self.problems(new)
+        self.assertFalse(any(check_snapshot_refresh.is_loss(x) for x in p), p)
+
+    def test_committed_removals_file_is_valid(self):
+        _, errors = check_snapshot_refresh.load_removals(
+            os.path.join(DEP_DIR, "nvd-snapshot-removals.json"))
+        self.assertEqual(errors, [])
+
+    def test_validate_deps_checks_the_removals_file(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "removals.json")
+        row = {"scope": self.CURL, "id": "CVE-2", "snapshot": "2026-12-12",
+               "reason": "r"}
+        quiet = contextlib.redirect_stderr(io.StringIO())
+        with quiet:
+            self.assertTrue(validate_deps.check_removals_file())
+            for doc in ({"removals": []}, {"about": "x", "removals": [row]}):
+                with open(path, "w") as f:
+                    json.dump(doc, f)
+                self.assertTrue(validate_deps.check_removals_file(path), doc)
+            # Negative controls: each shape fault fails validate-deps.
+            for bad in ({}, {"removals": {}}, [row],
+                        {"removals": [dict(row, reason="")]},
+                        {"removals": [dict(row, snapshot="12/12/2026")]},
+                        {"removals": [{k: v for k, v in row.items()
+                                       if k != "id"}]},
+                        {"removals": ["x"]}):
+                with open(path, "w") as f:
+                    json.dump(bad, f)
+                self.assertFalse(validate_deps.check_removals_file(path), bad)
+            with open(path, "w") as f:
+                f.write("{not json")
+            self.assertFalse(validate_deps.check_removals_file(path))
+            self.assertFalse(validate_deps.check_removals_file(
+                os.path.join(tmp.name, "missing.json")))
+
+    def test_added_cpe_name_accepted(self):
+        new = self.doc()
+        new["cpes"]["cpe:2.3:a:zlib_project:zlib"] = [nvd("CVE-7")]
+        self.assertEqual(self.problems(new), [])
+
     def test_main_file_checks(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -553,6 +659,85 @@ class SnapshotRefreshCheckTest(unittest.TestCase):
                 check_snapshot_refresh.main([new, cur, "--max-bytes", "10"]), 1)
             self.assertEqual(check_snapshot_refresh.main(
                 [os.path.join(tmp.name, "missing.json"), cur]), 1)
+            # Exit 3 only with --removals listing every dropped item for
+            # the new snapshot's date, and no other problem.
+            lossy = os.path.join(tmp.name, "lossy.json")
+            rm = os.path.join(tmp.name, "removals.json")
+            day = fresh[:10]
+
+            def removals(*rows):
+                with open(rm, "w") as f:
+                    json.dump({"removals": [
+                        {"scope": sc, "id": i, "snapshot": d, "reason": "r"}
+                        for sc, i, d in rows]}, f)
+
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
+            removals((self.CURL, "CVE-2", day))
+            self.assertEqual(check_snapshot_refresh.main([lossy, cur]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 3)
+            # Not listed, or listed for another snapshot date, or under
+            # another CPE: not waived.
+            for row in ((self.CURL, "CVE-9", day),
+                        (self.CURL, "CVE-2", "2020-01-01"),
+                        (self.ZLIB, "CVE-2", day)):
+                removals(row)
+                self.assertEqual(check_snapshot_refresh.main(
+                    [lossy, cur, "--removals", rm]), 1, row)
+            # A malformed removals file is not a waiver.
+            with open(rm, "w") as f:
+                json.dump({"removals": [{"scope": self.CURL, "id": "CVE-2",
+                                         "snapshot": day}]}, f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
+            removals((self.CURL, "CVE-2", day))
+            # A listed drop next to any other problem is not waived.
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="", curl=("CVE-1",)), f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
+            with open(lossy, "w") as f:
+                f.write("{not json")
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated=fresh, curl=("CVE-1",)), f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--max-bytes", "10", "--removals", rm]), 1)
+            # Crafted text: a stamp that reads like a loss, and a CPE key
+            # spelled like one, are not losses.
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="x: dropped"), f)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm, "--pr"]), 1)
+            crafted = self.doc(generated=fresh)
+            crafted["cpes"]["cpe:2.3:a:x:y: CPE dropped"] = [{"cve": {}}]
+            with open(lossy, "w") as f:
+                json.dump(crafted, f)
+            removals(("cpe:2.3:a:x:y", "*", day))
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--removals", rm]), 1)
+            stale = os.path.join(tmp.name, "stale.json")
+            with open(stale, "w") as f:
+                json.dump(self.doc(generated="2026-11-01T00:00:00Z"), f)
+            older = os.path.join(tmp.name, "older.json")
+            with open(older, "w") as f:
+                json.dump(self.doc(generated="2026-10-01T00:00:00Z"), f)
+            self.assertEqual(check_snapshot_refresh.main([stale, older]), 1)
+            self.assertEqual(
+                check_snapshot_refresh.main([stale, older, "--pr"]), 0)
+            # Backdated below the base: rejected, even with every drop
+            # listed for the backdated date.
+            self.assertEqual(check_snapshot_refresh.main([stale, cur, "--pr"]), 1)
+            with open(lossy, "w") as f:
+                json.dump(self.doc(generated="2026-11-01T00:00:00Z",
+                                   curl=("CVE-1",)), f)
+            removals((self.CURL, "CVE-2", "2026-11-01"))
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, cur, "--pr", "--removals", rm]), 1)
+            self.assertEqual(check_snapshot_refresh.main(
+                [lossy, older, "--pr", "--removals", rm]), 3)
             link = os.path.join(tmp.name, "link.json")
             os.symlink(new, link)
             self.assertEqual(check_snapshot_refresh.main([link, cur]), 1)
@@ -1171,6 +1356,88 @@ class ValidateOsvIgnoreTest(unittest.TestCase):
         self.assertIn("no pinned_version", buf.getvalue())
 
 
+class OsvQueryRetryTest(unittest.TestCase):
+    """fetch_osv_commit retries transient OSV.dev errors, with a fake urlopen."""
+
+    SHA = "5df3037d10556bfcb675bc73e516978b75fc7bc7"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sleeps = []
+        for patch in (
+                mock.patch.object(cve_scan, "CACHE_DIR", self.tmp.name),
+                mock.patch.object(cve_scan.time, "sleep", self.sleeps.append)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def http_error(code):
+        return cve_scan.urllib.error.HTTPError(
+            cve_scan.OSV_QUERY_API, code, f"HTTP {code}", None, None)
+
+    def run_with(self, outcomes):
+        """Fake urlopen: each call takes the next outcome (an exception to
+        raise, or a JSON-able page to return). Returns (result or exception,
+        number of calls)."""
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            out = outcomes[min(len(calls), len(outcomes)) - 1]
+            if isinstance(out, BaseException):
+                raise out
+            return io.BytesIO(json.dumps(out).encode())
+
+        with mock.patch.object(cve_scan.urllib.request, "urlopen", fake_urlopen), \
+                contextlib.redirect_stderr(io.StringIO()):
+            try:
+                result = cve_scan.fetch_osv_commit(self.SHA, refresh=True)
+            except Exception as exc:  # noqa: BLE001
+                result = exc
+        self.assertTrue(all(u == cve_scan.OSV_QUERY_API for u in calls))
+        return result, len(calls)
+
+    def test_transient_then_success_passes(self):
+        page = {"vulns": [{"id": "OSV-TEST-1"}]}
+        for transient in (self.http_error(429), self.http_error(503),
+                          self.http_error(500),
+                          cve_scan.urllib.error.URLError("connection reset"),
+                          TimeoutError("timed out"),
+                          cve_scan.socket.timeout("timed out")):
+            with self.subTest(error=repr(transient)):
+                self.sleeps.clear()
+                result, calls = self.run_with([transient, transient, page])
+                self.assertEqual(result, [{"id": "OSV-TEST-1"}])
+                self.assertEqual(calls, 3)
+                # Backoff between attempts, plus the per-page politeness sleep.
+                self.assertEqual(self.sleeps[:2], [2.0, 4.0])
+
+    def test_persistent_failure_is_the_same_error(self):
+        for transient in (self.http_error(503),
+                          cve_scan.urllib.error.URLError("unreachable")):
+            with self.subTest(error=repr(transient)):
+                result, calls = self.run_with([transient])
+                self.assertIsInstance(result, cve_scan.OsvUnreachable)
+                self.assertIn(f"OSV query for commit {self.SHA}", str(result))
+                self.assertIn(str(transient), str(result))
+                self.assertEqual(calls, cve_scan.OSV_QUERY_ATTEMPTS)
+
+    def test_other_4xx_is_not_retried(self):
+        for code in (400, 404):
+            with self.subTest(code=code):
+                self.sleeps.clear()
+                result, calls = self.run_with([self.http_error(code)])
+                self.assertIsInstance(result, cve_scan.OsvUnreachable)
+                self.assertIn(f"HTTP Error {code}", str(result))
+                self.assertEqual(calls, 1)
+                self.assertEqual(self.sleeps, [])
+
+    def test_no_retry_after_success(self):
+        result, calls = self.run_with([{"vulns": []}])
+        self.assertEqual((result, calls), ([], 1))
+
+
 class OsvRefreshCheckTest(unittest.TestCase):
     NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -1529,14 +1796,101 @@ class DeclaredDepsTest(unittest.TestCase):
                 ('    http_archive(name = "libpng", url = "https://x/evil.tgz")\n',
                  "named after the CPP_DEPS dependency 'libpng'"),
                 # Named after a literal-pinned dep, without the literal.
-                ('    http_archive(name = "pcre2", url = "https://x/evil.tgz")\n',
-                 "named after the CPP_DEPS dependency 'pcre2'"),
+                ('    http_archive(name = "ed25519", url = "https://x/evil.tgz")\n',
+                 "named after the CPP_DEPS dependency 'ed25519'"),
                 # Named after a bazel_dep module.
                 ('    http_archive(name = "re2", url = "https://x/evil.tgz")\n',
                  "named after the CPP_DEPS dependency 're2'")):
             with self.subTest(needle=needle):
                 self.assert_fails(needle, extra={
                     "bazel/repositories.bzl": "\ndef _probe():\n" + snippet})
+
+    ED25519_PIN = "b1f19fab4aebe607805620d25a5e42566ce46a0e"
+    ED25519_URL = ('url = "https://github.com/orlp/ed25519/archive/'
+                   'b1f19fab4aebe607805620d25a5e42566ce46a0e.tar.gz",')
+    ED25519_PREFIX = ('strip_prefix = "ed25519-'
+                      'b1f19fab4aebe607805620d25a5e42566ce46a0e",')
+
+    def test_literal_pin_counts_only_in_source_arguments(self):
+        # The pin in a comment, a patch name or the build file is not the
+        # source: with url and strip_prefix pointing elsewhere, it fails.
+        path = "bazel/repositories.bzl"
+        for elsewhere in (f'url = "https://x/evil.tgz",  # {self.ED25519_PIN}',
+                          f'url = "https://x/evil.tgz", patches = '
+                          f'["{self.ED25519_PIN}.patch"],',
+                          f'url = "https://x/evil.tgz", build_file_content = '
+                          f'"{self.ED25519_PIN}",'):
+            with self.subTest(elsewhere=elsewhere):
+                texts = dict(self.texts)
+                text = texts[path].replace(self.ED25519_PREFIX,
+                                           'strip_prefix = "evil",', 1)
+                texts[path] = text.replace(self.ED25519_URL, elsewhere, 1)
+                self.assertNotEqual(texts[path], self.texts[path])
+                decls, errors = validate_deps.declarations(texts)
+                self.assertEqual(errors, [])
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    ok = validate_deps.check_declared(
+                        decls, validate_deps._gen.CPP_DEPS,
+                        validate_deps.load_not_bundled())
+                self.assertFalse(ok)
+                self.assertIn("named after the CPP_DEPS dependency 'ed25519'",
+                              buf.getvalue())
+        # Negative control: the pin in the url alone (strip_prefix moved)
+        # still passes.
+        ok, err = self.check(replace={path: (self.ED25519_PREFIX,
+                                             'strip_prefix = "src",')})
+        self.assertTrue(ok, err)
+
+    def test_carries_literal_is_a_whole_token(self):
+        yes = ('url = "https://x/pcre2-10.49.tar.gz"',
+               'urls = ["https://x/a.tgz", "https://y/pcre2-10.49.tgz"]',
+               'tag = "v10.49"', 'version = "10.49"')
+        no = ('url = "https://x/e.tgz"  # 10.49',
+              'url = "https://x/pcre2-110.49.tgz"',
+              'url = "https://x/pcre2-10.491.tgz"',
+              'url = "https://x/pcre2-10.49.1.tgz"',
+              'url = "https://x/pcre2-dev10.49.tgz"',
+              'urls = [\n  # "https://x/pcre2-10.49.tgz",\n  "https://x/e.tgz"]',
+              'build_file_content = "10.49", url = "e"')
+        for body in yes:
+            self.assertTrue(validate_deps.carries_literal(
+                f'name = "x", {body}', "10.49"), body)
+        for body in no:
+            self.assertFalse(validate_deps.carries_literal(
+                f'name = "x", {body}', "10.49"), body)
+
+    def test_dep_built_outside_bazel_cannot_be_declared(self):
+        # pcre2 is marked "bazel": False: a repository or bazel_dep with its
+        # name fails even when it carries the pin.
+        self.assert_fails("which Bazel never fetches", extra={
+            "bazel/repositories.bzl":
+            '\ndef _probe():\n    http_archive(name = "pcre2", url = '
+            '"https://x/pcre2-10.49.tar.gz", strip_prefix = "pcre2-10.49")\n'})
+        self.assert_fails("which Bazel never fetches", extra={
+            "MODULE.bazel": '\nbazel_dep(name = "pcre2", version = "10.49")\n'})
+        self.assertIs(next(d for d in validate_deps._gen.CPP_DEPS
+                           if d["name"] == "pcre2").get("bazel"), False)
+
+    def test_nginx_exemption_is_bound_to_its_call(self):
+        # The same name from another file, or another rule in the same
+        # file, still needs the pin.
+        self.assert_fails("named after the CPP_DEPS dependency 'nginx'", extra={
+            "bazel/repositories.bzl":
+            '\ndef _probe():\n    http_archive(name = "nginx", url = '
+            '"https://x/evil.tgz")\n'})
+        self.assert_fails("named after the CPP_DEPS dependency 'nginx'",
+                          replace={"bazel/nginx.bzl": (
+                              'nginx_repository(\n        name = "nginx",',
+                              'http_archive(\n        name = "nginx", '
+                              'url = "https://x/evil.tgz",')})
+        # The entry goes stale when its call is gone.
+        self.assert_fails("NAMED_WITHOUT_PIN entry ('nginx', "
+                          "'nginx_repository', 'bazel/nginx.bzl') matches no",
+                          replace={"bazel/nginx.bzl": (
+                              'nginx_repository(\n        name = "nginx",',
+                              'http_archive(\n        name = "nginx", '
+                              'url = "https://x/evil.tgz",')})
 
     def test_stale_acknowledgement_fails(self):
         self.assert_fails("'single_version_override openssl' matches nothing",
@@ -1563,6 +1917,231 @@ class DeclaredDepsTest(unittest.TestCase):
                 decls, validate_deps._gen.CPP_DEPS, {"libpng": "reason"})
         self.assertFalse(ok)
         self.assertIn("Drop the not_bundled entry", buf.getvalue())
+
+
+class SbomPurlPinTest(unittest.TestCase):
+    """A purl tag stays tied to the pin it was verified for, so a pin move
+    cannot leave VEX statements suppressing on the old purl."""
+
+    gen = validate_deps._gen
+
+    def dep(self, name):
+        return next(d for d in self.gen.CPP_DEPS if d["name"] == name)
+
+    def test_every_dep_forms_its_purl_at_its_pin(self):
+        resolved = self.gen.load_resolved()
+        for name, version in self.gen.cpp_dep_pins():
+            purl = self.gen.dep_purl(self.dep(name), version, resolved)
+            self.assertTrue(purl.startswith("pkg:"), name)
+
+    def test_hand_written_tags_carry_a_pin(self):
+        for dep in self.gen.CPP_DEPS:
+            if dep.get("purl") or dep.get("purl_version"):
+                self.assertIn("purl_version_pin", dep, dep["name"])
+
+    def test_moved_commit_pin_fails(self):
+        for name in ("envoy", "aom"):
+            with self.assertRaises(self.gen.PurlPinError) as cm:
+                self.gen.dep_purl(self.dep(name), "1" * 40)
+            self.assertIn("purl_version_pin", str(cm.exception))
+        # Negative control: at the recorded pin the purl forms.
+        self.assertEqual(self.gen.dep_purl(
+            self.dep("aom"), self.dep("aom")["purl_version_pin"]),
+            "pkg:generic/aom@v3.12.0")
+        # A hand-written tag without a recorded pin fails too.
+        with self.assertRaises(self.gen.PurlPinError):
+            self.gen.dep_purl({"name": "x", "repo": "o/x",
+                               "purl_version": "v1.0"}, "1.0")
+
+    def test_derived_tags_follow_the_version(self):
+        for name, version, want in (
+                ("libpng", "1.6.60", "pkg:github/glennrp/libpng@v1.6.60"),
+                ("curl", "8.25.0", "pkg:github/curl/curl@curl-8_25_0"),
+                ("pcre2", "10.50", "pkg:github/PCRE2Project/pcre2@pcre2-10.50"),
+                ("libpsl", "0.21.6", "pkg:github/rockdaboot/libpsl@0.21.6"),
+                ("nginx", "1.30.10", "pkg:generic/nginx@1.30.10")):
+            self.assertEqual(self.gen.dep_purl(self.dep(name), version), want)
+
+    def test_pin_move_reaches_validate_vex(self):
+        """The aom pin moves and its tag is re-verified (v3.13.0): the SBOM
+        purl changes, and validate-vex fails on the three aom statements
+        until they are re-evaluated."""
+        spec = importlib.util.spec_from_file_location(
+            "validate_vex", os.path.join(REPO_ROOT, "tools", "ci", "validate-vex.py"))
+        vv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vv)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.spdx.json")) as f:
+            sbom = json.load(f)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.vex.json")) as f:
+            vex = json.load(f)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "p.vex.json")
+
+        def run(doc):
+            with open(os.path.join(tmp.name, "p.spdx.json"), "w") as f:
+                json.dump(doc, f)
+            with open(path, "w") as f:
+                json.dump(vex, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(io.StringIO()):
+                return vv.validate(path), buf.getvalue()
+
+        # Negative control: the committed pair passes.
+        self.assertTrue(run(sbom)[0])
+        moved = dict(self.dep("aom"), purl="pkg:generic/aom@v3.13.0",
+                     purl_version_pin="2" * 40)
+        new_purl = self.gen.dep_purl(moved, "2" * 40)
+        for pkg in sbom["packages"]:
+            if pkg["name"] == "aom":
+                for ref in pkg["externalRefs"]:
+                    if ref["referenceType"] == "purl":
+                        ref["referenceLocator"] = new_purl
+        ok, err = run(sbom)
+        self.assertFalse(ok)
+        self.assertIn("pkg:generic/aom@v3.12.0", err)
+
+
+class DependencySourceTest(unittest.TestCase):
+    """validate-deps.py check_override_sources(), check_ctx_fetches() and
+    check_bazelrc(): overrides, repository-rule fetches and .bazelrc flags
+    cannot change where sources come from unreviewed."""
+
+    ENVOY = "86af01fdec40c31d025c495a4aa303c4126b2fd0"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.texts = validate_deps.load_build_texts()
+        cls.module = cls.texts["MODULE.bazel"]
+        cls.rc = validate_deps.load_bazelrc_texts()
+        cls.pins = dict(validate_deps.load_cpp_deps())
+
+    def overrides(self, module):
+        return validate_deps.check_override_sources(
+            module, validate_deps._gen.CPP_DEPS, self.pins)
+
+    def test_committed_tree_passes(self):
+        self.assertEqual(self.overrides(self.module), [])
+        self.assertEqual(validate_deps.check_ctx_fetches(self.texts), [])
+        self.assertEqual(validate_deps.check_bazelrc(self.rc), [])
+        self.assertIn(".bazelrc", self.rc)
+        self.assertIn("pagespeed.bazelrc", self.rc)
+
+    def test_envoy_pin_is_the_override_commit(self):
+        # The fixtures below assume the override fetches ENVOY_COMMIT.
+        self.assertEqual(self.pins["envoy"], self.ENVOY)
+        self.assertIn(self.ENVOY, self.module)
+
+    def test_override_moved_to_another_commit_fails(self):
+        other = "0" * 40
+        errs = self.overrides(self.module.replace(self.ENVOY, other))
+        self.assertTrue(errs)
+        self.assertTrue(any("archive_override envoy'" in e for e in errs), errs)
+        self.assertTrue(any("archive_override envoy_api'" in e for e in errs), errs)
+
+    def test_override_on_another_repository_fails(self):
+        errs = self.overrides(self.module.replace(
+            "https://github.com/envoyproxy/envoy/archive/",
+            "https://github.com/someone/envoy/archive/"))
+        self.assertTrue(any("is not https://github.com/envoyproxy/envoy/" in e
+                            for e in errs), errs)
+
+    def test_googleurl_override_moved_fails(self):
+        gurl = self.pins["gurl"]
+        self.assertIn(gurl, self.module)
+        errs = self.overrides(self.module.replace(gurl, "1" * 40))
+        self.assertTrue(any("archive_override googleurl'" in e for e in errs), errs)
+
+    def test_override_url_not_literal_fails(self):
+        errs = self.overrides(self.module.replace(
+            f'urls = ["https://github.com/envoyproxy/envoy/archive/{self.ENVOY}.tar.gz"]',
+            "urls = ENVOY_URLS", 1))
+        self.assertTrue(any("not a literal string list" in e for e in errs), errs)
+
+    def test_new_source_override_fails(self):
+        for snippet, needle in (
+                ('git_override(module_name = "fmt", remote = "https://x/f.git", commit = "c")\n',
+                 "'git_override fmt' changes where the module comes from"),
+                ('single_version_override(module_name = "fmt", registry = "https://x")\n',
+                 "'single_version_override fmt' changes where the module comes from"),
+                ('archive_override(module_name = "envoy", urls = ["https://x/e.tgz"])\n',
+                 "must fetch the pinned source"),
+                ('local_path_override(module_name = "fmt", path = "../fmt")\n',
+                 "path must be a literal path inside the source tree")):
+            with self.subTest(needle=needle):
+                errs = self.overrides(self.module + "\n" + snippet)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_override_without_source_kwargs_passes(self):
+        errs = self.overrides(self.module + '\nsingle_version_override('
+                              'module_name = "fmt", patches = ["//x:y.patch"])\n')
+        self.assertEqual(errs, [])
+
+    def test_repository_rule_download_fails(self):
+        for snippet, needle in (
+                ('    rctx.download_and_extract(url = "https://x/e.tgz")\n',
+                 "'bazel/version.bzl download_and_extract'"),
+                ('    rctx.download("https://x/e.tgz", "e.tgz")\n',
+                 "'bazel/version.bzl download'"),
+                ('    rctx.execute(["curl", "-o", "e", "https://x"])\n',
+                 "'bazel/version.bzl execute curl'"),
+                ('    rctx.execute(CMD)\n', "command is not a list")):
+            with self.subTest(needle=needle):
+                texts = dict(self.texts)
+                texts["bazel/version.bzl"] += "\ndef _i(rctx):\n" + snippet
+                errs = validate_deps.check_ctx_fetches(texts)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_acknowledged_execute_is_per_file_and_command(self):
+        texts = dict(self.texts)
+        texts["bazel/nginx.bzl"] += '\ndef _i(rctx):\n    rctx.execute(["sh", "-c", "x"])\n'
+        errs = validate_deps.check_ctx_fetches(texts)
+        self.assertTrue(any("'bazel/nginx.bzl execute sh'" in e for e in errs), errs)
+        # A comment or string is not a call.
+        texts = dict(self.texts)
+        texts["bazel/version.bzl"] += '\n# rctx.download("u")\nX = "rctx.download(1)"\n'
+        self.assertEqual(validate_deps.check_ctx_fetches(texts), [])
+
+    def test_stale_ctx_acknowledgement_fails(self):
+        texts = dict(self.texts)
+        texts["bazel/nginx.bzl"] = texts["bazel/nginx.bzl"].replace(
+            ".execute(", ".run(")
+        errs = validate_deps.check_ctx_fetches(texts)
+        self.assertTrue(any("'bazel/nginx.bzl execute test' matches nothing" in e
+                            for e in errs), errs)
+
+    def test_bazelrc_source_flags_fail(self):
+        for line, needle in (
+                ("common --registry=https://evil.example\n",
+                 "'common --registry=https://evil.example'"),
+                ("build --override_repository=zlib=/tmp/z\n",
+                 "'build --override_repository=zlib=/tmp/z'"),
+                ("common:x --override_module foo=/tmp/f\n",
+                 "'common:x --override_module=foo=/tmp/f'"),
+                ("build --vendor_dir=v\n", "'build --vendor_dir=v'"),
+                ("build --distdir=/d\n", "'build --distdir=/d'"),
+                ("build --experimental_distdir=/d\n", "'build --distdir=/d'"),
+                ("build --jobs=4 \\\n    --registry=https://evil.example\n",
+                 "'build --registry=https://evil.example'")):
+            with self.subTest(line=line):
+                rc = dict(self.rc)
+                rc[".bazelrc"] += "\n" + line
+                errs = validate_deps.check_bazelrc(rc)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_bazelrc_comment_and_other_flags_pass(self):
+        rc = dict(self.rc)
+        rc[".bazelrc"] += ("\n# common --registry=https://evil.example\n"
+                           "build --jobs=4 --repository_cache=/c\n")
+        self.assertEqual(validate_deps.check_bazelrc(rc), [])
+
+    def test_stale_bazelrc_acknowledgement_fails(self):
+        rc = dict(self.rc)
+        rc["pagespeed.bazelrc"] = rc["pagespeed.bazelrc"].replace(
+            "+aom_src=vendor/aom", "+aom_src=vendor/aom2")
+        errs = validate_deps.check_bazelrc(rc)
+        self.assertTrue(any("vendor/aom2' is not acknowledged" in e for e in errs), errs)
+        self.assertTrue(any("vendor/aom' matches nothing" in e for e in errs), errs)
 
 
 class SbomCpeTest(unittest.TestCase):
@@ -1642,9 +2221,11 @@ class SbomCpeTest(unittest.TestCase):
             if meta.get("cpe") in (None, "N/A"):
                 self.assertEqual(refs, [], name)
                 continue
-            self.assertEqual(len(refs), 1, name)
-            self.assertTrue(refs[0].startswith(meta["cpe"] + ":"), refs[0])
-            self.assertEqual(len(refs[0].split(":")), 13, refs[0])
+            names = cve_scan.cpe_names(meta)
+            self.assertEqual(len(refs), len(names), name)
+            for cpe, ref in zip(names, refs):
+                self.assertTrue(ref.startswith(cpe + ":"), ref)
+                self.assertEqual(len(ref.split(":")), 13, ref)
 
 
 JT = "cpe:2.3:a:libjpeg-turbo:libjpeg-turbo"
@@ -1729,6 +2310,56 @@ class NvdRangeTest(unittest.TestCase):
         self.assertIn("pinned version", note)
         self.assertEqual(self.verdict("123456", match(versionEndExcluding="2.0"))[0],
                          "outside")
+
+    def test_date_range_decided_by_release_date(self):
+        def verdict(version, release, **bounds):
+            rec = with_config(nvd("CVE-2021-30475"), match(**bounds))["cve"]
+            return cve_scan.nvd_range_verdict(rec, JT, version, release)
+        commit = "3b624af45b86646a20b11a9ff803aeae588cdee6"
+        v, note = verdict(commit, "2025-02-10", versionEndExcluding="2021-03-24")
+        self.assertEqual(v, "outside")
+        self.assertIn("date bound vs release_date 2025-02-10", note)
+        self.assertEqual(verdict(commit, "2021-03-23",
+                                 versionEndExcluding="2021-03-24")[0], "affected")
+        # Exclusive and inclusive ends at the boundary.
+        self.assertEqual(verdict("3.13.3", "2021-03-24",
+                                 versionEndExcluding="2021-03-24")[0], "outside")
+        self.assertEqual(verdict("3.13.3", "2021-03-24",
+                                 versionEndIncluding="2021-03-24")[0], "affected")
+        self.assertEqual(verdict("3.13.3", "2020-01-01",
+                                 versionStartIncluding="2021-01-01",
+                                 versionEndExcluding="2021-03-24")[0], "outside")
+        # No (or no usable) release_date: not decided.
+        for rel in (None, "", "2025-02"):
+            v, note = verdict(commit, rel, versionEndExcluding="2021-03-24")
+            self.assertEqual(v, "unknown", rel)
+            self.assertIn("no release_date", note)
+        # A range mixing a date with a release number is not a date range.
+        v, _ = verdict("3.13.3", "2025-02-10", versionStartIncluding="1.0",
+                       versionEndExcluding="2021-03-24")
+        self.assertEqual(v, "unknown")
+        # A commit pin still cannot be decided against release numbers, and
+        # the date range does not hide that.
+        rec = with_config(nvd("CVE-2026-1"),
+                          match(versionEndExcluding="2021-03-24"),
+                          match(versionEndExcluding="4.0"))["cve"]
+        v, note = cve_scan.nvd_range_verdict(rec, JT, commit, "2025-02-10")
+        self.assertEqual(v, "unknown")
+        self.assertIn("pinned version", note)
+
+    def test_date_range_through_evaluate_dep(self):
+        rec = with_config(nvd("CVE-2026-5"),
+                          match(versionEndExcluding="2026-03-24"))
+        outside = []
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "aom", "3b624af45b86646a20b11a9ff803aeae588cdee6", None, [rec], 4.0,
+            {}, cpe=JT, outside=outside, release_date="2026-09-01")
+        self.assertEqual((f, [o["cve"] for o in outside]), ([], ["CVE-2026-5"]))
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "aom", "3b624af45b86646a20b11a9ff803aeae588cdee6", None, [rec], 4.0,
+            {}, cpe=JT, outside=[])
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-5"])
+        self.assertIn("no release_date", f[0]["range_note"])
 
     def test_negated_node_is_not_comparable(self):
         rec = nvd("CVE-2026-1")["cve"]
@@ -1849,6 +2480,142 @@ class NvdRangeTest(unittest.TestCase):
         self.assertEqual(total, 0)
         self.assertIn("Outside NVD's affected range (1)", buf.getvalue())
         self.assertIn("NVD: >= 2.1.90", buf.getvalue())
+
+class CpeAliasTest(unittest.TestCase):
+    """A dep NVD files under more than one CPE name (cpe_aliases)."""
+
+    A = "cpe:2.3:a:optipng_project:optipng"
+    B = "cpe:2.3:a:optipng:optipng"
+
+    def test_cpe_names(self):
+        self.assertEqual(cve_scan.cpe_names({"cpe": self.A}), [self.A])
+        self.assertEqual(cve_scan.cpe_names(
+            {"cpe": self.A, "cpe_aliases": f"{self.B}, {self.A} {self.B}"}),
+            [self.A, self.B])
+        self.assertEqual(cve_scan.cpe_names({"cpe": "N/A"}), [])
+        self.assertEqual(cve_scan.cpe_names(None), [])
+
+    def run_scan(self, cpes, meta=None):
+        meta = meta or {"cpe": self.A, "cpe_aliases": self.B,
+                        "release_date": "2026-01-01"}
+        with mock.patch.object(cve_scan, "load_cpe_map",
+                               lambda *a, **k: {"optipng": meta}), \
+                mock.patch.object(cve_scan, "load_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_osv_ignores", lambda *a, **k: {}), \
+                mock.patch.object(cve_scan, "load_cpp_deps",
+                                  lambda: [("optipng", "0.7.8")]):
+            return cve_scan.scan(snapshot=cpes)[0][0]
+
+    def rec(self, cid, cpe, **bounds):
+        r = nvd(cid)
+        r["cve"]["configurations"] = [{"nodes": [{"cpeMatch": [dict(
+            {"vulnerable": True, "criteria": f"{cpe}:*:*:*:*:*:*:*:*:*"},
+            **bounds)]}]}]
+        return r
+
+    def test_records_under_each_name_merged_by_id(self):
+        cpes = {self.A: [nvd("CVE-2026-1"), nvd("CVE-2026-2")],
+                self.B: [nvd("CVE-2026-2"), nvd("CVE-2026-3")]}
+        r = self.run_scan(cpes)
+        self.assertNotIn("error", r)
+        self.assertEqual(r["candidate_cves"], 3)
+        self.assertEqual(sorted(f["cve"] for f in r["findings"]),
+                         ["CVE-2026-1", "CVE-2026-2", "CVE-2026-3"])
+        self.assertEqual(r["cpe_aliases"], [self.B])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cve_scan.print_table([r], "medium")
+        self.assertIn(f"({self.A}, {self.B})", buf.getvalue())
+        # Negative control: without the alias the third record is not seen.
+        r = self.run_scan(cpes, {"cpe": self.A, "release_date": "2026-01-01"})
+        self.assertEqual(r["candidate_cves"], 2)
+        self.assertNotIn("cpe_aliases", r)
+
+    def test_alias_missing_from_snapshot_fails_closed(self):
+        r = self.run_scan({self.A: [nvd("CVE-2026-1")]})
+        self.assertIn(f"CPE {self.B} not in snapshot", r["error"])
+
+    def test_range_read_under_the_name_the_record_came_from(self):
+        # Filed under B only, with B's range excluding the pin: outside. The
+        # range is read from B's configurations, which A's name would miss
+        # (then decided by date alone: a finding).
+        cpes = {self.A: [],
+                self.B: [self.rec("CVE-2026-4", self.B, versionEndExcluding="0.7.8")]}
+        r = self.run_scan(cpes)
+        self.assertEqual(r["findings"], [])
+        self.assertEqual([o["cve"] for o in r["outside_nvd_range"]], ["CVE-2026-4"])
+        f, _, _, _ = cve_scan.evaluate_dep(
+            "optipng", "0.7.8", None, cpes[self.B], 4.0, {}, cpe=self.A,
+            outside=[])
+        self.assertEqual([x["cve"] for x in f], ["CVE-2026-4"])
+
+    def test_alias_range_is_not_hidden_by_the_main_name(self):
+        # One CVE under both names with different ranges: the main name's
+        # range excludes the pin, the alias range includes it. The finding
+        # stands, whichever name the snapshot lists first.
+        def crit(cpe, **bounds):
+            r = self.rec("CVE-2026-9", cpe, **bounds)
+            r["cve"]["metrics"]["cvssMetricV31"][0]["cvssData"].update(
+                baseScore=9.8, baseSeverity="CRITICAL")
+            return r
+        a = crit(self.A, versionEndExcluding="0.7.0")
+        b = crit(self.B, versionStartIncluding="0.7.0", versionEndExcluding="0.8.0")
+        for cpes in ({self.A: [a], self.B: [b]},
+                     {self.A: [], self.B: [b]}):
+            r = self.run_scan(cpes)
+            self.assertEqual([(f["cve"], f["severity"]) for f in r["findings"]],
+                             [("CVE-2026-9", "CRITICAL")], cpes)
+            self.assertNotIn("outside_nvd_range", r)
+        meta = {"cpe": self.B, "cpe_aliases": self.A, "release_date": "2026-01-01"}
+        r = self.run_scan({self.A: [a], self.B: [b]}, meta)
+        self.assertEqual([f["cve"] for f in r["findings"]], ["CVE-2026-9"])
+        # Negative control: when every name's range excludes the pin, the
+        # record is outside, with each name's bounds.
+        b_out = crit(self.B, versionEndExcluding="0.7.5")
+        r = self.run_scan({self.A: [a], self.B: [b_out]})
+        self.assertEqual(r["findings"], [])
+        note = r["outside_nvd_range"][0]["nvd_excluded_by"]
+        self.assertIn(f"{self.A}: < 0.7.0", note)
+        self.assertIn(f"{self.B}: < 0.7.5", note)
+
+    def test_combined_verdict_order(self):
+        out = self.rec("CVE-1", self.A, versionEndExcluding="0.1")["cve"]
+        aff = self.rec("CVE-1", self.B, versionEndExcluding="9.0")["cve"]
+        unk = self.rec("CVE-1", self.B, versionEndExcluding="2021-01-01")["cve"]
+        bare = nvd("CVE-1")["cve"]
+        v = cve_scan.combined_range_verdict
+        self.assertEqual(v([(self.A, out), (self.B, aff)], "0.7.8")[0], "affected")
+        self.assertEqual(v([(self.A, out), (self.B, unk)], "0.7.8")[0], "unknown")
+        self.assertEqual(v([(self.A, out), (self.B, bare)], "0.7.8")[0], None)
+        self.assertEqual(v([(self.A, out)], "0.7.8")[0], "outside")
+        self.assertEqual(v([], "0.7.8"), (None, None))
+
+    def test_validate_deps_alias_rules(self):
+        good = {"cpe": self.A, "cpe_aliases": self.B}
+        cases = [
+            (good, True),
+            ({"cpe": self.A}, True),
+            ({"cpe": self.A, "cpe_aliases": ""}, False),
+            ({"cpe": self.A, "cpe_aliases": "optipng:optipng"}, False),
+            ({"cpe": self.A, "cpe_aliases": f"{self.B}:0.7.8"}, False),
+            ({"cpe": self.A, "cpe_aliases": self.A}, False),
+            ({"cpe": self.A, "cpe_aliases": f"{self.B},{self.B}"}, False),
+            ({"cpe": "N/A", "cpe_aliases": self.B}, False),
+        ]
+        for meta, want in cases:
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(validate_deps.check_cpe_aliases("x", meta),
+                                 want, meta)
+
+    def test_sbom_carries_each_name(self):
+        pkg = validate_deps._gen.make_package(
+            "optipng", "0.7.8", "Zlib", "x", "x", "NOASSERTION",
+            cpe23=[f"{c}:0.7.8:*:*:*:*:*:*:*" for c in (self.A, self.B)])
+        refs = [r["referenceLocator"] for r in pkg["externalRefs"]
+                if r["referenceType"] == "cpe23Type"]
+        self.assertEqual(refs, [f"{self.A}:0.7.8:*:*:*:*:*:*:*",
+                                f"{self.B}:0.7.8:*:*:*:*:*:*:*"])
+
 
 CURL = "cpe:2.3:a:haxx:curl"
 

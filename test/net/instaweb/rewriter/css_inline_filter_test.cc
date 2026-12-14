@@ -183,6 +183,16 @@ TEST_F(CssInlineFilterTest, DoNotInlineIntegrityLink) {
                   "CSS not inlined because of the integrity attribute");
 }
 
+// A disabled stylesheet (a theme or dark-mode sheet a script turns on) does
+// not apply, but <style> has no disabled attribute, so an inlined copy would
+// always apply. The link is left alone.
+TEST_F(CssInlineFilterTest, DoNotInlineDisabledLink) {
+  const GoogleString css = "BODY { color: red; }\n";
+  TestNoInlineCss("http://www.example.com/index.html",
+                  "http://www.example.com/styles.css", "disabled", css, css,
+                  "CSS not inlined because of the disabled attribute");
+}
+
 class CssInlineFilterTestCustomOptions : public CssInlineFilterTest {
  protected:
   // Derived classes should add their options and then call

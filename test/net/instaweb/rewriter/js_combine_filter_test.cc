@@ -815,6 +815,65 @@ TEST_F(JsCombineFilterTest, IntegrityScriptsNeverCombined) {
   VerifyUse(scripts[3], kJsUrl3);
 }
 
+TEST_F(JsCombineFilterTest, ExtraAttributeScriptsNeverCombined) {
+  // The combined element is a bare <script>, so a script carrying an
+  // attribute the browser or the page acts on must never enter a
+  // combination: nomodule would make a legacy bundle run in modern browsers,
+  // and data-*, nonce and crossorigin would vanish from the page. The two
+  // plain scripts after it still combine among themselves.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  for (const char* attribute :
+       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n"}) {
+    SCOPED_TRACE(attribute);
+    scripts.clear();
+    ParseUrl(kTestDomain, StrCat("<script src=", kJsUrl1, " ", attribute,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl2,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl3, "></script>"));
+    ASSERT_EQ(4, scripts.size());
+    EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+    EXPECT_TRUE(scripts[0].text_content.empty());
+    VerifyCombined(scripts[1], MultiUrl(kJsUrl2, kJsUrl3));
+    VerifyUse(scripts[2], kJsUrl2);
+    VerifyUse(scripts[3], kJsUrl3);
+  }
+}
+
+TEST_F(JsCombineFilterTest, TypeAndCharsetScriptsCombined) {
+  // Control: type and charset do not block combining.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<script type=\"text/javascript\" src=", kJsUrl1,
+                               " charset=\"utf-8\"></script>"
+                               "<script src=",
+                               kJsUrl2, " charset=\"utf-8\"></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kJsUrl1, kJsUrl2));
+  VerifyUse(scripts[1], kJsUrl1);
+  VerifyUse(scripts[2], kJsUrl2);
+}
+
+TEST_F(JsCombineFilterTest, IgnorableAttributeScriptsCombined) {
+  // Control: id, language, class and the like change nothing about how the
+  // combined code runs, and CMSes put them on nearly every script (e.g.
+  // id="handle-js"), so they do not block combining.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain,
+           StrCat("<script id=\"a-js\" language=\"javascript\" src=", kJsUrl1,
+                  " class=c data-cfasync=\"false\"></script>"
+                  "<script src=",
+                  kJsUrl2, " id=\"b-js\" fetchpriority=low></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kJsUrl1, kJsUrl2));
+  VerifyUse(scripts[1], kJsUrl1);
+  VerifyUse(scripts[2], kJsUrl2);
+}
+
 TEST_F(JsCombineFilterTest, IntegrityBarrierPartitionsCombination) {
   // The barrier partitions the combination but does not disable it: the
   // two classic scripts before an integrity-bearing script still combine,

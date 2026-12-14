@@ -238,6 +238,13 @@ RequestHeaders::GetAllCookies() const {
 }
 
 RequestHeaders::Properties RequestHeaders::GetProperties() const {
+  if (HeadersOverflowed()) {
+    // Lines were dropped, so what the request carried is not known: report
+    // every anti-caching signal present, and that nothing may be shared.
+    Properties properties(true, true, true);
+    properties.headers_overflowed = true;
+    return properties;
+  }
   Properties properties(Has(HttpAttributes::kCookie),
                         Has(HttpAttributes::kCookie2),
                         Has(HttpAttributes::kAuthorization));
