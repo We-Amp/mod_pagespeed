@@ -9,12 +9,13 @@
 #
 # Jobs by class:
 #   fleet-heavy   nightly-vendor (the vendored tree for every Linux job),
-#                 linux-offline-build, apache-asan-stress, apache-daemon-lane,
+#                 linux-offline-build, apache-daemon-lane,
 #                 nginx-daemon-lane,
 #                 shared-cache-vary, hydration-browser,
-#                 nginx-asan-stress,
 #                 nginx-protocol-matrix, full-tree-lint (3 shards), fuzz-css, fuzz-html,
 #                 fuzz-packs, fuzz-url, fuzz-js
+#   fleet-heavy-fast  apache-asan-stress, nginx-asan-stress (the long sanitizer
+#                 jobs, on a subset of the heavy runners)
 #   fleet-iis     iis-asan-systest, iis-appverif-matrix (a Windows host with
 #                 IIS; no hosted twin, so they are skipped without the fleet)
 #   hosted arm64  fuzz-url-arm64
@@ -482,7 +483,7 @@ jobs:
     name: Apache ASan graceful-restart stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
@@ -1385,7 +1386,7 @@ jobs:
     name: nginx ASan reload stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
