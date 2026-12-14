@@ -115,6 +115,10 @@ def read_product_version():
 #   bazel_module optional; the MODULE.bazel bazel_dep this entry stands for,
 #                when its name differs (gurl: googleurl). Read by
 #                tools/dependency/validate-deps.py's declared-deps check.
+#   bazel        optional; False for a dep that Bazel never fetches (pcre2:
+#                built by install/nginx/build_module_in_container.sh). Any
+#                Bazel repository named after it is then an error in
+#                tools/dependency/validate-deps.py's declared-deps check.
 #   source_only  optional; True for a dep that only the SOURCE tree needs
 #                (Envoy: no shipped build contains pagespeed/envoy/). It
 #                stays a package (same name and purl, so the notices,
@@ -245,7 +249,7 @@ CPP_DEPS = [
     # install/nginx/build_module_in_container.sh (the pin the binary is built from).
     {"name": "pcre2", "version": {"literal": "10.49"}, "license": "BSD-3-Clause",
      "holder": "Philip Hazel; University of Cambridge; Zoltan Herczeg", "repo": "PCRE2Project/pcre2",
-     "purl_version": None, "purl_version_prefix": "pcre2-"},
+     "purl_version": None, "purl_version_prefix": "pcre2-", "bazel": False},
 ]
 
 # Source-only package standing for the Envoy filter port (pagespeed/envoy/).
@@ -426,13 +430,21 @@ def cpe_release(dep, version, purl_ref, meta=None):
     return None
 
 
-def load_cpe_map():
-    """{dep: cpe-map.yaml entry} for the deps with a real CPE."""
+def _cve_scan():
     spec = importlib.util.spec_from_file_location(
         "cve_scan", os.path.join(REPO_ROOT, "tools", "dependency", "cve_scan.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return {name: meta for name, meta in mod.load_cpe_map().items()
+    return mod
+
+
+def load_cpe_map():
+    """{dep: cpe-map.yaml entry} for the deps with a real CPE. Each entry
+    gains `cpe_names`: `cpe` and then its `cpe_aliases`, the names the SBOM
+    carries a versioned cpe23Type reference for."""
+    mod = _cve_scan()
+    return {name: dict(meta, cpe_names=mod.cpe_names(meta))
+            for name, meta in mod.load_cpe_map().items()
             if meta.get("cpe") not in (None, "N/A")}
 
 
@@ -489,7 +501,7 @@ def dep_purl(dep, version, resolved=None):
 
 
 def make_package(name, version, license_expr, copyright_text, supplier,
-                 download_location, purl="", sha256="", cpe23=""):
+                 download_location, purl="", sha256="", cpe23=()):
     """Create an SPDX package dict."""
     spdx_id = f"SPDXRef-Package-{sanitize_spdx_id(name)}"
     pkg = {
@@ -510,12 +522,13 @@ def make_package(name, version, license_expr, copyright_text, supplier,
             "referenceType": "purl",
             "referenceLocator": purl,
         })
-    if cpe23:
-        pkg["externalRefs"].append({
-            "referenceCategory": "SECURITY",
-            "referenceType": "cpe23Type",
-            "referenceLocator": cpe23,
-        })
+    for ref in [cpe23] if isinstance(cpe23, str) else cpe23:
+        if ref:
+            pkg["externalRefs"].append({
+                "referenceCategory": "SECURITY",
+                "referenceType": "cpe23Type",
+                "referenceLocator": ref,
+            })
     if sha256:
         pkg["checksums"] = [{"algorithm": "SHA256", "checksumValue": sha256}]
     return pkg
@@ -585,7 +598,7 @@ def generate_sbom():
         except PurlPinError as e:
             print(f"ERROR: {e}", file=sys.stderr)
             sys.exit(1)
-        cpe23 = ""
+        cpe23 = []
         if dep["name"] in cpe_map:
             meta = cpe_map[dep["name"]]
             try:
@@ -600,7 +613,7 @@ def generate_sbom():
                       "cpe_version and cpe_version_pin in cpe-map.yaml",
                       file=sys.stderr)
                 sys.exit(1)
-            cpe23 = f"{meta['cpe']}:{release}:*:*:*:*:*:*:*"
+            cpe23 = [f"{c}:{release}:*:*:*:*:*:*:*" for c in meta["cpe_names"]]
         pkg = make_package(dep["name"], version, dep["license"], dep["holder"],
                            dep["holder"], download or "NOASSERTION", purl=purl,
                            cpe23=cpe23)

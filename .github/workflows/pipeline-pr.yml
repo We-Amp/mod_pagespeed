@@ -1085,6 +1085,7 @@ jobs:
   cpp-cve-snapshot-scan:
     permissions:
       contents: read
+      pull-requests: read
     name: CVE scan vs committed snapshot (per-PR, offline)
     needs: changes
     if: ${{ needs.changes.outputs.cve == 'true' }}
@@ -1092,7 +1093,56 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # fetch-depth: 2 so a pull request's merge commit has its base parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # A pull request that changes the committed snapshot may not drop an
+      # entry its base has: check_snapshot_refresh.py --pr applies the daily
+      # refresh's no-loss rules (every CPE, CVE id, OSV feed entry and OSV
+      # pin record) without the age limit on the stamp. A reviewed removal
+      # (NVD moved a CVE off a CPE) passes only when every dropped item is
+      # listed in tools/dependency/nvd-snapshot-removals.json for the new
+      # snapshot's date (exit 3) AND the pull request carries the label
+      # nvd-snapshot-removal-reviewed. Neither waives an unlisted drop or a
+      # malformed, oversized or otherwise rejected snapshot (exit 1).
+      - name: Snapshot change drops no entry
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          snap=tools/dependency/nvd-snapshot.json
+          if ! git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+            echo "::error::expected the pull request's merge commit at HEAD"
+            exit 1
+          fi
+          if git diff --quiet 'HEAD^1' HEAD -- "${snap}"; then
+            echo "This pull request does not change ${snap}."
+            exit 0
+          fi
+          git show "HEAD^1:${snap}" > "${RUNNER_TEMP}/base-snapshot.json"
+          rc=0
+          python3 -I tools/dependency/check_snapshot_refresh.py --pr \
+            --max-bytes 1500000 \
+            --removals tools/dependency/nvd-snapshot-removals.json \
+            "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
+          if [ "${rc}" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "${rc}" -ne 3 ]; then
+            echo "::error::${snap} is rejected (listed above). A drop passes only when every dropped item is listed in tools/dependency/nvd-snapshot-removals.json for this snapshot's date and the pull request carries the nvd-snapshot-removal-reviewed label; nothing else can be waived."
+            exit 1
+          fi
+          labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          if grep -qx 'nvd-snapshot-removal-reviewed' <<< "${labels}"; then
+            echo "::warning::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json; passing on the nvd-snapshot-removal-reviewed label"
+            exit 0
+          fi
+          echo "::error::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json. A reviewer adds the label nvd-snapshot-removal-reviewed after checking them; then re-run this job."
+          exit 1
       - name: Scan vendored C/C++ deps against the committed snapshot
         env:
           FAIL_ON: medium
@@ -1392,14 +1442,18 @@ jobs:
           bazel --version
           bash tools/ci/check-bazel-version.sh
 
-      # Cache channel (hosted, or a fleet runner without hub configuration):
-      # vendor/ rides actions/cache between jobs, keyed on the dependency
-      # manifest so a dependency bump re-vendors exactly once.
-      - name: Restore vendored dependencies (cache channel)
-        if: steps.renv.outputs.channel == 'cache'
+      # Every channel saves vendor/ to actions/cache when the key is missing, so a
+      # job on a hosted runner can restore it even when the hub channel carries
+      # the tree to the build runners. The hub channel only looks the key up
+      # (nothing is downloaded) and always vendors fresh.
+      # vendor/ is keyed on the dependency manifest, so a dependency bump re-vendors exactly once.
+      - name: Vendored-tree cache (restore; look up only on the hub channel)
         id: vendor-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # On the hub channel nothing is downloaded: the tree is vendored
+          # fresh and the post step saves it only when the key is missing.
+          lookup-only: ${{ steps.renv.outputs.channel == 'hub' }}
           path: vendor
           key: mps-vendor-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion', 'bazel/**', 'third_party/**', 'tools/vendor-deps.sh') }}
           restore-keys: |
@@ -1410,7 +1464,7 @@ jobs:
       # below (scoped to this step through the environment) sends it over
       # https and no credential of any kind is needed.
       - name: Vendor all dependencies
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        if: steps.vendor-cache.outputs.cache-hit != 'true' || steps.renv.outputs.channel == 'hub'
         env:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
@@ -2451,7 +2505,7 @@ jobs:
     name: JS Minify Corpus
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2464,7 +2518,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2476,7 +2530,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2485,7 +2539,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2626,7 +2680,7 @@ jobs:
     name: HTML Parse Corpus Goldens
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2639,7 +2693,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2651,7 +2705,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2660,7 +2714,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
