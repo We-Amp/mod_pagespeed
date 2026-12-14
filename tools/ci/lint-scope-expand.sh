@@ -6,9 +6,21 @@
 # lint.
 #
 # A changed .cc is its own TU. A changed header is not a TU at all, so it is
-# resolved to the .cc files that include it -- transitively, since a header may
-# reach a .cc only through other headers. Without the transitive step a change
-# to a widely-included base header would lint almost nothing.
+# resolved to the .cc files that include it DIRECTLY (a quoted include of its
+# repo-relative path).
+#
+# Trade-off: the dependants of a changed header's own includers are not linted.
+# A change to H can only be wrong in a dependant that sees H through another
+# header M (M includes H, a .cc includes only M) if H's contract changed in a
+# way the compiler accepts but clang-tidy would flag, and that .cc is not
+# edited. The build and test jobs still compile and run every dependant, and
+# the whole-tree clang-tidy in the nightly is the backstop. Following M
+# transitively pulled in a large share of the tree for one header edit.
+#
+# Fail-safe for a header that NO .cc includes directly (it is reached only
+# through other headers): that header alone is expanded transitively, through
+# the headers that include it, until the .cc files are found. A changed header
+# is therefore always linted through at least one translation unit.
 #
 # Run inside the lint container with cwd = the source tree. Prints one path per
 # line on stdout, sorted and de-duplicated; prints nothing when the scope is
@@ -39,33 +51,43 @@ includers() {
   grep -rlF --include="$2" "\"$1\"" ${ROOTS} 2>/dev/null || true
 }
 
-: > "${WORK}/closure"
-: > "${WORK}/frontier"
-[ -s "${HDR_LIST}" ] && sort -u "${HDR_LIST}" > "${WORK}/frontier"
+# A header with no direct .cc includer: follow it transitively through the
+# headers that include it (fixpoint, cycle-safe) and print the .cc files that
+# include any header in that closure.
+transitive_includers() {
+  : > "${WORK}/t_closure"
+  printf '%s\n' "$1" > "${WORK}/t_frontier"
+  while [ -s "${WORK}/t_frontier" ]; do
+    : > "${WORK}/t_next"
+    while read -r h; do
+      [ -z "${h}" ] && continue
+      grep -qxF "${h}" "${WORK}/t_closure" 2>/dev/null && continue
+      printf '%s\n' "${h}" >> "${WORK}/t_closure"
+      includers "${h}" "*.h"   >> "${WORK}/t_next"
+      includers "${h}" "*.hpp" >> "${WORK}/t_next"
+      includers "${h}" "*.cc"
+    done < "${WORK}/t_frontier"
+    sort -u "${WORK}/t_next" -o "${WORK}/t_next"
+    mv "${WORK}/t_next" "${WORK}/t_frontier"
+  done
+}
 
-# Fixpoint over headers: a changed header pulls in the headers that include it,
-# which pull in theirs, until nothing new appears. Bounded by the header count.
-while [ -s "${WORK}/frontier" ]; do
-  : > "${WORK}/next"
-  while read -r hdr; do
-    [ -z "${hdr}" ] && continue
-    grep -qxF "${hdr}" "${WORK}/closure" 2>/dev/null && continue
-    printf '%s\n' "${hdr}" >> "${WORK}/closure"
-    includers "${hdr}" "*.h"   >> "${WORK}/next"
-    includers "${hdr}" "*.hpp" >> "${WORK}/next"
-  done < "${WORK}/frontier"
-  sort -u "${WORK}/next" -o "${WORK}/next"
-  mv "${WORK}/next" "${WORK}/frontier"
-done
-
-# Seed with the changed .cc files (each is its own TU), then add every .cc that
-# includes any header in the closure.
+# Seed with the changed .cc files (each is its own TU), then add the .cc files
+# that include each changed header directly.
 : > "${WORK}/targets"
 [ -s "${CC_LIST}" ] && cat "${CC_LIST}" >> "${WORK}/targets"
-while read -r hdr; do
-  [ -z "${hdr}" ] && continue
-  includers "${hdr}" "*.cc" >> "${WORK}/targets"
-done < "${WORK}/closure"
+if [ -s "${HDR_LIST}" ]; then
+  sort -u "${HDR_LIST}" > "${WORK}/headers"
+  while read -r hdr; do
+    [ -z "${hdr}" ] && continue
+    includers "${hdr}" "*.cc" > "${WORK}/direct"
+    if [ -s "${WORK}/direct" ]; then
+      cat "${WORK}/direct" >> "${WORK}/targets"
+    else
+      transitive_includers "${hdr}" >> "${WORK}/targets"
+    fi
+  done < "${WORK}/headers"
+fi
 
 # Drop TUs that are absent from the compilation database. compdb is generated
 # for //pagespeed/... //net/... with --deleted_packages=pagespeed/envoy,
