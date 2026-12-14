@@ -97,7 +97,7 @@ text-only\.html
 whitespace\.html
 (control|cors|custom-header|notransform|varyaccept|cold|cond|neg-denied|neg-flap|neg-nonimprov|neg-refresh|nonreproducible)-1\.(css|js)
 (late-head-kinds-only|many-titles|nested-heads|split-head-every-byte|unclosed-everything|jsonld-unclosed-script|jsonld-deep-nesting|jsonld-head-and-body-blocks|jsonld-no-body|jsonld-no-html|hreflang-late-body-links|hreflang-odd-attributes)\.bin
-(error-not-yet|error-odd-words|error-percent|error-query|error-unknown-key|valid-noncanonical-path|valid-star|valid-two-rules)
+(error-odd-words|error-percent|error-query|error-unknown-key|valid-default-max-age|valid-noncanonical-path|valid-star|valid-two-rules)
 
 # Third-party code, its generated configuration headers, and local patches.
 third_party
