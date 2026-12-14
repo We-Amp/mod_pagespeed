@@ -87,9 +87,14 @@ public class SidecarRestartRecoveryTests
         harness.SeenStates.Should().Contain(SidecarState.Restarting)
             .And.Contain(SidecarState.Failed);
 
+        // A restarted child is stopped at the startup deadline, so a shell that
+        // starts late may be stopped before it records its pid: at most one pid
+        // per start (the initial one plus one per attempt), never a reused child.
         var pids = ReadPids(harness.PidFile);
-        pids.Should().HaveCount(3,
+        pids.Should().NotBeEmpty("the initial child records its pid");
+        pids.Should().HaveCountLessThanOrEqualTo(3,
             "the initial start plus one child per restart attempt; a timed-out child is stopped, never reused");
+        pids.Should().OnlyHaveUniqueItems("every start is a new child process");
         foreach (var pid in pids)
         {
             (await ProcessIsGoneAsync(pid)).Should().BeTrue(
@@ -118,7 +123,8 @@ public class SidecarRestartRecoveryTests
 
         // The health seam answers before the fake child has necessarily run far
         // enough to record its pid, so wait for the record instead of racing it.
-        var child = (await WaitForPidsAsync(harness.PidFile, 1, TimeSpan.FromSeconds(10))).Single();
+        var child = (await WaitForPidsAsync(harness.PidFile, 1, TimeSpan.FromSeconds(10)))
+            .Should().ContainSingle("the fake child records its pid once it has started").Which;
         harness.Manager.SetState(SidecarState.Restarting);
 
         using var hosted = new PageSpeedSidecarHostedService(
@@ -215,8 +221,32 @@ public class SidecarRestartRecoveryTests
         {
             File.SetUnixFileMode(script,
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            WaitUntilExecutable(script);
         }
         return script;
+    }
+
+    // A process forked by a parallel test while the stub was open for writing
+    // keeps a write handle to it, and exec then fails with "Text file busy"
+    // until that process exits. Run the stub's instant "-t" form until it starts,
+    // so the code under test never sees the transient failure.
+    private static void WaitUntilExecutable(string script)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                using var probe = System.Diagnostics.Process.Start(
+                    new System.Diagnostics.ProcessStartInfo(script, "-t") { UseShellExecute = false })!;
+                probe.WaitForExit();
+                return;
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+                when (attempt < 100 && ex.Message.Contains("Text file busy", StringComparison.Ordinal))
+            {
+                Thread.Sleep(50);
+            }
+        }
     }
 
     // Poll the manager's public state until it reaches the expected one. Returns the

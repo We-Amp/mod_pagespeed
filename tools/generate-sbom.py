@@ -81,9 +81,22 @@ def read_product_version():
 #   license      SPDX license expression
 #   holder       copyright holder (free text)
 #   repo         github "owner/repo" for the PURL, or None (no github PURL)
-#   purl_version explicit PURL/tag version; None → use the resolved version
+#   purl_version explicit PURL/tag version; None → use the resolved version.
+#                Only for a pin the tag cannot be derived from (a commit), and
+#                then with purl_version_pin
 #   purl_version_prefix  optional; the PURL tag is this prefix + the resolved
 #                version (ada: "v" + ADA_VERSION), so it tracks the pin
+#   purl_version_template  optional; the PURL tag from the resolved version:
+#                {version}, or {version_us} with dots as underscores
+#                (curl: "curl-{version_us}"), so it tracks the pin
+#   purl_version_pin  REQUIRED with an explicit purl_version or purl: the
+#                resolved version the hand-written tag was verified for. When
+#                the pin moves, generate-sbom.py fails until both are updated,
+#                so the purl (and with it every VEX statement naming it, see
+#                tools/ci/validate-vex.py) cannot silently stay on the old tag.
+#                Reviewers: when an envoy or aom pin moves, check that the purl
+#                tag was re-verified; challenge a pin record that moves
+#                without its tag.
 #   pin_record   optional; a JSON pin record (tools/sbom/ada-pin.json) whose
 #                `patches` list the patches applied on top of the upstream
 #                release. A dep with patches is marked as modified in its
@@ -133,7 +146,8 @@ CPP_DEPS = [
     {"name": "fmt", "version": {"key": "FMT_VERSION"}, "license": "MIT",
      "holder": "Victor Zverovich", "repo": "fmtlib/fmt", "purl_version": None},
     {"name": "spdlog", "version": {"key": "SPDLOG_VERSION"}, "license": "MIT",
-     "holder": "Gabi Melman", "repo": "gabime/spdlog", "purl_version": "v1.17.0"},
+     "holder": "Gabi Melman", "repo": "gabime/spdlog", "purl_version": None,
+     "purl_version_prefix": "v"},
     # brotli is used only by the Envoy filter build (Envoy's own dependency, from
     # Envoy's registry as a snapshot of upstream master); no binary artefact
     # contains it. The snapshot is no release, so its CPE names the release
@@ -145,17 +159,22 @@ CPP_DEPS = [
      "purl_snapshot_commit": True, "source_only": True},
     {"name": "envoy", "version": {"key": "ENVOY_COMMIT"}, "license": "Apache-2.0",
      "holder": "The Envoy Project Authors", "repo": "envoyproxy/envoy", "purl_version": "v1.40.1",
+     "purl_version_pin": "86af01fdec40c31d025c495a4aa303c4126b2fd0",
      "source_only": True},
     {"name": "hiredis", "version": {"key": "HIREDIS_COMMIT"}, "license": "BSD-3-Clause",
-     "holder": "Salvatore Sanfilippo and contributors", "repo": "redis/hiredis", "purl_version": "v1.3.1"},
+     "holder": "Salvatore Sanfilippo and contributors", "repo": "redis/hiredis", "purl_version": None,
+     "purl_version_prefix": "v"},
     {"name": "jsoncpp", "version": {"key": "JSONCPP_COMMIT"}, "license": "MIT",
      "holder": "Baptiste Lepilleur and contributors", "repo": "open-source-parsers/jsoncpp", "purl_version": None},
     {"name": "libpng", "version": {"key": "LIBPNG_COMMIT"}, "license": "Libpng-2.0",
-     "holder": "Glenn Randers-Pehrson et al.", "repo": "glennrp/libpng", "purl_version": "v1.6.59"},
+     "holder": "Glenn Randers-Pehrson et al.", "repo": "glennrp/libpng", "purl_version": None,
+     "purl_version_prefix": "v"},
     {"name": "libwebp", "version": {"key": "LIBWEBP_COMMIT"}, "license": "BSD-3-Clause",
-     "holder": "Google Inc.", "repo": "webmproject/libwebp", "purl_version": "v1.5.0"},
+     "holder": "Google Inc.", "repo": "webmproject/libwebp", "purl_version": None,
+     "purl_version_prefix": "v"},
     {"name": "libavif", "version": {"key": "LIBAVIF_VERSION"}, "license": "BSD-2-Clause",
-     "holder": "Joe Drago and libavif contributors", "repo": "AOMediaCodec/libavif", "purl_version": "v1.4.2"},
+     "holder": "Joe Drago and libavif contributors", "repo": "AOMediaCodec/libavif", "purl_version": None,
+     "purl_version_prefix": "v"},
     # aom is commit-pinned (googlesource tarballs are not byte-stable — see
     # bazel/repositories.bzl); the commit equals tag v3.12.0. googlesource
     # has no purl type, so the locator uses the generic form with the
@@ -164,7 +183,8 @@ CPP_DEPS = [
     {"name": "aom", "version": {"key": "AOM_COMMIT"}, "license": "BSD-2-Clause",
      "holder": "Alliance for Open Media", "repo": None,
      "download": "https://aomedia.googlesource.com/aom/", "purl_version": None,
-     "purl": "pkg:generic/aom@v3.12.0"},
+     "purl": "pkg:generic/aom@v3.12.0",
+     "purl_version_pin": "3b624af45b86646a20b11a9ff803aeae588cdee6"},
     {"name": "dav1d", "version": {"key": "DAV1D_VERSION"}, "license": "BSD-2-Clause",
      "holder": "VideoLAN and dav1d authors", "repo": "videolan/dav1d", "purl_version": None},
     # gurl (Chromium's URL parser) is the previous URL parser behind GoogleUrl.
@@ -182,7 +202,7 @@ CPP_DEPS = [
      "holder": "Yagiz Nizipli and Daniel Lemire", "repo": "ada-url/ada", "purl_version": None,
      "purl_version_prefix": "v", "pin_record": "tools/sbom/ada-pin.json"},
     {"name": "libpsl", "version": {"key": "LIBPSL_VERSION"}, "license": "MIT",
-     "holder": "Tim Ruehsen and contributors", "repo": "rockdaboot/libpsl", "purl_version": "0.21.5"},
+     "holder": "Tim Ruehsen and contributors", "repo": "rockdaboot/libpsl", "purl_version": None},
     {"name": "giflib", "version": {"key": "GIFLIB_COMMIT"}, "license": "MIT",
      "holder": "Eric S. Raymond", "repo": None,
      "download": "https://sourceforge.net/projects/giflib/", "purl_version": None},
@@ -198,7 +218,8 @@ CPP_DEPS = [
     {"name": "apr-util", "version": {"key": "APRUTIL_COMMIT"}, "license": "Apache-2.0",
      "holder": "The Apache Software Foundation", "repo": "apache/apr-util", "purl_version": None},
     {"name": "curl", "version": {"key": "LIBCURL_VERSION"}, "license": "curl",
-     "holder": "Daniel Stenberg and contributors", "repo": "curl/curl", "purl_version": "curl-8_24_0"},
+     "holder": "Daniel Stenberg and contributors", "repo": "curl/curl", "purl_version": None,
+     "purl_version_template": "curl-{version_us}"},
     {"name": "libmemcached", "version": {"key": "LIBMEMCACHED_VERSION"}, "license": "BSD-3-Clause",
      "holder": "Brian Aker / awesomized", "repo": "awesomized/libmemcached", "purl_version": None},
     {"name": "ed25519", "version": {"literal": "b1f19fab4aebe607805620d25a5e42566ce46a0e"}, "license": "Zlib",
@@ -224,7 +245,7 @@ CPP_DEPS = [
     # install/nginx/build_module_in_container.sh (the pin the binary is built from).
     {"name": "pcre2", "version": {"literal": "10.49"}, "license": "BSD-3-Clause",
      "holder": "Philip Hazel; University of Cambridge; Zoltan Herczeg", "repo": "PCRE2Project/pcre2",
-     "purl_version": "pcre2-10.49"},
+     "purl_version": None, "purl_version_prefix": "pcre2-"},
 ]
 
 # Source-only package standing for the Envoy filter port (pagespeed/envoy/).
@@ -428,6 +449,53 @@ def sanitize_spdx_id(name):
     return re.sub(r"[^A-Za-z0-9._-]", "-", name)
 
 
+class PurlPinError(ValueError):
+    """A dep's purl cannot be formed for its pin."""
+
+
+def dep_purl(dep, version, resolved=None):
+    """The purl of a CPP_DEPS entry at its resolved `version`.
+
+    An explicit `purl` (deps without a github locator, e.g. aom on
+    googlesource) wins over the derived github form. A hand-written tag
+    (`purl` or `purl_version`) must carry `purl_version_pin` equal to
+    `version`: a pin move then fails here until the tag is re-verified.
+    Every package carries a purl (pkg:generic/<name>@<version> without a
+    repository): tools/ci/apply-vex.py matches a VEX product to the purl
+    grype reports for the package, and a package without one could never be
+    suppressed.
+    """
+    name = dep["name"]
+    if dep.get("purl") or dep.get("purl_version"):
+        pin = dep.get("purl_version_pin")
+        if pin != version:
+            raise PurlPinError(
+                f"{name}: the purl tag {dep.get('purl') or dep.get('purl_version')} "
+                f"is recorded for pin {pin!r}, but the pin is now {version}. "
+                f"Verify the tag the new pin carries and update the purl and "
+                f"purl_version_pin in tools/generate-sbom.py; VEX statements "
+                f"naming the old purl then fail tools/ci/validate-vex.py until "
+                f"they are re-evaluated.")
+    if dep.get("purl"):
+        return dep["purl"]
+    repo = dep.get("repo")
+    if not repo:
+        return f"pkg:generic/{name}@{version}"
+    purl_ver = dep.get("purl_version") or (dep.get("purl_version_prefix", "") + version)
+    if dep.get("purl_version_template"):
+        purl_ver = dep["purl_version_template"].format(
+            version=version, version_us=version.replace(".", "_"))
+    if dep.get("purl_module"):
+        purl_ver = "v" + resolved_module_version(dep["purl_module"], resolved)
+    if dep.get("purl_snapshot_commit"):
+        m = _SNAPSHOT_COMMIT.search(version)
+        if not m:
+            raise PurlPinError(f"{name} version {version!r} carries no "
+                               "snapshot commit")
+        purl_ver = m.group(1)
+    return f"pkg:github/{repo}@{purl_ver}"
+
+
 def make_package(name, version, license_expr, copyright_text, supplier,
                  download_location, purl="", sha256="", cpe23=()):
     """Create an SPDX package dict."""
@@ -518,21 +586,14 @@ def generate_sbom():
         repo = dep.get("repo")
         # An explicit "purl" (deps without a github locator, e.g. aom on
         # googlesource) wins over the derived github form.
-        purl = dep.get("purl", "")
         download = dep.get("download", "")
         if repo:
-            purl_ver = dep.get("purl_version") or (dep.get("purl_version_prefix", "") + version)
-            if dep.get("purl_module"):
-                purl_ver = "v" + resolved_module_version(dep["purl_module"], resolved)
-            if dep.get("purl_snapshot_commit"):
-                m = _SNAPSHOT_COMMIT.search(version)
-                if not m:
-                    print(f"ERROR: {dep['name']} version {version!r} carries no "
-                          "snapshot commit", file=sys.stderr)
-                    sys.exit(1)
-                purl_ver = m.group(1)
-            purl = f"pkg:github/{repo}@{purl_ver}"
             download = download or f"https://github.com/{repo}"
+        try:
+            purl = dep_purl(dep, version, resolved)
+        except PurlPinError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
         cpe23 = []
         if dep["name"] in cpe_map:
             meta = cpe_map[dep["name"]]

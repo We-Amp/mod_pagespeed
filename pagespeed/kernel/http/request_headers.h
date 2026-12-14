@@ -68,6 +68,11 @@ class RequestHeaders : public Headers<HttpRequestHeaders> {
     bool has_cookie;
     bool has_cookie2;
     bool has_authorization;
+    // The request carried more header lines than RequestHeaders keeps
+    // (Headers::HeadersOverflowed), so the three facts above are not known
+    // and are all reported present.  A response to such a request is not
+    // proxy-cacheable (ResponseHeaders::IsProxyCacheable).
+    bool headers_overflowed = false;
   };
 
   RequestHeaders();

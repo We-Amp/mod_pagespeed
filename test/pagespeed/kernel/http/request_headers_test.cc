@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "pagespeed/kernel/base/google_message_handler.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/http.pb.h"
 #include "pagespeed/kernel/http/http_names.h"
@@ -222,6 +223,78 @@ TEST_F(RequestHeadersTest, MethodFromStringMapsEveryMethodCaseInsensitively) {
   EXPECT_EQ(RequestHeaders::kPurge, RequestHeaders::MethodFromString("PURGE"));
   EXPECT_EQ(RequestHeaders::kError, RequestHeaders::MethodFromString("BREW"));
   EXPECT_EQ(RequestHeaders::kError, RequestHeaders::MethodFromString(""));
+}
+
+namespace {
+
+// Fills headers with kMaxHeaders filler lines, so that the next Add() is
+// dropped.
+void FillToHeaderCap(RequestHeaders* headers) {
+  for (int i = headers->NumAttributes(); i < RequestHeaders::kMaxHeaders; ++i) {
+    headers->Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+}
+
+}  // namespace
+
+TEST_F(RequestHeadersTest, HeadersAtTheCapAreNotOverflowed) {
+  FillToHeaderCap(&request_headers_);
+  EXPECT_EQ(RequestHeaders::kMaxHeaders, request_headers_.NumAttributes());
+  EXPECT_FALSE(request_headers_.HeadersOverflowed());
+  RequestHeaders::Properties properties = request_headers_.GetProperties();
+  EXPECT_FALSE(properties.has_cookie);
+  EXPECT_FALSE(properties.has_cookie2);
+  EXPECT_FALSE(properties.has_authorization);
+  EXPECT_FALSE(properties.headers_overflowed);
+}
+
+// Lines past the cap are dropped, and with them perhaps a Cookie, Cookie2 or
+// Authorization: an overflowed request reports all three present.
+TEST_F(RequestHeadersTest, OverflowedHeadersReportCookieAndAuthorization) {
+  FillToHeaderCap(&request_headers_);
+  request_headers_.Add(HttpAttributes::kCookie, "session=1");
+  request_headers_.Add(HttpAttributes::kAuthorization, "Bearer token");
+  EXPECT_EQ(RequestHeaders::kMaxHeaders, request_headers_.NumAttributes());
+  EXPECT_FALSE(request_headers_.Has(HttpAttributes::kCookie));
+  EXPECT_FALSE(request_headers_.Has(HttpAttributes::kAuthorization));
+  EXPECT_TRUE(request_headers_.HeadersOverflowed());
+  RequestHeaders::Properties properties = request_headers_.GetProperties();
+  EXPECT_TRUE(properties.has_cookie);
+  EXPECT_TRUE(properties.has_cookie2);
+  EXPECT_TRUE(properties.has_authorization);
+  EXPECT_TRUE(properties.headers_overflowed);
+}
+
+TEST_F(RequestHeadersTest, OverflowIsCopiedAndCleared) {
+  FillToHeaderCap(&request_headers_);
+  request_headers_.Add("X-One-Too-Many", "v");
+  ASSERT_TRUE(request_headers_.HeadersOverflowed());
+
+  // Removing lines does not make the headers whole again.
+  request_headers_.RemoveAll("X-Filler-0");
+  EXPECT_TRUE(request_headers_.HeadersOverflowed());
+
+  RequestHeaders copy;
+  copy.CopyFrom(request_headers_);
+  EXPECT_TRUE(copy.HeadersOverflowed());
+  EXPECT_TRUE(copy.GetProperties().headers_overflowed);
+
+  // A line-by-line rebuild stays under the cap and must carry it over.
+  RequestHeaders rebuilt;
+  for (int i = 0; i < request_headers_.NumAttributes(); ++i) {
+    rebuilt.Add(request_headers_.Name(i), request_headers_.Value(i));
+  }
+  EXPECT_FALSE(rebuilt.HeadersOverflowed());
+  rebuilt.MarkHeadersOverflowed();
+  EXPECT_TRUE(rebuilt.HeadersOverflowed());
+
+  RequestHeaders updated;
+  updated.UpdateFrom(request_headers_);
+  EXPECT_TRUE(updated.HeadersOverflowed());
+
+  request_headers_.Clear();
+  EXPECT_FALSE(request_headers_.HeadersOverflowed());
+  EXPECT_FALSE(request_headers_.GetProperties().headers_overflowed);
 }
 
 }  // namespace net_instaweb
