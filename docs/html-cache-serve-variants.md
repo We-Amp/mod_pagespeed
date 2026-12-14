@@ -549,14 +549,14 @@ ModPagespeedDaemonHtmlCacheGrace 600
 pagespeed DaemonHtmlCacheGrace 600;
 ```
 
-- **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
-  under `all`, and 0 for pages stored through
-  `DaemonHtmlCacheAgentDefaultMaxAge` or a path rule's `default-max-age=`. A value you set (0 to 86400) applies
-  to every page a path rule does not give its own (see "Path rules"), and
-  takes effect only under `serve-cached-html`: in any
-  other mode no page is answered stale, except Markdown copies on IIS (see
-  "Ports" below). `DaemonHtmlCacheGrace 0` turns it off and keeps the
-  earlier behaviour: only fresh pages are answered.
+- **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0 under
+  `all`, and 0 for pages stored through `DaemonHtmlCacheAgentDefaultMaxAge` or
+  a path rule's `default-max-age=`. A value you set (0 to 86400) applies to
+  every page a path rule does not give its own (see "Path rules"), and takes
+  effect only under `serve-cached-html`: in any other mode no page is answered
+  stale, except Markdown copies on IIS (see "Ports" below).
+  `DaemonHtmlCacheGrace 0` turns it off and keeps the earlier behaviour: only
+  fresh pages are answered.
 - **Ceiling.** `DaemonHtmlCacheMaxAge` is a hard ceiling for grace: no
   page, nor its Markdown copy, is answered past its lifetime once its age
   reaches the cap. Grace adds time only for pages whose lifetime is shorter
@@ -674,15 +674,13 @@ rule does not set takes the virtual host's value.
   matched with them. For an `off` rule on such a path, end the pattern with
   `*` (`/cart*`, not `/cart`), so the rule covers every spelling.
 - **`;` and `\` get no widening.** On a path holding `;` or `\`, a matching
-  rule's `default-max-age=`, `scope=` and `grace=` are ignored and the
-  virtual host's values apply (counted in
-  `daemon_html_rule_positive_ignored`); an `off` rule still applies. Behind
-  some servers an application may treat a path holding `;` or `\`
-  differently from the pattern match, so a rule must not open such a path
-  wider than the virtual host does.
-  A narrowing key is ignored there too: a `scope=agents`, a short `grace=`
-  or `default-max-age=0` on such a path gives way to the virtual host's
-  values, which may be wider.
+  rule's `default-max-age=`, `scope=` and `grace=` are ignored and the virtual
+  host's values apply (counted in `daemon_html_rule_positive_ignored`); an
+  `off` rule still applies. Behind some servers an application may treat a
+  path holding `;` or `\` differently from the pattern match, so a rule must
+  not open such a path wider than the virtual host does. A narrowing key is
+  ignored there too: a `scope=agents`, a short `grace=` or `default-max-age=0`
+  on such a path gives way to the virtual host's values, which may be wider.
   Where a path must not be cached or answered, write an `off` rule ending in
   `*`, not a narrowing key.
 - **Paths not in plain form.** While any rule is set, a request whose path has
@@ -707,34 +705,34 @@ rule does not set takes the virtual host's value.
   that default off on its paths. A page stored through a rule's
   `default-max-age=` is answered to agents only, unless that rule itself says
   `scope=all` (see "Default lifetime").
-- **Default lifetime (`default-max-age=`).** A page on the rule's paths
-  whose origin sent no caching header at all is stored with this lifetime,
-  under the conditions of `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is
-  stored and what is served"), whose value it replaces there, except that
-  the scope does not limit where it is stored: a serving mode with `AgentOptimize on` and an optimizer library with C API
-  1.15 or later, an anonymous request, and no caching header from the origin
-  or your server configuration. A page with `no-cache`, `private`,
-  `no-store`, `Set-Cookie` or any other caching header is never stored
-  through it, and a request with a cookie that is not ignored is never
-  answered from such a page, `DaemonHtmlCacheCredentialed explicit-public`
-  included. `DaemonHtmlCacheMaxAge` caps the value. Such a page is answered
-  to agents only, also on a virtual host whose
+- **Default lifetime (`default-max-age=`).** A page on the rule's paths whose
+  origin sent no caching header at all is stored with this lifetime, under the
+  conditions of `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is stored and
+  what is served"), whose value it replaces there, except that the scope does
+  not limit where it is stored: a serving mode with `AgentOptimize on` and an
+  optimizer library with C API 1.15 or later, an anonymous request, and no
+  caching header from the origin or your server configuration. A page with
+  `no-cache`, `private`, `no-store`, `Set-Cookie` or any other caching header
+  is never stored through it, and a request with a cookie that is not ignored
+  is never answered from such a page,
+  `DaemonHtmlCacheCredentialed explicit-public` included.
+  `DaemonHtmlCacheMaxAge` caps the value. Such a
+  page is answered to agents only, also on a virtual host whose
   `DaemonHtmlCacheServeScope` is `all`, unless the rule itself says
-  `scope=all`; then it is answered to every visitor without a blocking
-  cookie, so the warning for `DaemonHtmlCacheAgentDefaultMaxAge` applies to
-  it in full: use `scope=all` with `default-max-age=` only on paths whose
-  pages are the same for every anonymous visitor. Such a page gets no
-  automatic grace; a `grace=` on the rule or a `DaemonHtmlCacheGrace` you
-  set applies. `default-max-age=0` gives the rule's paths no default
-  lifetime, `DaemonHtmlCacheAgentDefaultMaxAge` included; it does not turn
-  caching off (a page the origin gives a lifetime is still stored): use
-  `off` for that.
-  Each such page is marked with the lifetime it was stored with. Changing
-  the value, or a `DaemonHtmlCacheMaxAge` that caps it, or removing the rule
-  (or its `default-max-age=`), leaves those pages unanswered until they are
-  stored again; reordering rules, editing a pattern that still matches, and
-  changing `scope=` or `grace=` keep them. Pages the origin gave a lifetime
-  are never affected. Counted in `daemon_html_would_store_rule_fill`.
+  `scope=all`; then it is answered to every visitor without a blocking cookie,
+  so the warning for `DaemonHtmlCacheAgentDefaultMaxAge` applies to it in
+  full: use `scope=all` with `default-max-age=` only on paths whose pages are
+  the same for every anonymous visitor. Such a page gets no automatic grace; a
+  `grace=` on the rule or a `DaemonHtmlCacheGrace` you set applies.
+  `default-max-age=0` gives the rule's paths no default lifetime,
+  `DaemonHtmlCacheAgentDefaultMaxAge` included; it does not turn caching off
+  (a page the origin gives a lifetime is still stored): use `off` for that.
+  Each such page is marked with the lifetime it was stored with. Changing the
+  value, or a `DaemonHtmlCacheMaxAge` that caps it, or removing the rule (or
+  its `default-max-age=`), leaves those pages unanswered until they are stored
+  again; reordering rules, editing a pattern that still matches, and changing
+  `scope=` or `grace=` keep them. Pages the origin gave a lifetime are never
+  affected. Counted in `daemon_html_would_store_rule_fill`.
 - **Grace (`grace=`).** A rule's `grace=N` replaces `DaemonHtmlCacheGrace` on
   its paths, with every limit of "The grace window" still in force
   (`DaemonHtmlCacheMaxAge` stays the ceiling, the origin and the client still
@@ -763,18 +761,18 @@ rule does not set takes the virtual host's value.
   configuration refusals do.
 - **Which rule matched.** Apache sets the note `pagespeed-html-cache-rule`
   (`%{pagespeed-html-cache-rule}n` in a `LogFormat`) and nginx the variable
-  `$pagespeed_html_cache_rule` to `<index>:<id>` for a request a rule
-  matched: the rule's position in its list, counted from 0, and a short id of
-  8 hexadecimal digits computed from the rule's text, which stays the same
-  when other rules are added or moved. With optimizer C API 1.19 or later the decision log carries
-  the same value as `rule=`, and its lines for these pages give the reason
-  `rule_off` or `rule_noncanonical`; with an older library those lines are left
-  out of the decision log and only counted. `rule=` names the rule that
-  matched the request's path, also on a line whose outcome the rule did not
-  decide (a page stored or refused for another reason on a `scope=` or
-  `grace=` path). The log writes a path cut at its first `;` or `%`, but
-  `rule=` is the rule of the whole path, which may differ from the rule the
-  cut path would match.
+  `$pagespeed_html_cache_rule` to `<index>:<id>` for a request a rule matched:
+  the rule's position in its list, counted from 0, and a short id of 8
+  hexadecimal digits computed from the rule's text, which stays the same when
+  other rules are added or moved. With optimizer C API 1.19 or later the
+  decision log carries the same value as `rule=`, and its lines for these
+  pages give the reason `rule_off` or `rule_noncanonical`; with an older
+  library those lines are left out of the decision log and only counted.
+  `rule=` names the rule that matched the request's path, also on a line whose
+  outcome the rule did not decide (a page stored or refused for another reason
+  on a `scope=` or `grace=` path). The log writes a path cut at its first `;`
+  or `%`, but `rule=` is the rule of the whole path, which may differ from the
+  rule the cut path would match.
 - **Diagnostics bundle.** The rules name paths of your site, so the admin
   console's diagnostics bundle replaces their values, and the value of a
   refused line, like other values not known to be safe to share.
