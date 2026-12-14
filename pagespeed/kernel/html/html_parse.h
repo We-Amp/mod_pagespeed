@@ -499,7 +499,11 @@ class HtmlParse {
   // a script whose text passed the token limit: it was closed without an end
   // tag, and what follows its start tag, its end tag included, is in that
   // text. Removing or replacing it, giving it content or putting anything
-  // right after it would part it from that text.
+  // right after it would part it from that text. It may also be true for
+  // another element closed without an end tag in the flush window where
+  // passing through starts (an unclosed <p>, an element ended by leaving
+  // foreign content, a script ended by an end tag with attributes); that is
+  // harmless, as callers only use it to leave an element alone.
   bool IsPassedThroughElement(const HtmlNode* node) const;
   // Whether browsers end a noscript, noembed or noframes element at an end
   // tag that this parser reads as something else, such as one inside a
