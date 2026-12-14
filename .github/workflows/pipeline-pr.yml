@@ -4080,6 +4080,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\Build-OptimizerPin_test.ps1
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::Build-OptimizerPin self-test failed (exit $LASTEXITCODE)"; exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\ci\OptimizerWorkerOwner_test.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::OptimizerWorkerOwner self-test failed (exit $LASTEXITCODE)"; exit 1 }
           .\tools\ci\Build-OptimizerPin.ps1
           exit $LASTEXITCODE
 
