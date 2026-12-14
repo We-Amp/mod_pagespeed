@@ -371,6 +371,7 @@ jobs:
         run: |
           bash tools/ci/test_lint_scope_expand.sh
           bash tools/ci/test_lint_select_scope.sh
+          bash tools/ci/test_lint_format_select.sh
 
       - name: Optimizer pin pair guard - self-test
         if: ${{ !cancelled() }}
@@ -2424,19 +2425,13 @@ jobs:
             "${DOCKER_IMAGE}" \
             bash -c '
               set -o pipefail
-              # On a pull request the list is narrowed to the files the pull
-              # request changes (.lint-format-files.txt, from the "Compute lint
-              # scope" step); the exclusions below still decide which of them
-              # are checked. FORMAT_MODE=full checks every file.
-              # Skip generated files: they carry a GENERATED banner and follow
-              # the canonical source style. net/instaweb/rewriter/generated/
-              # is data2c output, regenerated wholesale, never hand-formatted.
-              find pagespeed net -type f \
-                \( -name "*.cc" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) \
-                -not -path "pagespeed/iis/*" \
-                -not -path "net/instaweb/rewriter/generated/*" \
-                | { if [ "${FORMAT_MODE}" = "changed" ]; then grep -Fxf .lint-format-files.txt || true; else cat; fi; } \
-                | xargs -r sh -c "grep -L \"DO NOT EDIT BY HAND\" \"\$@\" || [ \$? -eq 1 ]" sh \
+              # The file selection (exclusions, generated-file skip, and on a
+              # pull request the narrowing to .lint-format-files.txt from the
+              # "Compute lint scope" step) lives in tools/ci/lint-format-select.sh,
+              # which is tested without Docker (test_lint_format_select.sh).
+              # An empty list selects nothing; xargs -r then runs no
+              # clang-format. A missing list fails the step.
+              bash tools/ci/lint-format-select.sh \
                 | xargs -r clang-format-20 --dry-run --Werror
             '
 
