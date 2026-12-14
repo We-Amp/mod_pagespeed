@@ -289,17 +289,17 @@ run_conf() { # SERVER CONF [ARGS...] -> $OUT
 serve_html=("AgentOptimize on" "DaemonHtmlCache serve-cached-html" "LogDir $A/logs")
 
 # 9a. Lines the module refuses fail D16 with the serving-gap code; max-age
-# names default-max-age; default-max-age=0 gets the "use off" note.
+# names default-max-age; default-max-age past 86400 names the range.
 agent_conf "${serve_html[@]}" "DaemonHtmlCachePolicy /pz-a bogus" "DaemonHtmlCachePolicy /pz-b max-age=600" \
-  "DaemonHtmlCachePolicy /pz-c default-max-age=0" "DaemonHtmlCachePolicy /pz-d off,grace=60" \
+  "DaemonHtmlCachePolicy /pz-c default-max-age=86401" "DaemonHtmlCachePolicy /pz-d off,grace=60" \
   "DaemonHtmlCachePolicy /pz-e?x off" "DaemonHtmlCachePolicy /pz-f grace=60 scope=all"
 agent_stats 18; run_agent
 check "policy: refused lines: D16 fails policy_rule_refused" "[ \"\$(field D16 '\"\\(.status) \\(.code)\"')\" = 'fail policy_rule_refused' ]"
 check "policy: refused lines: six refusals" "[ \"\$(pol)\" = 'fail:policy_rule_refused fail:policy_rule_refused fail:policy_rule_refused fail:policy_rule_refused fail:policy_rule_refused fail:policy_rule_refused' ]"
 check "policy: refused lines: the fix is the table's" "field D16 '.fix.hint' | grep -qF \"\$(gap_fix policy_rule_refused)\""
 check "policy: max-age is refused, naming default-max-age" "pol_msg policy_rule_refused | grep -q 'unknown key max-age; use default-max-age=N'"
-check "policy: default-max-age=0: not available, and does not turn caching off" \
-  "pol_msg policy_rule_refused | grep -q 'default-max-age is not available yet; and default-max-age=0 would not turn caching off: use off'"
+check "policy: default-max-age past 86400: refused, naming the range" \
+  "pol_msg policy_rule_refused | grep -q 'the key default-max-age takes a whole number of seconds from 0 to 86400'"
 check "policy: refused lines are named by file:line" "pol_msg policy_rule_refused | grep -q 'agent.conf:7 is refused'"
 check "policy: keys with a space are refused with the comma form" "pol_msg policy_rule_refused | grep -q 'separate keys with commas'"
 no_pattern "policy: refused lines"
@@ -358,6 +358,31 @@ agent_conf "DaemonHtmlCachePolicy /pz-cart/* off"
 run_agent
 check "policy: agent serving not configured: D16 still reads the rules" "[ \"\$(field D16 '\"\\(.status) \\(.code)\"')\" = 'warn policy_rules_no_effect' ]"
 check "policy: agent serving not configured: the other links stay skipped" "[ \"\$(field D13 '.code')\" = agent_serving_not_configured ]"
+
+# 9f2. default-max-age: 0 is a note that it does not turn caching off; a
+# value past DaemonHtmlCacheMaxAge is capped; with scope=all such pages
+# reach every visitor; without it, on an all virtual host, agents only;
+# below C API 1.15 nothing is stored with it.
+agent_conf "${serve_html[@]}" "DaemonHtmlCacheMaxAge 300" "DaemonHtmlCachePolicy /pz-news/* default-max-age=0" \
+  "DaemonHtmlCachePolicy /pz-blog/* default-max-age=600" "DaemonHtmlCachePolicy /pz-docs/* default-max-age=60,scope=all"
+agent_stats 18; run_agent
+check "policy: default-max-age=0: a note that it does not turn caching off" \
+  "pol_msg policy_fill_zero | grep -q '^rule 0:[0-9a-f]\\{8\\} \\[default-max-age=0\\] at .*agent.conf:8 sets default-max-age=0: .*does not turn caching off: use off'"
+check "policy: default-max-age past DaemonHtmlCacheMaxAge: capped" \
+  "pol_msg policy_fill_capped | grep -q '^rule 1:.* sets default-max-age=600, above DaemonHtmlCacheMaxAge 300: such pages are stored for 300 s'"
+check "policy: default-max-age with scope=all: every visitor" \
+  "pol_msg policy_fill_to_all | grep -q '^rule 2:.* \\[default-max-age=60,scope=all\\] .*answered to every visitor'"
+check "policy: default-max-age findings: D16 warns" "[ \"\$(field D16 '.status')\" = warn ]"
+no_pattern "policy: default-max-age"
+agent_stats 14; run_agent
+check "policy: default-max-age with C API 1.14: needs 1.15" \
+  "pol_msg policy_fill_needs_1_15 | grep -q '^rule 1:.* sets default-max-age=600, but the optimizer library has C API 1.14'"
+agent_conf "${serve_html[@]}" "DaemonHtmlCacheServeScope all" "DaemonHtmlCachePolicy /pz-blog/* default-max-age=600"
+agent_stats 18; run_agent
+check "policy: default-max-age on an all vhost: agents only, a note" \
+  "[ \"\$(field D16 '.status')\" = pass ] && [ \"\$(pol)\" = info:policy_fill_agents_only ]"
+check "policy: default-max-age on an all vhost: says how to reach every visitor" \
+  "pol_msg policy_fill_agents_only | grep -q 'agents only unless the rule itself says scope=all'"
 
 # 9g. nginx: a server block's own list replaces the http block's (the
 # server blocks come from an included file); dropping an inherited off rule
@@ -436,6 +461,30 @@ check "policy: apache: a quoted pattern with a space: the module's refusal" \
   "pol_msg policy_rule_refused | grep -q 'apache-merge.conf:21 (other.example) is refused: the pattern holds a space or a control character'"
 check "policy: apache: D16 fails on the refused line" "[ \"\$(field D16 '.code')\" = policy_rule_refused ]"
 no_pattern "policy: apache merge"
+# A rule inside an Apache <Macro> is read where a Use expands it, where the
+# module accepts it: never reported as refused at the macro's own line.
+cat > "$A/apache-macro.conf" <<EOF
+LoadModule pagespeed_module /x/mod_pagespeed.so
+ModPagespeed on
+ModPagespeedDaemonVolumePath $A/vol/cache
+ModPagespeedAgentOptimize on
+ModPagespeedDaemonHtmlCache serve-cached-html
+ModPagespeedLogDir $A/logs
+<Macro PzShop \$host>
+  <VirtualHost *:80>
+    ServerName \$host
+    ModPagespeedDaemonHtmlCachePolicy /pz-cart* off
+  </VirtualHost>
+</Macro>
+<VirtualHost *:80>
+  ServerName plain.example
+  ModPagespeedDaemonHtmlCachePolicy /pz-blog/* default-max-age=600
+</VirtualHost>
+EOF
+run_conf apache "$A/apache-macro.conf"
+check "policy: apache <Macro>: a rule there is not refused" "[ -z \"\$(pol_msg policy_rule_refused)\" ]"
+check "policy: apache <Macro>: D16 does not fail" "[ \"\$(field D16 '.status')\" != fail ]"
+no_pattern "policy: apache macro"
 
 # 9i. --html-cache-path: per virtual host, the matching rule and what the
 # path resolves to; nothing else runs.
@@ -468,6 +517,24 @@ check "html-cache-path: human output exits 0" "[ $rc = 0 ]"
 check "html-cache-path: human output names the rule and the resolved grace" \
   "echo \"\$OUT\" | grep -q '^    rule 0:[0-9a-f]\\{8\\} \\[grace=60\\] at .*shop.conf:4\$' && echo \"\$OUT\" | grep -q '^    resolved: scope agents, grace 60 s, never served past DaemonHtmlCacheMaxAge 3600 s\$'"
 check "html-cache-path: human output: no rule pattern" "! echo \"\$OUT\" | grep -q '/pz-[a-z]*/\\*'"
+# A rule's default-max-age: the lifetime and who such pages are answered to.
+agent_conf "${serve_html[@]}" "DaemonHtmlCacheMaxAge 300" "DaemonHtmlCachePolicy /pz-blog/* default-max-age=600" \
+  "DaemonHtmlCachePolicy /pz-docs/* default-max-age=60,scope=all" "DaemonHtmlCachePolicy /pz-news/* default-max-age=0"
+run_conf nginx "$A/agent.conf" --html-cache-path /pz-blog/a
+check "html-cache-path: default-max-age: the lifetime, agents only" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.default_max_age_s) \\(.default_max_age_scope)\"')\" = '600 agents' ]"
+run_conf nginx "$A/agent.conf" --html-cache-path /pz-docs/a
+check "html-cache-path: default-max-age with scope=all: every visitor" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.default_max_age_s) \\(.default_max_age_scope)\"')\" = '60 all' ]"
+run_conf nginx "$A/agent.conf" --html-cache-path /pz-news/a
+check "html-cache-path: default-max-age=0" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0] | \"\\(.default_max_age_s) \\(.default_max_age_scope)\"')\" = '0 null' ]"
+run_conf nginx "$A/agent.conf" --html-cache-path /pz-other
+check "html-cache-path: no rule: no default-max-age" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.vhosts[0].default_max_age_s')\" = null ]"
+OUT=$(sh "$DOCTOR" --server nginx --config "$A/agent.conf" --html-cache-path /pz-blog/a 2>/dev/null)
+check "html-cache-path: human output: the capped default lifetime" \
+  "echo \"\$OUT\" | grep -q '^    default-max-age=600: pages the origin sent no caching header for are stored with this lifetime (capped at 300 s) and answered to agents only\$'"
 sh "$DOCTOR" --server nginx --config "$A/nginx-merge.conf" --html-cache-path pz >/dev/null 2>&1; rc=$?
 check "html-cache-path: a path without a leading / is refused (exit 3)" "[ $rc = 3 ]"
 

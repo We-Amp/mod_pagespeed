@@ -326,12 +326,15 @@ status_of() {
 #
 # pr_parse(pattern, keys) -> 1, or 0 with P_ERR (the module's refusal) and
 # P_NOTE (default_max_age_zero, max_age). On success: P_CANON (canonical
-# keys: off, default-max-age, grace, scope), P_OFF, P_GRACE (-1 absent) and
-# P_SCOPE ("" absent).
+# keys: off, default-max-age, grace, scope), P_OFF, P_FILL (default-max-age,
+# -1 absent), P_GRACE (-1 absent) and P_SCOPE ("" absent).
 # pr_resolve(path, vhost_scope, vhost_grace) over R_N rules in R_PAT[0..],
-# R_OFF[], R_GRACE[], R_SCOPE[] (patterns lowercased) -> X_RULE (-1 none),
-# X_OFF ("", rule_off, rule_noncanonical), X_IGN (a matched rule's grace and
-# scope ignored for a ; or \ path), X_SCOPE, X_GRACE (seconds), X_AUTO.
+# R_OFF[], R_FILL[], R_GRACE[], R_SCOPE[] (patterns lowercased) -> X_RULE
+# (-1 none), X_OFF ("", rule_off, rule_noncanonical), X_IGN (a matched
+# rule's default-max-age, grace and scope ignored for a ; or \ path),
+# X_SCOPE, X_GRACE (seconds), X_AUTO, X_FILL (the rule's default-max-age in
+# force for the path, -1 none: the agent default applies) and X_FALL (a page
+# stored with it is answered to all: the rule itself says scope=all).
 # shellcheck disable=SC2016 # awk program, not shell
 POLICY_LIB_AWK='
 function pr_pattern_error(p,    n, i, c, o, stars) {
@@ -357,10 +360,10 @@ function pr_keyname(name) {
   return (name ~ /^[a-z][a-z0-9-]*$/ && length(name) <= 24) ? name : "(not shown)"
 }
 function pr_parse(p, keys,    parts, np, i, k, eq, name, val, seen, nseen) {
-  P_ERR = ""; P_NOTE = ""; P_CANON = ""; P_OFF = 0; P_GRACE = -1; P_SCOPE = ""
+  P_ERR = ""; P_NOTE = ""; P_CANON = ""; P_OFF = 0; P_FILL = -1; P_GRACE = -1; P_SCOPE = ""
   P_ERR = pr_pattern_error(p)
   if (P_ERR != "") return 0
-  if (keys ~ /[ \t\r\n\f\v]/) { P_ERR = "separate keys with commas and no spaces, for example grace=600,scope=all"; return 0 }
+  if (keys ~ /[ \t\r\n\f\v]/) { P_ERR = "separate keys with commas and no spaces, for example default-max-age=600,grace=86400"; return 0 }
   if (keys == "") { P_ERR = "the key list is empty"; return 0 }
   np = split(keys, parts, ","); nseen = 0
   for (i = 1; i <= np; i++) {
@@ -383,9 +386,11 @@ function pr_parse(p, keys,    parts, np, i, k, eq, name, val, seen, nseen) {
       if (!eq || (val != "agents" && val != "all")) { P_ERR = "the key scope takes agents or all, for example scope=all"; return 0 }
       P_SCOPE = val
     } else if (name == "default-max-age") {
-      P_ERR = "the key default-max-age is not available yet"
-      if (eq && val ~ /^0+$/) P_NOTE = "default_max_age_zero"
-      return 0
+      if (!eq || val !~ /^[0-9]+$/ || length(val) > 6 || val + 0 > 86400) {
+        P_ERR = "the key default-max-age takes a whole number of seconds from 0 to 86400, for example default-max-age=600"; return 0
+      }
+      P_FILL = val + 0
+      if (P_FILL == 0) P_NOTE = "default_max_age_zero"
     } else if (name == "stale-if-error" || name == "override-origin") {
       P_ERR = "the key " name " is not available in this release"; return 0
     } else if (name == "max-age") {
@@ -398,7 +403,8 @@ function pr_parse(p, keys,    parts, np, i, k, eq, name, val, seen, nseen) {
   if (P_OFF && nseen > 1) { P_ERR = "the key off takes no other key"; return 0 }
   if (P_OFF) P_CANON = "off"
   else {
-    if (P_GRACE >= 0) P_CANON = "grace=" P_GRACE
+    if (P_FILL >= 0) P_CANON = "default-max-age=" P_FILL
+    if (P_GRACE >= 0) P_CANON = P_CANON (P_CANON == "" ? "" : ",") "grace=" P_GRACE
     if (P_SCOPE != "") P_CANON = P_CANON (P_CANON == "" ? "" : ",") "scope=" P_SCOPE
   }
   return 1
@@ -433,7 +439,7 @@ function pr_canonical(p,    n, seg, i) {
 function pr_resolve(path, vscope, vgrace,    q, lp, i, rg, rs) {
   q = index(path, "?")
   if (q) path = substr(path, 1, q - 1)
-  X_RULE = -1; X_OFF = ""; X_IGN = 0; X_SCOPE = (vscope == "all") ? "all" : "agents"; X_GRACE = ""; X_AUTO = 0
+  X_RULE = -1; X_OFF = ""; X_IGN = 0; X_SCOPE = (vscope == "all") ? "all" : "agents"; X_GRACE = ""; X_AUTO = 0; X_FILL = -1; X_FALL = 0
   if (R_N > 0) {
     if (!pr_canonical(path)) { X_OFF = "rule_noncanonical"; return }
     lp = tolower(path)
@@ -443,7 +449,7 @@ function pr_resolve(path, vscope, vgrace,    q, lp, i, rg, rs) {
   rg = -1; rs = ""
   if (X_RULE >= 0) {
     if (index(path, ";") || index(path, "\\")) X_IGN = 1
-    else { rg = R_GRACE[X_RULE]; rs = R_SCOPE[X_RULE] }
+    else { rg = R_GRACE[X_RULE]; rs = R_SCOPE[X_RULE]; X_FILL = R_FILL[X_RULE]; X_FALL = (rs == "all") }
   }
   if (rs != "") X_SCOPE = rs
   if (rg >= 0) X_GRACE = rg
@@ -457,7 +463,8 @@ function pr_resolve(path, vscope, vgrace,    q, lp, i, rg, rs) {
 # Test hook (test/doctor/policy_rule_vectors.sh): with
 # PAGESPEED_DOCTOR_POLICY_TEST=FILE (one "pattern keys" rule per line, in
 # order), resolve each request path read from stdin and print
-# "rule<TAB>off<TAB>ignored<TAB>scope<TAB>grace<TAB>auto" per path, or
+# "rule<TAB>off<TAB>ignored<TAB>scope<TAB>grace<TAB>auto<TAB>fill" per path,
+# or
 # "refused<TAB>index<TAB>reason" and exit 2 for the first refused rule.
 # PAGESPEED_DOCTOR_POLICY_TEST_SCOPE / _GRACE stand for the virtual host's
 # DaemonHtmlCacheServeScope and DaemonHtmlCacheGrace. Nothing else runs.
@@ -481,10 +488,10 @@ if [ -n "${PAGESPEED_DOCTOR_POLICY_TEST:-}" ]; then
         if (l ~ /^[ \t]*$/) continue
         n = split(l, w, /[ \t]+/)
         if (!pr_parse(w[1], w[2])) { printf "refused\t%d\t%s\n", R_N, P_ERR; bad = 1; exit 2 }
-        R_PAT[R_N] = tolower(w[1]); R_OFF[R_N] = P_OFF; R_GRACE[R_N] = P_GRACE; R_SCOPE[R_N] = P_SCOPE; R_N++
+        R_PAT[R_N] = tolower(w[1]); R_OFF[R_N] = P_OFF; R_FILL[R_N] = P_FILL; R_GRACE[R_N] = P_GRACE; R_SCOPE[R_N] = P_SCOPE; R_N++
       }
     }
-    { pr_resolve($0, vscope, vgrace); printf "%d\t%s\t%d\t%s\t%s\t%d\n", X_RULE, (X_OFF == "" ? "-" : X_OFF), X_IGN, X_SCOPE, X_GRACE, X_AUTO }
+    { pr_resolve($0, vscope, vgrace); printf "%d\t%s\t%d\t%s\t%s\t%d\t%d\n", X_RULE, (X_OFF == "" ? "-" : X_OFF), X_IGN, X_SCOPE, X_GRACE, X_AUTO, X_FILL }
     END { if (bad) exit 2 }'
   exit $?
 fi
@@ -1929,7 +1936,9 @@ function qsplit(str, out,    n, i, c, q, cur, inw) {
   if (inw) out[++n] = cur
   return n
 }
-# The scope a directive here belongs to, or -1 (CTXBAD names the block).
+# The scope a directive here belongs to, or -1 (CTXBAD names the block), or
+# -2 inside an Apache <Macro>: httpd reads the lines of a macro only where a Use
+# expands them, so where they land is not known here.
 function ctx(    i) {
   CTXBAD = ""
   for (i = DEPTH; i >= 1; i--) {
@@ -1938,6 +1947,7 @@ function ctx(    i) {
       if (STK[i] == "http") return 0
       CTXBAD = "a " STK[i] " block"; return -1
     }
+    if (STK[i] == "macro") return -2
     if (STK[i] ~ /^if(module|define|version|file|directive|section)$/) continue
     if (STK[i] == "virtualhost") return STKID[i]
     CTXBAD = "<" STK[i] ">"; return -1
@@ -1969,9 +1979,12 @@ function process(f,    line, ln, saved) {
 }
 function rule(a1, a2, nargs, ln,    s, err, note, pat, canon) {
   s = ctx(); err = ""; note = ""; pat = ""; canon = ""
+  # Inside a <Macro>: the module accepts the line wherever a Use puts it at
+  # server or virtual host level, so nothing is said about it.
+  if (s == -2) return
   if (s < 0) err = "DaemonHtmlCachePolicy is accepted at server level or in a virtual host only, not in " CTXBAD
   else if (nargs < 2) err = "DaemonHtmlCachePolicy takes a path pattern and a key list"
-  else if (nargs > 2) err = "separate keys with commas and no spaces, for example grace=600,scope=all"
+  else if (nargs > 2) err = "separate keys with commas and no spaces, for example default-max-age=600,grace=86400"
   else if (!pr_parse(a1, a2)) { err = P_ERR; note = P_NOTE }
   else if (CNT[s] >= 64) err = "more than 64 rules"
   else { CNT[s]++; pat = tolower(a1); canon = P_CANON }
@@ -2073,7 +2086,7 @@ function load(s,    k) {
   R_N = LN[s] + 0
   for (k = 0; k < R_N; k++) {
     pr_parse(LP[s, k], LC[s, k])
-    R_PAT[k] = LP[s, k]; R_OFF[k] = P_OFF; R_GRACE[k] = P_GRACE; R_SCOPE[k] = P_SCOPE
+    R_PAT[k] = LP[s, k]; R_OFF[k] = P_OFF; R_FILL[k] = P_FILL; R_GRACE[k] = P_GRACE; R_SCOPE[k] = P_SCOPE
   }
 }
 function same_list(a, b,    k) {
@@ -2119,6 +2132,9 @@ END {
             add("warn", "policy_rule_unreachable", s, s, k, rname(s, k) " can never match: rule " rid(s, j) " at " LF[s, j] ":" LL[s, j] " comes first and matches every path it matches"); break
           }
         }
+        if (LC[s, k] ~ /(^|,)default-max-age=0(,|$)/) {
+          add("info", "policy_fill_zero", s, s, k, rname(s, k) " sets default-max-age=0: pages of these paths get no default lifetime (DaemonHtmlCacheAgentDefaultMaxAge included), but default-max-age=0 does not turn caching off: use off for that")
+        }
         if (p != "*" && stars(p) == 1 && p ~ /[*]$/ && p !~ /\/[*]$/) {
           add("info", "policy_prefix_without_slash", s, s, k, rname(s, k) " ends in * right after a name, not after /, so it also matches longer names (a rule /cart* matches /cartography too); write the rule with /* and add one for the bare path if that is not meant")
         }
@@ -2138,7 +2154,7 @@ END {
       pr_resolve(path, vscope, vgrace)
       print "X" US label(v) US SF[v] US SL[v] US mode US X_RULE US (X_RULE >= 0 ? LI[s, X_RULE] : "") US \
         (X_RULE >= 0 ? LF[s, X_RULE] : "") US (X_RULE >= 0 ? LL[s, X_RULE] : "") US (X_RULE >= 0 ? LC[s, X_RULE] : "") US \
-        X_OFF US X_IGN US X_SCOPE US X_GRACE US X_AUTO US maxage US (REF[v] + (own ? 0 : REF[0])) US LN[s] + 0
+        X_OFF US X_IGN US X_SCOPE US X_GRACE US X_AUTO US maxage US (REF[v] + (own ? 0 : REF[0])) US LN[s] + 0 US X_FILL US X_FALL
       continue
     }
     # A virtual host list replaces the inherited one whole.
@@ -2164,7 +2180,7 @@ END {
     }
     if (mode == "report-only") {
       if (positive) add("warn", "policy_rules_no_effect", v, s, -1, "DaemonHtmlCache is report-only for " label(v) \
-        ": only its off rules act there, and only on the report; grace= and scope= have no effect")
+        ": only its off rules act there, and only on the report; default-max-age=, grace= and scope= have no effect")
       else add("info", "policy_rules_no_effect", v, s, -1, "DaemonHtmlCache is report-only for " label(v) \
         ": its off rules shape the report only")
       continue
@@ -2177,6 +2193,23 @@ END {
       } else if (P_GRACE >= 0 && api >= 0 && api < 18) {
         add("warn", "policy_grace_needs_1_18", v, s, k, rname(s, k) " in " label(v) " sets grace=" P_GRACE \
           ", but the optimizer library has C API 1." api "; grace needs C API 1.18, so these pages are answered only while fresh")
+      }
+      if (P_FILL > 0 && maxage ~ /^[0-9]+$/ && maxage + 0 > 0 && P_FILL > maxage + 0) {
+        add("warn", "policy_fill_capped", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ", above DaemonHtmlCacheMaxAge " (maxage + 0) ": such pages are stored for " (maxage + 0) " s")
+      }
+      if (P_FILL > 0 && api >= 0 && api < 15) {
+        add("warn", "policy_fill_needs_1_15", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ", but the optimizer library has C API 1." api "; a default lifetime needs C API 1.15, so nothing is stored with it")
+      }
+      if (P_FILL > 0 && P_SCOPE == "all") {
+        add("warn", "policy_fill_to_all", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          " with scope=all: pages the origin sent no caching header for are stored and answered to every visitor without a blocking cookie. " \
+          "That is safe only when such pages are the same for every anonymous visitor")
+      } else if (P_FILL > 0 && P_SCOPE == "" && vscope == "all") {
+        add("info", "policy_fill_agents_only", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ": the virtual host answers every visitor (DaemonHtmlCacheServeScope all), but a page stored with a rule\047s default-max-age " \
+          "is answered to agents only unless the rule itself says scope=all")
       }
       if (P_SCOPE == "all" && vscope == "agents") {
         add("warn", "policy_scope_widens", v, s, k, rname(s, k) " in " label(v) " widens who stored pages are answered to: " \
@@ -2272,7 +2305,7 @@ policy_path_report() {
     printf '"host":{"server":%s,"server_version":%s},' "$(json_str "$SERVER")" "$(json_str "$SERVER_VERSION")"
     printf '"html_cache_path":{"path":%s,"vhosts":[' "$(json_str "$OPT_POLICY_PATH")"
     _s=""
-    while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n; do
+    while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n x_fill x_fall; do
       printf '%s{"vhost":%s,"file":%s,"line":%s,"mode":%s,"rules":%s,"refused_lines":%s,' "$_s" "$(json_str "$x_vh")" \
         "$(json_str "$x_file")" "${x_line:-0}" "$(json_str "$x_mode")" "${x_n:-0}" "${x_ref:-0}"
       if [ "$x_rule" -ge 0 ] 2>/dev/null; then
@@ -2282,10 +2315,14 @@ policy_path_report() {
         printf '"rule":null,'
       fi
       if [ -n "$x_off" ]; then
-        printf '"off":%s,"positive_ignored":false,"scope":null,"grace_s":null,"grace_auto":null,' "$(json_str "$x_off")"
+        printf '"off":%s,"positive_ignored":false,"scope":null,"grace_s":null,"grace_auto":null,"default_max_age_s":null,"default_max_age_scope":null,' "$(json_str "$x_off")"
       else
-        printf '"off":null,"positive_ignored":%s,"scope":%s,"grace_s":%s,"grace_auto":%s,' \
-          "$([ "$x_ign" = 1 ] && echo true || echo false)" "$(json_str "$x_scope")" "$x_grace" "$([ "$x_auto" = 1 ] && echo true || echo false)"
+        _xf=null
+        case "$x_fill" in ''|*[!0-9]*) ;; *) _xf=$x_fill ;; esac
+        _xa=null
+        [ "$_xf" != null ] && [ "$_xf" != 0 ] && { if [ "$x_fall" = 1 ]; then _xa='"all"'; else _xa='"agents"'; fi; }
+        printf '"off":null,"positive_ignored":%s,"scope":%s,"grace_s":%s,"grace_auto":%s,"default_max_age_s":%s,"default_max_age_scope":%s,' \
+          "$([ "$x_ign" = 1 ] && echo true || echo false)" "$(json_str "$x_scope")" "$x_grace" "$([ "$x_auto" = 1 ] && echo true || echo false)" "$_xf" "$_xa"
       fi
       _xm=null
       case "$x_max" in ''|*[!0-9]*) ;; *) _xm=$x_max ;; esac
@@ -2298,7 +2335,7 @@ policy_path_report() {
   fi
   printf 'pagespeed-doctor %s -- %s %s: DaemonHtmlCachePolicy for %s\n\n' "$DOCTOR_VERSION" "$SERVER" \
     "${SERVER_VERSION:-?}" "$(printf '%s' "$OPT_POLICY_PATH" | tr -d '\000-\037\177')"
-  while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n; do
+  while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n x_fill x_fall; do
     # Names and keys from the configuration files reach a terminal: no
     # control characters.
     x_vh=$(printf '%s' "$x_vh" | tr -d '\000-\037\177')
@@ -2322,7 +2359,17 @@ policy_path_report() {
         printf '    resolved: scope %s, %s' "$x_scope" "$_g"
         case "$x_max" in 0) ;; ''|*[!0-9]*) ;; *) printf ', never served past DaemonHtmlCacheMaxAge %s s' "$x_max" ;; esac
         printf '\n'
-        [ "$x_ign" = 1 ] && printf '    the path holds ; or \\, so the rule'"'"'s grace= and scope= are ignored and the virtual host'"'"'s values apply\n'
+        case "$x_fill" in
+          0) printf '    default-max-age=0: no default lifetime for pages the origin sent no caching header for (DaemonHtmlCacheAgentDefaultMaxAge included)\n' ;;
+          ''|*[!0-9]*) ;;
+          *)
+            _fa="agents only"; [ "$x_fall" = 1 ] && _fa="every visitor"
+            printf '    default-max-age=%s: pages the origin sent no caching header for are stored with this lifetime' "$x_fill"
+            case "$x_max" in 0) ;; ''|*[!0-9]*) ;; *) [ "$x_fill" -gt "$x_max" ] && printf ' (capped at %s s)' "$x_max" ;; esac
+            printf ' and answered to %s\n' "$_fa"
+            ;;
+        esac
+        [ "$x_ign" = 1 ] && printf '    the path holds ; or \\, so the rule'"'"'s default-max-age=, grace= and scope= are ignored and the virtual host'"'"'s values apply\n'
         ;;
     esac
     case "$x_mode" in
