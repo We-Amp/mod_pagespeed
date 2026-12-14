@@ -172,6 +172,14 @@ void CssInlineFilter::EndElementImpl(HtmlElement* element) {
       return;
     }
 
+    // A disabled stylesheet does not apply until a script enables it, and
+    // <style> has no disabled attribute: once inlined, it would always apply.
+    if (element->FindAttribute(HtmlName::kDisabled) != nullptr) {
+      driver()->InsertDebugComment(
+          "CSS not inlined because of the disabled attribute", element);
+      return;
+    }
+
     // Only inline if the media type affects "screen".  We don't inline other
     // types since they're very unlikely to change the initial page view, and
     // inlining them would actually slow down the 99% case of "screen".

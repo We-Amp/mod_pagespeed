@@ -442,9 +442,14 @@ TEST_F(StripSubresourceHintsFilterTestRewriteLevelCoreFilters, MultiResource) {
 }
 
 // modulepreload hints are stripped only for modules the previous request
-// recorded as rewritten (the dependency data collected for hinting).
+// recorded under a rewritten (.pagespeed.) URL (the dependency data collected
+// for hinting). rewrite_javascript and extend_cache no longer rename module
+// scripts, so a module that only they would touch keeps its hint; the strip
+// still applies to a module the page itself loads under a .pagespeed. URL.
 class StripModulePreloadTest : public RewriteTestBase {
  protected:
+  static constexpr char kRewrittenEntry[] = "entry.js.pagespeed.jm.0.js";
+
   void SetUp() override {
     RewriteTestBase::SetUp();
     options()->EnableFilter(RewriteOptions::kHintPreloadSubresources);
@@ -461,19 +466,14 @@ class StripModulePreloadTest : public RewriteTestBase {
   }
 
   // Call after the test's option changes: freezes the options, then records
-  // entry.js as a module script the way a first request would.
-  void Record() {
+  // the module script `src` the way a first request would. The first request
+  // has no record yet, so its modulepreload hint stays, and the module's src
+  // is never renamed.
+  void Record(StringPiece src) {
     rewrite_driver()->AddFilters();
-    // The first request has no record yet, so its modulepreload hint stays.
-    ValidateExpected("record",
-                     "<link rel=modulepreload href=entry.js>"
-                     "<script type=module src=entry.js></script>",
-                     options()->js_preserve_urls()
-                         ? "<link rel=modulepreload href=entry.js>"
-                           "<script type=module src=entry.js></script>"
-                         : "<link rel=modulepreload href=entry.js>"
-                           "<script type=module "
-                           "src=entry.js.pagespeed.jm.0.js></script>");
+    ValidateNoChanges("record", StrCat("<link rel=modulepreload href=entry.js>"
+                                       "<script type=module src=",
+                                       src, "></script>"));
     ResetDriver();
   }
 
@@ -492,52 +492,61 @@ class StripModulePreloadTest : public RewriteTestBase {
   PropertyPage* page_;
 };
 
+TEST_F(StripModulePreloadTest, UnrenamedEntryPreloadKept) {
+  // The entry keeps its URL, so its modulepreload hint stays valid and is
+  // kept on the next request, as is the chunk's.
+  Record("entry.js");
+  ValidateNoChanges("entry_and_chunk",
+                    "<link rel=modulepreload href=entry.js>"
+                    "<link rel=modulepreload href=chunk.js>"
+                    "<script type=module src=entry.js></script>");
+}
+
 TEST_F(StripModulePreloadTest, RecordedEntryStrippedChunkKept) {
-  Record();
-  ValidateExpected(
-      "entry_and_chunk",
-      "<link rel=modulepreload href=entry.js>"
-      "<link rel=modulepreload href=chunk.js>"
-      "<script type=module src=entry.js></script>",
-      "<link rel=modulepreload href=chunk.js>"
-      "<script type=module src=entry.js.pagespeed.jm.0.js></script>");
+  Record(kRewrittenEntry);
+  ValidateExpected("entry_and_chunk",
+                   StrCat("<link rel=modulepreload href=entry.js>"
+                          "<link rel=modulepreload href=chunk.js>"
+                          "<script type=module src=",
+                          kRewrittenEntry, "></script>"),
+                   StrCat("<link rel=modulepreload href=chunk.js>"
+                          "<script type=module src=",
+                          kRewrittenEntry, "></script>"));
 }
 
 TEST_F(StripModulePreloadTest, UpperCaseRelAndAsStripped) {
-  Record();
+  Record(kRewrittenEntry);
   ValidateExpected(
       "upper_case",
-      "<link REL=MODULEPRELOAD AS=SCRIPT href=entry.js>"
-      "<script type=module src=entry.js></script>",
-      "<script type=module src=entry.js.pagespeed.jm.0.js></script>");
+      StrCat("<link REL=MODULEPRELOAD AS=SCRIPT href=entry.js>"
+             "<script type=module src=",
+             kRewrittenEntry, "></script>"),
+      StrCat("<script type=module src=", kRewrittenEntry, "></script>"));
 }
 
 TEST_F(StripModulePreloadTest, NonScriptAsKept) {
-  Record();
-  ValidateExpected(
-      "as_worker",
-      "<link rel=modulepreload as=worker href=entry.js>"
-      "<script type=module src=entry.js></script>",
-      "<link rel=modulepreload as=worker href=entry.js>"
-      "<script type=module src=entry.js.pagespeed.jm.0.js></script>");
+  Record(kRewrittenEntry);
+  ValidateNoChanges("as_worker",
+                    StrCat("<link rel=modulepreload as=worker href=entry.js>"
+                           "<script type=module src=",
+                           kRewrittenEntry, "></script>"));
 }
 
 TEST_F(StripModulePreloadTest, OtherOriginKept) {
-  Record();
-  ValidateExpected(
+  Record(kRewrittenEntry);
+  ValidateNoChanges(
       "other_origin",
-      "<link rel=modulepreload href=http://www.example.com/entry.js>"
-      "<script type=module src=entry.js></script>",
-      "<link rel=modulepreload href=http://www.example.com/entry.js>"
-      "<script type=module src=entry.js.pagespeed.jm.0.js></script>");
+      StrCat("<link rel=modulepreload href=http://www.example.com/entry.js>"
+             "<script type=module src=",
+             kRewrittenEntry, "></script>"));
 }
 
 TEST_F(StripModulePreloadTest, PreserveJsUrlsKept) {
   options()->set_js_preserve_urls(true);
-  Record();
-  ValidateNoChanges("preserve",
-                    "<link rel=modulepreload href=entry.js>"
-                    "<script type=module src=entry.js></script>");
+  Record(kRewrittenEntry);
+  ValidateNoChanges("preserve", StrCat("<link rel=modulepreload href=entry.js>"
+                                       "<script type=module src=",
+                                       kRewrittenEntry, "></script>"));
 }
 
 }  // namespace net_instaweb

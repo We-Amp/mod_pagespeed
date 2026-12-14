@@ -121,7 +121,7 @@ class InflatingFetchTest : public testing::Test {
   InflatingFetchTest()
       : inflating_fetch_(nullptr),
         gzipped_data_(reinterpret_cast<const char*>(kGzippedData),
-                      STATIC_STRLEN(kGzippedData)),
+                      sizeof(kGzippedData)),
         thread_system_(Platform::CreateThreadSystem()) {}
 
   void SetUp() override {
@@ -205,6 +205,94 @@ TEST_F(InflatingFetchTest, AutoInflateUpToLimit) {
   EXPECT_EQ(kTestLimit, counting_fetch_->bytes());
   EXPECT_TRUE(counting_fetch_->done());
   EXPECT_TRUE(counting_fetch_->success());
+}
+
+// Writes `body` as a gzipped response, in `writes` pieces, and finishes the
+// fetch as the fetcher would for a response that arrived whole.
+void InflatingFetchTestWriteGzipped(InflatingFetch* fetch, StringPiece body,
+                                    int writes, MessageHandler* handler) {
+  fetch->response_headers()->Add(HttpAttributes::kContentEncoding,
+                                 HttpAttributes::kGzip);
+  fetch->response_headers()->SetStatusAndReason(HttpStatus::kOK);
+  size_t piece = (body.size() + writes - 1) / writes;
+  for (size_t pos = 0; pos < body.size(); pos += piece) {
+    fetch->Write(body.substr(pos, piece), handler);
+  }
+  fetch->Done(true);
+}
+
+// The gzip trailer: CRC32 of the data, then its size (ISIZE), 4 bytes each.
+const size_t kGzipTrailerSize = 8;
+
+// A gzipped body that stops before the end of the compressed stream fails the
+// fetch, so what was inflated is not taken for the whole resource.
+TEST_F(InflatingFetchTest, AutoInflateTruncatedMidStream) {
+  StringPiece truncated =
+      gzipped_data_.substr(0, gzipped_data_.size() - kGzipTrailerSize - 2);
+  InflatingFetchTestWriteGzipped(inflating_fetch_, truncated, 1,
+                                 &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+TEST_F(InflatingFetchTest, AutoInflateMissingTrailer) {
+  StringPiece truncated =
+      gzipped_data_.substr(0, gzipped_data_.size() - kGzipTrailerSize);
+  InflatingFetchTestWriteGzipped(inflating_fetch_, truncated, 2,
+                                 &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+TEST_F(InflatingFetchTest, AutoInflateBadCrc) {
+  GoogleString body(gzipped_data_.data(), gzipped_data_.size());
+  body[body.size() - kGzipTrailerSize] ^= 0x01;
+  InflatingFetchTestWriteGzipped(inflating_fetch_, body, 1, &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+TEST_F(InflatingFetchTest, AutoInflateBadSize) {
+  GoogleString body(gzipped_data_.data(), gzipped_data_.size());
+  body[body.size() - 4] ^= 0x01;
+  InflatingFetchTestWriteGzipped(inflating_fetch_, body, 1, &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+// A body of two gzip members fails the fetch rather than being cut to the
+// first, whether the second arrives in the same write or a later one.
+TEST_F(InflatingFetchTest, AutoInflateMultiMemberOneWrite) {
+  InflatingFetchTestWriteGzipped(inflating_fetch_,
+                                 StrCat(gzipped_data_, gzipped_data_), 1,
+                                 &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+TEST_F(InflatingFetchTest, AutoInflateMultiMemberTwoWrites) {
+  InflatingFetchTestWriteGzipped(inflating_fetch_,
+                                 StrCat(gzipped_data_, gzipped_data_), 2,
+                                 &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_FALSE(mock_fetch_->success());
+}
+
+// A valid body written in pieces inflates as before.
+TEST_F(InflatingFetchTest, AutoInflateValidInPieces) {
+  InflatingFetchTestWriteGzipped(inflating_fetch_, gzipped_data_, 5,
+                                 &message_handler_);
+  EXPECT_EQ(kClearData, mock_fetch_->buffer());
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_TRUE(mock_fetch_->success());
+}
+
+// A response that says gzip but carries no body (a HEAD, a 304) is fine.
+TEST_F(InflatingFetchTest, AutoInflateNoBody) {
+  InflatingFetchTestWriteGzipped(inflating_fetch_, StringPiece(), 1,
+                                 &message_handler_);
+  EXPECT_TRUE(mock_fetch_->done());
+  EXPECT_TRUE(mock_fetch_->success());
 }
 
 // Tests that if we ask for clear text but get a properly compressed buffer,
@@ -450,6 +538,23 @@ TEST(StaticInflatingFetchTest, UncompressValueStopsAtLimit) {
   HTTPValue uncompressed_value;
   EXPECT_FALSE(InflatingFetch::UnGzipValueIfCompressed(
       compressed_value, &headers, &uncompressed_value, &handler, kTestLimit));
+  EXPECT_TRUE(uncompressed_value.Empty());
+  EXPECT_TRUE(headers.IsGzipped());
+}
+
+// Tests that a value whose compressed body stops early is left compressed.
+TEST(StaticInflatingFetchTest, UncompressTruncatedValueFails) {
+  GoogleMessageHandler handler;
+  GoogleString gzipped = GzippedBlanks(1000);
+  gzipped.resize(gzipped.size() - kGzipTrailerSize);
+  HTTPValue compressed_value;
+  compressed_value.Write(gzipped, &handler);
+  ResponseHeaders headers;
+  headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+  compressed_value.SetHeaders(&headers);
+  HTTPValue uncompressed_value;
+  EXPECT_FALSE(InflatingFetch::UnGzipValueIfCompressed(
+      compressed_value, &headers, &uncompressed_value, &handler));
   EXPECT_TRUE(uncompressed_value.Empty());
   EXPECT_TRUE(headers.IsGzipped());
 }
