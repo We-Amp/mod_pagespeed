@@ -178,6 +178,9 @@ VHOST_KNOBS = frozenset(
         # answers 204 without the rewriter (its latency probe).
         "serve_read_delay_ms",
         "probe_204",
+        # DaemonHtmlCachePolicy: each line (a pattern and its keys) written
+        # in order at the row's server or virtual host.
+        "policy_rules",
         # nginx: the row's pages come through proxy_cache, its entries kept
         # one second, so a response may be one nginx answered from its cache:
         # {"use_stale": true} answers stale when the origin fails or while
@@ -353,6 +356,10 @@ EXPECT_KEYS = frozenset(
         # lines contain the text; every text of a list appears.
         "log_count",
         "log_contains",
+        # HTML cache decision-log lines written from the step's request on:
+        # each object names fields one line must hold (a value starting
+        # with "~" is a regular expression the field must match in full).
+        "decision_lines",
         # The body's credential-hash field is the one the origin mints for
         # this identity (daemon_html_m2_ops.IDENTITIES).
         "body_cred_identity",
@@ -378,7 +385,45 @@ TOKEN_BINDING_KEYS = frozenset(
 # case-insensitively and whitespace around a comma ignored (a server may join
 # list tokens with "," alone: RFC 9110 5.6.1).
 HEADER_EXPECT_KEYS = frozenset(["count", "value", "contains", "lacks", "tokens"])
-MODES = frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
+# How long a step waits for its decision lines: the log is written off the
+# request path.
+DECISION_WAIT_S = 10.0
+
+
+def decision_line_matches(fields: Dict[str, object], spec: Dict[str, str]) -> bool:
+    for name, want in spec.items():
+        got = fields.get(name)
+        if got is None:
+            return False
+        got = str(got)
+        if want.startswith("~"):
+            if re.fullmatch(want[1:], got) is None:
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def decision_line_failures(provider, specs: List[Dict[str, str]], since_ms: int) -> List[str]:
+    """The specs no decision line written at or after since_ms meets."""
+    deadline = time.time() + DECISION_WAIT_S
+    while True:
+        lines = []
+        for raw in provider.decision_lines():
+            try:
+                fields = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(fields, dict) and int(fields.get("ts_ms", 0) or 0) >= since_ms:
+                lines.append(fields)
+        missing = [s for s in specs if not any(decision_line_matches(f, s) for f in lines)]
+        if not missing or time.time() >= deadline:
+            return [f"no decision line holds {s!r} (lines: {lines[-6:]!r})"[:1200]
+                    for s in missing]
+        time.sleep(0.5)
+
+
+MODES =frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
 
 # The mode a row may run in only as a mode-audit rerun (mode_audit_rows); a
 # row of the table that names it is a pending row.
@@ -643,6 +688,10 @@ class Provider(abc.ABC):
         """The lines the server's error log gained since setup."""
         raise ProviderUnsupported("no error log")
 
+    def decision_lines(self) -> List[str]:
+        """Every line of the HTML cache decision logs under the row's LogDir."""
+        raise ProviderUnsupported("no decision log")
+
     # ---- the stored-page read queue (a port that reads off its event loop)
 
     #: How many stored-page reads one server process holds pending before it
@@ -798,9 +847,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 167
-LIVE_ROWS_PENDING = 195
+LIVE_ROWS_PENDING = 210
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 356
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 371
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -1252,6 +1301,12 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
             not isinstance(expect["log_contains"], list) or not expect["log_contains"]
             or not all(isinstance(t, str) and t for t in expect["log_contains"])):
         errors.append(f"{rid}: {where} log_contains is a list of texts")
+    if "decision_lines" in expect and (
+            not isinstance(expect["decision_lines"], list) or not expect["decision_lines"]
+            or not all(isinstance(o, dict) and o
+                       and all(isinstance(k, str) and isinstance(v, str) for k, v in o.items())
+                       for o in expect["decision_lines"])):
+        errors.append(f"{rid}: {where} decision_lines is a list of field objects")
     if "body_cred_identity" in expect and expect["body_cred_identity"] not in m2.IDENTITIES:
         errors.append(f"{rid}: {where} body_cred_identity is one of "
                       f"{', '.join(m2.IDENTITIES)}")
@@ -1770,6 +1825,7 @@ class RowRunner:
                                       f"{expect['origin_requests_delta']}")
             return
         origin_before = len(self.provider.origin_requests())
+        self._step_start_ms = int(time.time() * 1000)
         # The class counters around the one request, after the pre ops.
         class_before = (m2.agent_class_counters(self.provider)
                         if "agent_class_once" in expect else None)
@@ -2051,6 +2107,10 @@ class RowRunner:
             for text in expect.get("log_contains", []):
                 if not any(text in line for line in lines):
                     fail(f"no error log line contains {text!r}")
+        if "decision_lines" in expect:
+            for spec in decision_line_failures(self.provider, expect["decision_lines"],
+                                               getattr(self, "_step_start_ms", 0)):
+                fail(spec)
         if "content_type" in expect:
             want = expect["content_type"]
             got = r.lines("Content-Type")
