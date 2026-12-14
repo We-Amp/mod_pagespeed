@@ -25,7 +25,8 @@
 #   (d) in a workflow_call workflow every runs-on is either a hosted label
 #       (ubuntu-latest, ubuntu-24.04, ubuntu-24.04-arm, windows-2022,
 #       macos-15, macos-latest) or exactly the fork/Dependabot routing
-#       expression with a fleet class (fleet-heavy, fleet-heavy-fast,
+#       expression with a fleet class (fleet-heavy, fleet-heavy-fast
+#       (never in pipeline-pr.yml: the full and nightly tiers only),
 #       fleet-light, fleet-light-native, fleet-windows, fleet-iis,
 #       fleet-hyperv), or the switch routing expression, which also sends
 #       the job to the hosted side while the FLEET_ENABLED variable is
@@ -892,6 +893,9 @@ EOT
       { [ "${kind}" = "KEY" ] && [ "${key}" = "runs-on" ]; } || continue
       if [ -z "${val}" ]; then
         err "${wf}:${lineno}: multi-line runs-on is not supported by this gate (job '${job}')"
+      elif [ "${PR_WF}" = 1 ] && [[ "${val}" == *"'fleet-heavy-fast'"* ]]; then
+        # The long-job runner subset is for the full and nightly tiers only.
+        err "${wf}:${lineno}: job '${job}' names the fleet-heavy-fast class, which pipeline-pr.yml may not use; it is reserved for the long jobs of the full and nightly tiers (rule d)"
       elif [ "${PR_WF}" = 1 ] && { is_fleet_route "${val}" || is_fleet_switch_route "${val}"; }; then
         err "${wf}:${lineno}: runs-on '${val}' is the routing expression without the queue route term; pipeline-pr.yml requires the queue routing expression (rule d)"
       elif ! is_hosted_label "${val}" && ! is_fleet_route "${val}" && ! is_fleet_switch_route "${val}" \
