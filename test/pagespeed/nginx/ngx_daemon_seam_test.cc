@@ -469,6 +469,43 @@ TEST_F(NgxDaemonSeamTest, TheVolumeHandleOpensOnlyInAServingProcess) {
       << "RecordCacheAtWorkerStart() is not gated to a serving process";
 }
 
+TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersStartOnlyInAServingProcess) {
+  // init_process also runs in nginx's cache manager and cache loader, which
+  // serve no request and leave through exit(0) without exit_process; a
+  // key-directory warmer there fetches for nothing and is never stopped in
+  // order.  Both warmer starts sit inside one serving-process block, and no
+  // other start exists in the hook.
+  const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
+  const size_t fn = cc.find("ngx_int_tps_init_child_process(");
+  ASSERT_NE(GoogleString::npos, fn)
+      << "ps_init_child_process was renamed; this pin needs updating";
+  const size_t gated = cc.find(
+      "if(ngx_process==NGX_PROCESS_WORKER||ngx_process==NGX_PROCESS_SINGLE){"
+      "if(opt!=nullptr&&opt->web_bot_auth()){MaybeStartKeyDirectoryWarmer(",
+      fn);
+  EXPECT_NE(GoogleString::npos, gated)
+      << "the Web Bot Auth key-directory warmer is not gated to a serving "
+         "process";
+  const size_t rsl = cc.find(
+      "&warmer_seen);}if(opt!=nullptr&&opt->rsl_cap_enforcement()){"
+      "MaybeStartKeyDirectoryWarmer(",
+      fn);
+  EXPECT_NE(GoogleString::npos, rsl)
+      << "the RSL key-directory warmer no longer follows the Web Bot Auth "
+         "one inside the serving-process block";
+  const size_t fn_end = cc.find("}//namespacenet_instaweb", fn);
+  ASSERT_NE(GoogleString::npos, fn_end);
+  int calls = 0;
+  for (size_t at = cc.find("MaybeStartKeyDirectoryWarmer(", fn);
+       at != GoogleString::npos && at < fn_end;
+       at = cc.find("MaybeStartKeyDirectoryWarmer(", at + 1)) {
+    ++calls;
+  }
+  EXPECT_EQ(2, calls) << "a key-directory warmer start was added or removed "
+                         "in ps_init_child_process; gate it to a serving "
+                         "process and update this pin";
+}
+
 TEST_F(NgxDaemonSeamTest, TheMasterNeverOpensTheVolumeHandle) {
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
   const size_t fn = cc.find("ngx_int_tps_init_module(");

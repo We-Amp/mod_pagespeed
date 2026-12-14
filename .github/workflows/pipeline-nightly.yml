@@ -4473,7 +4473,26 @@ jobs:
           echo "REPO_CACHE_DIR=${CACHE_ROOT}" >> "$GITHUB_ENV"
 
       - name: Build the Envoy filter and run its tests
+        env:
+          # The C/C++ targets the filter links, for the report below.
+          ENVOY_FILTER_DEPS_OUT: /workspace/.envoy-filter-deps.txt
         run: bash tools/ci/envoy-filter-build.sh
+
+      # Report only: the OSV.dev records of the external repositories the
+      # filter links (tools/dependency/envoy_filter_deps.py), on the job
+      # summary. Envoy's module graph is not in the SBOM or the pull-request
+      # CVE gate; this lists what it would find. Never fails the job.
+      - name: Envoy filter dependency advisories (report only)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/dependency/envoy_filter_deps.py \
+            --labels "${GITHUB_WORKSPACE}/.envoy-filter-deps.txt" \
+            --markdown "${RUNNER_TEMP}/envoy-filter-deps.md"
+          cat "${RUNNER_TEMP}/envoy-filter-deps.md" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------
   # IIS installer build under Windows PowerShell 5.1. The release lane builds

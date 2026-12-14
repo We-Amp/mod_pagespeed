@@ -1748,10 +1748,17 @@ void HtmlLexer::Parse(const char* text, int size) {
     // tag name, multi-GB <textarea>).  This ceiling is unconditional --
     // it applies even when no size_limit_ is configured.  10MB is
     // generous; legitimate HTML tokens are rarely larger than a few KB.
+    // Past it, the token read so far and the rest of the document are
+    // passed through as text, so the page is served whole, unoptimized
+    // from that token on.
     if (token_.size() > kMaxTokenSize || attr_value_.size() > kMaxTokenSize ||
         literal_.size() > kMaxTokenSize || attr_name_.size() > kMaxTokenSize) {
-      size_limit_exceeded_ = true;
-      skip_parsing_ = true;
+      html_parse_->Warning(id_.c_str(), line_,
+                           "HTML from a token over %zu bytes is served "
+                           "unoptimized",
+                           kMaxTokenSize);
+      PassThroughFromMidToken();
+      PassThrough(text + i, size - i);
       return;
     }
 
@@ -2260,6 +2267,13 @@ void HtmlLexer::NoteTextElementsAfterEndTag(StringPiece name) {
 }
 
 void HtmlLexer::PassThroughFromHiddenEndTag() {
+  PassThroughFromMidToken();
+  html_parse_->Info(id_.c_str(), line_,
+                    "HTML is served unoptimized from a noscript, noembed or "
+                    "noframes end tag inside other markup");
+}
+
+void HtmlLexer::PassThroughFromMidToken() {
   passing_through_ = true;
   if (!pending_literal_close_.empty()) {
     // In the attributes of a literal element's end tag: that end tag goes
@@ -2291,9 +2305,6 @@ void HtmlLexer::PassThroughFromHiddenEndTag() {
   discard_until_start_state_for_error_recovery_ = false;
   script_escape_state_ = HtmlCommentEscapeState::kNone;
   state_ = START;
-  html_parse_->Info(id_.c_str(), line_,
-                    "HTML is served unoptimized from a noscript, noembed or "
-                    "noframes end tag inside other markup");
 }
 
 bool HtmlLexer::FormStartTagIgnored() const {

@@ -333,6 +333,11 @@ class HtmlLexer {
   // out as text with the rest, so no filter sees it as a comment, an element
   // or the text of a literal element, which is closed without an end tag.
   void PassThroughFromHiddenEndTag();
+  // Starts passing the input through from the middle of the token being
+  // read, as PassThroughFromHiddenEndTag() does: the bytes of that token,
+  // in literal_, go out as text with the rest of the input, and a literal
+  // element being read is closed without an end tag.
+  void PassThroughFromMidToken();
   // Closes the literal element whose end tag had attributes, at the '>' that
   // ends them (or at the end of the input).
   void EmitPendingLiteralClose();

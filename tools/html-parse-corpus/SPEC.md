@@ -235,7 +235,12 @@ flags <FLAGS>
   `DocType::DocTypeEnum` is private; the probe maps via the public static
   `DocType` constants, with `OTHER_XHTML` as the elimination fallback.)
 - `<FLAGS>`: `none`, or `size-limit-exceeded` when the parser reported its
-  size/token ceiling tripped (1.15: `HtmlParse::size_limit_exceeded()`).
+  configured parse-size limit exceeded (1.15:
+  `HtmlParse::size_limit_exceeded()`). The probe sets no such limit (§2), so
+  corpus inputs record `none`. The 10 MB token ceiling has no flag of its
+  own: once one token passes it, the bytes of that token read so far and
+  the rest of the input are emitted as text, the elements still open are
+  closed as unclosed, and nothing of the input is dropped.
 
 The nesting cap (`kMaxNestingDepth = 512`) has no flag of its own. A start
 tag that would open element number 513 does not create an element: that tag
