@@ -1228,6 +1228,29 @@ jobs:
           fi
           bazel --version
           bash tools/ci/check-bazel-version.sh
+      # Keep the module archives between runs so a transient download error
+      # does not fail the check. Every archive is verified against the
+      # integrity hash in the lock or the registry, so a stale or poisoned
+      # entry fails closed; a pull request's cache cannot write to the default
+      # branch's scope.
+      - name: Restore the Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo-lockcheck
+          key: bzlmod-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            bzlmod-repo-${{ runner.os }}-
+      # The home bazelrc is read after the workspace one, so every bazel
+      # command in this job uses the cached directory. Bazel 9 turns the repo
+      # contents cache on by default, under --repository_cache; keep it off so
+      # the cached directory holds only hash-verified archives (a no-op on
+      # 8.8.1, where it is off by default).
+      - name: Point Bazel at the repository cache
+        run: |
+          {
+            echo "common --repository_cache=${HOME}/.cache/bazel-repo-lockcheck"
+            echo "common --repo_contents_cache="
+          } >> "${HOME}/.bazelrc"
       # Resolve the module graph in update mode, then fail if that changed the
       # committed lock. The regenerated lock is uploaded so it can be committed
       # without a local Bazel.
