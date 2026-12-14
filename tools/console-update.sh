@@ -9,7 +9,9 @@
 # pagespeed/system/console/admin_console.html and admin_console.html.srchash
 # (the srchash is one line and the bundle embeds a `git describe` stamp). This
 # script does the merge, takes master's copy of those two files, rebuilds the
-# bundle with build.sh and commits the result. It is a MERGE, never a rebase:
+# bundle with build.sh and commits the result. On a clean merge it rebuilds only
+# when the committed srchash no longer matches the merged sources, so re-running
+# it is a no-op. It is a MERGE, never a rebase:
 # pushed history is not rewritten. It is not wired into CI.
 #
 # Usage: tools/console-update.sh
@@ -29,16 +31,16 @@ die() { echo "console-update: $*" >&2; exit 1; }
 
 branch="$(git branch --show-current)"
 [ -n "$branch" ] || die "not on a branch (detached HEAD); check out a branch first."
-[ -z "$(git status --porcelain --untracked-files=no)" ] \
-  || die "working tree is dirty; commit or discard your changes first."
 [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ] \
   || die "a merge is already in progress; finish or abort it first."
+[ -z "$(git status --porcelain --untracked-files=no)" ] \
+  || die "working tree is dirty; commit or discard your changes first."
 
 build_console() {
   if [ -n "${CONSOLE_BUILD_CMD:-}" ]; then
     (cd "$TOP/$CONSOLE_REL" && bash -c "$CONSOLE_BUILD_CMD")
   else
-    command -v pnpm >/dev/null 2>&1 || die "pnpm not found; run 'corepack enable' first."
+    command -v pnpm >/dev/null 2>&1 || { echo "pnpm not found; run 'corepack enable' first." >&2; return 1; }
     (cd "$TOP/$CONSOLE_REL" && pnpm install --frozen-lockfile && bash ./build.sh)
   fi
 }
@@ -47,10 +49,16 @@ build_console() {
 # "-dirty" while a merge is in progress, so this only runs after the merge
 # commit exists.
 rebuild_and_commit() {
-  build_console
+  local merged
+  merged="$(git rev-parse --short HEAD)"
+  if ! build_console; then
+    echo "console-update: merge committed as $merged; build failed;" >&2
+    echo "  restore with: git checkout -- $BUNDLE $SRCHASH" >&2
+    echo "  then fix the build and re-run this script." >&2
+    exit 1
+  fi
   if [ -n "$(git status --porcelain --untracked-files=no -- "$BUNDLE" "$SRCHASH")" ]; then
-    git add -- "$BUNDLE" "$SRCHASH"
-    git commit -q -m "chore(console): rebuild bundle after merging master"
+    git commit -q -m "chore(console): rebuild bundle after merging master" -- "$BUNDLE" "$SRCHASH"
     echo "console-update: committed rebuilt bundle."
   else
     echo "console-update: bundle already up to date."
@@ -58,20 +66,10 @@ rebuild_and_commit() {
 }
 
 git fetch origin master
-base="$(git merge-base HEAD origin/master)"
-
-# Console sources (everything except the two generated files) changed on either side?
-sources_changed() {
-  [ -n "$(git diff --name-only "$base" HEAD -- "$CONSOLE_REL" ":(exclude)$BUNDLE" ":(exclude)$SRCHASH"; \
-          git diff --name-only "$base" origin/master -- "$CONSOLE_REL" ":(exclude)$BUNDLE" ":(exclude)$SRCHASH")" ]
-}
-need_rebuild=0
-sources_changed && need_rebuild=1
-
-if git merge --no-edit origin/master; then
-  echo "console-update: merge is clean."
-else
-  conflicts="$(git diff --name-only --diff-filter=U)"
+if ! git merge --no-edit FETCH_HEAD; then
+  [ -f "$(git rev-parse --git-path MERGE_HEAD)" ] \
+    || die "merge did not start; see git's message above."
+  conflicts="$(git diff --name-only --diff-filter=U)" || die "could not list conflicts."
   other="$(printf '%s\n' "$conflicts" | grep -vxF -e "$BUNDLE" -e "$SRCHASH" || true)"
   if [ -n "$other" ]; then
     echo "console-update: merge stopped with conflicts that need a manual resolution:" >&2
@@ -84,13 +82,18 @@ else
   git checkout --theirs -- "$BUNDLE" "$SRCHASH"
   git add -- "$BUNDLE" "$SRCHASH"
   git commit --no-edit -q
-  need_rebuild=1
-fi
-
-if [ "$need_rebuild" = 1 ]; then
   rebuild_and_commit
 else
-  echo "console-update: no console source changes on either side; not rebuilding."
+  # Clean merge, fast-forward or already up to date: rebuild only when the
+  # committed hash no longer matches the merged sources.
+  expected="$(cat "$SRCHASH")"
+  actual="$(bash "$CONSOLE_REL/console-srchash.sh")" || die "console-srchash.sh failed."
+  if [ "$expected" != "$actual" ]; then
+    echo "console-update: console sources changed; rebuilding."
+    rebuild_and_commit
+  else
+    echo "console-update: bundle matches the merged sources; not rebuilding."
+  fi
 fi
 
 echo "console-update: running the drift check."
