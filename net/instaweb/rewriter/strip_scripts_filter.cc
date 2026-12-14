@@ -33,13 +33,11 @@ StripScriptsFilter::~StripScriptsFilter() {}
 void StripScriptsFilter::EndElement(HtmlElement* element) {
   // Inside a noscript, noembed or noframes element, browsers may read the
   // content as text; it is left as it is there.
-  // A script closed without an end tag where the rest of the page is passed
-  // through has its text and end tag in that text; it is kept, so that text
-  // is not served as page content.
+  // A script whose text is in the passed-through rest of the page is kept,
+  // so that text is not served as page content.
   if (element->keyword() == HtmlName::kScript &&
       NearestSometimesLiteralAncestor(element) == nullptr &&
-      !(element->style() == HtmlElement::UNCLOSED &&
-        html_parse_->passing_through())) {
+      !html_parse_->IsPassedThroughElement(element)) {
     html_parse_->DeleteNode(element);
   }
 }

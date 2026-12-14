@@ -870,6 +870,13 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
     return;
   }
 
+  // A script whose text is in the passed-through rest of the page is a
+  // barrier: replacing it would leave that text as page content.
+  if (driver()->IsPassedThroughElement(element)) {
+    NextCombination();
+    return;
+  }
+
   // An inline script.
   if (src == nullptr || src->DecodedValueOrNull() == nullptr) {
     NextCombination();

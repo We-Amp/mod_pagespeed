@@ -3161,14 +3161,28 @@ HtmlNode* RewriteDriver::InsertBoundedDebugComment(StringPiece escaped,
   if (!ReserveDebugOutputBytes(static_cast<int64>(escaped.size()) +
                                kCommentDelimiterBytes)) {
     if (!debug_truncation_noted_.exchange(true)) {
-      InsertNodeAfterNode(
+      InsertDebugCommentNode(
           node, NewCommentNode(node->parent(), DebugTruncatedMessage()));
     }
     return nullptr;
   }
   HtmlNode* comment_node = NewCommentNode(node->parent(), escaped);
-  InsertNodeAfterNode(node, comment_node);
+  InsertDebugCommentNode(node, comment_node);
   return comment_node;
+}
+
+void RewriteDriver::InsertDebugCommentNode(HtmlNode* node, HtmlNode* comment) {
+  // Right after an element whose text is in the passed-through rest of the
+  // page, such as a huge script, the comment would land inside that text;
+  // it goes before the element instead.
+  HtmlElement* element = (node->begin() != node->end())
+                             ? (*node->begin())->GetElementIfStartEvent()
+                             : nullptr;
+  if (element != nullptr && IsPassedThroughElement(element)) {
+    InsertNodeBeforeNode(node, comment);
+  } else {
+    InsertNodeAfterNode(node, comment);
+  }
 }
 
 HtmlNode* RewriteDriver::NewBudgetedDebugCommentNode(StringPiece unescaped) {
