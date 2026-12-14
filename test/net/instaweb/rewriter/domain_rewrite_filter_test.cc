@@ -138,6 +138,67 @@ TEST_F(DomainRewriteFilterTest, IntegrityResourcesStayOnOriginHost) {
   ExpectChange("no_sri", from_css, to_css);
 }
 
+// A preload hint moves to the host its resource is rewritten to, so the
+// browser does not fetch the resource once per host. Plain hyperlinks stay
+// put while rewrite_hyperlinks is off.
+TEST_F(DomainRewriteFilterTest, PreloadFollowsResource) {
+  const GoogleString from_js = StrCat(kFrom1Domain, "app.js");
+  const GoogleString to_js = StrCat(kTo1Domain, "app.js");
+  const GoogleString from_css = StrCat(kFrom1Domain, "a.css");
+  const GoogleString to_css = StrCat(kTo1Domain, "a.css");
+  const GoogleString from_img = StrCat(kFrom1Domain, "a.png");
+  const GoogleString to_img = StrCat(kTo1Domain, "a.png");
+  ValidateExpected("module_and_modulepreload",
+                   StrCat("<link rel=modulepreload href=", from_js,
+                          "><script type=module src=", from_js, "></script>"),
+                   StrCat("<link rel=modulepreload href=", to_js,
+                          "><script type=module src=", to_js, "></script>"));
+  EXPECT_EQ(2, DeltaRewrites());
+  ValidateExpected(
+      "modulepreload_as_script",
+      StrCat("<link rel=modulepreload as=script href=", from_js, ">"),
+      StrCat("<link rel=modulepreload as=script href=", to_js, ">"));
+  ValidateExpected("preload_script",
+                   StrCat("<link rel=preload as=script href=", from_js, ">"),
+                   StrCat("<link rel=preload as=script href=", to_js, ">"));
+  ValidateExpected("preload_style",
+                   StrCat("<link rel=preload as=style href=", from_css, ">"),
+                   StrCat("<link rel=preload as=style href=", to_css, ">"));
+  ValidateExpected("preload_image",
+                   StrCat("<link rel=preload as=image href=", from_img, ">"),
+                   StrCat("<link rel=preload as=image href=", to_img, ">"));
+  EXPECT_EQ(4, DeltaRewrites());
+
+  // Unmapped domains, other destinations and plain hyperlinks stay put.
+  ValidateNoChanges(
+      "modulepreload_other_domain",
+      StrCat("<link rel=modulepreload href=", kOtherDomain, "app.js>"));
+  ValidateNoChanges("preload_font",
+                    StrCat("<link rel=preload as=font href=", kFrom1Domain,
+                           "a.woff2 crossorigin>"));
+  ValidateNoChanges(
+      "modulepreload_worker",
+      StrCat("<link rel=modulepreload as=worker href=", from_js, ">"));
+  ValidateNoChanges("preload_no_as",
+                    StrCat("<link rel=preload href=", from_js, ">"));
+  ValidateNoChanges("hyperlink", StrCat("<a href=", from_js, ">a</a>"));
+  EXPECT_EQ(0, DeltaRewrites());
+}
+
+// A preload carrying integrity= stays on its origin host, like the script or
+// stylesheet it preloads.
+TEST_F(DomainRewriteFilterTest, IntegrityPreloadStaysOnOriginHost) {
+  const GoogleString from_js = StrCat(kFrom1Domain, "app.js");
+  ValidateNoChanges("sri_module_and_modulepreload",
+                    StrCat("<link rel=modulepreload href=", from_js,
+                           " integrity=\"sha384-x\"><script type=module src=",
+                           from_js, " integrity=\"sha384-x\"></script>"));
+  ValidateNoChanges("sri_preload_style",
+                    StrCat("<link rel=preload as=style href=", kFrom1Domain,
+                           "a.css integrity=\"sha384-x\">"));
+  EXPECT_EQ(0, DeltaRewrites());
+}
+
 TEST_F(DomainRewriteFilterTest, RelativeUpReferenceRewrite) {
   ExpectNoChange("subdir/relative", "under_subdir.css");
   ExpectNoChange("subdir/relative", "../under_top.css");

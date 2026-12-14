@@ -381,6 +381,45 @@ void DomainRewriteFilter::ParseSetCookieAttributes(
   } while (pos != StringPiece::npos);
 }
 
+namespace {
+
+// The category of the resource a <link rel=modulepreload> or
+// <link rel=preload as=script|style|image> preloads, so the hint is rewritten
+// to the same host as that resource. kUndefined for anything else.
+semantic_type::Category PreloadCategory(const HtmlElement* element) {
+  if (element->keyword() != HtmlName::kLink) {
+    return semantic_type::kUndefined;
+  }
+  const char* rel = element->AttributeValue(HtmlName::kRel);
+  if (rel == nullptr) {
+    return semantic_type::kUndefined;
+  }
+  const char* as = element->AttributeValue(HtmlName::kAs);
+  StringPieceVector values;
+  SplitStringPieceToVector(rel, " ", &values, true /* skip empty */);
+  for (auto value : values) {
+    if (StringCaseEqual(value, "modulepreload")) {
+      // as defaults to script; module workers are not rewritten.
+      if (as == nullptr || StringCaseEqual(as, "script")) {
+        return semantic_type::kScript;
+      }
+    } else if (StringCaseEqual(value, "preload") && as != nullptr) {
+      if (StringCaseEqual(as, "script")) {
+        return semantic_type::kScript;
+      }
+      if (StringCaseEqual(as, "style")) {
+        return semantic_type::kStylesheet;
+      }
+      if (StringCaseEqual(as, "image")) {
+        return semantic_type::kImage;
+      }
+    }
+  }
+  return semantic_type::kUndefined;
+}
+
+}  // namespace
+
 void DomainRewriteFilter::StartElementImpl(HtmlElement* element) {
   // The base URL is used to rewrite the attribute URL, which is all this
   // method does; if it isn't valid we can't so there's no point in going on.
@@ -401,6 +440,22 @@ void DomainRewriteFilter::StartElementImpl(HtmlElement* element) {
   }
   resource_tag_scanner::UrlCategoryVector attributes;
   resource_tag_scanner::ScanElement(element, options, &attributes);
+  // A preload hint follows its resource to the host it is rewritten to;
+  // otherwise the browser fetches the resource once per host.
+  const semantic_type::Category preload_category = PreloadCategory(element);
+  if (preload_category != semantic_type::kUndefined) {
+    HtmlElement::Attribute* href = element->FindAttribute(HtmlName::kHref);
+    bool scanned = false;
+    for (const auto& attribute : attributes) {
+      scanned = scanned || attribute.url == href;
+    }
+    if (href != nullptr && !href->decoding_error() && !scanned) {
+      resource_tag_scanner::UrlCategoryPair pair;
+      pair.url = href;
+      pair.category = preload_category;
+      attributes.push_back(pair);
+    }
+  }
   bool element_is_embed_or_frame_or_iframe =
       (element->keyword() == HtmlName::kEmbed ||
        element->keyword() == HtmlName::kFrame ||
