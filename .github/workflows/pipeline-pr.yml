@@ -366,6 +366,13 @@ jobs:
           bash tools/ci/release_sha256sums.sh --self-test
           bash tools/ci/release_highlights.sh --self-test
 
+      - name: Lint scope - self-tests
+        if: ${{ !cancelled() }}
+        run: |
+          bash tools/ci/test_lint_scope_expand.sh
+          bash tools/ci/test_lint_select_scope.sh
+          bash tools/ci/test_lint_format_select.sh
+
       - name: Optimizer pin pair guard - self-test
         if: ${{ !cancelled() }}
         run: python3 tools/ci/check_optimizer_pin_pair.py --self-test
@@ -2259,8 +2266,49 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Decide WHAT this run lints (tools/ci/lint-select-scope.sh; self-tested
+      # by tools/ci/test_lint_select_scope.sh). This runs first so that a pull
+      # request with no C/C++ change skips the vendor extract, the image, the
+      # Bazel cache and both containers and still reports success.
+      #   clang-tidy:
+      #   * push to the default branch         -> none   (the whole-tree sweep belongs to the nightly tier;
+      #                                                   clang-format still runs)
+      #   * workflow_dispatch                  -> full   (manual escape hatch)
+      #   * PR or merge group touching the lint config, or a diff that
+      #     cannot be computed                 -> full   (see LINT_TRIGGER_PATHS in the script)
+      #   * PR or merge group touching .cc and/or a header -> scoped (the changed .cc files plus every
+      #                                          .cc that directly includes a changed header;
+      #                                          tools/ci/lint-scope-expand.sh)
+      #   * touching neither .cc nor a header  -> none
+      #   clang-format: the changed C/C++ files on a pull request or merge group; the whole tree on a
+      #   push, a dispatch, a .clang-format change or an uncomputable diff.
+      # A merge group diffs against the group's base commit, so it lints the
+      # same files the pull request did; the whole-tree lint runs in the nightly.
+      - name: Compute lint scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          CHANGED="${RUNNER_TEMP}/lint-changed.txt"
+          : > "${CHANGED}"
+          DIFF_RC=0
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
+            if [ -z "${BASE}" ]; then
+              # An empty base would diff to nothing and read as "nothing to
+              # lint": fail closed to the whole tree instead.
+              DIFF_RC=1
+            else
+              set +e
+              git diff --no-renames --name-status "${BASE}...HEAD" > "${CHANGED}"
+              DIFF_RC=$?
+              set -e
+            fi
+          fi
+          bash tools/ci/lint-select-scope.sh "${GITHUB_EVENT_NAME}" "${CHANGED}" "${DIFF_RC}" \
+            "${GITHUB_WORKSPACE}/.lint-files.txt" "${GITHUB_WORKSPACE}/.lint-headers.txt" \
+            "${GITHUB_WORKSPACE}/.lint-format-files.txt" "${BASE}" >> "${GITHUB_ENV}"
+
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' && env.LINT_MODE != 'none'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2272,7 +2320,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && env.LINT_MODE != 'none'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2281,7 +2329,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && env.LINT_MODE != 'none'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2290,6 +2338,7 @@ jobs:
           }
 
       - name: Ensure the dev image
+        if: env.LINT_NOTHING != 'true'
         run: |
           # Content-hashed tag and a per-host flock around the build
           # (tools/ci/ensure-dev-image.sh). On a hosted runner this builds
@@ -2302,6 +2351,7 @@ jobs:
       # one. The name is suffixed per runner instance (two instances can
       # share one host's home) and is never logged.
       - name: Prepare the per-runner Bazel cache directory
+        if: env.LINT_MODE != 'none'
         run: |
           RUNNER_TAG="${RUNNER_NAME//[^A-Za-z0-9_.-]/_}"
           CACHE_ROOT="${HOME}/.cache/mps-bazel${RUNNER_TAG:+-${RUNNER_TAG}}"
@@ -2311,52 +2361,8 @@ jobs:
           bash "${GITHUB_WORKSPACE}/tools/ci/prune-bazel-disk-cache.sh" "${CACHE_ROOT}/disk" 7d 12G || true
           echo "BAZEL_CACHE_DIR=${CACHE_ROOT}" >> "$GITHUB_ENV"
 
-      # Decide WHICH translation units clang-tidy lints this run:
-      #   * workflow_dispatch                  -> full   (manual escape hatch)
-      #   * PR touching .cc and/or a header    -> scoped (changed .cc + every TU
-      #                                                   that transitively includes
-      #                                                   a changed header)
-      #   * PR touching the lint config itself -> full   (.clang-tidy, lint-scope-expand.sh,
-      #                                                   gen_compilation_database.py; the image recipes
-      #                                                   no longer force it, see the grep below)
-      #   * PR touching neither .cc nor a hdr  -> none   (clang-tidy skipped; clang-format still runs)
-      #   * push to the default branch         -> none   (the whole-tree sweep belongs to the nightly tier)
-      # tools/ci/lint-scope-expand.sh resolves the include graph for the
-      # scoped mode.
-      - name: Compute lint scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: |
-          MODE=none
-          CC_LIST="${GITHUB_WORKSPACE}/.lint-files.txt"
-          HDR_LIST="${GITHUB_WORKSPACE}/.lint-headers.txt"
-          : > "$CC_LIST"
-          : > "$HDR_LIST"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            MODE=full
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
-            CHANGED="${RUNNER_TEMP}/lint-changed.txt"
-            # Deleted files are not lintable.
-            git diff --name-only --diff-filter=d "${BASE}...HEAD" > "${CHANGED}"
-            grep -E '^(base|pagespeed|net)/.*\.cc$' "${CHANGED}" > "$CC_LIST" || true
-            grep -E '^(base|pagespeed|net)/.*\.(h|hpp)$' "${CHANGED}" > "$HDR_LIST" || true
-            # A change to the lint's own configuration can move findings in
-            # every translation unit, so the run lints the whole tree, not
-            # only the diff's translation units. The dev image recipes are
-            # deliberately not on the list: a full lint runs for well over
-            # an hour, which a hosted dependency-update pull request for the
-            # images cannot afford inside the job timeout, and the nightly
-            # full-tree lint is the backstop for image changes.
-            if grep -qxF -e '.clang-tidy' \
-               -e 'tools/ci/lint-scope-expand.sh' -e 'tools/gen_compilation_database.py' \
-               "${CHANGED}"; then
-              MODE=full
-            elif [ -s "$CC_LIST" ] || [ -s "$HDR_LIST" ]; then MODE=scoped; fi
-          fi
-          echo "LINT_MODE=${MODE}" >> "$GITHUB_ENV"
-          echo "lint scope: mode=${MODE}, changed .cc=$(wc -l < "$CC_LIST" | tr -d ' '), changed headers=$(wc -l < "$HDR_LIST" | tr -d ' ')"
-
       - name: clang-tidy (compdb + lint in one container)
+        if: env.LINT_NOTHING != 'true' && env.LINT_MODE != 'none'
         run: |
           # compdb generation and clang-tidy MUST run in the same container:
           # compile_commands.json contains absolute paths to the Bazel
@@ -2461,6 +2467,7 @@ jobs:
             '
 
       - name: clang-format check
+        if: env.LINT_NOTHING != 'true'
         run: |
           docker run --rm --init \
             --user "$(id -u):$(id -g)" \
@@ -2468,17 +2475,17 @@ jobs:
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
+            -e FORMAT_MODE="${FORMAT_MODE:-full}" \
             "${DOCKER_IMAGE}" \
             bash -c '
               set -o pipefail
-              # Skip generated files: they carry a GENERATED banner and follow
-              # the canonical source style. net/instaweb/rewriter/generated/
-              # is data2c output, regenerated wholesale, never hand-formatted.
-              find pagespeed net -type f \
-                \( -name "*.cc" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) \
-                -not -path "pagespeed/iis/*" \
-                -not -path "net/instaweb/rewriter/generated/*" \
-                | xargs -r sh -c "grep -L \"DO NOT EDIT BY HAND\" \"\$@\" || [ \$? -eq 1 ]" sh \
+              # The file selection (exclusions, generated-file skip, and on a
+              # pull request the narrowing to .lint-format-files.txt from the
+              # "Compute lint scope" step) lives in tools/ci/lint-format-select.sh,
+              # which is tested without Docker (test_lint_format_select.sh).
+              # An empty list selects nothing; xargs -r then runs no
+              # clang-format. A missing list fails the step.
+              bash tools/ci/lint-format-select.sh \
                 | xargs -r clang-format-20 --dry-run --Werror
             '
 
