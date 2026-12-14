@@ -1115,8 +1115,14 @@ void HttpPageSpeedDecoderFilter::sendReply(
     // Note: Security headers are NOT added for HTML rewrites (user-facing content).
     // Only admin endpoints should have restrictive security headers.
 
-    // Update content-length for the rewritten body.
-    stored_response_headers_->setContentLength(body.size());
+    // Update content-length for the rewritten body.  A response that ends
+    // with trailers is sent without one, so that an HTTP/1.1 client gets it
+    // chunked, the only form that carries trailers.
+    if (html_response_has_trailers_) {
+      stored_response_headers_->removeContentLength();
+    } else {
+      stored_response_headers_->setContentLength(body.size());
+    }
 
     // Add body via encoder callbacks and continue encoding.
     // The body will be sent with end_stream=true.
@@ -1125,7 +1131,8 @@ void HttpPageSpeedDecoderFilter::sendReply(
       encoder_callbacks_->addEncodedData(buffer, false /* streaming_filter */);
     }
 
-    // Continue encoding to send the modified response.
+    // Continue encoding to send the modified response.  Trailers held by
+    // encodeTrailers follow the body.
     encoder_callbacks_->continueEncoding();
     stored_response_headers_ = nullptr;
   } else {
@@ -1374,6 +1381,22 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
   }
 
   return FilterHeadersStatus::Continue;
+}
+
+FilterTrailersStatus HttpPageSpeedDecoderFilter::encodeTrailers(
+    ResponseTrailerMap&) {
+  if (buffering_html_ && proxy_fetch_ != nullptr) {
+    // The HTML body ended with trailers instead of a last data frame, so
+    // encodeData never saw end_stream: finish the rewrite here.  The
+    // trailers are held (StopIteration) and Envoy sends them after the
+    // rewritten body, when sendReply() continues encoding.
+    html_response_has_trailers_ = true;
+    proxy_fetch_->Done(true);
+    proxy_fetch_ = nullptr;  // ProxyFetch deletes itself after Done
+    buffering_html_ = false;
+    return FilterTrailersStatus::StopIteration;
+  }
+  return FilterTrailersStatus::Continue;
 }
 
 FilterDataStatus HttpPageSpeedDecoderFilter::encodeData(Buffer::Instance& data,
