@@ -2606,6 +2606,95 @@ TEST_F(ResponseHeadersTest, MaxHeaderCountGuard) {
       StrCat("X-Header-", IntegerToString(kOverflow - 1)), &values));
 }
 
+// A response whose lines did not all fit may have lost the ones that limit
+// its caching: it is not cacheable, though what was kept would allow it.
+TEST_F(ResponseHeadersTest, OverflowedResponseIsNotCacheable) {
+  for (bool overflow : {false, true}) {
+    SCOPED_TRACE(overflow ? "overflowed" : "at the cap");
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.SetDate(MockTimer::kApr_5_2010_ms);
+    headers.Add(HttpAttributes::kContentType, "text/css");
+    headers.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+    for (int i = headers.NumAttributes(); i < ResponseHeaders::kMaxHeaders;
+         ++i) {
+      headers.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+    }
+    EXPECT_FALSE(headers.HeadersOverflowed());
+    if (overflow) {
+      headers.Add(HttpAttributes::kCacheControl, "private");  // Dropped.
+      EXPECT_FALSE(headers.HasValue(HttpAttributes::kCacheControl, "private"));
+    }
+    EXPECT_EQ(overflow, headers.HeadersOverflowed());
+    headers.ComputeCaching();
+    EXPECT_EQ(!overflow, headers.IsBrowserCacheable());
+    EXPECT_EQ(!overflow, headers.IsProxyCacheable(
+                             RequestHeaders::Properties(false, false, false),
+                             ResponseHeaders::kRespectVaryOnResources,
+                             ResponseHeaders::kNoValidator));
+
+    ResponseHeaders copy;
+    copy.CopyFrom(headers);
+    EXPECT_EQ(overflow, copy.HeadersOverflowed());
+    headers.Clear();
+    EXPECT_FALSE(headers.HeadersOverflowed());
+  }
+}
+
+// UpdateFrom (a 304's headers merged into a stored response) carries the
+// overflow mark of its source.
+TEST_F(ResponseHeadersTest, UpdateFromOverflowedSourceIsNotCacheable) {
+  ResponseHeaders stored;
+  stored.SetStatusAndReason(HttpStatus::kOK);
+  stored.SetDate(MockTimer::kApr_5_2010_ms);
+  stored.Add(HttpAttributes::kContentType, "text/css");
+  stored.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  stored.ComputeCaching();
+  ASSERT_TRUE(stored.IsProxyCacheable());
+
+  ResponseHeaders update;
+  update.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  for (int i = update.NumAttributes(); i <= ResponseHeaders::kMaxHeaders; ++i) {
+    update.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+  ASSERT_TRUE(update.HeadersOverflowed());
+
+  stored.UpdateFrom(update);
+  EXPECT_TRUE(stored.HeadersOverflowed());
+  stored.ComputeCaching();
+  EXPECT_FALSE(stored.IsBrowserCacheable());
+  EXPECT_FALSE(stored.IsProxyCacheable());
+}
+
+// A request whose lines did not all fit is never answered from, or with,
+// something shared: not even a response the origin marked public.
+TEST_F(ResponseHeadersTest, OverflowedRequestIsNeverProxyCacheable) {
+  ResponseHeaders headers;
+  headers.SetStatusAndReason(HttpStatus::kOK);
+  headers.SetDate(MockTimer::kApr_5_2010_ms);
+  headers.Add(HttpAttributes::kContentType, "text/css");
+  headers.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+  headers.ComputeCaching();
+
+  RequestHeaders request;
+  for (int i = 0; i < RequestHeaders::kMaxHeaders; ++i) {
+    request.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+  const RequestHeaders::Properties whole = request.GetProperties();
+  EXPECT_TRUE(headers.IsProxyCacheable(whole,
+                                       ResponseHeaders::kRespectVaryOnResources,
+                                       ResponseHeaders::kNoValidator));
+  EXPECT_TRUE(headers.MayAddSMaxAgeForRequest(whole));
+
+  request.Add(HttpAttributes::kAuthorization, "Bearer token");
+  const RequestHeaders::Properties overflowed = request.GetProperties();
+  ASSERT_TRUE(overflowed.headers_overflowed);
+  EXPECT_FALSE(headers.IsProxyCacheable(
+      overflowed, ResponseHeaders::kRespectVaryOnResources,
+      ResponseHeaders::kNoValidator));
+  EXPECT_FALSE(headers.MayAddSMaxAgeForRequest(overflowed));
+}
+
 // The end-to-end header table is binary-searched (IsHopByHopIndication,
 // Remove), so its entries must stay sorted case-insensitively.  A single
 // inversion makes entries unfindable, which would classify end-to-end
