@@ -53,7 +53,17 @@ We adopt Envoy's approach (it is a large C++/Bazel project we already vendor):
    commit pin, a date-shaped bound), when the CPE is in a negated node, and
    when the dep's upstream feed lists the pin as affected or cannot be
    ordered against it. A CVE with no configuration for the CPE (not yet
-   analysed by NVD) is decided by the release date alone.
+   analysed by NVD) is decided by the release date alone. A range whose
+   bounds are all dates (NVD's form for a project without release numbers,
+   such as some older libaom records) is compared with the dep's
+   `release_date`, even for a commit pin.
+
+   A library NVD files under more than one vendor name lists the further
+   names in `cpe_aliases`. Each name is queried and kept in the snapshot, a
+   record filed under several names counts once, its range is read under
+   every name it was found under (it is outside NVD's range only when every
+   name's range excludes the pin), and the SBOM carries a versioned `cpe23Type`
+   reference for every name.
 
    "Fails closed" covers versions the check cannot compare. It does not
    cover NVD data that is wrong or incomplete: a range NVD drew too narrow
@@ -245,6 +255,31 @@ stamp: older than `SNAPSHOT_WARN_AGE_DAYS` (14) it warns, older than
 scanning. An old mirror misses every CVE published after it was built, so it
 must not pass the gate silently.
 
+**Hand edits.** A pull request that changes the snapshot gets the same
+no-loss check in the PR pipeline (`check_snapshot_refresh.py --pr`, which
+skips only the age limit on the stamp, and rejects a stamp earlier than the
+base snapshot's, so an older list entry cannot be reused by backdating the
+stamp): a dropped CPE, CVE id, feed entry or
+OSV pin record fails it, with the ids listed. A removal NVD made passes only
+when both hold:
+
+- every dropped item is listed in
+  [`nvd-snapshot-removals.json`](nvd-snapshot-removals.json) with the date
+  of the new snapshot's `generated` stamp and the reason (the CPE and the
+  CVE id; `feed <url>` and the entry id; `OSV <dep>` and the record id; id
+  `*` for a whole CPE, feed or pin). An entry for another snapshot date does
+  not count, so each removal is reviewed once, for the snapshot that makes
+  it, and the list keeps the record. `validate-deps.py` checks the file's
+  shape on every run;
+- the pull request carries the label `nvd-snapshot-removal-reviewed`, added
+  by the reviewer after checking the entries (re-run the job after
+  labelling).
+
+Neither waives a drop that is not listed, or a malformed, stale-schema or
+oversized file. Whether a problem is a drop is decided where the check
+finds it, never from the message text. The check compares ids: a kept record whose range, date or
+score is edited by hand is not detected, by this check or by the refresh.
+
 **Size.** The refresh proposes nothing when the rebuilt file is over 1.5 MB:
 a larger snapshot goes to a release asset, or is compressed and filtered
 further, instead of into git.
@@ -280,6 +315,8 @@ equal what a (slow) live scan would have produced from the same snapshot date.
 | `cve-ignore.yaml` | VEX-style suppression list (justification mandatory, optional `fixed_in`) | read by `cve_scan.py` |
 | `osv-ignore.yaml` | suppression list for OSV records (justification and exact `pinned_version` mandatory) | read by `cve_scan.py` |
 | `validate-deps.py` | completeness / anti-drift gate (CPE and OSV source), `fixed_in` and `pinned_version` consistency, staleness of every ignore entry | **every PR/push** (fast, offline) |
+| `envoy_filter_deps.py` | report-only OSV.dev scan of the external repositories the Envoy filter links (input: a `bazel cquery` label list) | nightly, Envoy filter job (job summary; never fails) |
+| `../../test/tools/dependency/envoy_filter_deps_test.py` | unit tests for the Envoy filter report (offline, stubbed network) | **every PR/push** touching this surface |
 | `../../test/tools/dependency/cve_scan_test.py` | unit tests (version order, OSV rule, fallback, `fixed_in`, stale entries) | **every PR/push** touching this surface |
 | `.cve-cache/` | cached raw NVD responses + JSON report | gitignored, never committed |
 
@@ -381,9 +418,16 @@ recorded in `sbom/pagespeed-1.1.vex.json`, kept in step with
   build tools; some, such as Envoy's copies of curl and libevent, are separate
   copies at other versions from the ones the SBOM lists). None of them is in
   the SBOM, `cpe-map.yaml` or this scan. They are source-only: they serve the
-  source-only Envoy filter, and no binary artefact contains them. Until a
-  report-only scan of that graph exists, their only coverage is Envoy's own
-  security advisories and releases.
+  source-only Envoy filter, and no binary artefact contains them. The
+  nightly Envoy filter job reports, without gating, the OSV.dev records of
+  the external repositories the filter links
+  ([`envoy_filter_deps.py`](envoy_filter_deps.py): a `bazel cquery` of the
+  filter's C/C++ targets in the target configuration, each registry module
+  resolved through MODULE.bazel.lock and its registry `source.json` to a
+  GitHub commit, then queried by commit). Repositories it cannot resolve that
+  way (module extensions, overrides, sources not on GitHub) are listed as not
+  scanned. Beyond that report, their coverage is Envoy's own security
+  advisories and releases.
 - **A wrong CPE is a silent false-negative.** Where the NVD dictionary had no
   authoritative entry for the exact upstream project (e.g. Google `re2`,
   the zlib-ng *library*), we set `N/A` with a

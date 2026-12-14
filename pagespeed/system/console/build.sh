@@ -41,7 +41,10 @@ fi
 # A "-dirty" bundle must not be committed (check-bundle-stamp.sh rejects it in
 # CI); the build still runs, so the edit-build-test loop keeps working.
 if [ -z "${VITE_APP_VERSION:-}" ]; then
-  if VITE_APP_VERSION="$(git describe --tags --always 2>/dev/null)"; then
+  # Release commits carry both vX.Y.Z and module-vX.Y.Z; match the module tag
+  # only (a deterministic pick) and strip the prefix, so the stamp reads vX.Y.Z.
+  if VITE_APP_VERSION="$(git describe --tags --always --match 'module-v*' 2>/dev/null)"; then
+    VITE_APP_VERSION="${VITE_APP_VERSION#module-}"
     if ! git diff --quiet HEAD -- ':/' \
         ":(exclude)admin_console.html" \
         ":(exclude)admin_console.html.srchash"; then
