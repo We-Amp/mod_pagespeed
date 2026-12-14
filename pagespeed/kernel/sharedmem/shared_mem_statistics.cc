@@ -565,8 +565,8 @@ SharedMemStatistics::SharedMemStatistics(
     } else {
       message_handler->Message(
           kError,
-          "Error: ModPagespeedStatisticsLoggingFile is required if "
-          "ModPagespeedStatisticsLogging is enabled.");
+          "Error: a statistics log file name is required if "
+          "StatisticsLogging is enabled; set LogDir.");
     }
   }
 }

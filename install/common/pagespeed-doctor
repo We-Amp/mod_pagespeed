@@ -2215,8 +2215,10 @@ exit "$EXIT"
 # END doctor-removed-options
 # BEGIN doctor-deprecated-options
 #: AllowVaryOn AnalyticsID ContentExperimentID ContentExperimentVariantID
-#: ExperimentVariable IncreaseSpeedTracking LogMobilizationSamples
-#: PrivateNotVaryForIE UseAnalyticsJs UseExperimentalJsMinifier
+#: DomainShardCount ExperimentSlot ExperimentVariable
+#: FinderPropertiesCacheRefreshTimeMs IncreaseSpeedTracking
+#: LogMobilizationSamples NonCacheablesForCachePartialHtml PrivateNotVaryForIE
+#: UseAnalyticsJs UseExperimentalJsMinifier
 # END doctor-deprecated-options
 # BEGIN doctor-process-scope-options
 #: AvifTimeoutMs CreateSharedMemoryMetadataCache DetectHydratedPages
@@ -2264,8 +2266,8 @@ exit "$EXIT"
 #: WebBotAuthVerifiedBots
 # END doctor-server-scope-options
 # BEGIN doctor-deprecated-filters
-#: defer_iframe div_structure explicit_close_tags flush_subresources
-#: in_place_optimize_for_browser insert_ga local_storage_cache
-#: make_google_analytics_async mobilize mobilize_precompute split_html
-#: split_html_helper
+#: defer_iframe div_structure experiment_http2 explicit_close_tags
+#: flush_subresources in_place_optimize_for_browser insert_ga
+#: local_storage_cache make_google_analytics_async mobilize mobilize_precompute
+#: split_html split_html_helper
 # END doctor-deprecated-filters
