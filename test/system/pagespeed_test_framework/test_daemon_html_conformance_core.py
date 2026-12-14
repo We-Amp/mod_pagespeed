@@ -548,7 +548,8 @@ class TestTheFile:
         # Every audited row whose origin sends max-age=N and that asks for a
         # Markdown copy more than N seconds after its last request without a
         # Markdown preference (which fetches and stores the page again) has
-        # a stale parent, so the pin cannot miss one.
+        # a stale parent, so the pin cannot miss one. A backstop only: the
+        # pin is the source of truth, and this reads max-age alone.
         def stale_parent(live):
             ages = [int(m) for name, value in live.get("origin", {}).get("headers", [])
                     if name.lower() == "cache-control"

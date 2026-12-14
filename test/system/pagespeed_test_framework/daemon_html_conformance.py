@@ -885,10 +885,13 @@ MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
 # The audited rows whose parent page is past its lifetime when they ask for
 # its Markdown copy (a max-age the row sleeps past, or a page stored with no
 # lifetime): only their copies run with DaemonHtmlCacheGrace 0 (pinned, so
-# the grace setting of no copy changes unnoticed).
+# the grace setting of no copy changes unnoticed). This set is the source of
+# truth; the core test's structural finder is only a backstop, and reads
+# max-age alone.
 MODE_AUDIT_STALE_PARENT = frozenset([
     "live-parent-stale",
     "live-inm-stale-parent-200-html",
+    # No max-age: nginx stores the page with lifetime 0, so it is stale.
     "live-expires-not-lifetime-nginx",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
