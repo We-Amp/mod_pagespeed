@@ -97,6 +97,11 @@ facts, which are not variables:
   `w3wp`, `appcmd`); the runner service account is a local administrator;
 - the tests own the test ports and the default web site on the host, so two
   jobs of this class must not run on one host at the same time;
+- at most one `fleet-iis` runner per Windows host: the optimizer worker the
+  IIS jobs start always takes the same directory and management port, so a
+  second runner's job would collide with the first one's worker;
+  `tools/ci/Start-OptimizerWorker.ps1` fails the start when a worker that
+  another runner started is running, instead of stopping it;
 - the Windows toolchain of the `fleet-windows` class is present as far as the
   job needs it: Visual Studio 2022 (found with `vswhere`; a host without it
   only warns on the IIS system tests, which run a module that is already

@@ -63,7 +63,7 @@ tier.
 | `selinux-policy` | hosted | `changes` | `SELinux policy module loads on EL9` (`tools/ci/check_selinux_policy_loads.sh`): compiles the optimizer daemon's policy module in the dev image with the package build's own recipe (`install/rpm/selinux/build_policy.sh`), installs it into an `almalinux:9` targeted policy store with `semodule -n -i`, and fails when it does not load or its file contexts are missing. Runs on a pull request when the `selinux` filter fires (`install/rpm/selinux/`, `install/rpm/build.sh`, `docker/`, the check script and this pipeline) and on a dispatch, never on a push: the dev image is not published to a registry, so the hosted runner builds it cold. The nightly tier runs the same check every night |
 | `sidecar-tests` | hosted | `changes` | the xunit suite of the ASP.NET Core sidecar (`aspnetcore/`) under .NET 8 and .NET 10 (path-filtered, see "The sidecar native pair") |
 | `upgrade-rehearsal` | hosted | `upgrade-rehearsal-plan` | previous release to the version under test, per distro, in a booted systemd container (hosted because it needs a privileged container, which a build runner never runs); reads the public release assets only |
-| `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact |
+| `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact. The Bazel repository cache rides `actions/cache` between runs (the repo contents cache stays off), so a transient download error from a module host does not fail the check. Archives are still verified against their integrity hashes, so a corrupt cached entry fails the job hard; the remedy is deleting the cache (`gh cache delete` on the keys with the `bzlmod-repo-` prefix) |
 | `lock-push` | hosted | `lock-check` | commits a stale lock to the branch of a same-repository pull request (or a branch dispatch). Holds the only write token of the pipeline, never runs for a merge group or a fork, and runs none of the tree's code |
 | `vendor` | `fleet-heavy` | `changes` | vendors the dependencies and asserts that every registry file `MODULE.bazel.lock` pins is in the repository cache; publishes the tarball (hub channel) or caches `vendor/` (cache channel). Runs only when the fleet scope is on (`needs.changes.outputs.fleet`), so a push the merge queue already proved can skip every build runner leg |
 | `linux-build` | `fleet-heavy` | `changes`, `vendor` | builds both server modules and the test targets in the dev image, checks the modules' symbols, uploads the `ci-artifacts-linux-x64` bundle |
@@ -300,8 +300,13 @@ holds a fork or Dependabot pull request also runs hosted (see "Merge-queue
 runs"):
 
 ```yaml
-runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-latest' || 'fleet-heavy' }}
+runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-latest' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
 ```
+
+In a merge group, a `fleet-heavy` job takes the priority label `fleet-heavy-mq`
+instead. Every build runner that carries `fleet-heavy` also carries `fleet-heavy-mq`,
+and a subset of them carries only `fleet-heavy-mq`, so merge-queue runs are not
+held up by the pull request tiers.
 
 Such a job carries no `if:` guard (it always runs, on one side or the other),
 except a path filter alone (`needs.changes.outputs.<name> == 'true'`). Jobs
@@ -470,6 +475,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
 | `selinux-policy` | hosted | the PR tier's SELinux policy check (`tools/ci/check_selinux_policy_loads.sh`), every night: the policy module the generic rpm ships, built in the dev image (built cold) with the package build's recipe, must load into an `almalinux:9` targeted policy store; catches drift in either image. Runs with `--require-recipe`, so a missing build recipe fails it |
 | `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
+| `msi-build-ps51` | hosted (`windows-2022`) | builds the IIS installer with `install/iis/build-msi.ps1` under Windows PowerShell 5.1 (`shell: powershell`, as the release lane does) against a stub module DLL, plus the older installer variant the upgrade gate uses; fails if the script breaks under 5.1. No signing, no secrets |
 
 **Where the pin staleness check lives.** The blocking dependency gate of the
 pull request tier scans against the pinned grype database in

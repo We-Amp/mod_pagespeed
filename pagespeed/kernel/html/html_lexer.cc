@@ -1437,16 +1437,21 @@ void HtmlLexer::FinishParse() {
   // were open where that text began, not at the end of the input: their end
   // tags, if any, are in that text, and what is open at its end is not known.
   // They close with UNCLOSED, so no end tag is written for them, whatever a
-  // filter adds after the text.
+  // filter adds after the text. That holds when the size limit was exceeded
+  // too: closing the element that the passed-through text began in set
+  // skip_parsing_, but the text still holds the rest of the input. A switch
+  // that was only asked for (pass_through_after_token_) when the size limit
+  // stopped the parse passed nothing through: the rest of the input was
+  // dropped, as on any size-limit stop, so the elements get end tags.
   while (static_cast<int>(element_stack_.size()) > kStartStack) {
     // Chosen for each element: once the size limit is exceeded,
     // CloseElement() sets skip_parsing_, and the elements after that close
     // with EXPLICIT_CLOSE.
     HtmlElement::Style style = HtmlElement::UNCLOSED_AT_EOF;
-    if (skip_parsing_) {
-      style = HtmlElement::EXPLICIT_CLOSE;
-    } else if (passing_through_ || pass_through_after_token_) {
+    if (passing_through_ || (!skip_parsing_ && pass_through_after_token_)) {
       style = HtmlElement::UNCLOSED;
+    } else if (skip_parsing_) {
+      style = HtmlElement::EXPLICIT_CLOSE;
     }
     HtmlElement* element = PopElement();
     element->set_end_line_number(line_);

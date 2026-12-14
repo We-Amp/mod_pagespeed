@@ -789,6 +789,11 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::decodeHeaders(
     base_fetch_->request_headers()->Add(ps_request_headers->Name(i),
                                         ps_request_headers->Value(i));
   }
+  // The line-by-line copy stays under the header cap even when the
+  // conversion did not, so carry the overflow mark across explicitly.
+  if (ps_request_headers->HeadersOverflowed()) {
+    base_fetch_->request_headers()->MarkHeadersOverflowed();
+  }
 
   // Check if this is a request for a static asset (e.g., js_defer.js,
   // lazyload.js). These are served from /pagespeed_static/ by default.
@@ -1266,6 +1271,9 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
             envoy_async_fetch_->request_headers()->Add(
                 ps_request_headers->Name(i), ps_request_headers->Value(i));
           }
+          if (ps_request_headers->HeadersOverflowed()) {
+            envoy_async_fetch_->request_headers()->MarkHeadersOverflowed();
+          }
         }
       }
 
@@ -1273,6 +1281,9 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       for (int i = 0; i < ps_response_headers->NumAttributes(); ++i) {
         envoy_async_fetch_->response_headers()->Add(
             ps_response_headers->Name(i), ps_response_headers->Value(i));
+      }
+      if (ps_response_headers->HeadersOverflowed()) {
+        envoy_async_fetch_->response_headers()->MarkHeadersOverflowed();
       }
       envoy_async_fetch_->response_headers()->set_status_code(
           ps_response_headers->status_code());

@@ -1647,6 +1647,231 @@ class DeclaredDepsTest(unittest.TestCase):
         self.assertIn("Drop the not_bundled entry", buf.getvalue())
 
 
+class SbomPurlPinTest(unittest.TestCase):
+    """A purl tag stays tied to the pin it was verified for, so a pin move
+    cannot leave VEX statements suppressing on the old purl."""
+
+    gen = validate_deps._gen
+
+    def dep(self, name):
+        return next(d for d in self.gen.CPP_DEPS if d["name"] == name)
+
+    def test_every_dep_forms_its_purl_at_its_pin(self):
+        resolved = self.gen.load_resolved()
+        for name, version in self.gen.cpp_dep_pins():
+            purl = self.gen.dep_purl(self.dep(name), version, resolved)
+            self.assertTrue(purl.startswith("pkg:"), name)
+
+    def test_hand_written_tags_carry_a_pin(self):
+        for dep in self.gen.CPP_DEPS:
+            if dep.get("purl") or dep.get("purl_version"):
+                self.assertIn("purl_version_pin", dep, dep["name"])
+
+    def test_moved_commit_pin_fails(self):
+        for name in ("envoy", "aom"):
+            with self.assertRaises(self.gen.PurlPinError) as cm:
+                self.gen.dep_purl(self.dep(name), "1" * 40)
+            self.assertIn("purl_version_pin", str(cm.exception))
+        # Negative control: at the recorded pin the purl forms.
+        self.assertEqual(self.gen.dep_purl(
+            self.dep("aom"), self.dep("aom")["purl_version_pin"]),
+            "pkg:generic/aom@v3.12.0")
+        # A hand-written tag without a recorded pin fails too.
+        with self.assertRaises(self.gen.PurlPinError):
+            self.gen.dep_purl({"name": "x", "repo": "o/x",
+                               "purl_version": "v1.0"}, "1.0")
+
+    def test_derived_tags_follow_the_version(self):
+        for name, version, want in (
+                ("libpng", "1.6.60", "pkg:github/glennrp/libpng@v1.6.60"),
+                ("curl", "8.25.0", "pkg:github/curl/curl@curl-8_25_0"),
+                ("pcre2", "10.50", "pkg:github/PCRE2Project/pcre2@pcre2-10.50"),
+                ("libpsl", "0.21.6", "pkg:github/rockdaboot/libpsl@0.21.6"),
+                ("nginx", "1.30.10", "pkg:generic/nginx@1.30.10")):
+            self.assertEqual(self.gen.dep_purl(self.dep(name), version), want)
+
+    def test_pin_move_reaches_validate_vex(self):
+        """The aom pin moves and its tag is re-verified (v3.13.0): the SBOM
+        purl changes, and validate-vex fails on the three aom statements
+        until they are re-evaluated."""
+        spec = importlib.util.spec_from_file_location(
+            "validate_vex", os.path.join(REPO_ROOT, "tools", "ci", "validate-vex.py"))
+        vv = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(vv)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.spdx.json")) as f:
+            sbom = json.load(f)
+        with open(os.path.join(REPO_ROOT, "sbom", "pagespeed-1.1.vex.json")) as f:
+            vex = json.load(f)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "p.vex.json")
+
+        def run(doc):
+            with open(os.path.join(tmp.name, "p.spdx.json"), "w") as f:
+                json.dump(doc, f)
+            with open(path, "w") as f:
+                json.dump(vex, f)
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(io.StringIO()):
+                return vv.validate(path), buf.getvalue()
+
+        # Negative control: the committed pair passes.
+        self.assertTrue(run(sbom)[0])
+        moved = dict(self.dep("aom"), purl="pkg:generic/aom@v3.13.0",
+                     purl_version_pin="2" * 40)
+        new_purl = self.gen.dep_purl(moved, "2" * 40)
+        for pkg in sbom["packages"]:
+            if pkg["name"] == "aom":
+                for ref in pkg["externalRefs"]:
+                    if ref["referenceType"] == "purl":
+                        ref["referenceLocator"] = new_purl
+        ok, err = run(sbom)
+        self.assertFalse(ok)
+        self.assertIn("pkg:generic/aom@v3.12.0", err)
+
+
+class DependencySourceTest(unittest.TestCase):
+    """validate-deps.py check_override_sources(), check_ctx_fetches() and
+    check_bazelrc(): overrides, repository-rule fetches and .bazelrc flags
+    cannot change where sources come from unreviewed."""
+
+    ENVOY = "86af01fdec40c31d025c495a4aa303c4126b2fd0"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.texts = validate_deps.load_build_texts()
+        cls.module = cls.texts["MODULE.bazel"]
+        cls.rc = validate_deps.load_bazelrc_texts()
+        cls.pins = dict(validate_deps.load_cpp_deps())
+
+    def overrides(self, module):
+        return validate_deps.check_override_sources(
+            module, validate_deps._gen.CPP_DEPS, self.pins)
+
+    def test_committed_tree_passes(self):
+        self.assertEqual(self.overrides(self.module), [])
+        self.assertEqual(validate_deps.check_ctx_fetches(self.texts), [])
+        self.assertEqual(validate_deps.check_bazelrc(self.rc), [])
+        self.assertIn(".bazelrc", self.rc)
+        self.assertIn("pagespeed.bazelrc", self.rc)
+
+    def test_envoy_pin_is_the_override_commit(self):
+        # The fixtures below assume the override fetches ENVOY_COMMIT.
+        self.assertEqual(self.pins["envoy"], self.ENVOY)
+        self.assertIn(self.ENVOY, self.module)
+
+    def test_override_moved_to_another_commit_fails(self):
+        other = "0" * 40
+        errs = self.overrides(self.module.replace(self.ENVOY, other))
+        self.assertTrue(errs)
+        self.assertTrue(any("archive_override envoy'" in e for e in errs), errs)
+        self.assertTrue(any("archive_override envoy_api'" in e for e in errs), errs)
+
+    def test_override_on_another_repository_fails(self):
+        errs = self.overrides(self.module.replace(
+            "https://github.com/envoyproxy/envoy/archive/",
+            "https://github.com/someone/envoy/archive/"))
+        self.assertTrue(any("is not https://github.com/envoyproxy/envoy/" in e
+                            for e in errs), errs)
+
+    def test_googleurl_override_moved_fails(self):
+        gurl = self.pins["gurl"]
+        self.assertIn(gurl, self.module)
+        errs = self.overrides(self.module.replace(gurl, "1" * 40))
+        self.assertTrue(any("archive_override googleurl'" in e for e in errs), errs)
+
+    def test_override_url_not_literal_fails(self):
+        errs = self.overrides(self.module.replace(
+            f'urls = ["https://github.com/envoyproxy/envoy/archive/{self.ENVOY}.tar.gz"]',
+            "urls = ENVOY_URLS", 1))
+        self.assertTrue(any("not a literal string list" in e for e in errs), errs)
+
+    def test_new_source_override_fails(self):
+        for snippet, needle in (
+                ('git_override(module_name = "fmt", remote = "https://x/f.git", commit = "c")\n',
+                 "'git_override fmt' changes where the module comes from"),
+                ('single_version_override(module_name = "fmt", registry = "https://x")\n',
+                 "'single_version_override fmt' changes where the module comes from"),
+                ('archive_override(module_name = "envoy", urls = ["https://x/e.tgz"])\n',
+                 "must fetch the pinned source"),
+                ('local_path_override(module_name = "fmt", path = "../fmt")\n',
+                 "path must be a literal path inside the source tree")):
+            with self.subTest(needle=needle):
+                errs = self.overrides(self.module + "\n" + snippet)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_override_without_source_kwargs_passes(self):
+        errs = self.overrides(self.module + '\nsingle_version_override('
+                              'module_name = "fmt", patches = ["//x:y.patch"])\n')
+        self.assertEqual(errs, [])
+
+    def test_repository_rule_download_fails(self):
+        for snippet, needle in (
+                ('    rctx.download_and_extract(url = "https://x/e.tgz")\n',
+                 "'bazel/version.bzl download_and_extract'"),
+                ('    rctx.download("https://x/e.tgz", "e.tgz")\n',
+                 "'bazel/version.bzl download'"),
+                ('    rctx.execute(["curl", "-o", "e", "https://x"])\n',
+                 "'bazel/version.bzl execute curl'"),
+                ('    rctx.execute(CMD)\n', "command is not a list")):
+            with self.subTest(needle=needle):
+                texts = dict(self.texts)
+                texts["bazel/version.bzl"] += "\ndef _i(rctx):\n" + snippet
+                errs = validate_deps.check_ctx_fetches(texts)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_acknowledged_execute_is_per_file_and_command(self):
+        texts = dict(self.texts)
+        texts["bazel/nginx.bzl"] += '\ndef _i(rctx):\n    rctx.execute(["sh", "-c", "x"])\n'
+        errs = validate_deps.check_ctx_fetches(texts)
+        self.assertTrue(any("'bazel/nginx.bzl execute sh'" in e for e in errs), errs)
+        # A comment or string is not a call.
+        texts = dict(self.texts)
+        texts["bazel/version.bzl"] += '\n# rctx.download("u")\nX = "rctx.download(1)"\n'
+        self.assertEqual(validate_deps.check_ctx_fetches(texts), [])
+
+    def test_stale_ctx_acknowledgement_fails(self):
+        texts = dict(self.texts)
+        texts["bazel/nginx.bzl"] = texts["bazel/nginx.bzl"].replace(
+            ".execute(", ".run(")
+        errs = validate_deps.check_ctx_fetches(texts)
+        self.assertTrue(any("'bazel/nginx.bzl execute test' matches nothing" in e
+                            for e in errs), errs)
+
+    def test_bazelrc_source_flags_fail(self):
+        for line, needle in (
+                ("common --registry=https://evil.example\n",
+                 "'common --registry=https://evil.example'"),
+                ("build --override_repository=zlib=/tmp/z\n",
+                 "'build --override_repository=zlib=/tmp/z'"),
+                ("common:x --override_module foo=/tmp/f\n",
+                 "'common:x --override_module=foo=/tmp/f'"),
+                ("build --vendor_dir=v\n", "'build --vendor_dir=v'"),
+                ("build --distdir=/d\n", "'build --distdir=/d'"),
+                ("build --experimental_distdir=/d\n", "'build --distdir=/d'"),
+                ("build --jobs=4 \\\n    --registry=https://evil.example\n",
+                 "'build --registry=https://evil.example'")):
+            with self.subTest(line=line):
+                rc = dict(self.rc)
+                rc[".bazelrc"] += "\n" + line
+                errs = validate_deps.check_bazelrc(rc)
+                self.assertTrue(any(needle in e for e in errs), errs)
+
+    def test_bazelrc_comment_and_other_flags_pass(self):
+        rc = dict(self.rc)
+        rc[".bazelrc"] += ("\n# common --registry=https://evil.example\n"
+                           "build --jobs=4 --repository_cache=/c\n")
+        self.assertEqual(validate_deps.check_bazelrc(rc), [])
+
+    def test_stale_bazelrc_acknowledgement_fails(self):
+        rc = dict(self.rc)
+        rc["pagespeed.bazelrc"] = rc["pagespeed.bazelrc"].replace(
+            "+aom_src=vendor/aom", "+aom_src=vendor/aom2")
+        errs = validate_deps.check_bazelrc(rc)
+        self.assertTrue(any("vendor/aom2' is not acknowledged" in e for e in errs), errs)
+        self.assertTrue(any("vendor/aom' matches nothing" in e for e in errs), errs)
+
+
 class SbomCpeTest(unittest.TestCase):
     """generate-sbom.py: the release number in the cpe23Type reference."""
 
