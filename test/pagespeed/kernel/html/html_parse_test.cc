@@ -752,6 +752,55 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
   EXPECT_EQ(input, output_buffer_);
 }
 
+// Removes script and style elements when they end, as a strip filter does.
+class RemoveScriptsAndStylesFilter : public EmptyHtmlFilter {
+ public:
+  explicit RemoveScriptsAndStylesFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void EndElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kScript ||
+        element->keyword() == HtmlName::kStyle) {
+      html_parse_->DeleteNode(element);
+    }
+  }
+  const char* Name() const override { return "RemoveScriptsAndStyles"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// A script or style whose text passes the token ceiling goes out as text,
+// start tag included, so a filter cannot remove or move the element apart
+// from its text.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeScriptIsNotAnElement) {
+  RemoveScriptsAndStylesFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  GoogleString input = "<html><body><script>var a = \"";
+  input.append(kTestMaxTokenSize + 2, 'A');
+  input += "\";</script><script>b()</script></body></html>";
+
+  Parse("huge_inline_script_filtered", input);
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(input, output_buffer_);
+}
+
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeStyleIsNotAnElement) {
+  RemoveScriptsAndStylesFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  const GoogleString head = "<html><head><style>p{}</style></head><body>";
+  GoogleString rest = "<style media=\"all\">a{b:\"";
+  rest.append(kTestMaxTokenSize + 2, 'A');
+  rest += "\"}</style><p>x</p></body></html>";
+
+  Parse("huge_inline_style_filtered", StrCat(head, rest));
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  // The first style, complete, is removed; the huge one is kept whole.
+  EXPECT_EQ(StrCat("<html><head></head><body>", rest), output_buffer_);
+}
+
 // A parse-size limit that the input has passed when the rest is passed
 // through changes nothing: the passed-through text holds the end tags of the
 // elements that were open where it began, so none are added after it.
