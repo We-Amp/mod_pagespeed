@@ -4509,6 +4509,72 @@ TEST(DaemonHtmlRuleFillStampTest, DerivedAndDistinct) {
   }
 }
 
+// The stamps persist in stored header blocks, so their derivation is
+// pinned: these values were computed from the documented construction
+// (SHA-256 of the domain string, its NUL, the stamp and the lifetime, big-
+// endian) outside this code.  A change here leaves every page stored with a
+// fill lifetime unanswered after an upgrade.
+TEST(DaemonHtmlRuleFillStampTest, GoldenVectors) {
+  struct Vector {
+    uint64 stamp;
+    uint32_t lifetime_s;
+    uint64 rule_fill;
+    uint64 agent_default;
+  };
+  const Vector kVectors[] = {
+      {0x0123456789abcdefULL, 600, 0xef79537313b1aaedULL,
+       0x1603e3830f820a0dULL},
+      {1, 0, 0x8e0e6c54a9de84c4ULL, 0x6db8a1169de4d587ULL},
+      {0x5A5A, 300, 0xbb5fbab0e544361dULL, 0xcc5647a6b6bded26ULL},
+      {0xffffffffffffffffULL, 86400, 0x32eaaf5ac0e288faULL,
+       0x89ec0d410de38fe9ULL},
+  };
+  for (const Vector& v : kVectors) {
+    EXPECT_EQ(v.rule_fill, DaemonHtmlRuleFillStamp(v.stamp, v.lifetime_s))
+        << v.stamp << " " << v.lifetime_s;
+    EXPECT_EQ(v.agent_default,
+              DaemonHtmlAgentDefaultStamp(v.stamp, v.lifetime_s))
+        << v.stamp << " " << v.lifetime_s;
+  }
+}
+
+// The rule-fill stamp's last step: a derived value that is 0, the
+// request's stamp or the agent-default stamp becomes one that is none of
+// them, also where avoiding one lands on another and where stepping on
+// wraps through 0.
+TEST(DaemonHtmlRuleFillStampTest, OtherThanBothSkipsAllThree) {
+  const uint64 kMax = ~uint64{0};
+  // Nothing to avoid: unchanged.
+  EXPECT_EQ(7u, DaemonHtmlStampOtherThanBoth(7, 3, 5));
+  // 0 passes the first step (stamp not 0) and is stepped past.
+  EXPECT_EQ(1u, DaemonHtmlStampOtherThanBoth(0, 3, 5));
+  // 0, then 1 the stamp, then 2 the other: 3.
+  EXPECT_EQ(3u, DaemonHtmlStampOtherThanBoth(0, 1, 2));
+  // The stamp: flipped to its neighbour.
+  EXPECT_EQ(9u, DaemonHtmlStampOtherThanBoth(8, 8, 5));
+  // The other: flipped to its neighbour.
+  EXPECT_EQ(4u, DaemonHtmlStampOtherThanBoth(5, 3, 5));
+  // Neighbours: the stamp flips onto the other, which flips back onto the
+  // stamp; stepped past both.
+  EXPECT_EQ(6u, DaemonHtmlStampOtherThanBoth(4, 4, 5));
+  // The same at the top of the range: past both, through 0, to 1.
+  EXPECT_EQ(1u, DaemonHtmlStampOtherThanBoth(kMax - 1, kMax - 1, kMax));
+  // Stamp 1 is flipped to 2 (never 0), which is the other: past it, to 3.
+  EXPECT_EQ(3u, DaemonHtmlStampOtherThanBoth(1, 1, 2));
+  // Every result is none of the three.
+  for (const uint64 derived :
+       {uint64{0}, uint64{1}, uint64{2}, kMax - 1, kMax}) {
+    for (const uint64 stamp : {uint64{1}, uint64{2}, kMax - 1, kMax}) {
+      for (const uint64 other : {uint64{0}, uint64{1}, uint64{2}, kMax}) {
+        const uint64 v = DaemonHtmlStampOtherThanBoth(derived, stamp, other);
+        EXPECT_NE(0u, v);
+        EXPECT_NE(stamp, v);
+        EXPECT_NE(other, v);
+      }
+    }
+  }
+}
+
 class DaemonHtmlRuleFillTest : public DaemonHtmlNoLifetimeTest {
  protected:
   static constexpr uint64 kOwn = 0x5A5A;
@@ -4662,6 +4728,109 @@ TEST_F(DaemonHtmlRuleFillTest, FillStoresOnlyAPageWithNoCachingLine) {
   EXPECT_EQ(views + 2, abi_.store_views.size());
   EXPECT_TRUE(abi_.sidecar_stamps().empty());
   EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+}
+
+// A request with credentials is never filled: an Authorization header or
+// an authenticated user, with either credentialed policy.  And a lookup
+// for such a request is never answered from a rule-filled entry, even
+// under the rule's own scope=all and a library that says serve.
+TEST_F(DaemonHtmlRuleFillTest, NeverForARequestWithCredentials) {
+  config_.path_rules = PolicyRules("/blog/* default-max-age=600,scope=all");
+  for (const int credentialed :
+       {kPsHtmlCredentialedAnonymousOnly, kPsHtmlCredentialedExplicitPublic}) {
+    config_.credentialed = credentialed;
+    for (const bool header : {true, false}) {
+      SCOPED_TRACE(StrCat(header ? "Authorization" : "authenticated user",
+                          " ", IntegerToString(credentialed)));
+      std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+      InlinePort port;
+      abi_.ResetHtmlCalls();
+      DaemonHtmlRequestFacts facts = Page("/blog/a");
+      facts.has_authorization = header;
+      facts.authenticated_user = !header;
+      std::unique_ptr<DaemonHtmlRecording> rec =
+          engine->StartRecording(facts, &port);
+      if (rec != nullptr) {
+        rec->set_status(200);
+        rec->SetOriginHeaders(kHtmlOnly);
+        rec->SetBaselineHeaders(kHtmlOnly);
+        rec->NoteStoreHeaders(kHtmlOnly);
+        rec->NoteFinalHeaders(kHtmlOnly);
+        rec->AddBody(kBody, sizeof(kBody) - 1);
+        rec->set_body_ended();
+        rec->Finish(false);
+      }
+      EXPECT_TRUE(abi_.sidecar_stamps().empty());
+      EXPECT_EQ(0, Count("daemon_html_would_store_rule_fill"));
+
+      config_.mode = DaemonHtmlMode::kServeCachedHtml;
+      abi_.mutable_injection()->wants_markdown = 0;
+      abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+      DaemonHtmlRequestFacts html = facts;
+      html.accept_lines = {"text/html"};
+      html.agent_class = 3;
+      abi_.mutable_injection()->facts.entry_policy_stamp =
+          DaemonHtmlRuleFillStamp(kOwn, 600);
+      engine = NewEngine();
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
+                engine->Serve(html, &port).kind);
+      config_.mode = DaemonHtmlMode::kServeVariants;
+      abi_.mutable_injection()->wants_markdown = 1;
+      abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+    }
+  }
+}
+
+// A page with validators and no caching header, which would be stored with
+// no lifetime (and never answered), is stored with the rule's lifetime
+// instead, validators kept, under the rule-fill stamp; with
+// default-max-age=0 it is stored as before, with no lifetime.
+TEST_F(DaemonHtmlRuleFillTest, StoresAValidatorOnlyPage) {
+  config_.path_rules =
+      PolicyRules("/blog/* default-max-age=600 /news/* default-max-age=0");
+  const DaemonHtmlHeaderLines kValidated = {
+      {"Content-Type", "text/html"},
+      {"ETag", "\"v1\""},
+      {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}};
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  abi_.ResetHtmlCalls();
+  abi_.store_views.clear();
+  const DaemonHtmlRequestFacts blog = Page("/blog/a");
+  Record(engine.get(), &port, kValidated, nullptr, nullptr, &blog);
+  ASSERT_EQ(4u, abi_.store_views.size());
+  EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=600"));
+  std::vector<GoogleString> args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 4u);
+  EXPECT_EQ("600", args[1]);
+  EXPECT_EQ(IntegerToString(kPsHtmlStoreFlagRequestAnonymous |
+                            StoreAbi::kHasValidatorsBit),
+            args[2]);
+  EXPECT_EQ("0", args[3]);
+  ASSERT_EQ(1u, abi_.sidecar_writes().size());
+  EXPECT_TRUE(HasLine(abi_.sidecar_writes()[0], "ETag", "\"v1\""));
+  for (const auto& line : abi_.sidecar_writes()[0]) {
+    EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
+  }
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 600), abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_validators_only"));
+
+  // default-max-age=0: kept for its validators alone, with no lifetime,
+  // under the request's own stamp.
+  abi_.ResetHtmlCalls();
+  abi_.store_views.clear();
+  const DaemonHtmlRequestFacts news = Page("/news/a");
+  Record(engine.get(), &port, kValidated, nullptr, nullptr, &news);
+  EXPECT_EQ(2u, abi_.store_views.size());
+  args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 2u);
+  EXPECT_EQ("0", args[1]);
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(kOwn, abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_EQ(1, Count("daemon_html_would_store_validators_only"));
 }
 
 // default-max-age=0 gives the path no fill, the agent default's included,
