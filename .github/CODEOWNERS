@@ -32,3 +32,7 @@
 # Software bill of materials and vulnerability database pin
 /sbom/ @oschaaf
 /tools/sbom/ @oschaaf
+
+# CVE gate inputs: the snapshot refresh and the scan data and suppressions
+/.github/workflows/nvd-snapshot-refresh.yml @oschaaf
+/tools/dependency/ @oschaaf
