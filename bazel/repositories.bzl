@@ -760,7 +760,10 @@ filegroup(
     http_archive(
         name = "giflib",
         strip_prefix = "giflib-%s" % GIFLIB_COMMIT,
-        url = "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-%s.tar.gz/download" % GIFLIB_COMMIT,
+        urls = [
+            "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-%s.tar.gz/download" % GIFLIB_COMMIT,
+            "https://downloads.sourceforge.net/project/giflib/giflib-6.x/giflib-%s.tar.gz" % GIFLIB_COMMIT,
+        ],
         type = "tar.gz",
         build_file_content = giflib_build_rule,
         sha256 = GIFLIB_SHA,
