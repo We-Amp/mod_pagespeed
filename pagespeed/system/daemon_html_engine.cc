@@ -4,6 +4,7 @@
 #include "pagespeed/system/daemon_html_engine.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -55,6 +56,17 @@ constexpr int kVhostAddedMinor = 14;
 // The first library whose decision-line grammar admits the request_header
 // reason; an older one would refuse the whole line.
 constexpr int kRequestHeaderReasonMinor = 15;
+// The first library whose decision-line grammar admits the `rule` key and
+// the reasons rule_off and rule_noncanonical (DaemonHtmlCachePolicy): the
+// C API 1.19 entry of ps_html_decision_format.  Below it the key is never
+// sent and a line with either reason is not written (its counters still
+// count), so no line is dropped for rules.
+constexpr int kRuleDecisionMinor = 19;
+
+// Hands each engine the key its memoized page policies are filed under.
+std::atomic<uint64> next_policy_memo_key{1};
+constexpr char kRuleOffReason[] = "rule_off";
+constexpr char kRuleNoncanonicalReason[] = "rule_noncanonical";
 
 // The Cache-Control bits that widen what a cache may do with an entry: kept
 // only when both views carry them.  Every other bit restricts (or only
@@ -1328,6 +1340,7 @@ struct DaemonHtmlEngine::Counters {
         purge_race_refused(s->GetVariable("daemon_html_purge_race_refused")),
         removed(s->GetVariable("daemon_html_removed")),
         removed_on_refusal(s->GetVariable("daemon_html_removed_on_refusal")),
+        removed_rule_off(s->GetVariable("daemon_html_removed_rule_off")),
         restore_skipped(s->GetVariable("daemon_html_restore_skipped")),
         epoch_read_failed(s->GetVariable("daemon_html_epoch_read_failed")),
         epoch_write_failed(s->GetVariable("daemon_html_epoch_write_failed")),
@@ -1472,6 +1485,7 @@ struct DaemonHtmlEngine::Counters {
   Variable* purge_race_refused;
   Variable* removed;
   Variable* removed_on_refusal;
+  Variable* removed_rule_off;
   Variable* restore_skipped;
   Variable* epoch_read_failed;
   Variable* epoch_write_failed;
@@ -1756,10 +1770,25 @@ void DaemonHtmlRecording::Finish(bool aborted) {
 
 DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
     : config_(std::move(config)),
+      policy_memo_key_(
+          next_policy_memo_key.fetch_add(1, std::memory_order_relaxed)),
       deps_(std::move(deps)),
       oracle_(deps_.purge_source, deps_.timer),
       counters_(new Counters(deps_.statistics)),
       agent_class_counters_(deps_.statistics) {
+  if (!config_.policy_rule_refused.empty()) {
+    // A refused DaemonHtmlCachePolicy line: the rules in force are not the
+    // ones written, so nothing is stored or served.  What was configured is
+    // kept, so the gaps name the cause (policy_rule_refused).
+    if (config_.mode > config_.configured_mode) {
+      config_.configured_mode = config_.mode;
+    }
+    config_.configured_agent_optimize =
+        config_.configured_agent_optimize || config_.agent_optimize;
+    if (config_.mode > DaemonHtmlMode::kReportOnly) {
+      config_.mode = DaemonHtmlMode::kReportOnly;
+    }
+  }
   if (!deps_.log_dir.empty()) {
     log_ = DaemonHtmlDecisionLog::ForLogDir(deps_.log_dir);
   }
@@ -1924,6 +1953,7 @@ void DaemonHtmlEngine::ReadConditions(bool log_change) {
       in.agent_optimize || config_.configured_agent_optimize;
   in.policy_stamped = config_.policy_stamp != 0;
   in.log_dir_set = !deps_.log_dir.empty();
+  in.policy_rule_refused = !config_.policy_rule_refused.empty();
   int codings = -1;
   // Only a configuration that serves reads the worker's state, exactly as
   // before the gaps were named (DaemonHtmlServeReadsWorker).
@@ -2004,7 +2034,8 @@ namespace {
 // engine is built, logged then, once.
 constexpr DaemonHtmlServeGaps kConfiguredGaps =
     DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleAgentOptimizeOff) |
-    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleReportOnly);
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kModuleReportOnly) |
+    DaemonHtmlServeGapBit(DaemonHtmlServeGap::kPolicyRuleRefused);
 
 // The gaps found in the library and the worker, logged when they change.
 // LogDir is not among them: the port logs its own line for it.
@@ -2999,6 +3030,18 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     if (unavailable != nullptr) *unavailable = true;
     return nullptr;
   }
+  // DaemonHtmlCachePolicy, on every library: a path an off rule covers (or,
+  // with rules, a path not in canonical form) is never stored, in
+  // report-only too, so the report says what serving would do.  While the
+  // engine stores, the page stored for it earlier is removed.
+  const PagePolicy page = ResolvePagePolicy(facts.path);
+  NoteRule(page, port);
+  if (page.off_reason != nullptr) {
+    NoteRuleRefused(facts, page, may_store ? ServeModeName() : "report-only");
+    NoteEvaluatedRefused();
+    if (may_store) RemoveForRule(facts, page.off_reason, port);
+    return nullptr;
+  }
   RequestPolicy policy;
   EvaluateRequestPolicy(facts, &policy);
   if (policy.applies) {
@@ -3293,6 +3336,7 @@ void DaemonHtmlEngine::Report(const DaemonHtmlRecording& r,
       {"vhost_added", vhost_added_known
                           ? DaemonHtmlVhostAdded(store_view, final_view)
                           : GoogleString()},
+      {"rule", RuleLogField(f.path)},
   };
   QueueLine(fields,
             StrCat(f.host, "\x1f", path, "\x1f", action, "\x1f", reason_code,
@@ -3341,6 +3385,7 @@ void DaemonHtmlEngine::LogServeSide(
                deps_.substrate.abi->VersionMinor() >= kRequestHeaderReasonMinor
            ? IntegerToString(agent_class)
            : GoogleString()},
+      {"rule", RuleLogField(path)},
   };
   // Only the request path takes what the writer has to say; a commit may
   // run on a pool thread.
@@ -3791,6 +3836,144 @@ void DaemonHtmlEngine::Commit(const DaemonHtmlRequestFacts& facts,
   }
 }
 
+bool DaemonHtmlEngine::CleanRequestForRemoval(
+    const DaemonHtmlRequestFacts& facts) {
+  return facts.method == "GET" && facts.url_agreed &&
+         !facts.has_authorization && !facts.authenticated_user &&
+         !facts.has_cookie && !facts.has_if_none_match &&
+         !facts.has_if_modified_since && !facts.has_if_match &&
+         !facts.has_if_unmodified_since && !facts.has_if_range &&
+         !facts.has_range &&
+         !(facts.has_cache_control &&
+           HasDirective(facts.cache_control, "no-store"));
+}
+
+DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::ResolvePagePolicy(
+    const GoogleString& path) const {
+  if (config_.path_rules.empty()) return PagePolicy();
+  // One request resolves its path up to four times (lookup, store, decision
+  // lines), on one thread; the engine is shared between threads, so the
+  // memo is the thread's.
+  struct Memo {
+    uint64 key = 0;
+    GoogleString path;
+    PagePolicy page;
+  };
+  static thread_local Memo memo;
+  if (memo.key == policy_memo_key_ && memo.path == path) return memo.page;
+  memo.page = MatchPagePolicy(path);
+  memo.key = policy_memo_key_;
+  memo.path = path;
+  return memo.page;
+}
+
+DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::MatchPagePolicy(
+    StringPiece path) const {
+  PagePolicy page;
+  // The path the cache key holds, without its query string.
+  const size_t query = path.find('?');
+  if (query != StringPiece::npos) path = path.substr(0, query);
+  // Where the server keys a path it did not normalise (merged slashes, on
+  // a server that does not merge them), a rule must not be sidestepped by
+  // another spelling of the path: such a path is kept out of the cache.
+  if (!DaemonHtmlPathRulesCanonicalPath(path)) {
+    page.off_reason = kRuleNoncanonicalReason;
+    return page;
+  }
+  GoogleString lowered;
+  lowered.reserve(path.size());
+  for (const char c : path) lowered.push_back(LowerChar(c));
+  const int index = MatchDaemonHtmlPathRule(config_.path_rules, lowered);
+  if (index < 0) return page;
+  const DaemonHtmlPathRule& rule = config_.path_rules[index];
+  page.rule = index;
+  page.rule_id = rule.id;
+  if (rule.off) page.off_reason = kRuleOffReason;
+  return page;
+}
+
+void DaemonHtmlEngine::NoteRule(const PagePolicy& page, DaemonHtmlPort* port) {
+  if (port == nullptr || page.rule < 0) return;
+  port->NoteHtmlCacheRule(DaemonHtmlRuleLogValue(page.rule, page.rule_id));
+}
+
+GoogleString DaemonHtmlEngine::RuleLogField(const GoogleString& path) const {
+  if (config_.path_rules.empty() || deps_.substrate.abi == nullptr ||
+      deps_.substrate.abi->VersionMinor() < kRuleDecisionMinor) {
+    return GoogleString();
+  }
+  const PagePolicy page = ResolvePagePolicy(path);
+  return page.rule < 0 ? GoogleString()
+                       : DaemonHtmlRuleLogValue(page.rule, page.rule_id);
+}
+
+void DaemonHtmlEngine::NoteRuleRefused(const DaemonHtmlRequestFacts& facts,
+                                       const PagePolicy& page,
+                                       const char* mode) {
+  auto found = counters_->refused_by_reason.find(page.off_reason);
+  (found == counters_->refused_by_reason.end() ? counters_->refused_other
+                                               : found->second)
+      ->Add(1);
+  // Only a library whose grammar has the reason is given the line; an
+  // older one would refuse it whole.
+  if (deps_.substrate.abi->VersionMinor() >= kRuleDecisionMinor) {
+    LogServeSide("refuse", page.off_reason, facts.host, facts.path, 0, 0, 0,
+                 nullptr, -1, mode);
+  }
+}
+
+void DaemonHtmlEngine::RemoveForRule(const DaemonHtmlRequestFacts& facts,
+                                     const char* reason, DaemonHtmlPort* port) {
+  // The gates of MaybeRemoveOnRefusal: a request the engine evaluates, and
+  // a plain GET.  No status is needed: the path is kept out, so whatever
+  // is stored for it goes.
+  if (port == nullptr || BindingRefusal(facts) != nullptr ||
+      !CleanRequestForRemoval(facts)) {
+    return;
+  }
+  GoogleString url;
+  GoogleString hostname;
+  CacheKey(facts, &url, &hostname);
+  const int64 now_s = deps_.timer->NowMs() / Timer::kSecondMs;
+  const GoogleString scheme = facts.scheme;
+  const GoogleString identity = VolumeIdentity(url, hostname, scheme);
+  // At most one read per key a minute while the rule is in force.
+  if (RecentlyRemoved(identity, now_s)) return;
+  const GoogleString host = facts.host;
+  const GoogleString path = facts.path;
+  const bool rule_off = strcmp(reason, kRuleOffReason) == 0;
+  const GoogleString why = reason;
+  port->RunBlocking(DaemonHtmlCommit([this, url, hostname, scheme, identity,
+                                      now_s, host, path, rule_off, why] {
+    const DaemonAbi* abi = deps_.substrate.abi;
+    void* cache = Cache();
+    if (cache == nullptr) return;
+    const char* site = config_.site.c_str();
+    ServeReads existing(abi);
+    if (abi->CacheReadAlternateSite(
+            cache, VolumeUrl(url).c_str(), hostname.c_str(), scheme.c_str(),
+            site, kPsSentinelOriginal, &existing.original) != kPsOk) {
+      existing.original = nullptr;
+    }
+    if (existing.original != nullptr) {
+      const int rc =
+          abi->CacheRemoveSite(cache, VolumeUrl(url).c_str(), hostname.c_str(),
+                               scheme.c_str(), site);
+      if (rc != kPsOk && rc != kPsErrNotFound) return;
+      if (rc == kPsOk) {
+        counters_->removed->Add(1);
+        // Only an off rule has its own counter; a path not in canonical
+        // form counts in daemon_html_removed alone.
+        if (rule_off) counters_->removed_rule_off->Add(1);
+        if (abi->VersionMinor() >= kRuleDecisionMinor) {
+          LogServeSide("invalidated", why, host, path, 0, 0, 0, nullptr, -1);
+        }
+      }
+    }
+    NoteRemoved(identity, now_s);
+  }));
+}
+
 void DaemonHtmlEngine::MaybeRemoveOnRefusal(
     const DaemonHtmlRequestFacts& facts, const GoogleString& url,
     const GoogleString& hostname, int status, const StoreVerdict& store,
@@ -3800,15 +3983,7 @@ void DaemonHtmlEngine::MaybeRemoveOnRefusal(
   // This repeats the StartRecording gate (a recording it refuses never
   // reaches here), as a second barrier.
   if (BindingRefusal(facts) != nullptr) return;
-  const bool clean_request =
-      facts.method == "GET" && facts.url_agreed && !facts.has_authorization &&
-      !facts.authenticated_user && !facts.has_cookie &&
-      !facts.has_if_none_match && !facts.has_if_modified_since &&
-      !facts.has_if_match && !facts.has_if_unmodified_since &&
-      !facts.has_if_range && !facts.has_range &&
-      !(facts.has_cache_control &&
-        HasDirective(facts.cache_control, "no-store"));
-  if (!clean_request) return;
+  if (!CleanRequestForRemoval(facts)) return;
   // A response-side refusal in either view removes.
   auto removing = [](const StoreVerdict& v) {
     return !v.stores() && ValueIn(v.reason, kRemovingReasons) &&
@@ -4038,6 +4213,20 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     // this is a Markdown request: counted, never read.
     NoteServe15SetMissing();
     result.reason = "mode";
+    return pending;
+  }
+  // DaemonHtmlCachePolicy: a path an off rule covers (or, with rules, a
+  // path not in canonical form) is never read, for either body.  Counted as
+  // the stored entry's own record is: for either body, and for a Markdown
+  // request under its unconditional bucket.
+  const PagePolicy page = ResolvePagePolicy(facts.path);
+  NoteRule(page, port);
+  if (page.off_reason != nullptr) {
+    result.reason = page.off_reason;
+    if (markdown_request) {
+      CountUnconditional(facts, result.reason, DaemonMarkdownBucketFacts());
+    }
+    CountHtmlFallThrough(result.reason);
     return pending;
   }
   // An internal request the port does not vouch for, and a request whose
@@ -5422,6 +5611,26 @@ void FillDaemonHtmlServeSettings(const RewriteOptions& options,
                            &names, true);
   for (StringPiece name : names)
     config->ignore_cookie.push_back(name.as_string());
+  FillDaemonHtmlPathRules(options, config);
+}
+
+GoogleString DaemonHtmlRuleLogValue(int index, uint32_t id) {
+  char id8[9];
+  snprintf(id8, sizeof(id8), "%08x", static_cast<unsigned int>(id));
+  return StrCat(IntegerToString(index), ":", id8);
+}
+
+void FillDaemonHtmlPathRules(const RewriteOptions& options,
+                             DaemonHtmlEngine::Config* config) {
+  config->path_rules.clear();
+  config->policy_rule_refused = options.daemon_html_cache_policy_refused();
+  if (!config->policy_rule_refused.empty()) return;
+  GoogleString error;
+  if (!ParseDaemonHtmlPathRules(options.daemon_html_cache_policy(),
+                                &config->path_rules, &error)) {
+    config->policy_rule_refused =
+        StrCat("(the configured rules could not be read): ", error);
+  }
 }
 
 bool DaemonHtmlCheckIgnoreCookieWithLibrary(StringPiece addition,
@@ -5450,6 +5659,29 @@ bool ApplyDaemonHtmlPolicySettingsForPort(const DaemonAbi* abi,
                                           DaemonHtmlEngine::Config* config,
                                           MessageHandler* handler,
                                           GoogleString* error_out) {
+  // A refused DaemonHtmlCachePolicy line (IIS logs and skips one): the
+  // rules in force are not the ones written, so the configuration runs
+  // report-only, with or without a library.
+  if (!config->policy_rule_refused.empty()) {
+    const GoogleString error = StrCat(RewriteOptions::kDaemonHtmlCachePolicy,
+                                      " ", config->policy_rule_refused);
+    if (error_out != nullptr) *error_out = error;
+    if (handler != nullptr) {
+      handler->Message(kError,
+                       "%s; DaemonHtmlCache neither stores nor serves for "
+                       "this configuration and runs report-only",
+                       error.c_str());
+    }
+    if (config->mode > config->configured_mode) {
+      config->configured_mode = config->mode;
+    }
+    config->configured_agent_optimize =
+        config->configured_agent_optimize || config->agent_optimize;
+    if (config->mode > DaemonHtmlMode::kReportOnly) {
+      config->mode = DaemonHtmlMode::kReportOnly;
+    }
+    return false;
+  }
   if (abi == nullptr) return true;
   GoogleString error;
   std::vector<GoogleString> warned;
@@ -5502,7 +5734,8 @@ bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
-    Timer* timer, MessageHandler* handler, bool agent_optimize) {
+    Timer* timer, MessageHandler* handler, bool agent_optimize,
+    const RewriteOptions* options) {
   if (DaemonHtmlCacheQuiet(mode, abi)) return nullptr;
   if (log_dir.empty()) {
     handler->Message(kWarning,
@@ -5515,6 +5748,16 @@ std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
   config.configured_mode = DaemonHtmlModeFor(mode);
   config.configured_agent_optimize = agent_optimize;
   config.max_bytes = max_bytes;
+  if (options != nullptr) {
+    FillDaemonHtmlPathRules(*options, &config);
+    if (!config.policy_rule_refused.empty()) {
+      handler->Message(kError,
+                       "%s %s; DaemonHtmlCache neither stores nor serves for "
+                       "this configuration and runs report-only",
+                       RewriteOptions::kDaemonHtmlCachePolicy,
+                       config.policy_rule_refused.c_str());
+    }
+  }
   DaemonHtmlEngine::Deps deps;
   deps.substrate.abi = abi;
   deps.statistics = statistics;

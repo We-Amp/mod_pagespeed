@@ -262,7 +262,18 @@ namespace net_instaweb {
 					options->log_dir(),
 					daemon_adapter_ == nullptr ? nullptr : daemon_adapter_->abi(),
 					statistics(), timer(), message_handler(),
-					options->agent_optimize());
+					options->agent_optimize(), options);
+				// A refused DaemonHtmlCachePolicy line closes the site's HTML
+				// cache in this mode too: an error in the event log.
+				if (daemon_html_engine_ != nullptr &&
+					!options->daemon_html_cache_policy_refused().empty()) {
+					InitEventLog();
+					LogEvent(EventLogLevel::kError,
+						StrCat(RewriteOptions::kDaemonHtmlCachePolicy, " ",
+							options->daemon_html_cache_policy_refused(),
+							"; the HTML cache of this site stores and serves "
+							"nothing").c_str());
+				}
 				daemon_html_engine_built_.store(daemon_html_engine_.get(),
 					std::memory_order_release);
 				return;
@@ -299,7 +310,8 @@ namespace net_instaweb {
 			config.max_bytes = options->daemon_html_max_bytes();
 			config.agent_optimize = options->agent_optimize();
 			FillDaemonHtmlServeSettings(*options, &config);
-			// A refused ignore-list addition is an error in the event log,
+			// A refused ignore-list addition, or a refused
+			// DaemonHtmlCachePolicy line, is an error in the event log,
 			// whatever UseEventLog says (a configuration error, as the
 			// daemon check reports its own), and the site's HTML cache then
 			// stores and serves nothing.

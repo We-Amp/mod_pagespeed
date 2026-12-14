@@ -3553,5 +3553,426 @@ TEST(DaemonHtmlAgentAnswerTest, CountsOnlyAMarkdownAnswerWithA200) {
   EXPECT_FALSE(DaemonHtmlAgentAnswerCounts(result));
 }
 
+// ---- DaemonHtmlCachePolicy.
+
+std::vector<DaemonHtmlPathRule> PolicyRules(StringPiece stored) {
+  std::vector<DaemonHtmlPathRule> rules;
+  GoogleString error;
+  CHECK(ParseDaemonHtmlPathRules(stored, &rules, &error)) << error;
+  return rules;
+}
+
+// A port that keeps what the engine tells its access log.
+class RulePort : public InlinePort {
+ public:
+  void NoteHtmlCacheRule(const GoogleString& rule) override {
+    rules.push_back(rule);
+  }
+  std::vector<GoogleString> rules;
+};
+
+int64 Counter(SimpleStats* stats, const char* name) {
+  return stats->GetVariable(name)->Get();
+}
+
+FakeVolumeEntry PolicyEntry() {
+  FakeVolumeEntry entry;
+  entry.alternate_id = kPsSentinelOriginal;
+  entry.body = "<html><body>hello</body></html>";
+  entry.inserted_at = static_cast<uint32_t>(kNowMs / 1000 - 10);
+  entry.max_age = 300;
+  entry.origin_ct = "text/html";
+  entry.flags |= kPsFlagHtmlStoreV2;
+  return entry;
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffKeepsALookupFromReading) {
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.path = "/Cart/items?x=1";
+  EXPECT_EQ("rule_off", engine->Serve(facts, &port).reason);
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+  ASSERT_EQ(1u, port.rules.size());
+  EXPECT_EQ(DaemonHtmlRuleLogValue(0, config_.path_rules[0].id), port.rules[0]);
+  EXPECT_EQ(8u + 2u, port.rules[0].size());
+  // A path no rule matches is looked up as before, and named to no log.
+  port.rules.clear();
+  facts.path = "/page";
+  engine->Serve(facts, &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  EXPECT_TRUE(port.rules.empty());
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffKeepsAnHtmlLookupFromReading) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  for (const char* method : {"GET", "HEAD"}) {
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines.clear();
+    facts.method = method;
+    facts.path = "/cart";
+    EXPECT_EQ("rule_off", engine->Serve(facts, &port).reason) << method;
+  }
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_EQ(2, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffRefusesTheStoreAndRemovesOnce) {
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off"));
+  EXPECT_EQ(1u, port.rules.size());
+  // Within the minute: refused and counted, but neither read nor removed.
+  const int reads = CallsOf("ps_cache_read_alternate_site");
+  timer_.AdvanceMs(30 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(reads, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  // A minute on, read again (the injected removal left the entry).
+  timer_.AdvanceMs(31 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesOnlyOnACleanGet) {
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts cookie = MarkdownRequest();
+  cookie.has_cookie = true;
+  cookie.cookie_lines = {"session=1"};
+  DaemonHtmlRequestFacts head = MarkdownRequest();
+  head.method = "HEAD";
+  DaemonHtmlRequestFacts conditional = MarkdownRequest();
+  conditional.has_if_none_match = true;
+  conditional.if_none_match = "\"x\"";
+  for (const DaemonHtmlRequestFacts& facts : {cookie, head, conditional}) {
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  }
+  EXPECT_EQ(3, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffShapesTheReport) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(MarkdownRequest(), &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+  // Report-only never writes.
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffShapesTheReportBelowFifteen) {
+  abi_.mutable_injection()->has_set_15 = false;
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(MarkdownRequest(), &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalPathOnlyWithRules) {
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/a//page";
+  {
+    // No rules: as before (the library's verdict decides).
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    EXPECT_NE(nullptr, engine->StartRecording(facts, &port));
+    EXPECT_EQ(0, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+  }
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+  facts.accept_lines = {"text/markdown"};
+  EXPECT_EQ("rule_noncanonical", engine->Serve(facts, &port).reason);
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_fallthrough_rule_noncanonical"));
+  // No rule matched: nothing for the access log.
+  EXPECT_TRUE(port.rules.empty());
+}
+
+// A page stored under a path not in canonical form is removed once rules
+// are set, counted as removed but not as removed by an off rule.
+TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalRemovalCountsItsOwnReason) {
+  config_.path_rules = PolicyRules("/cart* off");
+  volume_.entries()[{
+      FakeDaemonVolume::Key(kSite, "https://www.example.test/a//page"),
+      kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/a//page";
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+}
+
+// The resolved rule is remembered per engine: two engines with different
+// rules, on one thread, each answer the same path with their own rule.
+TEST_F(DaemonHtmlEngineTest, PolicyMemoIsPerEngine) {
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
+  config_.path_rules = PolicyRules("/other* off /p* off");
+  std::unique_ptr<DaemonHtmlEngine> second = NewEngine();
+  RulePort port;
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ("rule_off", off->Serve(MarkdownRequest(), &port).reason);
+    EXPECT_EQ("rule_off", second->Serve(MarkdownRequest(), &port).reason);
+  }
+  ASSERT_EQ(4u, port.rules.size());
+  EXPECT_EQ(0u, port.rules[0].find("0:"));
+  EXPECT_EQ(0u, port.rules[1].find("1:"));
+  EXPECT_EQ(port.rules[0], port.rules[2]);
+  EXPECT_EQ(port.rules[1], port.rules[3]);
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffLiftedDoesNotResurrect) {
+  // While the rule is in force the entry is removed; once it is lifted the
+  // page is looked up again and the library decides (here: absent).
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  {
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+    EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  }
+  config_.path_rules.clear();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  engine->Serve(MarkdownRequest(), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyRefusedRunsReportOnlyWithItsGap) {
+  config_.policy_rule_refused = "/cart* of: unknown key of";
+  config_.path_rules.clear();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_LT(engine->effective_mode(), DaemonHtmlMode::kServeVariants);
+  EXPECT_NE(0, Gauge("policy_rule_refused"));
+  EXPECT_NE(GoogleString::npos, Logged().find("DaemonHtmlCachePolicy line"));
+  EXPECT_FALSE(engine->serving());
+  // Nothing is stored: the response is only reported.
+  InlinePort port;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_stored"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyWithoutRefusalNamesNoGap) {
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(0, Gauge("policy_rule_refused"));
+  EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
+}
+
+TEST(DaemonHtmlPolicySettingsTest, ARefusalRunsTheConfigurationReportOnly) {
+  RewriteOptions::Initialize();
+  {
+    std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+    RewriteOptions options(threads.get());
+    NullMessageHandler null_handler;
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk, options.ParseAndSetOptionFromName2(
+                                             "DaemonHtmlCachePolicy", "/cart*",
+                                             "off", &msg, &null_handler));
+    DaemonHtmlEngine::Config config;
+    config.mode = DaemonHtmlMode::kServeCachedHtml;
+    config.agent_optimize = true;
+    FillDaemonHtmlServeSettings(options, &config);
+    ASSERT_EQ(1u, config.path_rules.size());
+    EXPECT_TRUE(config.policy_rule_refused.empty());
+    EXPECT_TRUE(
+        ApplyDaemonHtmlPolicySettingsForPort(nullptr, &config, &null_handler));
+    EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, config.mode);
+
+    options.RefuseDaemonHtmlCachePolicy("/x of", "unknown key of");
+    FillDaemonHtmlServeSettings(options, &config);
+    EXPECT_TRUE(config.path_rules.empty());
+    GoogleString error;
+    EXPECT_FALSE(ApplyDaemonHtmlPolicySettingsForPort(nullptr, &config,
+                                                      &null_handler, &error));
+    EXPECT_EQ("DaemonHtmlCachePolicy /x of: unknown key of", error);
+    EXPECT_EQ(DaemonHtmlMode::kReportOnly, config.mode);
+    EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, config.configured_mode);
+  }
+  RewriteOptions::Terminate();
+}
+
+// The decision log's grammar is the library's: a library older than the
+// one that knows the `rule` key and the two reasons is never handed them,
+// so no line is dropped for rules.  This fake formats like the library:
+// it refuses a line whose key or reason it does not know.
+class RuleGrammarAbi : public StoreAbi {
+ public:
+  RuleGrammarAbi(const DaemonAbi* inner, int minor)
+      : StoreAbi(inner), minor_(minor) {}
+  int VersionMinor() const override { return minor_; }
+  int HtmlDecisionFormat(const char* const* keys, const char* const* values,
+                         size_t count, char* buf, size_t capacity,
+                         size_t* out_len) const override {
+    GoogleString line;
+    for (size_t i = 0; i < count; ++i) {
+      const StringPiece key(keys[i]);
+      const StringPiece value(values[i]);
+      if (minor_ < 19 && (key == "rule" || (key == "reason" &&
+                                            (value == "rule_off" ||
+                                             value == "rule_noncanonical")))) {
+        ++refused;
+        return -2;
+      }
+      StrAppend(&line, line.empty() ? "" : " ", key, "=", value);
+    }
+    lines.push_back(line);
+    *out_len = line.size();
+    if (line.size() + 1 > capacity) return -3;
+    memcpy(buf, line.c_str(), line.size() + 1);
+    return 0;
+  }
+  mutable std::vector<GoogleString> lines;
+  mutable int refused = 0;
+
+ private:
+  const int minor_;
+};
+
+class DaemonHtmlPolicyLogTest : public DaemonHtmlEngineTest {
+ protected:
+  // An off refusal and its removal, then a non-canonical path, on a
+  // library of `minor`; the lines the library was handed.
+  std::vector<GoogleString> Run(int minor) {
+    RuleGrammarAbi abi(&volume_, minor);
+    *abi.mutable_injection() = *abi_.mutable_injection();
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+        kPsSentinelOriginal}] = PolicyEntry();
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/a//b"),
+        kPsSentinelOriginal}] = PolicyEntry();
+    DaemonHtmlEngine::Deps deps;
+    deps.substrate.abi = &abi;
+    deps.substrate.cache = &volume_;
+    deps.purge_source = &source_;
+    deps.statistics = &stats_;
+    deps.timer = &timer_;
+    deps.handler = &handler_;
+    deps.limiter = &limiter_;
+    deps.budget = &budget_;
+    deps.log_dir =
+        StrCat(GTestTempDir(), "/policy_log_", IntegerToString(minor));
+    DaemonHtmlEngine::Config config = config_;
+    config.policy_stamp = 0x5A5A;
+    config.path_rules = PolicyRules("/page off");
+    DaemonHtmlEngine engine(config, deps);
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines.clear();
+    EXPECT_EQ(nullptr, engine.StartRecording(facts, &port));
+    facts.path = "/a//b";
+    EXPECT_EQ(nullptr, engine.StartRecording(facts, &port));
+    EXPECT_EQ(0, abi.refused) << minor;
+    EXPECT_EQ(0, Counter(&stats_, "daemon_html_log_dropped")) << minor;
+    EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off")) << minor;
+    EXPECT_EQ(2, Counter(&stats_, "daemon_html_removed")) << minor;
+    return abi.lines;
+  }
+};
+
+TEST_F(DaemonHtmlPolicyLogTest, BelowNineteenNoRuleLineIsWritten) {
+  for (const GoogleString& line : Run(18)) {
+    EXPECT_EQ(GoogleString::npos, line.find("rule")) << line;
+  }
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+}
+
+TEST_F(DaemonHtmlPolicyLogTest, AnOldLibraryIsNeverSentTheRuleKey) {
+  for (const GoogleString& line : Run(14)) {
+    EXPECT_EQ(GoogleString::npos, line.find("rule")) << line;
+  }
+}
+
+TEST_F(DaemonHtmlPolicyLogTest, FromNineteenTheLinesNameTheRule) {
+  const std::vector<GoogleString> lines = Run(19);
+  const GoogleString rule = StrCat(
+      "rule=", DaemonHtmlRuleLogValue(0, PolicyRules("/page off")[0].id));
+  int refuse = 0;
+  int invalidated = 0;
+  int noncanonical = 0;
+  int noncanonical_invalidated = 0;
+  for (const GoogleString& line : lines) {
+    if (line.find("action=refuse") != GoogleString::npos &&
+        line.find("reason=rule_off") != GoogleString::npos) {
+      ++refuse;
+      EXPECT_NE(GoogleString::npos, line.find(rule)) << line;
+    }
+    if (line.find("action=invalidated") != GoogleString::npos &&
+        line.find("reason=rule_off") != GoogleString::npos) {
+      ++invalidated;
+      EXPECT_NE(GoogleString::npos, line.find(rule)) << line;
+    }
+    if (line.find("reason=rule_noncanonical") != GoogleString::npos) {
+      ++noncanonical;
+      if (line.find("action=invalidated") != GoogleString::npos) {
+        ++noncanonical_invalidated;
+      }
+      // No rule matched a path that is not in canonical form.
+      EXPECT_EQ(GoogleString::npos, line.find("rule=")) << line;
+    }
+  }
+  EXPECT_EQ(1, refuse);
+  EXPECT_EQ(1, invalidated);
+  // The refusal and the removal, each under the reason that decided.
+  EXPECT_EQ(2, noncanonical);
+  EXPECT_EQ(1, noncanonical_invalidated);
+}
+
+TEST(DaemonHtmlRuleLogValueTest, IndexDecimalIdZeroPadded) {
+  EXPECT_EQ("0:00000000", DaemonHtmlRuleLogValue(0, 0));
+  EXPECT_EQ("12:0000abcd", DaemonHtmlRuleLogValue(12, 0xabcd));
+  EXPECT_EQ("63:ffffffff", DaemonHtmlRuleLogValue(63, 0xffffffffu));
+}
+
 }  // namespace
 }  // namespace net_instaweb
