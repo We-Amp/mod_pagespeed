@@ -65,11 +65,12 @@ fleet=true
 heavy=true
 reason="event ${event:-none}"
 
+# pipeline_change: the pushed commit touches the PR tier's own definition,
+# or it has no parent to compare with.
+#
 # The vendor cache key's inputs count as the pipeline too: a push that changes
 # one re-vendors and seeds the default branch's actions/cache entry, which
 # hosted jobs of later pull requests restore.
-# pipeline_change: the pushed commit touches the PR tier's own definition,
-# or it has no parent to compare with.
 pipeline_change() {
   local changed
   git rev-parse -q --verify "HEAD^{commit}" >/dev/null 2>&1 || return 0
