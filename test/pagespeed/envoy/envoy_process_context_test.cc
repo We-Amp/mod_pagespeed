@@ -5,6 +5,7 @@
 
 #include "envoy/event/dispatcher.h"
 #include "gtest/gtest.h"
+// EnvoyProcessContext's inline destructor destroys these members.
 #include "pagespeed/automatic/proxy_fetch.h"
 #include "pagespeed/envoy/envoy_rewrite_driver_factory.h"
 #include "source/common/thread_local/thread_local_impl.h"

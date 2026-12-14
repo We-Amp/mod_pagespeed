@@ -149,9 +149,10 @@ class EnvoyProcessContext : public ProcessContext {
 };
 
 // Calls 'on_exit' once, on Envoy's main thread (the one 'main_dispatcher'
-// runs on), when the server tears down its thread-local storage at exit.  By then every worker has stopped and
-// released its streams, and the workers' dispatchers still exist.  The
-// registration lasts for the life of the process.  Call on the main thread.
+// runs on), when the server tears down its thread-local storage at exit.
+// By then every worker has stopped and released its streams, and the
+// workers' dispatchers still exist.  The registration lasts for the life of
+// the process.  Call on the main thread.
 void CallOnMainThreadExit(Envoy::ThreadLocal::SlotAllocator& tls,
                           Envoy::Event::Dispatcher& main_dispatcher,
                           std::function<void()> on_exit);

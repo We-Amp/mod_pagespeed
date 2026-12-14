@@ -24,6 +24,7 @@
 #include "pagespeed/envoy/envoy_process_context.h"
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "envoy/thread_local/thread_local.h"
