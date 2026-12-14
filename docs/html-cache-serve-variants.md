@@ -665,9 +665,9 @@ rule does not set takes the virtual host's value.
 - **`;` and `\` get no widening.** On a path holding `;` or `\`, a matching
   rule's `scope=` and `grace=` are ignored and the virtual host's values
   apply (counted in `daemon_html_rule_positive_ignored`); an `off` rule still
-  applies. Behind such a server, an application may route `/blog/..;/cart` to
-  `/cart` while the pattern `/blog/*` matches it, so a rule must not open it
-  wider than the virtual host does.
+  applies. Behind some servers an application may treat a path holding `;`
+  or `\` differently from the pattern match, so a rule must not open such a
+  path wider than the virtual host does.
   A narrowing key is ignored there too: a `scope=agents` or a short `grace=`
   on such a path gives way to the virtual host's values, which may be wider.
   Where a path must not be cached or answered, write an `off` rule ending in
