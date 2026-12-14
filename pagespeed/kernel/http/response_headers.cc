@@ -245,6 +245,7 @@ void ResponseHeaders::Clear() {
   proto->clear_header();
   proto->clear_is_implicitly_cacheable();
   proto->clear_size_record();
+  proto->clear_headers_overflowed();
   cache_fields_dirty_ = false;
   force_cache_ttl_ms_ = -1;
   force_cached_ = false;
@@ -451,6 +452,12 @@ bool ResponseHeaders::IsProxyCacheable(
       << "Call ComputeCaching() before IsProxyCacheable()";
 
   if (!proto()->proxy_cacheable()) {
+    return false;
+  }
+
+  // A request whose headers did not all fit (RequestHeaders::GetProperties):
+  // what it carried is not known, so its response is never shared.
+  if (req_properties.headers_overflowed) {
     return false;
   }
 
@@ -921,8 +928,11 @@ void ResponseHeaders::ComputeCaching() {
   // only allow a few hand-picked status codes to be cacheable at all.
   // Note that if force caching is enabled, we consider a privately cacheable
   // resource as cacheable.
+  //
+  // A response whose headers did not all fit (HeadersOverflowed) may have
+  // lost the lines that limit its caching: it is not cacheable at all.
   bool is_browser_cacheable = computer.IsCacheable();
-  proto->set_browser_cacheable(has_date &&
+  proto->set_browser_cacheable(!HeadersOverflowed() && has_date &&
                                computer.IsAllowedCacheableStatusCode() &&
                                (force_caching_enabled || is_browser_cacheable));
   proto->set_requires_browser_revalidation(computer.MustRevalidate());

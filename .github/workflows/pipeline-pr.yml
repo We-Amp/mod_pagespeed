@@ -741,6 +741,7 @@ jobs:
           if [ -n "${VEX_PATH}" ]; then
             vex_args=(--vex "${VEX_PATH}")
           fi
+          python3 tools/ci/apply-vex.py --self-test
           python3 tools/ci/apply-vex.py --grype grype-results.json \
             "${vex_args[@]}" --fail-on medium
 
@@ -1233,6 +1234,29 @@ jobs:
           fi
           bazel --version
           bash tools/ci/check-bazel-version.sh
+      # Keep the module archives between runs so a transient download error
+      # does not fail the check. Every archive is verified against the
+      # integrity hash in the lock or the registry, so a stale or poisoned
+      # entry fails closed; a pull request's cache cannot write to the default
+      # branch's scope.
+      - name: Restore the Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo-lockcheck
+          key: bzlmod-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            bzlmod-repo-${{ runner.os }}-
+      # The home bazelrc is read after the workspace one, so every bazel
+      # command in this job uses the cached directory. Bazel 9 turns the repo
+      # contents cache on by default, under --repository_cache; keep it off so
+      # the cached directory holds only hash-verified archives (a no-op on
+      # 8.8.1, where it is off by default).
+      - name: Point Bazel at the repository cache
+        run: |
+          {
+            echo "common --repository_cache=${HOME}/.cache/bazel-repo-lockcheck"
+            echo "common --repo_contents_cache="
+          } >> "${HOME}/.bazelrc"
       # Resolve the module graph in update mode, then fail if that changed the
       # committed lock. The regenerated lock is uploaded so it can be committed
       # without a local Bazel.
@@ -1326,7 +1350,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.fleet == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 45
     outputs:
       short_sha: ${{ steps.stamp.outputs.short_sha }}
@@ -1518,7 +1542,7 @@ jobs:
     name: Linux Build
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -1723,7 +1747,7 @@ jobs:
     # the build instead of after it. Both read the same remote cache.
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -1951,7 +1975,7 @@ jobs:
     # Like linux-unit-tests, it builds its own test tree beside the build.
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2173,7 +2197,7 @@ jobs:
     name: Lint (clang-tidy + clang-format)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2432,7 +2456,7 @@ jobs:
     name: JS Minify Corpus
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 60
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2607,7 +2631,7 @@ jobs:
     name: HTML Parse Corpus Goldens
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2725,7 +2749,7 @@ jobs:
     name: pagespeed lint (release build)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2866,7 +2890,7 @@ jobs:
     name: Fuzz smoke (deterministic replay plus 60s libFuzzer)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     if: ${{ needs.changes.outputs.fuzz == 'true' }}
     timeout-minutes: 90
     env:
@@ -3911,6 +3935,36 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.role.outputs.role == 'test' }}
+
+      # This workflow is read from master, but the tree is the pull
+      # request's merge commit as of its last base update. A script that
+      # master's pipeline calls and a stale base does not have would
+      # otherwise end in an opaque PowerShell error. The check is inline
+      # because a helper script would be missing from a stale base too. It
+      # fails the job; it never skips. List every script this job calls
+      # from the checkout.
+      - name: Pipeline scripts present in this checkout
+        if: ${{ steps.role.outputs.role == 'test' }}
+        run: |
+          $missing = $false
+          foreach ($f in @(
+            'tools\ci\Get-IisGuestCredential_test.ps1',
+            'tools\ci\Set-WerLocalDumps.ps1',
+            'tools\ci\Build-OptimizerPin_test.ps1',
+            'tools\ci\OptimizerWorkerOwner_test.ps1',
+            'tools\ci\Build-OptimizerPin.ps1',
+            'tools\ci\Start-OptimizerWorker.ps1',
+            'tools\ci\Collect-CrashDumps.ps1',
+            'tools\ci\iis_failure_class.py',
+            'test\system\run_iis_tests.ps1',
+            'test\system\setup_iis_full.ps1'
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $f))) {
+              Write-Host "::error::this pull request's base predates $($f.Replace('\', '/')); update the branch (merge master) and re-run"
+              $missing = $true
+            }
+          }
+          if ($missing) { exit 1 }
 
       # Hermetic self-test of the guest credential helper the release gate
       # uses (made-up values only), so a change to it is tested on pull

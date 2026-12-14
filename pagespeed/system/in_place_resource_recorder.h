@@ -203,6 +203,12 @@ class InPlaceResourceRecorder : public IproRecorder {
   // Something went wrong and this resource shouldn't be saved.
   bool failure_;
 
+  // The body could not be recorded: it failed to inflate, its compressed
+  // stream ended early, or the value writer refused it (for instance a
+  // chunked body past the size limit). The failure is remembered, so the URL
+  // is not recorded again until the failed-fetch retry window passes.
+  bool body_write_failed_ = false;
+
   // True once a specific (non-generic) terminal outcome has fired and bumped
   // its own counter. Guards RecordSpecificOutcome() (first outcome wins) and
   // tells DoneAndSetHeaders() not to also bump num_failed_.

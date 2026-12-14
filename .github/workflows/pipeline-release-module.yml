@@ -1116,6 +1116,7 @@ jobs:
           # without it and apply the OpenVEX statements with apply-vex.py.
           "${GRYPE_CMD}" -o json --file grype-results.json \
             sbom:sbom/pagespeed-1.1.spdx.json
+          python3 tools/ci/apply-vex.py --self-test
           python3 tools/ci/apply-vex.py --grype grype-results.json \
             --vex "${VEX_PATH}" --fail-on medium
 

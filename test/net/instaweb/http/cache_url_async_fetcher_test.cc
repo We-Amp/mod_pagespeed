@@ -2698,6 +2698,22 @@ TEST(CacheUrlAsyncFetcherCorsTest, CorsAllowsSharedCopy) {
   EXPECT_FALSE(CacheUrlAsyncFetcher::CorsAllowsSharedCopy(&from_a, two));
 }
 
+// A request whose headers did not all fit is answered by no shared copy,
+// with or without an Origin among the lines that were kept.
+TEST(CacheUrlAsyncFetcherCorsTest, OverflowedRequestGetsNoSharedCopy) {
+  ResponseHeaders any;
+  any.Add(HttpAttributes::kAccessControlAllowOrigin, "*");
+  for (bool with_origin : {false, true}) {
+    RequestHeaders request;
+    if (with_origin) {
+      request.Add(HttpAttributes::kOrigin, "https://a.example");
+    }
+    EXPECT_TRUE(CacheUrlAsyncFetcher::CorsAllowsSharedCopy(&request, any));
+    request.MarkHeadersOverflowed();
+    EXPECT_FALSE(CacheUrlAsyncFetcher::CorsAllowsSharedCopy(&request, any));
+  }
+}
+
 // A credentialed cross-origin request (it carries cookies or credentials)
 // is answered only by a copy that names its origin and allows credentials.
 TEST(CacheUrlAsyncFetcherCorsTest, CredentialedRequest) {

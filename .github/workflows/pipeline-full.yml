@@ -14,7 +14,9 @@
 #
 # Jobs by class:
 #   hosted         event-guard, changes (the sidecar pair's path filter)
-#   fleet-heavy    vendor, linux-build, linux-asan, linux-tsan, sidecar-pair
+#   fleet-heavy    vendor, linux-build, sidecar-pair
+#   fleet-heavy-fast  linux-asan, linux-tsan (the long sanitizer jobs, on a
+#                  subset of the heavy runners)
 #   fleet-light    nginx-sys-tests
 #   fleet-light-native  apache-sys-tests (light runners on native Linux)
 #   fleet-windows  windows-build, win-asan
@@ -481,7 +483,7 @@ jobs:
     name: Linux ASan + UBSan
     needs: [vendor, linux-build]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     timeout-minutes: 120
     steps:
       - name: Unlock a previous run's vendored toolchain files
@@ -643,7 +645,7 @@ jobs:
     name: Linux TSan
     needs: [vendor, linux-build]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     timeout-minutes: 180
     steps:
       - name: Unlock a previous run's vendored toolchain files
