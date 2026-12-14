@@ -168,6 +168,13 @@ public class ConfigGeneratorTests
         conf.Should().Contain("pagespeed JpegRecompressionQuality 85;");
     }
 
+    [Fact]
+    public void CustomOptions_ImageResizeTargetDensityPercent_IsEmitted()
+    {
+        var options = new PageSpeedOptions { CustomOptions = { ["ImageResizeTargetDensityPercent"] = "100" } };
+        Generate(options).Conf.Should().Contain("pagespeed ImageResizeTargetDensityPercent 100;");
+    }
+
     [Theory]
     [InlineData("CssParseMaxBytes")]
     [InlineData("DocumentImageInlineMaxBytes")]

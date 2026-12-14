@@ -86,6 +86,11 @@ class GzipInflater {
   // Was an error encountered during inflating?
   bool error() const { return error_; }
 
+  // After the end of a gzip stream (finished() is true), does the input that
+  // was not consumed look like the start of another gzip member? This
+  // inflater stops at the end of the first member.
+  bool AnotherGzipMemberFollows() const;
+
   // Deflates a stringpiece, writing output to Writer.  Returns false
   // if there was some kind of failure, though none are expected.
   static bool Deflate(StringPiece in, InflateType format, Writer* writer);
@@ -93,7 +98,9 @@ class GzipInflater {
                       Writer* writer);
 
   // Inflates a stringpiece, writing output to Writer.  Returns false
-  // if there was some kind of failure, such as a corrupt input.
+  // if there was some kind of failure, such as a corrupt input, an input
+  // that ends before the end of the compressed stream (including its
+  // trailer), or a gzip input of more than one member.
   static bool Inflate(StringPiece in, InflateType format, Writer* writer);
 
   // Inflates like Inflate(), but gives up (returning false, with *writer

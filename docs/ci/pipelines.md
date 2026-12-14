@@ -63,15 +63,15 @@ tier.
 | `selinux-policy` | hosted | `changes` | `SELinux policy module loads on EL9` (`tools/ci/check_selinux_policy_loads.sh`): compiles the optimizer daemon's policy module in the dev image with the package build's own recipe (`install/rpm/selinux/build_policy.sh`), installs it into an `almalinux:9` targeted policy store with `semodule -n -i`, and fails when it does not load or its file contexts are missing. Runs on a pull request when the `selinux` filter fires (`install/rpm/selinux/`, `install/rpm/build.sh`, `docker/`, the check script and this pipeline) and on a dispatch, never on a push: the dev image is not published to a registry, so the hosted runner builds it cold. The nightly tier runs the same check every night |
 | `sidecar-tests` | hosted | `changes` | the xunit suite of the ASP.NET Core sidecar (`aspnetcore/`) under .NET 8 and .NET 10 (path-filtered, see "The sidecar native pair") |
 | `upgrade-rehearsal` | hosted | `upgrade-rehearsal-plan` | previous release to the version under test, per distro, in a booted systemd container (hosted because it needs a privileged container, which a build runner never runs); reads the public release assets only |
-| `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact |
+| `lock-check` | hosted | | the Bazel module lock is current and the resolved versions match the pins. Read-only, with no stored credentials, because it runs the tree's code in every event including merge groups; a stale lock goes to `lock-push` as an artifact. The Bazel repository cache rides `actions/cache` between runs (the repo contents cache stays off), so a transient download error from a module host does not fail the check. Archives are still verified against their integrity hashes, so a corrupt cached entry fails the job hard; the remedy is deleting the cache (`gh cache delete` on the keys with the `bzlmod-repo-` prefix) |
 | `lock-push` | hosted | `lock-check` | commits a stale lock to the branch of a same-repository pull request (or a branch dispatch). Holds the only write token of the pipeline, never runs for a merge group or a fork, and runs none of the tree's code |
-| `vendor` | `fleet-heavy` | `changes` | vendors the dependencies and asserts that every registry file `MODULE.bazel.lock` pins is in the repository cache; publishes the tarball (hub channel) or caches `vendor/` (cache channel). Runs only when the fleet scope is on (`needs.changes.outputs.fleet`), so a push the merge queue already proved can skip every build runner leg |
+| `vendor` | `fleet-heavy` | `changes` | vendors the dependencies and asserts that every registry file `MODULE.bazel.lock` pins is in the repository cache; publishes the tarball (hub channel) or caches `vendor/` (cache channel), and saves `vendor/` to `actions/cache` on a miss on every channel. Runs only when the fleet scope is on (`needs.changes.outputs.fleet`), so a push the merge queue already proved can skip every build runner leg |
 | `linux-build` | `fleet-heavy` | `changes`, `vendor` | builds both server modules and the test targets in the dev image, checks the modules' symbols, uploads the `ci-artifacts-linux-x64` bundle |
 | `linux-unit-tests` | `fleet-heavy` | `changes`, `vendor` | unit tests against throw-away Redis and memcached containers. Starts beside `linux-build`, not after it: it uses none of that job's outputs and builds its own test tree |
 | `linux-unit-tests-gurl` | `fleet-heavy` | `changes`, `vendor` | the Linux unit suite (the targets `linux-unit-tests` runs) with GoogleUrl on googleurl, the previous URL parser (`--//pagespeed/kernel/http:url_backend=gurl`), which source builds can still select; the default build, and so `linux-unit-tests`, uses ada. Runs until googleurl is removed. It does not run `//test/pagespeed/iis/...`, and the Windows unit tests build the default parser, so the googleurl expectations of the IIS in-place agreement tests (`in_place_on_gurl` in `iis_inplace_url_agreement_test.cc`) no longer run in any leg |
 | `lint` | `fleet-heavy` | `changes`, `vendor` | clang-tidy (scoped to the pull request) and clang-format |
-| `js-minify-corpus` | `fleet-heavy` | `changes`, `vendor` | JS minifier oracles and goldens freshness gate |
-| `html-parse-corpus` | `fleet-heavy` | `changes`, `vendor` | HTML parse goldens freshness gate |
+| `js-minify-corpus` | hosted | `changes`, `vendor` | JS minifier oracles and goldens freshness gate. Restores `vendor/` from `actions/cache` (see "Short checks on hosted runners") |
+| `html-parse-corpus` | hosted | `changes`, `vendor` | HTML parse goldens freshness gate. Restores `vendor/` from `actions/cache` (see "Short checks on hosted runners") |
 | `fuzz-smoke` | `fleet-heavy` | `changes`, `vendor` | CSS, HTML, rule-pack and JS fuzz harnesses: deterministic replay plus 60 s libFuzzer runs (path-filtered); libFuzzer output goes to a log, and units and logs are uploaded only encrypted with age to `tools/ci/fuzz-evidence-recipient.txt` |
 | `nginx-sys-tests` | `fleet-light` | `changes`, `linux-build` | the nginx system tests (`test/system/run_nginx_tests.sh` on `automatic/`, `system/` and `nginx/`, without the HTML cache conformance table, which `nginx-conformance` runs) against the module from the `ci-artifacts-linux-x64` bundle, x64 only, with the same container, capabilities and failure diagnostics as the full tier's job (container and diagnostics names carry a `pr` prefix so the two tiers cannot collide in one run, and a job tag, `sys` or `conf`, so concurrent jobs do not remove each other's containers). Runs only when the `nginx_sys` path filter fires: `pagespeed/nginx/`, `test/pagespeed/nginx/`, `test/system/nginx/`, `pagespeed/system/`, the test sets and fixtures both runners use (`test/system/automatic/`, `test/system/system/`, `test/system/pagespeed_test_framework/`, `test/system/daemon_html/`, `conftest.py`, `pytest.ini`, `requirements.txt`, `install/mod_pagespeed_test/`, `install/mod_pagespeed_example/`, `install/do_not_modify/`), the nginx run script, `test/system/nginx_secondary_vhosts.conf.in`, the lane filter module (`test/system/nginx_lane_filter/`) and the diagnostics collector. Skipped otherwise, and with `linux-build` when the fleet scope skips the build runner legs. Runs on the merge queue as well as on the pull request. The optimizer daemon lane is required on build runners: an `Optimizer lane` step builds (or reuses) the worker and client library at the commit `test/system/optimizer-test-pin.json` names in a container of its own (`test/system/optimizer_lane.sh`) and hands that build read-only to the test container. Hosted runners leave the daemon lane out and say so in a notice. A fork pull request runs it on a hosted runner with a cold dev image build (degraded mode, not yet exercised) |
 | `apache-sys-tests` | `fleet-light-native` | `changes`, `linux-build` | the same for the Apache module (`test/system/run_system_tests.sh` on `automatic/` and `system/`, without the HTML cache conformance table, which `apache-conformance` runs), with the same `pr` prefix and job tag (`sys` or `conf`) in its container and diagnostics names. Runs only when the `apache_sys` path filter fires: `pagespeed/apache/`, `test/pagespeed/apache/`, `pagespeed/system/`, the test sets and fixtures both runners use (`test/system/automatic/`, `test/system/system/`, `test/system/pagespeed_test_framework/`, `test/system/daemon_html/`, `conftest.py`, `pytest.ini`, `requirements.txt`, `install/mod_pagespeed_test/`, `install/mod_pagespeed_example/`, `install/do_not_modify/`), `install/debug.conf.template`, the Apache run script, `test/system/setup_apache_test.sh`, the external origin it serves (`test/system/external_origin/`) and the diagnostics collector |
@@ -271,13 +271,14 @@ expression, copied verbatim into every such job:
 runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-latest' || 'fleet-heavy' }}
 ```
 
-The class is one of `fleet-heavy`, `fleet-light`, `fleet-light-native`,
+The class is one of `fleet-heavy`, `fleet-heavy-fast`, `fleet-light`, `fleet-light-native`,
 `fleet-windows`, `fleet-iis`, `fleet-hyperv`. Windows jobs use `windows-2022` as the hosted
 side. A job that needs a full IIS installation or a Hyper-V guest has no
 hosted side and uses the "only" guard below.
 
 | Class | Hosts |
 |---|---|
+| `fleet-heavy-fast` | a subset of the heavy runners that also carries `fleet-heavy`. The long sanitizer jobs of the full and nightly tiers (`linux-asan`, `linux-tsan`, `apache-asan-stress`, `nginx-asan-stress`) run here; the pull request tier does not use it |
 | `fleet-light-native` | a light runner on native Linux (not a virtualized Linux guest); every such runner also carries `fleet-light`. The Apache system-test jobs (`apache-sys-tests` in the PR and full tiers, `apache-conformance`) run here: each Apache test reloads the server, and in a virtualized guest that made every test about three times slower and the timed waits time out |
 | `fleet-iis` | a Windows host with the IIS role, Application Verifier and the sanitizer runtime; runs the IIS system tests and the sanitizer and Application Verifier jobs, and can have more than one host |
 | `fleet-hyperv` | a Windows host with the Hyper-V role and the test guests with their clean checkpoints; runs the installer-upgrade and cPanel release gates |
@@ -300,8 +301,13 @@ holds a fork or Dependabot pull request also runs hosted (see "Merge-queue
 runs"):
 
 ```yaml
-runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-latest' || 'fleet-heavy' }}
+runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-latest' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
 ```
+
+In a merge group, a `fleet-heavy` job takes the priority label `fleet-heavy-mq`
+instead. Every build runner that carries `fleet-heavy` also carries `fleet-heavy-mq`,
+and a subset of them carries only `fleet-heavy-mq`, so merge-queue runs are not
+held up by the pull request tiers.
 
 Such a job carries no `if:` guard (it always runs, on one side or the other),
 except a path filter alone (`needs.changes.outputs.<name> == 'true'`). Jobs
@@ -386,6 +392,22 @@ remote cache, no host paths. Anything host-specific is read from the runner
 environment (`docs/ci/runner-environment.md`) and used only when set. When
 none of it is set the job runs slower, and never fails for that reason.
 
+### Short checks on hosted runners
+
+`js-minify-corpus` and `html-parse-corpus` are short, need no host-specific
+facility and run on a hosted runner (`ubuntu-24.04`) in every run, not only
+for fork and Dependabot pull requests. Their `runs-on` is the plain hosted
+label, so they do not read the route and the kill switch does not move them.
+They still `need` `vendor`. The `vendor` job saves `vendor/` to
+`actions/cache` on a miss whatever its distribution channel is: on the hub
+channel it only looks the key up (nothing is downloaded), vendors fresh and
+publishes the tarball as before. A hosted job restores the tree under the key
+that hashes the dependency manifest (`fail-on-cache-miss`); a job on a build
+runner keeps using the hub channel and skips the cache steps
+(`runner.environment` tells the two apart). When the entry is missing (for
+example evicted after a long wait before a re-run of the failed jobs) the
+hosted job fails; re-run the whole workflow then.
+
 ### Hosted twins and joins
 
 A release lane must not stop when the kill switch is off, so each of its build
@@ -453,12 +475,12 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 |---|---|---|
 | `nightly-vendor` | fleet-heavy | vendors the dependencies once (`tools/vendor-deps.sh`) and hands the tree to every other job through a vendor tarball or `actions/cache`, as described under "Artifacts" |
 | `linux-offline-build` | fleet-heavy, fleet only | stages the vendored tree in a fresh directory and rebuilds both server modules in the dev image with `--network none`, using the release lane's build flags (`-c opt --config=hardening --config=hardening-cet`): `--repository_disable_download` serves repository-cache hits and refuses every download, `--lockfile_mode=error` asserts the committed lock, and the pinned Bazel is fetched online beforehand into a `BAZELISK_HOME` the offline container mounts. A dependency that stops being vendored fails here and not on a release day, and a failure lists the repositories and URLs the build tried to reach. The build shares no state with the other lanes (fresh directory, own output base, remote cache off) and is always cold, 60-90 minutes on a heavy runner, so like `envoy-filter` it runs nightly only and not on every merge |
-| `apache-asan-stress` | fleet-heavy, fleet only | ASan module under graceful reload and restart load in the Apache rig; the sweep step is the gate |
+| `apache-asan-stress` | fleet-heavy-fast, fleet only | ASan module under graceful reload and restart load in the Apache rig; the sweep step is the gate |
 | `apache-daemon-lane` | fleet-heavy | the Apache system tests with the daemon lane required, then the admin console's live Playwright project (one worker) against the test server left running; the report is kept on failure |
 | `nginx-daemon-lane` | fleet-heavy | the nginx system tests with the daemon lane required, including the HTML cache conformance table in one unsharded run: a row that skips for a reason the lane does not allow, or fewer rows than the nginx lane keeps, fails the job (`test/system/conftest.py`); the logs are kept on failure |
 | `shared-cache-vary` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, behind nginx `proxy_cache` and Varnish (stock and device-class keyed): fails when a cache hands one client another's image variant (`test/system/shared_cache/run.sh`). By default the packaged install comes from the public package repository, with the fresh library swapped in; the `shared_cache_packages=local` dispatch input installs the module packages built from the tree and the pinned optimizer release (verified against the pin) instead, so the check can run before the pair is published; such a dispatch is titled `Nightly (local packages)` and its job summary names the mode. It does not show repository contents, signatures or the `install.sh` path |
 | `hydration-browser` | fleet-heavy, fleet only | the Apache and nginx modules built from the tree, in the packaged install of the pinned optimizer pair, serving pinned React, Next, Vue, Nuxt and Svelte fixtures to real Chromium with detection on and off (`test/browser/hydration/run_module_check.sh`) |
-| `nginx-asan-stress` | fleet-heavy, fleet only | the same for the nginx module |
+| `nginx-asan-stress` | fleet-heavy-fast, fleet only | the same for the nginx module |
 | `nginx-protocol-matrix` | fleet-heavy, fleet only | the proxy-cache race smoke over HTTP/1.1 and HTTP/2 (`protocols` input to change the list) |
 | `full-tree-lint` | fleet-heavy, three shards | clang-tidy over the whole tree, split into three matrix shards by a hash of the file path, the backstop for what the pull request lint's include graph cannot see |
 | `fuzz-css`, `fuzz-html`, `fuzz-packs`, `fuzz-url`, `fuzz-js` | fleet-heavy | an ASan replay floor plus a bounded libFuzzer campaign per surface; corpora persist across nights in `actions/cache`; the JS lane classifies its artifacts and fails only on needs-triage ones; the URL lane runs GoogleUrl on the ada parser in its invariant mode, then in its differential mode against googleurl, which fails on a difference outside the known classes (`tools/ci/url-fuzz-lane.sh`). A failing fuzz input is a reproducer, so libFuzzer's output goes to a log (`tools/ci/fuzz-evidence.sh quiet`) and the job log and summary carry exit codes, status lines and counts only; units and logs are uploaded only encrypted with age to `tools/ci/fuzz-evidence-recipient.txt` (nothing is uploaded when encryption fails); a corpus is cached only after `tools/ci/scrub-fuzz-corpus.sh` has moved every input that fails on the current commit out of it |
@@ -470,6 +492,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
 | `selinux-policy` | hosted | the PR tier's SELinux policy check (`tools/ci/check_selinux_policy_loads.sh`), every night: the policy module the generic rpm ships, built in the dev image (built cold) with the package build's recipe, must load into an `almalinux:9` targeted policy store; catches drift in either image. Runs with `--require-recipe`, so a missing build recipe fails it |
 | `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
+| `msi-build-ps51` | hosted (`windows-2022`) | builds the IIS installer with `install/iis/build-msi.ps1` under Windows PowerShell 5.1 (`shell: powershell`, as the release lane does) against a stub module DLL, plus the older installer variant the upgrade gate uses; fails if the script breaks under 5.1. No signing, no secrets |
 
 **Where the pin staleness check lives.** The blocking dependency gate of the
 pull request tier scans against the pinned grype database in
@@ -618,8 +641,8 @@ a failed or undecided scope job, no usable base or an API failure runs it.
 | `changes` | hosted | none | the `sidecar_pair` path filter (see "The sidecar native pair"); `true` on every `workflow_dispatch` and scheduled nightly |
 | `vendor` | `fleet-heavy` | general | vendors the dependency tree; publishes it through the hub when the runner environment provides one, else `actions/cache` |
 | `linux-build` | `fleet-heavy` | general | builds both server modules and the test targets, runs the module symbol checks, uploads the module bundle |
-| `linux-asan` | `fleet-heavy` | general | ASan, UBSan and LeakSan over the unit tests, with redis and memcached on a per-run network |
-| `linux-tsan` | `fleet-heavy` | general | TSan over the same tests (`seccomp=unconfined` for TSan's address-space layout, all capabilities dropped) |
+| `linux-asan` | `fleet-heavy-fast` | general | ASan, UBSan and LeakSan over the unit tests, with redis and memcached on a per-run network |
+| `linux-tsan` | `fleet-heavy-fast` | general | TSan over the same tests (`seccomp=unconfined` for TSan's address-space layout, all capabilities dropped) |
 | `apache-sys-tests` | `fleet-light-native` | general | runs the built module in the dev image with only the low-port capability; failure diagnostics are uploaded |
 | `nginx-sys-tests` | `fleet-light` | general | the same for the nginx module |
 | `windows-build` | `fleet-windows` | general | release build of the IIS module; its bundle feeds `win-appverif` |
@@ -1170,9 +1193,14 @@ and the whole full tier run as before.
   tries, 2 and 4 s apart; an empty or unparseable answer after the last try
   counts as no proof). A change to the PR tier: any path under
   `.github/actions/` or `tools/ci/`, or `.github/workflows/pipeline-pr.yml` or
-  `.github/workflows/ci.yml`, in the pushed commit; a commit without a parent
-  counts as one. The callers grant `checks: read` to the `pr` job for the
-  lookup.
+  `.github/workflows/ci.yml`, or any input of the vendored-tree cache key
+  (`MODULE.bazel`, `MODULE.bazel.lock`, `.bazelversion`, `bazel/`,
+  `third_party/`, `tools/vendor-deps.sh`), in the pushed commit; a commit
+  without a parent counts as one. The key paths are there so that a push which
+  changes them always runs `vendor`, which saves the new tree to
+  `actions/cache` on the default branch, where the hosted jobs of later pull
+  requests can restore it. The callers grant `checks: read` to the `pr` job
+  for the lookup.
 - **Log lines.** The script writes one line
   `fleet scope: event=<event> scope=<level> fleet=<bool> heavy=<bool> reason=<text>`
   and, on every push whatever the level,

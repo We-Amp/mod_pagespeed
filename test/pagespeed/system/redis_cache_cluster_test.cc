@@ -19,6 +19,7 @@
 
 // Unit-test the redis interface in conjunction with Redis Cluster
 
+#include <csignal>
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -87,6 +88,9 @@ class RedisCacheClusterTest : public CacheTestBase {
   // run_program_with_redis_cluster.sh should take care of this for us, but
   // leaving this here to make the test as hermetic as possible.
   static void SetUpTestSuite() {
+    // A write to a peer that has closed its end must fail that write, not
+    // end the whole binary with SIGPIPE (the single-server test does the same).
+    signal(SIGPIPE, SIG_IGN);
     StringVector node_ids;
     std::vector<int> ports;
     ConnectionList connections;
