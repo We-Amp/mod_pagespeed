@@ -763,6 +763,8 @@ filegroup(
         urls = [
             "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-%s.tar.gz/download" % GIFLIB_COMMIT,
             "https://downloads.sourceforge.net/project/giflib/giflib-6.x/giflib-%s.tar.gz" % GIFLIB_COMMIT,
+            "https://deb.debian.org/debian/pool/main/g/giflib/giflib_%s.orig.tar.gz" % GIFLIB_COMMIT,
+            "https://sources.buildroot.net/giflib/giflib-%s.tar.gz" % GIFLIB_COMMIT,
         ],
         type = "tar.gz",
         build_file_content = giflib_build_rule,
