@@ -266,42 +266,44 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests whose stored page could have been answered but went to the origin, because the module's HTML rewriter is not in the request's filter chain under its own name (Apache).",
   daemon_html_fallthrough_path:
     "Requests that fell through to the origin page because of the request path's form, or the stored page's.",
+  daemon_html_fallthrough_serve_queue_full:
+    "Requests whose stored page was not read because the server had no room to queue the read off its event thread (nginx); the request went to the origin.",
   daemon_html_fallthrough_rule_off:
     "Requests not looked up because a DaemonHtmlCachePolicy off rule covers the path (Markdown and HTML requests).",
   daemon_html_fallthrough_rule_noncanonical:
     "Requests not looked up because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form.",
   daemon_html_fallthrough_mode:
-    "Expected to stay at zero: the optimizer library did not read the request as one for the stored page although the module did.",
+    "Expected to stay at zero: in serve-cached-html, the optimizer library did not read a lookup of the stored page (an HTML request, or a Markdown request falling back to it) as one although the module did.",
   daemon_html_fallthrough_auth_request:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request carried credentials.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request carried credentials.",
   daemon_html_fallthrough_cookie_request:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request carried a cookie and the stored page was not marked shareable (under the explicit-public credential policy).",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request carried a cookie and the stored page was not marked shareable (under the explicit-public credential policy).",
   daemon_html_fallthrough_client_no_cache:
-    "HTML requests in serve-cached-html that fell through to the origin page because the client asked for no cached answer.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the client asked for no cached answer.",
   daemon_html_fallthrough_needs_validation:
-    "HTML requests in serve-cached-html that fell through to the origin page because the stored page must be checked with the origin first.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page must be checked with the origin first.",
   daemon_html_fallthrough_stale:
-    "HTML requests in serve-cached-html that fell through to the origin page because the stored page is past its lifetime and no grace window applies.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page is past its lifetime and no grace window applies.",
   daemon_html_fallthrough_headers_not_reproducible:
-    "HTML requests in serve-cached-html that fell through to the origin page because the saved response headers could not be reproduced.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the saved response headers could not be reproduced.",
   daemon_html_fallthrough_sidecar_missing:
-    "HTML requests in serve-cached-html that fell through to the origin page because the saved response headers are missing.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the saved response headers are missing.",
   daemon_html_fallthrough_purged:
-    "HTML requests in serve-cached-html that fell through to the origin page because the stored page was purged.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page was purged.",
   daemon_html_fallthrough_absent:
-    "HTML requests in serve-cached-html that fell through to the origin page because nothing is stored for the URL (a miss).",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because nothing is stored for the URL (a miss).",
   daemon_html_fallthrough_method:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request method is not served (not GET or HEAD).",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request method is not served (not GET or HEAD).",
   daemon_html_fallthrough_range:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request has a Range or If-Range header.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request has a Range or If-Range header.",
   daemon_html_fallthrough_cors:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request is a cross-origin (Origin) request.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request is a cross-origin (Origin) request.",
   daemon_html_fallthrough_no_transform:
-    "HTML requests in serve-cached-html that fell through to the origin page because the request forbids transformation (no-transform).",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request forbids transformation (no-transform).",
   daemon_html_fallthrough_skew:
-    "HTML requests in serve-cached-html that fell through to the origin page because the stored page's time lies more than 5 seconds after the request's (a clock step).",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page's time lies more than 5 seconds after the request's (a clock step).",
   daemon_html_fallthrough_other:
-    "HTML requests in serve-cached-html that fell through for a reason the optimizer library gave and this module has no counter for. Expected to stay at zero.",
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin for a reason the optimizer library gave and this module has no counter for. Expected to stay at zero.",
   daemon_html_would_fallthrough_fresh:
     "Shadow sample: sampled requests that would have fallen through to the origin page for the reason fresh, had the scope admitted them. Nothing was served because of it.",
   daemon_html_would_fallthrough_mode:

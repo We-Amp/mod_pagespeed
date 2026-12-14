@@ -250,7 +250,7 @@ describe("serve-variants", () => {
     expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html-v9\n" })).toBeNull();
   });
 
-  it("shows exactly the fifteen warning counters, only when they moved and the cache is on", () => {
+  it("shows exactly the seventeen warning counters, only when they moved and the cache is on", () => {
     expect(HTML_CACHE_WARNINGS.map(([n]) => n)).toEqual([
       "daemon_html_sidecar_unpaired_stale",
       "daemon_html_epoch_read_failed",
@@ -266,6 +266,8 @@ describe("serve-variants", () => {
       "daemon_html_serve_cached_html_unavailable",
       "daemon_html_breaker_file_unreadable",
       "daemon_html_trip_write_failed",
+      "daemon_html_fallthrough_mode",
+      "daemon_html_fallthrough_other",
       "daemon_markdown_transport_conflict",
     ]);
     const stats = { daemon_html_epoch_write_failed: 2, daemon_markdown_transport_conflict: 1 };

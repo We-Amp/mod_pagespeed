@@ -423,7 +423,7 @@ def decision_line_failures(provider, specs: List[Dict[str, str]], since_ms: int)
         time.sleep(0.5)
 
 
-MODES =frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
+MODES = frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
 
 # The mode a row may run in only as a mode-audit rerun (mode_audit_rows); a
 # row of the table that names it is a pending row.
