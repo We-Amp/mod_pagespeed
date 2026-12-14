@@ -10,8 +10,8 @@
 # the virtual host's scope and grace ("vhost") and a case the resolved
 # "scope", "grace" (seconds), "ignored" (a ; or \ path: the rule's
 # default-max-age, grace and scope do not apply) and "fill" (the rule's
-# default-max-age in force for the path, -1 none). It then checks the doctor refuses what the module
-# refuses. Needs jq; no root, no server.
+# default-max-age in force for the path, -1 none). It then checks the
+# doctor refuses what the module refuses. Needs jq; no root, no server.
 #
 #   DOCTOR=path   the doctor to test (default: install/common/pagespeed-doctor)
 set -u

@@ -476,6 +476,9 @@ ModPagespeedLogDir $A/logs
     ModPagespeedDaemonHtmlCachePolicy /pz-cart* off
   </VirtualHost>
 </Macro>
+<Macro PzRules>
+  ModPagespeedDaemonHtmlCachePolicy /pz-account/* off
+</Macro>
 <VirtualHost *:80>
   ServerName plain.example
   ModPagespeedDaemonHtmlCachePolicy /pz-blog/* default-max-age=600
@@ -484,7 +487,21 @@ EOF
 run_conf apache "$A/apache-macro.conf"
 check "policy: apache <Macro>: a rule there is not refused" "[ -z \"\$(pol_msg policy_rule_refused)\" ]"
 check "policy: apache <Macro>: D16 does not fail" "[ \"\$(field D16 '.status')\" != fail ]"
+check "policy: apache <Macro>: a note says what was not read" \
+  "pol_msg policy_macro_skipped | grep -q '^2 DaemonHtmlCachePolicy line(s) and 1 <VirtualHost> block(s) inside an Apache <Macro> (the first at .*apache-macro.conf:8) were not read'"
 no_pattern "policy: apache macro"
+run_conf apache "$A/apache-macro.conf" --html-cache-path /pz-cart/1
+check "html-cache-path: a <VirtualHost> inside a <Macro> is not a virtual host" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '[.html_cache_path.vhosts[].vhost] | join(\",\")')\" = 'plain.example' ]"
+check "html-cache-path: what a <Macro> held is reported as not read" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.macro_skipped | \"\\(.rules) \\(.vhosts)\"')\" = '2 1' ]"
+OUT=$(PAGESPEED_DOCTOR_STATS_FILE="$A/stats.json" PAGESPEED_DOCTOR_PROC_ROOT="$A/proc" \
+  sh "$DOCTOR" --server apache --config "$A/apache-macro.conf" --html-cache-path /pz-cart/1 2>/dev/null)
+check "html-cache-path: human output notes what a <Macro> held" \
+  "echo \"\$OUT\" | grep -q '^  note: 2 DaemonHtmlCachePolicy line(s) and 1 <VirtualHost> block(s) inside an Apache <Macro>'"
+run_conf nginx "$A/nginx-merge.conf" --html-cache-path /pz-cart/1
+check "html-cache-path: no <Macro>: macro_skipped is null" \
+  "[ \"\$(echo \"\$OUT\" | jq -r '.html_cache_path.macro_skipped')\" = null ]"
 
 # 9i. --html-cache-path: per virtual host, the matching rule and what the
 # path resolves to; nothing else runs.

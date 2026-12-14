@@ -1919,6 +1919,8 @@ policy_include_map() {
 #                              a rule line; scope -1 when it sits elsewhere;
 #                              pattern (lowercased) and canonical keys only
 #                              for an accepted line, error when refused
+#   M what file line           a rule line or a <VirtualHost> (what: rule or
+#                              vhost) inside an Apache <Macro>, not read
 # shellcheck disable=SC2016 # awk program, not shell
 POLICY_SCAN_AWK="$JOIN_AWK$POLICY_LIB_AWK"'
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
@@ -1937,17 +1939,22 @@ function qsplit(str, out,    n, i, c, q, cur, inw) {
   return n
 }
 # The scope a directive here belongs to, or -1 (CTXBAD names the block), or
-# -2 inside an Apache <Macro>: httpd reads the lines of a macro only where a Use
-# expands them, so where they land is not known here.
+# -2 inside an Apache <Macro>, at any depth: httpd reads the lines of a
+# macro only where a Use expands them, so where they land is not known here.
+function in_macro(    i) {
+  if (syntax == "nginx") return 0
+  for (i = DEPTH; i >= 1; i--) if (STK[i] == "macro") return 1
+  return 0
+}
 function ctx(    i) {
   CTXBAD = ""
+  if (in_macro()) return -2
   for (i = DEPTH; i >= 1; i--) {
     if (syntax == "nginx") {
       if (STK[i] == "server") return STKID[i]
       if (STK[i] == "http") return 0
       CTXBAD = "a " STK[i] " block"; return -1
     }
-    if (STK[i] == "macro") return -2
     if (STK[i] ~ /^if(module|define|version|file|directive|section)$/) continue
     if (STK[i] == "virtualhost") return STKID[i]
     CTXBAD = "<" STK[i] ">"; return -1
@@ -1955,6 +1962,12 @@ function ctx(    i) {
   return 0
 }
 function open_scope(name, ln) {
+  # A <VirtualHost> inside a <Macro> is a template, not a virtual host.
+  if (syntax != "nginx" && name == "virtualhost" && in_macro()) {
+    print "M" US "vhost" US FILE US ln
+    DEPTH++; STK[DEPTH] = name; STKID[DEPTH] = -1
+    return
+  }
   DEPTH++; STK[DEPTH] = name; STKID[DEPTH] = -1
   if ((syntax == "nginx" && name == "server") || (syntax != "nginx" && name == "virtualhost")) {
     NS++; STKID[DEPTH] = NS
@@ -1980,8 +1993,8 @@ function process(f,    line, ln, saved) {
 function rule(a1, a2, nargs, ln,    s, err, note, pat, canon) {
   s = ctx(); err = ""; note = ""; pat = ""; canon = ""
   # Inside a <Macro>: the module accepts the line wherever a Use puts it at
-  # server or virtual host level, so nothing is said about it.
-  if (s == -2) return
+  # server or virtual host level; it is only counted, as not read.
+  if (s == -2) { print "M" US "rule" US FILE US ln; return }
   if (s < 0) err = "DaemonHtmlCachePolicy is accepted at server level or in a virtual host only, not in " CTXBAD
   else if (nargs < 2) err = "DaemonHtmlCachePolicy takes a path pattern and a key list"
   else if (nargs > 2) err = "separate keys with commas and no spaces, for example default-max-age=600,grace=86400"
@@ -2102,6 +2115,7 @@ BEGIN {
 $1 == "V" { SF[$2] = $4; SL[$2] = $5; if ($3 == "vhost") VH[++NV] = $2 }
 $1 == "N" { if (!($2 in SN)) SN[$2] = $3 }
 $1 == "O" { OPT[$2, $3] = $4 }
+$1 == "M" { if ($2 == "rule") MR++; else MV++; if (MAT == "") MAT = $3 ":" $4; next }
 $1 == "R" {
   nr++
   if ($7 != "") {
@@ -2116,6 +2130,12 @@ $1 == "R" {
 }
 END {
   if (NV == 0) { NV = 1; VH[1] = 0 }
+  if (path != "" && MR + MV > 0) print "M" US MR + 0 US MV + 0 US MAT
+  if (path == "" && MR + MV > 0) {
+    add("info", "policy_macro_skipped", 0, 0, -1, (MR + 0) " DaemonHtmlCachePolicy line(s) and " (MV + 0) \
+      " <VirtualHost> block(s) inside an Apache <Macro> (the first at " MAT ") were not read: pagespeed-doctor does not expand Use, " \
+      "so the rules and virtual hosts checked here leave them out")
+  }
   if (path == "") {
     for (i = 1; i <= NRF; i++) {
       addraw("fail", "policy_rule_refused", (RFS[i] >= 0 ? label(RFS[i]) : ""), RFF[i], RFL[i], \
@@ -2249,7 +2269,7 @@ policy_scan() {
     done > "$PR_IDS"
 }
 
-policy_has_rules() { policy_scan; grep -q "^R$US" "$PR_REC"; }
+policy_has_rules() { policy_scan; grep -q "^[RM]$US" "$PR_REC"; }
 
 # Folds the rule findings into D16: reads and updates _st _cd _ms _hn _dc
 # _ev, and sets _det (the human-readable lines).
@@ -2298,7 +2318,15 @@ policy_path_report() {
   # The path through the environment: awk -v would apply escape processing
   # and turn a backslash in it into something else.
   PS_DOCTOR_PATH="$OPT_POLICY_PATH" awk -v US="$US" -v ids="$PR_IDS" -v api=-1 \
-    "$POLICY_ANALYZE_AWK" "$PR_REC" > "$TMP/policy_path" 2>/dev/null || : > "$TMP/policy_path"
+    "$POLICY_ANALYZE_AWK" "$PR_REC" > "$TMP/policy_path_all" 2>/dev/null || : > "$TMP/policy_path_all"
+  grep "^X$US" "$TMP/policy_path_all" > "$TMP/policy_path" || :
+  # Rules and virtual hosts inside an Apache <Macro>, not read: their counts
+  # and the first one's file:line; _pmr empty when there are none.
+  _pmr=""; _pmv=""; _pmf=""
+  IFS="$US" read -r _pmx _pmr _pmv _pmf <<EOF || :
+$(grep "^M$US" "$TMP/policy_path_all")
+EOF
+  : "$_pmx"
   if [ "$OPT_JSON" = 1 ]; then
     printf '{"schema":%s,"doctor_version":%s,"generated_at":%s,' \
       "$(json_str "$SCHEMA")" "$(json_str "$DOCTOR_VERSION")" "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
@@ -2330,7 +2358,13 @@ policy_path_report() {
       _s=","
       : "$_x"
     done < "$TMP/policy_path"
-    printf ']},"exit_code":0}\n'
+    printf ']'
+    if [ -n "$_pmr" ]; then
+      printf ',"macro_skipped":{"rules":%s,"vhosts":%s,"first":%s}' "$_pmr" "$_pmv" "$(json_str "$_pmf")"
+    else
+      printf ',"macro_skipped":null'
+    fi
+    printf '},"exit_code":0}\n'
     exit 0
   fi
   printf 'pagespeed-doctor %s -- %s %s: DaemonHtmlCachePolicy for %s\n\n' "$DOCTOR_VERSION" "$SERVER" \
@@ -2381,6 +2415,10 @@ policy_path_report() {
     [ "${x_ref:-0}" -gt 0 ] && printf '    %s DaemonHtmlCachePolicy line(s) for this virtual host are refused; run pagespeed-doctor without --html-cache-path\n' "$x_ref"
     : "$_x" "$x_ign"
   done < "$TMP/policy_path"
+  if [ -n "$_pmr" ]; then
+    printf '\n  note: %s DaemonHtmlCachePolicy line(s) and %s <VirtualHost> block(s) inside an Apache <Macro> (the first at %s) were not read: pagespeed-doctor does not expand Use, so this list leaves them out\n' \
+      "$_pmr" "$_pmv" "$(printf '%s' "$_pmf" | tr -d '\000-\037\177')"
+  fi
   exit 0
 }
 
