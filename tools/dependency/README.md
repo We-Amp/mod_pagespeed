@@ -280,6 +280,8 @@ equal what a (slow) live scan would have produced from the same snapshot date.
 | `cve-ignore.yaml` | VEX-style suppression list (justification mandatory, optional `fixed_in`) | read by `cve_scan.py` |
 | `osv-ignore.yaml` | suppression list for OSV records (justification and exact `pinned_version` mandatory) | read by `cve_scan.py` |
 | `validate-deps.py` | completeness / anti-drift gate (CPE and OSV source), `fixed_in` and `pinned_version` consistency, staleness of every ignore entry | **every PR/push** (fast, offline) |
+| `envoy_filter_deps.py` | report-only OSV.dev scan of the external repositories the Envoy filter links (input: a `bazel cquery` label list) | nightly, Envoy filter job (job summary; never fails) |
+| `../../test/tools/dependency/envoy_filter_deps_test.py` | unit tests for the Envoy filter report (offline, stubbed network) | **every PR/push** touching this surface |
 | `../../test/tools/dependency/cve_scan_test.py` | unit tests (version order, OSV rule, fallback, `fixed_in`, stale entries) | **every PR/push** touching this surface |
 | `.cve-cache/` | cached raw NVD responses + JSON report | gitignored, never committed |
 
@@ -381,9 +383,16 @@ recorded in `sbom/pagespeed-1.1.vex.json`, kept in step with
   build tools; some, such as Envoy's copies of curl and libevent, are separate
   copies at other versions from the ones the SBOM lists). None of them is in
   the SBOM, `cpe-map.yaml` or this scan. They are source-only: they serve the
-  source-only Envoy filter, and no binary artefact contains them. Until a
-  report-only scan of that graph exists, their only coverage is Envoy's own
-  security advisories and releases.
+  source-only Envoy filter, and no binary artefact contains them. The
+  nightly Envoy filter job reports, without gating, the OSV.dev records of
+  the external repositories the filter links
+  ([`envoy_filter_deps.py`](envoy_filter_deps.py): a `bazel cquery` of the
+  filter's C/C++ targets in the target configuration, each registry module
+  resolved through MODULE.bazel.lock and its registry `source.json` to a
+  GitHub commit, then queried by commit). Repositories it cannot resolve that
+  way (module extensions, overrides, sources not on GitHub) are listed as not
+  scanned. Beyond that report, their coverage is Envoy's own security
+  advisories and releases.
 - **A wrong CPE is a silent false-negative.** Where the NVD dictionary had no
   authoritative entry for the exact upstream project (e.g. Google `re2`,
   the zlib-ng *library*), we set `N/A` with a

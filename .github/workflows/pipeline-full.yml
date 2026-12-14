@@ -603,6 +603,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -610,6 +611,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out-asan \
                 test ${BAZEL_CONFIG} --config=ci-asan --nocache_test_results \
+                --test_tmpdir=/testtmp \
                 --test_env=REDIS_HOST="${REDIS_HOST}" \
                 --test_env=REDIS_PORT=6379 \
                 --test_env=MEMCACHED_HOST="${MEMCACHED_HOST}" \
@@ -765,6 +767,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -v "${TSVC_SOCK}:/sock" \
             -e REDIS_AUTH_PASSWORD="${TSVC_AUTHPW}" -e REDIS_AUTH_USER_PASSWORD="${TSVC_USERPW}" \
+            --tmpfs /testtmp:rw,exec,nosuid,nodev,size=4g,mode=1777 \
             -w /workspace \
             "${DOCKER_IMAGE}" \
             bash -c '
@@ -772,6 +775,7 @@ jobs:
               # shellcheck disable=SC2086
               bazel --output_user_root=/tmp/bazel-out-tsan \
                 test ${BAZEL_CONFIG} --config=ci-tsan --nocache_test_results \
+                --test_tmpdir=/testtmp \
                 --test_env=REDIS_HOST="${REDIS_HOST}" \
                 --test_env=REDIS_PORT=6379 \
                 --test_env=MEMCACHED_HOST="${MEMCACHED_HOST}" \
