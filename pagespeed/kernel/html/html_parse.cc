@@ -1365,8 +1365,12 @@ void HtmlParse::set_pass_through_after(int64 x) {
 
 bool HtmlParse::passing_through() const { return lexer_->passing_through(); }
 
-bool HtmlParse::IsPassedThroughElement(const HtmlElement* element) const {
-  return element->style() == HtmlElement::UNCLOSED && passing_through();
+bool HtmlParse::IsPassedThroughElement(const HtmlNode* node) const {
+  if (!passing_through() || !IsRewritableIgnoringDeferral(node)) {
+    return false;
+  }
+  const HtmlElement* element = (*node->begin())->GetElementIfStartEvent();
+  return element != nullptr && element->style() == HtmlElement::UNCLOSED;
 }
 
 bool HtmlParse::hidden_end_tag_seen() const {

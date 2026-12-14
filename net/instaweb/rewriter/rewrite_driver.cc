@@ -3175,10 +3175,7 @@ void RewriteDriver::InsertDebugCommentNode(HtmlNode* node, HtmlNode* comment) {
   // Right after an element whose text is in the passed-through rest of the
   // page, such as a huge script, the comment would land inside that text;
   // it goes before the element instead.
-  HtmlElement* element = (node->begin() != node->end())
-                             ? (*node->begin())->GetElementIfStartEvent()
-                             : nullptr;
-  if (element != nullptr && IsPassedThroughElement(element)) {
+  if (IsPassedThroughElement(node)) {
     InsertNodeBeforeNode(node, comment);
   } else {
     InsertNodeAfterNode(node, comment);

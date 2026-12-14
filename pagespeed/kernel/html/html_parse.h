@@ -494,13 +494,13 @@ class HtmlParse {
   // Whether the parse has got that far. Filters that edit text leave it alone
   // from then on, as the text no longer follows the document structure.
   bool passing_through() const;
-  // Whether element was still open where the rest of the input began to be
-  // passed through as text, such as a script whose text passed the token
-  // limit: it was closed without an end tag, and what follows its start tag,
-  // its end tag included, is in that text. Removing or replacing it, giving
-  // it content or putting anything right after it would part it from that
-  // text.
-  bool IsPassedThroughElement(const HtmlElement* element) const;
+  // Whether node is an element, in the event window, that was still open
+  // where the rest of the input began to be passed through as text, such as
+  // a script whose text passed the token limit: it was closed without an end
+  // tag, and what follows its start tag, its end tag included, is in that
+  // text. Removing or replacing it, giving it content or putting anything
+  // right after it would part it from that text.
+  bool IsPassedThroughElement(const HtmlNode* node) const;
   // Whether browsers end a noscript, noembed or noframes element at an end
   // tag that this parser reads as something else, such as one inside a
   // comment or a textarea; set as soon as it is read, and the rest of the
