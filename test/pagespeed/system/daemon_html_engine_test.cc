@@ -4733,7 +4733,8 @@ TEST_F(DaemonHtmlRuleFillTest, FillStoresOnlyAPageWithNoCachingLine) {
 // A request with credentials is never filled: an Authorization header or
 // an authenticated user, with either credentialed policy.  And a lookup
 // for such a request is never answered from a rule-filled entry, even
-// under the rule's own scope=all and a library that says serve.
+// under the rule's own scope=all and a library that says serve: it is
+// refused (auth_request) before the entry is read.
 TEST_F(DaemonHtmlRuleFillTest, NeverForARequestWithCredentials) {
   config_.path_rules = PolicyRules("/blog/* default-max-age=600,scope=all");
   for (const int credentialed :
@@ -4772,8 +4773,13 @@ TEST_F(DaemonHtmlRuleFillTest, NeverForARequestWithCredentials) {
       abi_.mutable_injection()->facts.entry_policy_stamp =
           DaemonHtmlRuleFillStamp(kOwn, 600);
       engine = NewEngine();
-      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough,
-                engine->Serve(html, &port).kind);
+      abi_.ResetHtmlCalls();
+      const DaemonHtmlServeResult served = engine->Serve(html, &port);
+      // Refused before the entry is read, for the credentials: the library
+      // is never asked, so nothing it says can reach the client.
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, served.kind);
+      EXPECT_EQ("auth_request", served.reason);
+      EXPECT_TRUE(abi_.serve_requests().empty());
       config_.mode = DaemonHtmlMode::kServeVariants;
       abi_.mutable_injection()->wants_markdown = 1;
       abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
