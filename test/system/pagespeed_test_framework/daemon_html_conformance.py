@@ -822,11 +822,13 @@ def _prefers_markdown(step: dict) -> bool:
 
 def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
     """The mode audit: every row that runs serve-variants and asks for a
-    Markdown copy, again in serve-cached-html, with DaemonHtmlCacheGrace 0.
-    The audit claims parity with serve-variants only at grace 0: there that
-    mode serves the Markdown copies exactly as serve-variants does (its
-    stored-HTML answer is a request without a Markdown preference), so each
-    row must pass unchanged, with one
+    Markdown copy, again in serve-cached-html. That mode serves the Markdown
+    copies exactly as serve-variants does (its stored-HTML answer is a
+    request without a Markdown preference), except inside the grace window:
+    the copies of rows whose parent page is past its lifetime when the copy
+    is asked for (MODE_AUDIT_STALE_PARENT) run with DaemonHtmlCacheGrace 0,
+    every other copy with the mode's default grace. So each row must pass
+    unchanged, with one
     exception on a port that serves cached HTML (CACHED_HTML_PORTS): there a
     request without a Markdown preference is also looked up, and the request
     policy that refuses its store refuses that lookup too, so a counter of
@@ -850,11 +852,14 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
         audit["live"]["mode"] = AUDIT_MODE
         # The grace window is the one way serve-cached-html answers Markdown
         # copies differently on purpose: it answers a stale copy (or a 304
-        # for it) inside the window. The copy runs with DaemonHtmlCacheGrace
+        # for it) inside the window. A row whose parent page is past its
+        # lifetime when it asks for the copy runs with DaemonHtmlCacheGrace
         # 0, which keeps the earlier behaviour, so it compares like with
-        # like; the grace rows cover the window itself.
-        audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
-        audit["live"]["vhost"].setdefault("grace_s", 0)
+        # like; the grace rows cover the window itself. Every other copy
+        # only ever reads a fresh parent, so it runs at the default grace.
+        if row["id"] in MODE_AUDIT_STALE_PARENT:
+            audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
+            audit["live"]["vhost"].setdefault("grace_s", 0)
         if port in CACHED_HTML_PORTS:
             for step in audit["live"]["steps"]:
                 delta = step.get("expect", {}).get("counter_delta")
@@ -876,6 +881,15 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 MODE_AUDIT_ROWS = 143
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
+])
+# The audited rows whose parent page is past its lifetime when they ask for
+# its Markdown copy (a max-age the row sleeps past, or a page stored with no
+# lifetime): only their copies run with DaemonHtmlCacheGrace 0 (pinned, so
+# the grace setting of no copy changes unnoticed).
+MODE_AUDIT_STALE_PARENT = frozenset([
+    "live-parent-stale",
+    "live-inm-stale-parent-200-html",
+    "live-expires-not-lifetime-nginx",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
