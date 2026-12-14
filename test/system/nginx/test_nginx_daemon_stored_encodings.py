@@ -33,6 +33,7 @@ import uuid
 import pytest
 
 from pagespeed_test_framework import VhostClient
+from pagespeed_test_framework.daemon_html_conformance import Response as ReceivedResponse
 from pagespeed_test_framework.daemon_html_conformance import decode_body
 
 pytestmark = [
@@ -93,7 +94,11 @@ def site(server_config) -> VhostClient:
 
 def _fetch(site, path, coding):
     response = site.get(path, headers={"Accept-Encoding": coding, "Accept": "*/*"})
-    body = decode_body(response) if response.status == 200 else b""
+    if response.status != 200:
+        return response, b""
+    # decode_body reads every header line, so hand it the lines as received.
+    lines = response.raw_headers or list(response.headers.items())
+    body = decode_body(ReceivedResponse(response.status, lines, response.body))
     return response, body
 
 
