@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-13T11:56:52Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-13T20:12:01Z",
   "creationInfo": {
-    "created": "2026-12-13T11:56:52Z",
+    "created": "2026-12-13T20:12:01Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -490,6 +490,11 @@
       "copyrightText": "Copyright Eric S. Raymond",
       "externalRefs": [
         {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/giflib@5.2.2"
+        },
+        {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",
           "referenceLocator": "cpe:2.3:a:giflib_project:giflib:5.2.2:*:*:*:*:*:*:*"
@@ -507,6 +512,11 @@
       "licenseDeclared": "Zlib",
       "copyrightText": "Copyright Cosmin Truta",
       "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/optipng@0.7.8"
+        },
         {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",
@@ -676,6 +686,11 @@
       "licenseDeclared": "BSD-2-Clause",
       "copyrightText": "Copyright Nginx, Inc. / F5",
       "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/nginx@1.30.9"
+        },
         {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",

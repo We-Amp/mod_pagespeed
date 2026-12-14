@@ -119,8 +119,10 @@ SystemCachePath::SystemCachePath(
   }
 
   // Create the CycloneCache disk cache backend.
-  // CycloneCache handles its own eviction using scan-resistant CLFUS algorithm
-  // and does not need external cleaning workers.
+  // CycloneCache handles its own eviction (the disk tier evicts oldest-first
+  // as its log wraps; the scan-resistant CLFUS policy applies only to the
+  // optional RAM tier, which is off by default) and does not need external
+  // cleaning workers.
   CycloneCache::Config cyclone_config;
   cyclone_config.cache_path = StrCat(config->file_cache_path(), "/cyclone.dat");
   cyclone_config.cache_size_bytes = config->file_cache_clean_size_kb() * 1024;
