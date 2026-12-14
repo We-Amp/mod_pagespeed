@@ -38,6 +38,7 @@
 #include "pagespeed/envoy/header_utils.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/time_util.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/http_names.h"
@@ -1101,6 +1102,87 @@ TEST_F(HttpFilterTest, HeadResponseIsNotRewritten) {
   EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
             filter->encodeData(empty, true));
   filter.reset();
+}
+
+// A resource URL the origin answers with an HTML page (a soft 404, a
+// single-page-app fallback) ends its recording; recordings that follow
+// still happen once more of those than the concurrent-recordings limit
+// have been seen.
+TEST_F(HttpFilterTest, HtmlAnswerToResourceUrlEndsItsRecording) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(true);
+  const int kMaxRecordings = 2;
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options->SetOptionFromName("IproMaxConcurrentRecordings",
+                                       IntegerToString(kMaxRecordings)));
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  ON_CALL(decoder_callbacks_, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, requestHeaders())
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, continueDecoding())
+      .Times(::testing::AnyNumber());
+
+  GoogleString date;
+  ASSERT_TRUE(ConvertTimeToString(server_context_->timer()->NowMs(), &date));
+  // Runs one cache-miss GET through the filter, answered with 'type'.
+  auto run = [&](const GoogleString& path, const char* type) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Envoy::Http::TestRequestHeaderMapImpl request{
+        {":method", "GET"}, {":path", path}, {":authority", "example.com"}};
+    ASSERT_EQ(FilterHeadersStatus::StopIteration,
+              filter->decodeHeaders(request, true));
+    for (int i = 0; i < 500 && fake_dispatcher.pendingCallbackCount() == 0;
+         ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    ASSERT_EQ(1u, fake_dispatcher.pendingCallbackCount());
+    fake_dispatcher.runAllPendingCallbacks();
+    Envoy::Http::TestResponseHeaderMapImpl response{
+        {":status", "200"},
+        {"content-type", type},
+        {"date", date},
+        {"cache-control", "public, max-age=600"}};
+    EXPECT_EQ(FilterHeadersStatus::Continue,
+              filter->encodeHeaders(response, false));
+    Envoy::Buffer::OwnedImpl body("a{color:red}");
+    EXPECT_EQ(Envoy::Http::FilterDataStatus::Continue,
+              filter->encodeData(body, true));
+    filter.reset();
+  };
+
+  Statistics* stats = server_context_->statistics();
+  const int64 failed_before = stats->GetVariable("ipro_recorder_failed")->Get();
+  for (int i = 0; i <= kMaxRecordings; ++i) {
+    SCOPED_TRACE(i);
+    run(StrCat("/missing-", IntegerToString(i), ".css"), "text/html");
+  }
+  // An HTML answer is not a recording malfunction.
+  EXPECT_EQ(failed_before, stats->GetVariable("ipro_recorder_failed")->Get());
+  const int64 inserted_before =
+      stats->GetVariable("ipro_recorder_inserted_into_cache")->Get();
+  run("/present.css", "text/css");
+  EXPECT_EQ(1, stats->GetVariable("ipro_recorder_inserted_into_cache")->Get() -
+                   inserted_before);
 }
 
 }  // namespace
