@@ -407,6 +407,9 @@ void ServerContext::SetDefaultLongCacheHeaders(const ContentType* content_type,
 
 void ServerContext::MergeNonCachingResponseHeaders(
     const ResponseHeaders& input_headers, ResponseHeaders* output_headers) {
+  // The overflow mark (Headers::HeadersOverflowed) is not carried here: an
+  // overflowed input is not cacheable, and ApplyInputCacheControl's
+  // IsProxyCacheable check keeps the output from being shared.
   for (int i = 0, n = input_headers.NumAttributes(); i < n; ++i) {
     const GoogleString& name = input_headers.Name(i);
     if (!IsExcludedAttribute(name.c_str())) {
