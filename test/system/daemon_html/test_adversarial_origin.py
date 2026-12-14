@@ -176,6 +176,8 @@ class AdversarialOriginTest(unittest.TestCase):
             "/mr": "max-age=10, must-revalidate",
             "/swr": "max-age=2, stale-while-revalidate=600, "
                     "stale-if-error=600",
+            "/swr5": "max-age=5, stale-while-revalidate=600, "
+                     "stale-if-error=600",
             "/me": "max-age=60",
             "/public-me": "public, max-age=60",
             "/ga-page": "max-age=60",
