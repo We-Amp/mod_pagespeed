@@ -1448,12 +1448,10 @@ void HtmlLexer::FinishParse() {
     // CloseElement() sets skip_parsing_, and the elements after that close
     // with EXPLICIT_CLOSE.
     HtmlElement::Style style = HtmlElement::UNCLOSED_AT_EOF;
-    if (passing_through_) {
+    if (passing_through_ || (!skip_parsing_ && pass_through_after_token_)) {
       style = HtmlElement::UNCLOSED;
     } else if (skip_parsing_) {
       style = HtmlElement::EXPLICIT_CLOSE;
-    } else if (pass_through_after_token_) {
-      style = HtmlElement::UNCLOSED;
     }
     HtmlElement* element = PopElement();
     element->set_end_line_number(line_);
