@@ -909,6 +909,12 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
     uint64 generation, int64 trip_time_s,
     const std::function<bool()>& purge_site) {
   std::lock_guard<std::mutex> io(io_mutex_);
+  // This process may already run tripped on a trip that is not in the
+  // record yet (NoteInvariant publishes at once; the write follows on the
+  // blocking runner).  Write it first, so the comparison below sees it and
+  // the answer is the real one: refused naming the record, or a re-arm of
+  // exactly that trip.
+  FlushPendingLocked();
   DaemonHtmlRearmResult result;
   uint64 known_generation = 0;
   {
@@ -958,6 +964,16 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
   if (!ok) {
     result.outcome = DaemonHtmlRearmOutcome::kFailed;
     result.after = result.before;
+  }
+  bool trip_unwritten = false;
+  if (result.outcome == DaemonHtmlRearmOutcome::kNotTripped) {
+    // The record is armed, but this process still runs tripped on a trip
+    // it could not write above: nothing was cleared, so this is no success.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (has_pending_) {
+      trip_unwritten = true;
+      result.outcome = DaemonHtmlRearmOutcome::kFailed;
+    }
   }
   switch (result.outcome) {
     case DaemonHtmlRearmOutcome::kRearmed: {
@@ -1015,14 +1031,19 @@ DaemonHtmlRearmResult DaemonHtmlBreaker::Rearm(
       result.message = "nothing to re-arm: the site is not tripped";
       break;
     case DaemonHtmlRearmOutcome::kFailed:
-      result.message =
-          purge_failed
-              ? GoogleString(
-                    "failed: the site's stored pages could not be purged, so "
-                    "the trip was kept; try again")
-              : GoogleString(
-                    "failed: the trip record could not be written; try "
-                    "again");
+      if (purge_failed) {
+        result.message =
+            "failed: the site's stored pages could not be purged, so the "
+            "trip was kept; try again";
+      } else if (trip_unwritten) {
+        result.message =
+            "failed: this server process has a trip that could not be "
+            "written to the record yet, so nothing was cleared; reload and "
+            "try again once the trip shows in the record";
+      } else {
+        result.message =
+            "failed: the trip record could not be written; try again";
+      }
       break;
   }
   return result;

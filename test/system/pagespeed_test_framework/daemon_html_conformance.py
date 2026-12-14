@@ -449,8 +449,8 @@ def breaker_rearm_target(status: dict) -> Optional[str]:
     then says "write_pending" and its "record" is still the armed one), and
     a process that read a stronger record without adopting it yet runs at
     that state too. Re-arming the record such a status names re-arms
-    nothing: the server answers "not tripped", or "refused" once the trip
-    lands."""
+    nothing: a process holding the unwritten trip writes it first and
+    answers "refused"; another process answers "not tripped"."""
     if not status.get("available"):
         return None
     if status.get("unreadable"):
