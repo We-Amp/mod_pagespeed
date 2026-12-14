@@ -5,9 +5,8 @@ memory-safety harness for the `DaemonHtmlCachePolicy` parser and matcher. An
 input is a stored rule line, a newline, then a request path.
 
 - `seeds/valid-*` -- rule lines that parse.
-- `seeds/error-*` -- rule lines the parser refuses: an unknown key, a key not
-  available yet, a query or an encoded byte in the pattern, an odd number of
-  words.
+- `seeds/error-*` -- rule lines the parser refuses: an unknown key, a query
+  or an encoded byte in the pattern, an odd number of words.
 
 Replay (deterministic, no sanitizer needed):
 

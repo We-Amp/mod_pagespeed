@@ -221,7 +221,8 @@ Do the steps in this order.
    `daemon_html_refused_no_lifetime_absent` or
    `daemon_html_would_store_validators_only` can be stored for agents with
    `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is stored and what is
-   served").
+   served"), or, per path, with a `DaemonHtmlCachePolicy` rule's
+   `default-max-age=` (see "Path rules").
 4. Change the value to `serve-variants` and reload. The log then says that the
    optimizer library and worker allow serving. If they do not, the module logs
    one line for each missing piece, with its fix (see "What is missing, and
@@ -273,9 +274,10 @@ A page is stored only when all of these hold:
   instead; `daemon_html_would_store_validators_only` sees it only when the
   response as served keeps its validators (for example with
   `ModifyCachingHeaders off`).
-- Or, with `DaemonHtmlCacheAgentDefaultMaxAge` set (below), the page is one
-  refused for `no_lifetime_absent` alone, or one with validators and no
-  caching header (`daemon_html_would_store_validators_only`).
+- Or, with `DaemonHtmlCacheAgentDefaultMaxAge` set (below), or a path rule's
+  `default-max-age=` (see "Path rules"), the page is one refused for
+  `no_lifetime_absent` alone, or one with validators and no caching header
+  (`daemon_html_would_store_validators_only`).
 - Its headers allow a shared cache to keep it: no `Set-Cookie`,
   `Cache-Control: private` or `no-store`, and no `Vary` naming anything other
   than `Accept-Encoding`.
@@ -367,6 +369,10 @@ scope: with the Markdown copy derived from it, to a request that prefers
 Markdown, and, in `serve-cached-html`, with the stored page itself, to an
 agent and to a Markdown request that falls back to the page. So the warning
 above covers the Markdown copies too.
+
+On the paths of a `DaemonHtmlCachePolicy` rule that sets `default-max-age=`,
+that value applies instead, under the same conditions (see "Path rules");
+`default-max-age=0` turns this setting off on the rule's paths.
 
 `daemon_html_would_store_agent_default` counts the pages judged storable only
 through the setting (inside `daemon_html_would_store`; a page judged storable
@@ -545,7 +551,7 @@ pagespeed DaemonHtmlCacheGrace 600;
 
 - **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
   under `all`, and 0 for pages stored through
-  `DaemonHtmlCacheAgentDefaultMaxAge`. A value you set (0 to 86400) applies
+  `DaemonHtmlCacheAgentDefaultMaxAge` or a path rule's `default-max-age=`. A value you set (0 to 86400) applies
   to every page a path rule does not give its own (see "Path rules"), and
   takes effect only under `serve-cached-html`: in any
   other mode no page is answered stale, except Markdown copies on IIS (see
@@ -630,17 +636,22 @@ no spaces:
   answered" below).
 - **`grace=N`**, 0 to 86400 seconds: the grace window for those paths, in
   place of `DaemonHtmlCacheGrace` (see "The grace window").
+- **`default-max-age=N`**, 0 to 86400 seconds: the lifetime for pages on
+  those paths whose origin sent no caching header at all, in place of
+  `DaemonHtmlCacheAgentDefaultMaxAge` (see "Default lifetime" below).
 
 ```apache
 ModPagespeedDaemonHtmlCachePolicy /cart* off
 ModPagespeedDaemonHtmlCachePolicy /account/* off
 ModPagespeedDaemonHtmlCachePolicy /blog/* scope=all,grace=600
+ModPagespeedDaemonHtmlCachePolicy /docs/* default-max-age=600
 ```
 
 ```nginx
 pagespeed DaemonHtmlCachePolicy /cart* off;
 pagespeed DaemonHtmlCachePolicy /account/* off;
 pagespeed DaemonHtmlCachePolicy /blog/* scope=all,grace=600;
+pagespeed DaemonHtmlCachePolicy /docs/* default-max-age=600;
 ```
 
 On IIS the line is `DaemonHtmlCachePolicy /cart* off` in the site's
@@ -663,13 +674,15 @@ rule does not set takes the virtual host's value.
   matched with them. For an `off` rule on such a path, end the pattern with
   `*` (`/cart*`, not `/cart`), so the rule covers every spelling.
 - **`;` and `\` get no widening.** On a path holding `;` or `\`, a matching
-  rule's `scope=` and `grace=` are ignored and the virtual host's values
-  apply (counted in `daemon_html_rule_positive_ignored`); an `off` rule still
-  applies. Behind some servers an application may treat a path holding `;`
-  or `\` differently from the pattern match, so a rule must not open such a
-  path wider than the virtual host does.
-  A narrowing key is ignored there too: a `scope=agents` or a short `grace=`
-  on such a path gives way to the virtual host's values, which may be wider.
+  rule's `default-max-age=`, `scope=` and `grace=` are ignored and the
+  virtual host's values apply (counted in
+  `daemon_html_rule_positive_ignored`); an `off` rule still applies. Behind
+  some servers an application may treat a path holding `;` or `\`
+  differently from the pattern match, so a rule must not open such a path
+  wider than the virtual host does.
+  A narrowing key is ignored there too: a `scope=agents`, a short `grace=`
+  or `default-max-age=0` on such a path gives way to the virtual host's
+  values, which may be wider.
   Where a path must not be cached or answered, write an `off` rule ending in
   `*`, not a narrowing key.
 - **Paths not in plain form.** While any rule is set, a request whose path has
@@ -691,7 +704,37 @@ rule does not set takes the virtual host's value.
   so changing it empties nothing. A page stored through
   `DaemonHtmlCacheAgentDefaultMaxAge` is only ever answered to agents, and is
   stored only where the path's scope is `agents`: a `scope=all` rule turns
-  that default off on its paths.
+  that default off on its paths. A page stored through a rule's
+  `default-max-age=` is answered to agents only, unless that rule itself says
+  `scope=all` (see "Default lifetime").
+- **Default lifetime (`default-max-age=`).** A page on the rule's paths
+  whose origin sent no caching header at all is stored with this lifetime,
+  under the conditions of `DaemonHtmlCacheAgentDefaultMaxAge` (see "What is
+  stored and what is served"), whose value it replaces there, except that
+  the scope does not limit where it is stored: a serving mode with `AgentOptimize on` and an optimizer library with C API
+  1.15 or later, an anonymous request, and no caching header from the origin
+  or your server configuration. A page with `no-cache`, `private`,
+  `no-store`, `Set-Cookie` or any other caching header is never stored
+  through it, and a request with a cookie that is not ignored is never
+  answered from such a page, `DaemonHtmlCacheCredentialed explicit-public`
+  included. `DaemonHtmlCacheMaxAge` caps the value. Such a page is answered
+  to agents only, also on a virtual host whose
+  `DaemonHtmlCacheServeScope` is `all`, unless the rule itself says
+  `scope=all`; then it is answered to every visitor without a blocking
+  cookie, so the warning for `DaemonHtmlCacheAgentDefaultMaxAge` applies to
+  it in full: use `scope=all` with `default-max-age=` only on paths whose
+  pages are the same for every anonymous visitor. Such a page gets no
+  automatic grace; a `grace=` on the rule or a `DaemonHtmlCacheGrace` you
+  set applies. `default-max-age=0` gives the rule's paths no default
+  lifetime, `DaemonHtmlCacheAgentDefaultMaxAge` included; it does not turn
+  caching off (a page the origin gives a lifetime is still stored): use
+  `off` for that.
+  Each such page is marked with the lifetime it was stored with. Changing
+  the value, or a `DaemonHtmlCacheMaxAge` that caps it, or removing the rule
+  (or its `default-max-age=`), leaves those pages unanswered until they are
+  stored again; reordering rules, editing a pattern that still matches, and
+  changing `scope=` or `grace=` keep them. Pages the origin gave a lifetime
+  are never affected. Counted in `daemon_html_would_store_rule_fill`.
 - **Grace (`grace=`).** A rule's `grace=N` replaces `DaemonHtmlCacheGrace` on
   its paths, with every limit of "The grace window" still in force
   (`DaemonHtmlCacheMaxAge` stays the ceiling, the origin and the client still
@@ -802,6 +845,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_html_evaluated`, `daemon_html_would_store`, `daemon_html_refused`, `daemon_html_refused_<reason>` | The judgement of each HTML response, as in `report-only` (the engine's own refusals below excepted). A request the request policy refuses at the store (for its credentials, a request header or its path) counts once in `daemon_html_evaluated` and `daemon_html_refused`, in every mode. |
 | `daemon_html_refused_no_lifetime_absent`, `daemon_html_refused_no_lifetime_no_cache` | The two parts of `daemon_html_refused_no_lifetime`, which is their sum: no caching header from the origin or the server configuration, or one that gives no usable lifetime (see "What is stored and what is served"). The module's own `no-cache` on rewritten HTML counts as no header. |
 | `daemon_html_would_store_agent_default` | Inside `daemon_html_would_store`: pages judged storable only through `DaemonHtmlCacheAgentDefaultMaxAge` (not a count of entries written; `daemon_html_stored` counts those). |
+| `daemon_html_would_store_rule_fill` | Inside `daemon_html_would_store`: pages judged storable only through a `DaemonHtmlCachePolicy` rule's `default-max-age=` (not a count of entries written). |
 | `daemon_html_would_store_validators_only` | Inside `daemon_html_would_store`: pages judged storable with no lifetime, kept only for their `ETag` or `Last-Modified`, with no caching header. The cache never answers from such an entry; `DaemonHtmlCacheAgentDefaultMaxAge` stores these pages for agents with its lifetime instead (they then count in `daemon_html_would_store_agent_default`). Both ports remove `ETag` and `Last-Modified` from HTML they rewrite, so on a server that rewrites its pages such a page is usually counted in `daemon_html_refused_no_lifetime_absent`; this counter sees it only when the response as served keeps its validators. |
 | `daemon_html_stored`, `daemon_html_removed`, `daemon_html_removed_on_refusal` | Entries written and removed. |
 | `daemon_html_refused_url_disagree`, `daemon_html_refused_budget` | Requests the engine itself refused to record (a URL the server and the module read differently, the body budget). Not part of `daemon_html_evaluated` or `daemon_html_refused`. |
@@ -821,7 +865,7 @@ All are on the statistics page and in the admin console's HTML cache panel.
 | `daemon_markdown_served_without_preference`, `daemon_markdown_transport_conflict` | Should stay 0. |
 | `daemon_html_served_stale_grace_html`, `daemon_html_served_stale_grace_markdown` | Pages and Markdown copies answered inside the grace window (parts of `daemon_html_served_html` and `daemon_markdown_served`). |
 | `daemon_html_grace_refresh` | Requests sent to the origin to refresh a page the grace window would have answered. |
-| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`; a `no-cache` page on the HTML path is not counted here, it falls through as `needs_validation`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `unparsed` (a page whose stored header block predates C API 1.15 and carries no policy stamp; it gets grace once stored again). |
+| `daemon_html_grace_vetoed_<cause>` | Lookups of a page past its lifetime that got no grace, by cause: `no_stale` (`must-revalidate`, `proxy-revalidate`; a `no-cache` page on the HTML path is not counted here, it falls through as `needs_validation`), `s_maxage`, `client` (`max-age` or `min-fresh`), `cookie`, `agent_default`, `rule_fill` (a page stored through a path rule's `default-max-age=`, which gets no automatic grace), `unparsed` (a page whose stored header block predates C API 1.15 and carries no policy stamp; it gets grace once stored again). |
 | `daemon_html_removed_stale_refused`, `daemon_html_removed_stale_status` | Pages past their lifetime removed on a revoking answer: a `200` the store refused, or another final status. |
 
 ### Unconditional Markdown requests

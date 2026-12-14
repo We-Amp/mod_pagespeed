@@ -71,17 +71,19 @@ const char kIproNotRewritable[] = "ipro_not_rewritable";
 // refused_no_lifetime_absent and refused_no_lifetime_no_cache, the two parts
 // of refused_no_lifetime).  would_store_agent_default is inside would_store:
 // pages judged storable (not entries written) only through
-// DaemonHtmlCacheAgentDefaultMaxAge.  would_store_validators_only is inside
-// would_store too: pages judged storable only with a lifetime of 0 kept for
-// their ETag or Last-Modified, with no caching header (never served, as the
-// lookups are fresh-only; the default lifetime stores them).  unavailable
-// counts HTML responses no installed library could classify, and is not inside
-// evaluated.
+// DaemonHtmlCacheAgentDefaultMaxAge, would_store_rule_fill likewise through a
+// DaemonHtmlCachePolicy rule's default-max-age.  would_store_validators_only
+// is inside would_store too: pages judged storable only with a lifetime of 0
+// kept for their ETag or Last-Modified, with no caching header (never served,
+// as the lookups are fresh-only; a default lifetime stores them).
+// unavailable counts HTML responses no installed library could classify, and
+// is not inside evaluated.
 const char* const kDaemonHtmlCounters[] = {
     "daemon_html_evaluated",
     "daemon_html_would_store",
     "daemon_html_would_store_no_notify",
     "daemon_html_would_store_agent_default",
+    "daemon_html_would_store_rule_fill",
     "daemon_html_would_store_validators_only",
     "daemon_html_would_store_bytes",
     "daemon_html_refused",
@@ -486,6 +488,9 @@ const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
     "cookie",
     // Auto grace for a page stored under DaemonHtmlCacheAgentDefaultMaxAge.
     "agent_default",
+    // Auto grace for a page stored under a DaemonHtmlCachePolicy rule's
+    // default-max-age.
+    "rule_fill",
     // The stored header block could not be evaluated (an older entry).
     "unparsed",
     nullptr,

@@ -60,6 +60,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Would-store responses that forbid transformation, so the optimizer would not be told about them. Inside the would-store count.",
   daemon_html_would_store_agent_default:
     "Pages judged storable (not entries written) only through the agents-only default lifetime (DaemonHtmlCacheAgentDefaultMaxAge): neither the origin nor the server configuration sent a caching header. Inside the would-store count.",
+  daemon_html_would_store_rule_fill:
+    "Pages judged storable (not entries written) only through a DaemonHtmlCachePolicy rule's default-max-age: no caching header was sent. Answered to agents only unless the rule itself says scope=all. Inside the would-store count.",
   daemon_html_would_store_validators_only:
     "Pages judged storable with no lifetime, kept only for their ETag or Last-Modified with no caching header, so never answered from. The agents-only default lifetime stores these for agents instead. Inside the would-store count.",
   daemon_html_would_store_bytes:
@@ -146,7 +148,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_removed_rule_off:
     "Stored copies removed because a DaemonHtmlCachePolicy off rule now covers their path, at the first plain request for each. Counted as removed too.",
   daemon_html_rule_positive_ignored:
-    "Responses whose path a DaemonHtmlCachePolicy rule with grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's grace and scope applied instead. An off rule still applies to such paths.",
+    "Responses whose path a DaemonHtmlCachePolicy rule with default-max-age=, grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's values applied instead. An off rule still applies to such paths.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
   daemon_html_epoch_read_failed:
@@ -186,6 +188,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Lookups of a page past its lifetime that got no grace window because the request carried a cookie that keeps it from the cache.",
   daemon_html_grace_vetoed_agent_default:
     "Lookups of a page past its lifetime that got no grace window because the page was stored under DaemonHtmlCacheAgentDefaultMaxAge, which gets no automatic grace.",
+  daemon_html_grace_vetoed_rule_fill:
+    "Lookups of a page past its lifetime that got no grace window because the page was stored under a DaemonHtmlCachePolicy rule's default-max-age, which gets no automatic grace.",
   daemon_html_grace_vetoed_unparsed:
     "Lookups of a page past its lifetime that got no grace window because its stored header block predates C API 1.15 (no policy stamp); it gets grace once stored again.",
   daemon_html_serve_unavailable:

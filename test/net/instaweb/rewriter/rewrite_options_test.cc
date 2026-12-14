@@ -1488,8 +1488,15 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyLines) {
       options_.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/Blog/*",
                                           "Scope=All,GRACE=60", &msg, &handler))
       << msg;
-  EXPECT_EQ("/cart* off /account/* off /blog/* grace=60,scope=all",
-            options_.daemon_html_cache_policy());
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName2(
+                "DaemonHtmlCachePolicy", "/docs/*",
+                "grace=86400,Default-Max-Age=600", &msg, &handler))
+      << msg;
+  EXPECT_EQ(
+      "/cart* off /account/* off /blog/* grace=60,scope=all /docs/* "
+      "default-max-age=600,grace=86400",
+      options_.daemon_html_cache_policy());
   EXPECT_EQ("", options_.daemon_html_cache_policy_refused());
   options_.ComputeSignature();
   EXPECT_EQ(signature_before, options_.signature());
@@ -1518,7 +1525,7 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyRefusals) {
   const Refusal kRefusals[] = {
       {2, "cart*", "off", nullptr, "must start with / or be *"},
       {2, "/cart*", "of", nullptr, "unknown key of"},
-      {2, "/cart*", "default-max-age=60", nullptr, "not available yet"},
+      {2, "/cart*", "default-max-age=86401", nullptr, "from 0 to 86400"},
       {2, "/cart*", "grace=86401", nullptr, "from 0 to 86400"},
       {2, "/cart*", "scope=some", nullptr, "scope takes agents or all"},
       {2, "/cart*", "override-origin", nullptr,
@@ -1527,7 +1534,7 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyRefusals) {
       {1, "/cart*", nullptr, nullptr, "takes a path pattern and a key list"},
       {3, "/cart*", "off,", "grace=1",
        "DaemonHtmlCachePolicy: separate keys with commas and no spaces, for "
-       "example grace=600,scope=all"},
+       "example default-max-age=600,grace=86400"},
   };
   for (const Refusal& r : kRefusals) {
     RewriteOptions options(&thread_system_);
