@@ -112,6 +112,8 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOLS_DIR = os.path.join(REPO_ROOT, "tools")
 CPE_MAP_PATH = os.path.join(TOOLS_DIR, "dependency", "cpe-map.yaml")
+REMOVALS_PATH = os.path.join(TOOLS_DIR, "dependency",
+                             "nvd-snapshot-removals.json")
 
 sys.path.insert(0, TOOLS_DIR)
 sys.path.insert(0, os.path.join(TOOLS_DIR, "dependency"))
@@ -124,6 +126,7 @@ _spec = importlib.util.spec_from_file_location(
 _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
+import check_snapshot_refresh  # noqa: E402  (removals file reader)
 from cve_scan import (  # noqa: E402  (shared parsers + matcher)
     SNAPSHOT_PATH,
     _strip,
@@ -1032,6 +1035,19 @@ def check_cpe_versions(cpp_deps, cpe_map, pins):
     return ok
 
 
+def check_removals_file(path=REMOVALS_PATH):
+    """The reviewed snapshot-removals file reads and every row is well-formed
+    (the same reader the pull-request snapshot check uses). Returns True if
+    it passes."""
+    try:
+        _, errors = check_snapshot_refresh.load_removals(path)
+    except (OSError, ValueError) as e:
+        errors = [f"{path}: {e}"]
+    for e in errors:
+        err(e)
+    return not errors
+
+
 def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
     """Validate every osv-ignore.yaml entry against the pins and the snapshot.
 
@@ -1085,6 +1101,36 @@ def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
                 f"{dep}'s pinned commit, NVD lists it under one of its "
                 f"aliases (so cve-ignore.yaml governs it), it is below the "
                 f"severity floor, or the upstream feed retires it. Prune it.")
+            ok = False
+    return ok
+
+
+def check_cpe_aliases(name, meta):
+    """cpe_aliases, when present, lists further well-formed CPE names of a dep
+    with a real cpe: each one is queried by cve_scan.py, kept in the snapshot
+    and carried in the SBOM. Returns True if it passes."""
+    raw = meta.get("cpe_aliases")
+    if raw is None:
+        return True
+    cpe = meta.get("cpe")
+    aliases = [a for a in re.split(r"[,\s]+", raw) if a]
+    if not aliases:
+        err(f"dependency '{name}' has an empty cpe_aliases; drop it or list "
+            f"the further `cpe:2.3:a:vendor:product` names.")
+        return False
+    if not cpe or cpe == "N/A":
+        err(f"dependency '{name}' has cpe_aliases without a real cpe; put the "
+            f"main name in cpe.")
+        return False
+    ok = True
+    for alias in aliases:
+        if not CPE_RE.match(alias):
+            err(f"dependency '{name}' has malformed cpe_aliases entry "
+                f"{alias!r} — expected `cpe:2.3:a:vendor:product`.")
+            ok = False
+        elif alias == cpe or aliases.count(alias) > 1:
+            err(f"dependency '{name}' lists {alias} twice in cpe and "
+                f"cpe_aliases.")
             ok = False
     return ok
 
@@ -1171,6 +1217,8 @@ def main():
         elif not CPE_RE.match(cpe):
             err(f"dependency '{name}' has malformed cpe {cpe!r} — expected "
                 f"`cpe:2.3:a:vendor:product` (no version part) or \"N/A\".")
+            ok = False
+        if not check_cpe_aliases(name, meta):
             ok = False
 
         osv_git = meta.get("osv_git")
@@ -1259,6 +1307,10 @@ def main():
     # 4. The same for osv-ignore.yaml (pin-exact, and not stale).
     osv_ignores = load_osv_ignores()
     if not check_osv_ignores(osv_ignores, pins, cpe_map, args.snapshot):
+        ok = False
+
+    # 5. The reviewed snapshot-removals file is well-formed.
+    if not check_removals_file():
         ok = False
 
     if ok:

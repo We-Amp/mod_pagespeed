@@ -1078,6 +1078,7 @@ jobs:
   cpp-cve-snapshot-scan:
     permissions:
       contents: read
+      pull-requests: read
     name: CVE scan vs committed snapshot (per-PR, offline)
     needs: changes
     if: ${{ needs.changes.outputs.cve == 'true' }}
@@ -1085,7 +1086,56 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # fetch-depth: 2 so a pull request's merge commit has its base parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # A pull request that changes the committed snapshot may not drop an
+      # entry its base has: check_snapshot_refresh.py --pr applies the daily
+      # refresh's no-loss rules (every CPE, CVE id, OSV feed entry and OSV
+      # pin record) without the age limit on the stamp. A reviewed removal
+      # (NVD moved a CVE off a CPE) passes only when every dropped item is
+      # listed in tools/dependency/nvd-snapshot-removals.json for the new
+      # snapshot's date (exit 3) AND the pull request carries the label
+      # nvd-snapshot-removal-reviewed. Neither waives an unlisted drop or a
+      # malformed, oversized or otherwise rejected snapshot (exit 1).
+      - name: Snapshot change drops no entry
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          snap=tools/dependency/nvd-snapshot.json
+          if ! git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+            echo "::error::expected the pull request's merge commit at HEAD"
+            exit 1
+          fi
+          if git diff --quiet 'HEAD^1' HEAD -- "${snap}"; then
+            echo "This pull request does not change ${snap}."
+            exit 0
+          fi
+          git show "HEAD^1:${snap}" > "${RUNNER_TEMP}/base-snapshot.json"
+          rc=0
+          python3 -I tools/dependency/check_snapshot_refresh.py --pr \
+            --max-bytes 1500000 \
+            --removals tools/dependency/nvd-snapshot-removals.json \
+            "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
+          if [ "${rc}" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "${rc}" -ne 3 ]; then
+            echo "::error::${snap} is rejected (listed above). A drop passes only when every dropped item is listed in tools/dependency/nvd-snapshot-removals.json for this snapshot's date and the pull request carries the nvd-snapshot-removal-reviewed label; nothing else can be waived."
+            exit 1
+          fi
+          labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          if grep -qx 'nvd-snapshot-removal-reviewed' <<< "${labels}"; then
+            echo "::warning::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json; passing on the nvd-snapshot-removal-reviewed label"
+            exit 0
+          fi
+          echo "::error::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json. A reviewer adds the label nvd-snapshot-removal-reviewed after checking them; then re-run this job."
+          exit 1
       - name: Scan vendored C/C++ deps against the committed snapshot
         env:
           FAIL_ON: medium
