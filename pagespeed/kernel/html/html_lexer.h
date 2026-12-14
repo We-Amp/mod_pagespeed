@@ -337,9 +337,10 @@ class HtmlLexer {
   // read, as PassThroughFromHiddenEndTag() does: the bytes of that token,
   // in literal_, go out as text with the rest of the input, and a literal
   // element being read is closed without an end tag.  With
-  // literal_element_as_text, such an element is taken back out of the event
-  // stream instead, and its start tag goes out as text before its text, so
-  // no filter can remove or move the element apart from that text.
+  // literal_element_as_text, such an element other than a script is taken
+  // back out of the event stream instead, and its start tag goes out as text
+  // before its text, so no filter can remove or move the element apart from
+  // that text.
   void PassThroughFromMidToken(bool literal_element_as_text = false);
   // Takes element, the literal element just popped, back out of the event
   // stream, and puts its start tag before literal_.

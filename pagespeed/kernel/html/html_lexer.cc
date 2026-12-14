@@ -2300,7 +2300,12 @@ void HtmlLexer::PassThroughFromMidToken(bool literal_element_as_text) {
   }
   if (literal_element != nullptr) {
     CloseElement(literal_element, HtmlElement::UNCLOSED);
-    if (literal_element_as_text) {
+    // A script stays an element: browsers read its start tag, its text and
+    // its end tag as one script, so a filter that changes only the start
+    // tag, as defer_javascript does, keeps it in page order with the scripts
+    // before it.
+    if (literal_element_as_text &&
+        literal_element->keyword() != HtmlName::kScript) {
       TakeBackLiteralElement(literal_element);
     }
   }

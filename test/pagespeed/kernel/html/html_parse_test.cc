@@ -770,22 +770,46 @@ class RemoveScriptsAndStylesFilter : public EmptyHtmlFilter {
   HtmlParse* html_parse_;
 };
 
-// A script or style whose text passes the token ceiling goes out as text,
-// start tag included, so a filter cannot remove or move the element apart
-// from its text.
-TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeScriptIsNotAnElement) {
-  RemoveScriptsAndStylesFilter filter(&html_parse_);
-  html_parse_.AddFilter(&filter);
-  GoogleString input = "<html><body><script>var a = \"";
-  input.append(kTestMaxTokenSize + 2, 'A');
-  input += "\";</script><script>b()</script></body></html>";
+// Changes the type of each script it sees, as defer_javascript does.
+class RetypeScriptsFilter : public EmptyHtmlFilter {
+ public:
+  explicit RetypeScriptsFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
 
-  Parse("huge_inline_script_filtered", input);
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kScript) {
+      html_parse_->AddAttribute(element, HtmlName::kType, "text/psajs");
+    }
+  }
+  const char* Name() const override { return "RetypeScripts"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// A script whose text passes the token ceiling stays an element, closed
+// before its text, so a filter can still change its start tag as it does for
+// the scripts before it; its text and end tag go out as they came in.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeScriptStaysAnElement) {
+  RetypeScriptsFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  GoogleString rest = "var a = \"";
+  rest.append(kTestMaxTokenSize + 2, 'A');
+  rest += "\";</script><script>b()</script></body></html>";
+
+  Parse("huge_inline_script_filtered",
+        StrCat("<html><body><script>a()</script><script>", rest));
 
   EXPECT_TRUE(html_parse_.passing_through());
-  EXPECT_EQ(input, output_buffer_);
+  EXPECT_EQ(StrCat("<html><body><script type=\"text/psajs\">a()</script>"
+                   "<script type=\"text/psajs\">",
+                   rest),
+            output_buffer_);
 }
 
+// A style whose text passes the token ceiling goes out as text, start tag
+// included, so a filter cannot remove or move the element apart from its
+// text.
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeStyleIsNotAnElement) {
   RemoveScriptsAndStylesFilter filter(&html_parse_);
   html_parse_.AddFilter(&filter);
