@@ -17,20 +17,23 @@
 #   recovers from through a mirror as a warning):
 #     1. some line names a resolve failure ("Unknown host" or "Temporary
 #        failure in name resolution");
-#     2. every download error line ("Error downloading", "Error in download",
-#        "failed to fetch", "download failed") names a resolve failure, so a
-#        download that failed any other way fails closed, whatever its
-#        wording;
+#     2. every download or git error line ("Error downloading", "Error in
+#        download", "failed to fetch", "download failed", "error running '",
+#        and git's "fatal:", "error:" and "remote:" lines) names one of those
+#        two resolve phrases, so a download or clone that failed any other
+#        way (git's own "Could not resolve host" included) fails closed,
+#        whatever its wording;
 #     3. no line names another failure class: a checksum or integrity
-#        mismatch, an HTTP status (4xx/5xx), a timeout, a TLS or certificate
+#        mismatch, an HTTP status (4xx/5xx), "not found", a timeout, a TLS or certificate
 #        failure, an authentication or permission failure, a missing target,
 #        an out-of-date lock file.
 #   Anything else fails at once with the command's own exit status.
 # - At most 3 attempts. Between them it sleeps RESOLVE_RETRY_SLEEPS seconds
 #   (default "10 30", one value per retry; tests set "0 0"). Each retry prints
 #   a ::warning:: line; giving up prints an ::error:: line and returns the
-#   last attempt's exit status. INT or TERM ends it at once (status 130 or
-#   143), the backoff included.
+#   last attempt's exit status. INT or TERM ends it with status 130 or 143:
+#   during the backoff at once, while the command runs once the command
+#   exits.
 set -uo pipefail
 
 if [ "$#" -lt 1 ]; then
@@ -41,9 +44,9 @@ fi
 RESOLVE_RE='Unknown host|Temporary failure in name resolution'
 # A warning line, optionally behind color codes.
 WARNING_RE="^[[:space:]]*($(printf '\033')\\[[0-9;]*m)*WARNING:"
-DOWNLOAD_ERROR_RE='Error downloading|Error in download|[Ff]ailed to fetch|[Dd]ownload failed'
+DOWNLOAD_ERROR_RE="Error downloading|Error in download|[Ff]ailed to fetch|[Dd]ownload failed|^fatal:|^remote:|^error:|error running '"
 # Failure classes a retry must never paper over, even next to a resolve error.
-OTHER_RE='[Cc]hecksum (was|mismatch|did not match|verification failed)|[Hh]ash mismatch|[Ss]ha256 mismatch|[Ii]ntegrity (check )?(failed|mismatch)|does not match the expected|returned [1-5][0-9][0-9]|[Ss]tatus( code)?:? [1-5][0-9][0-9]|Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error|Too Many Requests|Not Found|[Uu]nauthorized|[Ff]orbidden|[Tt]imed out|SocketTimeout|[Cc]onnect(ion)? timeout|[Rr]ead timeout|[Tt]imeout (expired|exceeded)|PKIX|SSLHandshake|SSLException|SSL_ERROR|TLS handshake|handshake_failure|[Cc]ertificate|[Aa]uthentication failed|[Pp]ermission denied|could not read Username|no such target|lock(file)? is no longer up-to-date'
+OTHER_RE='[Cc]hecksum (was|mismatch|did not match|verification failed)|[Hh]ash mismatch|[Ss]ha256 mismatch|[Ii]ntegrity (check )?(failed|mismatch)|does not match the expected|returned( error:)? [1-5][0-9][0-9]|[Ss]tatus( code)?:? [1-5][0-9][0-9]|Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error|Too Many Requests|[Nn]ot [Ff]ound|[Uu]nauthorized|[Ff]orbidden|[Tt]imed out|SocketTimeout|[Cc]onnect(ion)? timeout|[Rr]ead timeout|[Tt]imeout (expired|exceeded)|PKIX|SSLHandshake|SSLException|SSL_ERROR|TLS handshake|handshake_failure|[Cc]ertificate|[Aa]uthentication failed|[Pp]ermission denied|could not read Username|no such target|lock(file)? is no longer up-to-date'
 
 read -r -a sleeps <<< "${RESOLVE_RETRY_SLEEPS:-10 30}"
 max=3

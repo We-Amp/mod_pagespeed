@@ -126,7 +126,17 @@ for msg in 'ERROR: Error downloading [https://example.invalid/a.tar.gz]: GET ret
   'git@example.invalid: Permission denied (publickey).' \
   "ERROR: no such target '//:nope': target 'nope' not declared in package ''" \
   'ERROR: MODULE.bazel.lock is no longer up-to-date because: the root module changed' \
-  'ERROR: Error downloading [https://example.invalid/a.tar.gz]: something else went wrong'; do
+  'ERROR: Error downloading [https://example.invalid/a.tar.gz]: something else went wrong' \
+  'fatal: unable to access https://example.invalid/r.git/: The requested URL returned error: 403' \
+  'ERROR: https://example.invalid/r: The requested URL returned error: 404' \
+  "ERROR: module 'foo' version 1.0 not found in the registry" \
+  'fatal: unable to access https://example.invalid/r.git/: The requested URL returned error: 404' \
+  "fatal: repository 'https://example.invalid/r.git/' not found" \
+  'remote: Repository not found.' \
+  'fatal: not our ref 0123456789abcdef0123456789abcdef01234567' \
+  'fatal: reference is not a tree: 0123456789abcdef0123456789abcdef01234567' \
+  'fatal: unable to access https://example.invalid/r.git/: Could not resolve host: example.invalid' \
+  "ERROR: An error occurred during the fetch of repository 'x': error running 'git fetch origin' while working with @x: exit 128"; do
   run_plan "1:${RESOLVE_MSG}\n${msg}"
   check "resolve + other, 1 attempt: ${msg:0:48}" 1 "$tries"
   check "resolve + other, rc kept: ${msg:0:48}" 1 "$rc"
@@ -172,7 +182,11 @@ rc=$?
 check "TERM in backoff: exit 143" 143 "$rc"
 check "TERM in backoff: 1 attempt" 1 "$(wc -l < "${FAKE_LOG}" | tr -d ' ')"
 check "TERM in backoff: temp files removed" 0 "$(find "${RUNNER_TEMP}" -type f | wc -l | tr -d ' ')"
-check "TERM in backoff: its sleep is gone" 0 "$(pgrep -fx 'sleep 7331' | wc -l | tr -d ' ')"
+# The helper's own children (its backoff sleep), by the pids recorded above.
+alive=0
+for k in ${kids}; do kill -0 "$k" 2>/dev/null && alive=$((alive + 1)); done
+check "TERM in backoff: its sleep was recorded" yes "$([ -n "${kids}" ] && echo yes || echo no)"
+check "TERM in backoff: its sleep is gone" 0 "$alive"
 # Leave nothing behind if the helper did: only its own children, by pid.
 # shellcheck disable=SC2086 # a list of pids
 [ -z "${kids}" ] || kill ${kids} 2>/dev/null
