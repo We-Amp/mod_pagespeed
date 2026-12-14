@@ -470,6 +470,7 @@ Fuzz crash reproducers and corpora are uploaded as workflow artifacts of a publi
 | `dep-scan-nightly` | hosted | the live-database dependency scan with the image scan mode, and the pin staleness check |
 | `selinux-policy` | hosted | the PR tier's SELinux policy check (`tools/ci/check_selinux_policy_loads.sh`), every night: the policy module the generic rpm ships, built in the dev image (built cold) with the package build's recipe, must load into an `almalinux:9` targeted policy store; catches drift in either image. Runs with `--require-recipe`, so a missing build recipe fails it |
 | `url-corpus-check` | hosted | regenerates the shared URL corpus and its googleurl reference file from fresh, SHA-256-verified downloads of the pinned sources (`tools/url-corpus/generate.py --check`) and fails unless every byte matches the committed files |
+| `msi-build-ps51` | hosted (`windows-2022`) | builds the IIS installer with `install/iis/build-msi.ps1` under Windows PowerShell 5.1 (`shell: powershell`, as the release lane does) against a stub module DLL, plus the older installer variant the upgrade gate uses; fails if the script breaks under 5.1. No signing, no secrets |
 
 **Where the pin staleness check lives.** The blocking dependency gate of the
 pull request tier scans against the pinned grype database in
