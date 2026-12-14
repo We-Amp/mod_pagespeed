@@ -653,9 +653,9 @@ export const ALERT_RULES: readonly AlertRule[] = [
     message: (cur) => {
       const c = connections(cur) ?? { active: 0, max: 0 };
       const pct = c.max > 0 ? Math.round((c.active / c.max) * 100) : 0;
-      return `Optimizer connections are at ${pct}% (${fmt(c.active)} of ${fmt(c.max)}); change notifications from the web server may be dropped.`;
+      return `Optimizer connections are at ${pct}% (${fmt(c.active)} of ${fmt(c.max)}); many clients are using the optimizer's management API at once (consoles, scrapers or monitors).`;
     },
-    fix: "If this persists, raise the optimizer's connection limit or run fewer web server processes.",
+    fix: "If this persists, check what keeps connections open to the optimizer's management API, such as extra consoles or a monitor polling too often. The connection limit has a fixed cap, and web server notifications use a separate listener.",
   },
   {
     id: "optimizer-restarted",

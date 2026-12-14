@@ -9,18 +9,21 @@
 #
 # Jobs by class:
 #   fleet-heavy   nightly-vendor (the vendored tree for every Linux job),
-#                 linux-offline-build, apache-asan-stress, apache-daemon-lane,
+#                 linux-offline-build, apache-daemon-lane,
 #                 nginx-daemon-lane,
 #                 shared-cache-vary, hydration-browser,
-#                 nginx-asan-stress,
 #                 nginx-protocol-matrix, full-tree-lint (3 shards), fuzz-css, fuzz-html,
 #                 fuzz-packs, fuzz-url, fuzz-js
+#   fleet-heavy-fast  apache-asan-stress, nginx-asan-stress (the long sanitizer
+#                 jobs, on a subset of the heavy runners)
 #   fleet-iis     iis-asan-systest, iis-appverif-matrix (a Windows host with
 #                 IIS; no hosted twin, so they are skipped without the fleet)
 #   hosted arm64  fuzz-url-arm64
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
 #                 pin staleness check and of the image scan mode),
-#                 url-corpus-check (regenerates the shared URL corpus)
+#                 url-corpus-check (regenerates the shared URL corpus),
+#                 msi-build-ps51 (builds the IIS installer under Windows
+#                 PowerShell 5.1 on windows-2022)
 #
 # The ASP.NET Core sidecar's native pair is not here: the scheduled nightly
 # also calls the full tier (nightly.yml, job `full`), which builds the pair
@@ -482,7 +485,7 @@ jobs:
     name: Apache ASan graceful-restart stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
@@ -1385,7 +1388,7 @@ jobs:
     name: nginx ASan reload stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
@@ -4531,6 +4534,127 @@ jobs:
             --labels "${GITHUB_WORKSPACE}/.envoy-filter-deps.txt" \
             --markdown "${RUNNER_TEMP}/envoy-filter-deps.md"
           cat "${RUNNER_TEMP}/envoy-filter-deps.md" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------
+  # IIS installer build under Windows PowerShell 5.1. The release lane builds
+  # the installer (install/iis/build-msi.ps1) with `shell: powershell` and
+  # nowhere else, so a script change that only breaks under 5.1 would first
+  # show at a release rehearsal. This job runs the same script the same way,
+  # against a stub module DLL (the package takes the module as an opaque file),
+  # on a hosted runner, and needs no payload and no secrets. The script does
+  # not sign. The job also builds the older installer variant the upgrade gate
+  # uses.
+  # ---------------------------------------------------------------------
+  msi-build-ps51:
+    permissions:
+      contents: read
+    name: IIS installer builds under Windows PowerShell 5.1
+    needs: event-guard
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    env:
+      PAGESPEED_MSI_REVISION: ${{ github.run_number }}
+    steps:
+      # The sparse checkout mirrors the release installer job
+      # (pipeline-release-module.yml, msi-build), so a script that starts
+      # reading a file that list does not carry breaks here too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /install/iis/
+            /LICENSE
+            /NOTICE
+            /THIRD-PARTY-NOTICES
+            /net/instaweb/public/VERSION
+            /pagespeed/tools/cli/pagespeed-lint.schema.json
+            /tools/ci/release_version.sh
+            /test/system/iis/test_msi_iisspeed_config_detection.ps1
+          sparse-checkout-cone-mode: false
+
+      # A synthetic release candidate tag, so the installer's pre-release
+      # DisplayVersion branch runs as it does in a release candidate build.
+      - name: Stamp the module version
+        shell: bash
+        env:
+          RELEASE_TAG: module-v9.9.9-rc.1
+        run: |
+          set -euo pipefail
+          bash tools/ci/release_version.sh stamp "$RELEASE_TAG" net/instaweb/public/VERSION
+          cat net/instaweb/public/VERSION
+
+      - name: Install WiX
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the WiX install failed"; exit 1 }
+          (Join-Path $env:USERPROFILE '.dotnet\tools') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # Product.wxs reads $(var.BinDir)\pagespeed_iis.dll and, when an optimizer
+      # directory is given, factory_worker.exe, pagespeed.dll, LICENSE, NOTICE
+      # and THIRD-PARTY-NOTICES from it, as the release payload carries them.
+      - name: Stub module and optimizer payload
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'payload\iis', 'payload\optimizer' -Force | Out-Null
+          $mz = [byte[]](0x4D, 0x5A, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\iis\pagespeed_iis.dll'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\factory_worker.exe'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\pagespeed.dll'), $mz)
+          foreach ($f in 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES') {
+            Set-Content -Path (Join-Path $env:GITHUB_WORKSPACE "payload\optimizer\$f") -Value "stub $f" -Encoding ASCII
+          }
+
+      # The older installer (version 1.0.99, module only), as the release lane
+      # builds it.
+      - name: Build the older installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          $versionFile = Join-Path $env:GITHUB_WORKSPACE 'net\instaweb\public\VERSION'
+          $backup = "$versionFile.real"
+          Copy-Item $versionFile $backup -Force
+          try {
+            $patched = Get-Content $versionFile | ForEach-Object {
+              if ($_ -match '^MAJOR=') { 'MAJOR=1' }
+              elseif ($_ -match '^MINOR=') { 'MINOR=0' }
+              elseif ($_ -match '^BUILD=') { 'BUILD=99' }
+              elseif ($_ -match '^PRERELEASE=') { 'PRERELEASE=' }
+              else { $_ }
+            }
+            Set-Content -Path $versionFile -Value $patched -Encoding ASCII
+            New-Item -ItemType Directory -Path 'msi-old' -Force | Out-Null
+            .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-old') `
+              -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Move-Item -Path $backup -Destination $versionFile -Force
+          }
+          if (@(Get-ChildItem msi-old -Filter *.msi).Count -ne 1) { Write-Host "::error::expected one older installer"; exit 1 }
+
+      - name: Build the installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          New-Item -ItemType Directory -Path 'msi-out' -Force | Out-Null
+          # Hashtable splat: an array splat binds its elements positionally.
+          $optimizer = @{}
+          $workerDir = Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer'
+          if (Test-Path -LiteralPath (Join-Path $workerDir 'factory_worker.exe')) { $optimizer = @{ OptimizerDir = $workerDir } }
+          else { Write-Host "::error::the stub payload has no optimizer worker"; exit 1 }
+          .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-out') `
+            -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE @optimizer
+          if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          $want = 'pagespeed-iis-9.9.9-rc.1-win-x64.msi'
+          $found = @(Get-ChildItem msi-out -Filter *.msi)
+          if ($found.Count -ne 1 -or $found[0].Name -ne $want) {
+            Write-Host "::error::expected exactly $want, found: $($found.Name -join ', ')"
+            exit 1
+          }
+          Get-ChildItem msi-out | Format-Table Name, Length
 
   # Kill switch notice. While the repository variable FLEET_ENABLED is 'false'
   # every build runner job here runs on its hosted twin, and the jobs that

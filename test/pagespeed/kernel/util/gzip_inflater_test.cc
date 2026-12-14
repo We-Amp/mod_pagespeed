@@ -264,6 +264,177 @@ TEST_F(GzipInflaterTest, TestGzipUnGzip) {
   EXPECT_STREQ(payload, inflated);
 }
 
+// kCompressed as a string, for the tests below that damage or extend it.
+GoogleString CompressedBasic() {
+  return GoogleString(reinterpret_cast<const char*>(kCompressed),
+                      sizeof(kCompressed));
+}
+
+// The gzip trailer: CRC32 of the data, then its size (ISIZE), 4 bytes each.
+const size_t kGzipTrailerSize = 8;
+
+bool OneShotGunzip(StringPiece in, GoogleString* out) {
+  out->clear();
+  StringWriter writer(out);
+  return GzipInflater::Inflate(in, GzipInflater::kGzip, &writer);
+}
+
+TEST_F(GzipInflaterTest, OneShotValidGzip) {
+  GoogleString inflated;
+  EXPECT_TRUE(OneShotGunzip(CompressedBasic(), &inflated));
+  EXPECT_EQ(kBasic, inflated);
+}
+
+TEST_F(GzipInflaterTest, OneShotTruncatedMidStream) {
+  GoogleString in = CompressedBasic();
+  in.resize(in.size() - kGzipTrailerSize - 3);
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(in, &inflated));
+}
+
+TEST_F(GzipInflaterTest, OneShotMissingTrailer) {
+  GoogleString in = CompressedBasic();
+  in.resize(in.size() - kGzipTrailerSize);
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(in, &inflated));
+}
+
+TEST_F(GzipInflaterTest, OneShotPartialTrailer) {
+  GoogleString in = CompressedBasic();
+  in.resize(in.size() - 2);
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(in, &inflated));
+}
+
+TEST_F(GzipInflaterTest, OneShotBadCrc) {
+  GoogleString in = CompressedBasic();
+  in[in.size() - kGzipTrailerSize] ^= 0x01;
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(in, &inflated));
+}
+
+TEST_F(GzipInflaterTest, OneShotBadSize) {
+  GoogleString in = CompressedBasic();
+  in[in.size() - 4] ^= 0x01;
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(in, &inflated));
+}
+
+// A body of two gzip members is valid, but only the first would be inflated,
+// so it is refused rather than cut short.
+TEST_F(GzipInflaterTest, OneShotMultiMember) {
+  GoogleString inflated;
+  EXPECT_FALSE(
+      OneShotGunzip(StrCat(CompressedBasic(), CompressedBasic()), &inflated));
+}
+
+// Bytes after the end of a gzip member that cannot start another member are
+// ignored, as before: the member is complete and its trailer checked.
+TEST_F(GzipInflaterTest, OneShotTrailingNonMemberBytesIgnored) {
+  for (const GoogleString& trailing :
+       {GoogleString(4, '\0'), GoogleString("abc")}) {
+    GoogleString inflated;
+    EXPECT_TRUE(OneShotGunzip(StrCat(CompressedBasic(), trailing), &inflated))
+        << trailing.size();
+    EXPECT_EQ(kBasic, inflated) << trailing.size();
+  }
+}
+
+// A lone 0x1f after a member may be the start of another one: refused.
+TEST_F(GzipInflaterTest, OneShotTrailingLoneMagicByteRefused) {
+  GoogleString inflated;
+  EXPECT_FALSE(OneShotGunzip(StrCat(CompressedBasic(), "\x1f"), &inflated));
+}
+
+TEST_F(GzipInflaterTest, OneShotTruncatedZlibStream) {
+  GoogleString in(reinterpret_cast<const char*>(kCompressedZlibStream),
+                  sizeof(kCompressedZlibStream) - 4);  // No Adler-32.
+  GoogleString inflated;
+  StringWriter writer(&inflated);
+  EXPECT_FALSE(GzipInflater::Inflate(in, GzipInflater::kDeflate, &writer));
+}
+
+// Streams `in` through an inflater one chunk of `chunk` bytes at a time,
+// returning what it inflated.
+GoogleString StreamInChunks(StringPiece in, size_t chunk,
+                            GzipInflater* inflater) {
+  EXPECT_TRUE(inflater->Init());
+  GoogleString out;
+  char buf[kBufSize];
+  for (size_t pos = 0;
+       pos < in.size() && !inflater->finished() && !inflater->error();
+       pos += chunk) {
+    StringPiece piece = in.substr(pos, chunk);
+    EXPECT_TRUE(inflater->SetInput(piece.data(), piece.size()));
+    while (inflater->HasUnconsumedInput()) {
+      int n = inflater->InflateBytes(buf, sizeof(buf));
+      if (n < 0) {
+        break;
+      }
+      out.append(buf, n);
+    }
+  }
+  return out;
+}
+
+TEST_F(GzipInflaterTest, StreamingTruncatedIsNotFinished) {
+  GoogleString in = CompressedBasic();
+  in.resize(in.size() - kGzipTrailerSize);
+  for (size_t chunk : {static_cast<size_t>(1), in.size()}) {
+    GzipInflater inflater(GzipInflater::kGzip);
+    StreamInChunks(in, chunk, &inflater);
+    EXPECT_FALSE(inflater.finished()) << chunk;
+    EXPECT_FALSE(inflater.error()) << chunk;
+    EXPECT_FALSE(inflater.AnotherGzipMemberFollows()) << chunk;
+  }
+}
+
+TEST_F(GzipInflaterTest, StreamingBadCrcIsAnError) {
+  GoogleString in = CompressedBasic();
+  in[in.size() - kGzipTrailerSize] ^= 0x01;
+  GzipInflater inflater(GzipInflater::kGzip);
+  StreamInChunks(in, in.size(), &inflater);
+  EXPECT_FALSE(inflater.finished());
+  EXPECT_TRUE(inflater.error());
+}
+
+TEST_F(GzipInflaterTest, StreamingMultiMemberIsReported) {
+  GoogleString in = StrCat(CompressedBasic(), CompressedBasic());
+  GzipInflater inflater(GzipInflater::kGzip);
+  EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater));
+  EXPECT_TRUE(inflater.finished());
+  EXPECT_TRUE(inflater.AnotherGzipMemberFollows());
+}
+
+TEST_F(GzipInflaterTest, StreamingTrailingNonMemberBytesInSameWrite) {
+  for (const GoogleString& trailing :
+       {GoogleString(4, '\0'), GoogleString("abc")}) {
+    GoogleString in = StrCat(CompressedBasic(), trailing);
+    GzipInflater inflater(GzipInflater::kGzip);
+    EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater))
+        << trailing.size();
+    EXPECT_TRUE(inflater.finished()) << trailing.size();
+    EXPECT_FALSE(inflater.error()) << trailing.size();
+    EXPECT_FALSE(inflater.AnotherGzipMemberFollows()) << trailing.size();
+  }
+}
+
+TEST_F(GzipInflaterTest, StreamingTrailingLoneMagicByteInSameWrite) {
+  GoogleString in = StrCat(CompressedBasic(), "\x1f");
+  GzipInflater inflater(GzipInflater::kGzip);
+  EXPECT_EQ(kBasic, StreamInChunks(in, in.size(), &inflater));
+  EXPECT_TRUE(inflater.finished());
+  EXPECT_TRUE(inflater.AnotherGzipMemberFollows());
+}
+
+TEST_F(GzipInflaterTest, StreamingValidHasNoFurtherMember) {
+  GzipInflater inflater(GzipInflater::kGzip);
+  EXPECT_EQ(kBasic, StreamInChunks(CompressedBasic(), 3, &inflater));
+  EXPECT_TRUE(inflater.finished());
+  EXPECT_FALSE(inflater.error());
+  EXPECT_FALSE(inflater.AnotherGzipMemberFollows());
+}
+
 // Inflates blanks of the given size through a streaming inflater with a limit,
 // counting what it hands out. Returns the last result of InflateBytes().
 int StreamBlanks(size_t blanks, int64 limit, GzipInflater* inflater,

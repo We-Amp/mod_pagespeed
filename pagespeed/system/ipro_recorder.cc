@@ -113,6 +113,12 @@ void IproRecorder::SetOriginCachingHeaders(const ResponseHeaders& origin) {
     }
   }
   origin_sets_cookie_ = origin.SetsCookie();
+  // An origin whose headers did not all fit may have said more than was
+  // kept: keep the mark, so the final headers are not cacheable either.
+  if (origin.HeadersOverflowed()) {
+    copy->MarkHeadersOverflowed();
+    states_caching = true;
+  }
   // An origin that said nothing about caching (a static file, most often)
   // has no statement to compare: the server's caching headers are then the
   // only statement there is, and the final headers decide alone.
@@ -165,6 +171,9 @@ bool IproRecorder::ApplyOriginCachingHeaders(
     if (final_vary.find(token) == final_vary.end()) {
       headers->Add(HttpAttributes::kVary, token);
     }
+  }
+  if (origin_caching_headers_->HeadersOverflowed()) {
+    headers->MarkHeadersOverflowed();
   }
   headers->ComputeCaching();
   if (server_ttl_ms >= 0 && server_ttl_ms < headers->cache_ttl_ms()) {

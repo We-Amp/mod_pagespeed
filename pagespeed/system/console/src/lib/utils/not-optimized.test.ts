@@ -31,6 +31,14 @@ describe("not-optimized reasons", () => {
     expect(reasonRows({ ...vars, image_rewrites_dropped_nosaving_noresize: 4 }, AT, ALREADY_GOOD)!.map((r) => r.count)).toEqual([4]);
   });
 
+  it("lists images over the resolution limit with the option that sets it", () => {
+    const vars = { process_start_ms: STEADY, image_norewrites_high_resolution: 5 };
+    const rows = reasonRows(vars, AT, NOT_OPTIMIZED)!;
+    expect(rows.map((r) => [r.reason.counter, r.count])).toEqual([["image_norewrites_high_resolution", 5]]);
+    expect(rows[0].reason.option).toEqual(["ImageResolutionLimitBytes", "33554432"]);
+    expect(rows[0].reason.fix).toContain("ImageResolutionLimitBytes");
+  });
+
   it("says nothing in warm-up or without a module start", () => {
     expect(reasonRows({ process_start_ms: AT - 60_000, css_filter_parse_failures: 3 }, AT, NOT_OPTIMIZED)).toBeNull();
     expect(reasonRows({ css_filter_parse_failures: 3 }, AT, NOT_OPTIMIZED)).toBeNull();

@@ -112,6 +112,8 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOLS_DIR = os.path.join(REPO_ROOT, "tools")
 CPE_MAP_PATH = os.path.join(TOOLS_DIR, "dependency", "cpe-map.yaml")
+REMOVALS_PATH = os.path.join(TOOLS_DIR, "dependency",
+                             "nvd-snapshot-removals.json")
 
 sys.path.insert(0, TOOLS_DIR)
 sys.path.insert(0, os.path.join(TOOLS_DIR, "dependency"))
@@ -124,6 +126,7 @@ _spec = importlib.util.spec_from_file_location(
 _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
+import check_snapshot_refresh  # noqa: E402  (removals file reader)
 from cve_scan import (  # noqa: E402  (shared parsers + matcher)
     SNAPSHOT_PATH,
     _strip,
@@ -375,12 +378,57 @@ MODULE_ACKNOWLEDGED = {
     "archive_override envoy_api": "the API protos from the same Envoy archive",
 }
 # Repositories named after a listed dependency whose call carries no pin, with
-# the reason. Every other such repository must use the dependency's pin.
+# the reason, keyed by (name, rule, file): only that one call is exempt, so
+# the same name declared by another rule or in another file still needs the
+# pin. Every other such repository must use the dependency's pin.
 NAMED_WITHOUT_PIN = {
-    "nginx": "a local source tree (NGINX_PATH or the third_party/nginx "
-             "submodule), not fetched; the version the SBOM lists is "
-             "NGINX_VERSION in bazel/nginx.bzl",
+    ("nginx", "nginx_repository", "bazel/nginx.bzl"):
+        "a local source tree (NGINX_PATH or the third_party/nginx "
+        "submodule), not fetched; the version the SBOM lists is "
+        "NGINX_VERSION in bazel/nginx.bzl",
 }
+# The repository-rule arguments a literal pin must appear in. Anywhere else
+# in the call (a comment, a patch name, a build file) does not pin the
+# source.
+PIN_KWARGS = ("urls", "url", "strip_prefix", "tag", "version")
+
+
+def string_values(text):
+    """The contents of the string literals in `text`, comments skipped."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c in "\"'":
+            q = text[i:i + 3] if text[i:i + 3] in ('"' * 3, "'" * 3) else c
+            j, buf = i + len(q), []
+            while j < n and not text.startswith(q, j):
+                if text[j] == "\\":
+                    buf.append(text[j:j + 2])
+                    j += 2
+                    continue
+                buf.append(text[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + len(q)
+            continue
+        i += 1
+    return out
+
+
+def carries_literal(body, literal):
+    """True when `literal` is a whole token of a string in one of the
+    PIN_KWARGS arguments of the call whose argument text is `body`."""
+    kwargs = top_level_kwargs(body, mask(body), 0, len(body))
+    # A whole token: 1.2 matches "x-1.2.tar.gz" and "v1.2", not "11.2",
+    # "1.23" or "1.2.1".
+    token = re.compile(r"(?:(?<![0-9A-Za-z.])|(?<=(?<![0-9A-Za-z])v))"
+                       + re.escape(literal) + r"(?![0-9A-Za-z]|\.[0-9])")
+    return any(token.search(v) for k in PIN_KWARGS if k in kwargs
+               for v in string_values(kwargs[k]))
 # Top-level MODULE.bazel calls that declare nothing by themselves.
 MODULE_PLAIN_CALLS = {"module", "bazel_dep", "use_repo", "override_repo",
                       "register_toolchains", "register_execution_platforms"}
@@ -617,7 +665,8 @@ def declarations(texts):
             decls.append({
                 "kind": "bazel_dep" if func == "bazel_dep" else "repository",
                 "name": value, "where": line_of(m.start()),
-                "body": text[span[0]:span[1]]})
+                "rule": first.group(1) if func == "maybe" else func,
+                "path": path, "body": text[span[0]:span[1]]})
         # Every rule token must be one of the occurrences read above.
         for m in token_re.finditer(m_text):
             if re.match(r"\s*=(?!=)", m_text[m.end():]) and \
@@ -911,7 +960,10 @@ def check_declared(decls, cpp_deps, not_bundled):
     constant as an identifier (never a bare version string, which another
     archive could contain); each entry may be claimed by one repository only.
     A repository named after an entry must also use that entry's pin (its
-    version constant or literal), unless NAMED_WITHOUT_PIN gives the reason.
+    version constant, or its literal inside a url, urls, strip_prefix, tag or
+    version argument), unless NAMED_WITHOUT_PIN gives the reason for that
+    name, rule and file. An entry marked "bazel": False may not be declared
+    as a repository at all.
     A bazel_dep is covered when the entry is named after it, resolves its
     version from it, or names it in `bazel_module`. A use_repo name must be a
     repository a scanned file declares, or be listed in not_bundled. Returns
@@ -927,6 +979,7 @@ def check_declared(decls, cpp_deps, not_bundled):
             if m:
                 module_names.setdefault(m, dep["name"])
     declared_repos = {d["name"] for d in decls if d["kind"] == "repository"}
+    exempted = set()
     claimed = {}
     seen = set()
     for d in decls:
@@ -950,16 +1003,27 @@ def check_declared(decls, cpp_deps, not_bundled):
                     f"which dependency it is.")
                 ok = False
                 continue
+        exempt = (name, d.get("rule"), d.get("path")) in NAMED_WITHOUT_PIN
+        if exempt:
+            exempted.add((name, d.get("rule"), d.get("path")))
+        dep = next((dep for dep in cpp_deps if dep["name"] == hit), {})
+        if kind != "use_repo" and hit and dep.get("bazel") is False:
+            err(f"{d['where']}: {kind} '{name}' declares the CPP_DEPS "
+                f"dependency '{hit}', which Bazel never fetches (it is built "
+                f"outside Bazel, from its own pin); the SBOM would describe "
+                f"a different source. Rename it and list it, or drop "
+                f"'bazel': False from the entry if Bazel now builds it.")
+            ok = False
+            continue
         if kind == "repository" and hit and hit == module_names.get(name) \
-                and name not in NAMED_WITHOUT_PIN:
+                and not exempt:
             # Named after a listed dependency: it must also carry that
             # dependency's pin, or any archive could take the name.
-            spec = next(dep["version"] for dep in cpp_deps
-                        if dep["name"] == hit)
+            spec = dep["version"]
             if "key" in spec:
                 carries = re.search(dict(keys)[hit], mask(d["body"]))
             elif "literal" in spec:
-                carries = spec["literal"] in d["body"]
+                carries = carries_literal(d["body"], spec["literal"])
             else:
                 carries = False  # a bazel_dep module, not a repository
             if not carries:
@@ -1003,6 +1067,10 @@ def check_declared(decls, cpp_deps, not_bundled):
         elif not reason.strip():
             err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
             ok = False
+    for key in sorted(set(NAMED_WITHOUT_PIN) - exempted):
+        err(f"NAMED_WITHOUT_PIN entry {key} matches no repository call "
+            f"(stale). Prune it.")
+        ok = False
     names = {d["name"] for d in decls}
     for name in sorted(set(not_bundled) - names):
         err(f"cpe-map.yaml not_bundled entry '{name}' matches no repository "
@@ -1030,6 +1098,19 @@ def check_cpe_versions(cpp_deps, cpe_map, pins):
             err(f"cpe-map.yaml: {e}")
             ok = False
     return ok
+
+
+def check_removals_file(path=REMOVALS_PATH):
+    """The reviewed snapshot-removals file reads and every row is well-formed
+    (the same reader the pull-request snapshot check uses). Returns True if
+    it passes."""
+    try:
+        _, errors = check_snapshot_refresh.load_removals(path)
+    except (OSError, ValueError) as e:
+        errors = [f"{path}: {e}"]
+    for e in errors:
+        err(e)
+    return not errors
 
 
 def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
@@ -1085,6 +1166,36 @@ def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
                 f"{dep}'s pinned commit, NVD lists it under one of its "
                 f"aliases (so cve-ignore.yaml governs it), it is below the "
                 f"severity floor, or the upstream feed retires it. Prune it.")
+            ok = False
+    return ok
+
+
+def check_cpe_aliases(name, meta):
+    """cpe_aliases, when present, lists further well-formed CPE names of a dep
+    with a real cpe: each one is queried by cve_scan.py, kept in the snapshot
+    and carried in the SBOM. Returns True if it passes."""
+    raw = meta.get("cpe_aliases")
+    if raw is None:
+        return True
+    cpe = meta.get("cpe")
+    aliases = [a for a in re.split(r"[,\s]+", raw) if a]
+    if not aliases:
+        err(f"dependency '{name}' has an empty cpe_aliases; drop it or list "
+            f"the further `cpe:2.3:a:vendor:product` names.")
+        return False
+    if not cpe or cpe == "N/A":
+        err(f"dependency '{name}' has cpe_aliases without a real cpe; put the "
+            f"main name in cpe.")
+        return False
+    ok = True
+    for alias in aliases:
+        if not CPE_RE.match(alias):
+            err(f"dependency '{name}' has malformed cpe_aliases entry "
+                f"{alias!r} — expected `cpe:2.3:a:vendor:product`.")
+            ok = False
+        elif alias == cpe or aliases.count(alias) > 1:
+            err(f"dependency '{name}' lists {alias} twice in cpe and "
+                f"cpe_aliases.")
             ok = False
     return ok
 
@@ -1171,6 +1282,8 @@ def main():
         elif not CPE_RE.match(cpe):
             err(f"dependency '{name}' has malformed cpe {cpe!r} — expected "
                 f"`cpe:2.3:a:vendor:product` (no version part) or \"N/A\".")
+            ok = False
+        if not check_cpe_aliases(name, meta):
             ok = False
 
         osv_git = meta.get("osv_git")
@@ -1259,6 +1372,10 @@ def main():
     # 4. The same for osv-ignore.yaml (pin-exact, and not stale).
     osv_ignores = load_osv_ignores()
     if not check_osv_ignores(osv_ignores, pins, cpe_map, args.snapshot):
+        ok = False
+
+    # 5. The reviewed snapshot-removals file is well-formed.
+    if not check_removals_file():
         ok = False
 
     if ok:
