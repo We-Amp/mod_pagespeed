@@ -3924,6 +3924,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.role.outputs.role == 'test' }}
 
+      # This workflow is read from master, but the tree is the pull
+      # request's merge commit as of its last base update. A script that
+      # master's pipeline calls and a stale base does not have would
+      # otherwise end in an opaque PowerShell error. The check is inline
+      # because a helper script would be missing from a stale base too. It
+      # fails the job; it never skips. List every script this job calls
+      # from the checkout.
+      - name: Pipeline scripts present in this checkout
+        if: ${{ steps.role.outputs.role == 'test' }}
+        run: |
+          $missing = $false
+          foreach ($f in @(
+            'tools\ci\Get-IisGuestCredential_test.ps1',
+            'tools\ci\Set-WerLocalDumps.ps1',
+            'tools\ci\Build-OptimizerPin_test.ps1',
+            'tools\ci\OptimizerWorkerOwner_test.ps1',
+            'tools\ci\Build-OptimizerPin.ps1',
+            'tools\ci\Start-OptimizerWorker.ps1',
+            'tools\ci\Collect-CrashDumps.ps1',
+            'tools\ci\iis_failure_class.py',
+            'test\system\run_iis_tests.ps1',
+            'test\system\setup_iis_full.ps1'
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $f))) {
+              Write-Host "::error::this pull request's base predates $($f.Replace('\', '/')); update the branch (merge master) and re-run"
+              $missing = $true
+            }
+          }
+          if ($missing) { exit 1 }
+
       # Hermetic self-test of the guest credential helper the release gate
       # uses (made-up values only), so a change to it is tested on pull
       # requests.
