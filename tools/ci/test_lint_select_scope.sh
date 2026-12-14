@@ -95,6 +95,9 @@ run_case "the selection script lints the whole tree" "${PR}" 0 "M${T}tools/ci/li
 run_case ".clang-format change formats the whole tree" "${PR}" 0 "M${T}.clang-format"$'\n' \
   "none full false" "" "" ""
 
+run_case "the format selector formats the whole tree" "${PR}" 0 "M${T}tools/ci/lint-format-select.sh"$'\n' \
+  "none full false" "" "" ""
+
 run_case "Dockerfile change formats the whole tree, tidy stays scoped" "${PR}" 0 "M${T}docker/Dockerfile"$'\n' \
   "none full false" "" "" ""
 

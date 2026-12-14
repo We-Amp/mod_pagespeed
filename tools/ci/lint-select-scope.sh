@@ -55,7 +55,7 @@ LINT_TRIGGER_PATHS='^(\.clang-tidy|tools/ci/lint-scope-expand\.sh|tools/ci/lint-
 # The lint image pins clang-format: an image change can change its output on
 # files the pull request did not touch, so it formats the whole tree. It is not
 # a clang-tidy trigger (see above).
-FORMAT_TRIGGER_PATHS='^(\.clang-format|docker/Dockerfile|docker/Dockerfile\.lint)$'
+FORMAT_TRIGGER_PATHS='^(\.clang-format|docker/Dockerfile|docker/Dockerfile\.lint|tools/ci/lint-format-select\.sh)$'
 
 : > "${CC_OUT}"
 : > "${HDR_OUT}"

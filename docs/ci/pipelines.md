@@ -1004,7 +1004,9 @@ the headers that include it until the `.cc` files are found. A header that is
 only included by its bare same-directory name, as the `pagespeed/nginx/`
 headers are, has no repo-relative includer and lints no dependant; that gap
 predates this change. clang-format checks only the changed C/C++
-files. When no C/C++ file changed the job skips the vendor extract, the image,
+files, selected by `tools/ci/lint-format-select.sh` (self-test
+`tools/ci/test_lint_format_select.sh`): an empty changed list checks nothing and
+a missing list fails the step. When no C/C++ file changed the job skips the vendor extract, the image,
 the Bazel cache and both containers and still reports success. A diff that
 touches `.clang-tidy`, `tools/ci/lint-scope-expand.sh`,
 `tools/ci/lint-select-scope.sh`, `tools/gen_compilation_database.py`,
