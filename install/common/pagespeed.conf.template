@@ -246,6 +246,14 @@
     # Percent of original image area below which image resizing will be
     # attempted:
     # ModPagespeedImageLimitResizeAreaPercent 100
+    #
+    # Pixel density, in percent of the displayed size, that resized images
+    # target (100 to 300). The default of 100 keeps the displayed size. 200
+    # serves up to twice the displayed width and height (never more than the
+    # original), at about double the image bytes for visitors on
+    # standard-density screens. For sharp images on high-density screens,
+    # responsive_images (a 1x/2x srcset) is the better route:
+    # ModPagespeedImageResizeTargetDensityPercent 100
 
     # Settings for inline preview images
     #

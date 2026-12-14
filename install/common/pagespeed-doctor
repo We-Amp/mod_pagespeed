@@ -2140,7 +2140,8 @@ exit "$EXIT"
 #: ImageJpegNumProgressiveScansForSmallScreens ImageLimitOptimizedPercent
 #: ImageLimitRenderedAreaPercent ImageLimitResizeAreaPercent
 #: ImageMaxAnimatedFrames ImageMaxRewritesAtOnce ImagePreserveURLs
-#: ImageProvenanceCarry ImageRecompressionQuality ImageResolutionLimitBytes
+#: ImageProvenanceCarry ImageRecompressionQuality
+#: ImageResizeTargetDensityPercent ImageResolutionLimitBytes
 #: ImageWebpRecompressionQuality ImageWebpRecompressionQualityForSmallScreens
 #: ImgInlineMaxBytes ImgMaxRewritesAtOnce ImplicitCacheTtlMs
 #: IncreaseSpeedTracking InlineOnlyCriticalImages
