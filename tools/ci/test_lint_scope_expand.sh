@@ -40,6 +40,13 @@ printf '#include "pagespeed/a/pair.h"\n' > base/eight.cc
 : > pagespeed/a/deep.h
 printf '#include "pagespeed/a/deep.h"\n' > pagespeed/a/deep_wrap.h
 printf '#include "pagespeed/a/deep_wrap.h"\n' > base/deep_user.cc
+# shadow.h is included directly only by an IIS TU (carved out); the .cc that
+# matters reaches it through shadow_wrap.h.
+: > pagespeed/a/shadow.h
+printf '#include "pagespeed/a/shadow.h"\n' > pagespeed/iis/shadow_iis.cc
+printf '#include "pagespeed/a/shadow.h"\n' > pagespeed/a/shadow_wrap.h
+printf '#include "pagespeed/a/shadow_wrap.h"\n' > base/shadow_user.cc
+
 # An include cycle (cyc_a.h <-> cyc_b.h) must terminate.
 printf '#include "pagespeed/a/cyc_b.h"\n' > pagespeed/a/cyc_a.h
 printf '#include "pagespeed/a/cyc_a.h"\n' > pagespeed/a/cyc_b.h
@@ -63,7 +70,7 @@ run_case() {
   if [ "${got}" = "${want}" ]; then pass "${name}"; else
     fail "${name}: want [${want}] got [${got}]"
   fi
-  if printf '%s' "${got}" | grep -q '^[[:space:]]*$' && [ -n "${got}" ]; then
+  if grep -q '^[[:space:]]*$' <<< "${got}" && [ -n "${got}" ]; then
     fail "${name}: blank line emitted"
   fi
 }
@@ -85,6 +92,9 @@ run_case "mid header: direct includer, not the includer above top.h" "" $'pagesp
 
 run_case "header reached only through another header falls back to transitive" "" \
   $'pagespeed/a/deep.h\n' "base/deep_user.cc"
+
+run_case "header whose direct includers are all carved out falls back to transitive" "" \
+  $'pagespeed/a/shadow.h\n' "base/shadow_user.cc"
 
 run_case "header with no includers" "" $'pagespeed/a/orphan.h\n' ""
 

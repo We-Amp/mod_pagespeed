@@ -6,13 +6,15 @@
 # clang-format scope. The job's "Compute lint scope" step runs this and appends
 # its stdout to $GITHUB_ENV.
 #
-# Usage: lint-select-scope.sh <event> <changed-file> <diff-rc> <cc-out> <hdr-out> <fmt-out>
+# Usage: lint-select-scope.sh <event> <changed-file> <diff-rc> <cc-out> <hdr-out> <fmt-out> <base>
 #
 #   event         the GitHub event name
 #   changed-file  `git diff --no-renames --name-status` output for the pull
 #                 request range (tab separated: status, path)
 #   diff-rc       exit status of that git diff; non-zero means the changed set
 #                 could not be computed
+#   base          the base commit the diff was taken against; empty on a pull
+#                 request or merge group means the changed set is unknown
 #   cc-out        written: changed .cc files that clang-tidy lints directly
 #   hdr-out       written: changed headers (expanded to the .cc files that
 #                 include them by tools/ci/lint-scope-expand.sh)
@@ -27,7 +29,9 @@
 # Whole tree is the fail-safe: a push has no diff to read, an unknown event,
 # a failed diff or a missing base commit lints everything, as does a change to
 # a file that can move findings in any translation unit (LINT_TRIGGER_PATHS).
-set -uo pipefail
+set -euo pipefail
+# -e: a list or the stdout stream that cannot be written must fail the step, never
+# print a verdict (LINT_NOTHING=true) the lists do not back.
 
 EVENT="${1:?event required}"
 CHANGED="${2:-}"
@@ -35,6 +39,7 @@ DIFF_RC="${3:-1}"
 CC_OUT="${4:?cc output path required}"
 HDR_OUT="${5:?header output path required}"
 FMT_OUT="${6:?format output path required}"
+BASE="${7-}"
 
 # Paths whose change can only be proven by linting the whole tree: the
 # clang-tidy configuration, the scope scripts and the compilation-database
@@ -47,7 +52,10 @@ FMT_OUT="${6:?format output path required}"
 # lint is the backstop for them. Keep this list in one place;
 # docs/ci/pipelines.md names it.
 LINT_TRIGGER_PATHS='^(\.clang-tidy|tools/ci/lint-scope-expand\.sh|tools/ci/lint-select-scope\.sh|tools/gen_compilation_database\.py|pagespeed\.bazelrc|\.bazelrc)$'
-FORMAT_TRIGGER_PATHS='^\.clang-format$'
+# The lint image pins clang-format: an image change can change its output on
+# files the pull request did not touch, so it formats the whole tree. It is not
+# a clang-tidy trigger (see above).
+FORMAT_TRIGGER_PATHS='^(\.clang-format|docker/Dockerfile|docker/Dockerfile\.lint)$'
 
 : > "${CC_OUT}"
 : > "${HDR_OUT}"
@@ -76,7 +84,7 @@ case "${EVENT}" in
     ;;
 esac
 
-if [ "${DIFF_RC}" != "0" ] || [ -z "${CHANGED}" ] || [ ! -f "${CHANGED}" ]; then
+if [ "${DIFF_RC}" != "0" ] || [ -z "${BASE}" ] || [ -z "${CHANGED}" ] || [ ! -f "${CHANGED}" ]; then
   echo "lint scope: the changed set could not be computed; linting the whole tree" >&2
   emit full full false
   exit 0

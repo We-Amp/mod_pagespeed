@@ -29,10 +29,13 @@
 #
 # Usage: lint-scope-expand.sh <changed-cc-list> <changed-header-list>
 #
-# Includes in this tree are always repo-relative and quoted
+# Most includes in this tree are repo-relative and quoted
 # (#include "pagespeed/kernel/base/basictypes.h"), so a fixed-string grep for
 # the quoted path is exact -- no basename ambiguity between same-named headers
-# in different directories.
+# in different directories. Known gap: a same-directory include spelled by its
+# bare name (the pagespeed/nginx headers do this, e.g. "ngx_fetch.h") never
+# matches a repo-relative path, so a header only included that way has no
+# includer here and its change lints no dependant.
 #
 # No mapfile / no `declare -A`: this must also run under the macOS system bash
 # 3.2 that the local reproduction path uses.
@@ -72,23 +75,6 @@ transitive_includers() {
   done
 }
 
-# Seed with the changed .cc files (each is its own TU), then add the .cc files
-# that include each changed header directly.
-: > "${WORK}/targets"
-[ -s "${CC_LIST}" ] && cat "${CC_LIST}" >> "${WORK}/targets"
-if [ -s "${HDR_LIST}" ]; then
-  sort -u "${HDR_LIST}" > "${WORK}/headers"
-  while read -r hdr; do
-    [ -z "${hdr}" ] && continue
-    includers "${hdr}" "*.cc" > "${WORK}/direct"
-    if [ -s "${WORK}/direct" ]; then
-      cat "${WORK}/direct" >> "${WORK}/targets"
-    else
-      transitive_includers "${hdr}" >> "${WORK}/targets"
-    fi
-  done < "${WORK}/headers"
-fi
-
 # Drop TUs that are absent from the compilation database. compdb is generated
 # for //pagespeed/... //net/... with --deleted_packages=pagespeed/envoy,
 # pagespeed/iis,pagespeed/windows, so a target under those roots matches no
@@ -96,7 +82,32 @@ fi
 # lockstep with BAZEL_BUILD_OPTIONS in the CI workflow's lint job.
 #
 # An empty scope must emit NOTHING, not a blank line: a blank line would reach
-# clang-tidy as an empty path argument and silently widen the lint to the cwd.
-grep -v '^[[:space:]]*$' "${WORK}/targets" 2>/dev/null \
+# clang-tidy as an empty path argument and silently widen the lint.
+# filter_tus reads TU paths on stdin and prints those that may be linted.
+filter_tus() {
+  grep -v '^[[:space:]]*$' 2>/dev/null \
   | grep -vE '^pagespeed/(envoy|iis|windows)/' \
-  | sort -u || true
+  | sort -u > "${WORK}/f_in" || true
+  cat "${WORK}/f_in"
+}
+
+# Seed with the changed .cc files (each is its own TU), then add the .cc files
+# that include each changed header directly. "Has a direct includer" is decided
+# AFTER the carve-out and database filter, so a header whose direct includers
+# are all dropped still gets the transitive fallback.
+: > "${WORK}/targets"
+[ -s "${CC_LIST}" ] && filter_tus < "${CC_LIST}" >> "${WORK}/targets"
+if [ -s "${HDR_LIST}" ]; then
+  sort -u "${HDR_LIST}" > "${WORK}/headers"
+  while read -r hdr; do
+    [ -z "${hdr}" ] && continue
+    includers "${hdr}" "*.cc" | filter_tus > "${WORK}/direct"
+    if [ -s "${WORK}/direct" ]; then
+      cat "${WORK}/direct" >> "${WORK}/targets"
+    else
+      transitive_includers "${hdr}" | filter_tus >> "${WORK}/targets"
+    fi
+  done < "${WORK}/headers"
+fi
+
+sort -u "${WORK}/targets"

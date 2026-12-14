@@ -992,17 +992,21 @@ clang-tidy lints each changed `.cc` file under `base/`, `pagespeed/` and
 (`tools/ci/lint-scope-expand.sh`; self-test `tools/ci/test_lint_scope_expand.sh`).
 The dependants of those includers are not linted: the build and test jobs still
 compile and run them, and the nightly whole-tree lint is the backstop. A header
-that no `.cc` file includes directly is followed through the headers that
-include it until the `.cc` files are found, so a changed header always reaches
-at least one translation unit. clang-format checks only the changed C/C++
+that no `.cc` file includes directly (after the carve-outs) is followed through
+the headers that include it until the `.cc` files are found. A header that is
+only included by its bare same-directory name, as the `pagespeed/nginx/`
+headers are, has no repo-relative includer and lints no dependant; that gap
+predates this change. clang-format checks only the changed C/C++
 files. When no C/C++ file changed the job skips the vendor extract, the image,
 the Bazel cache and both containers and still reports success. A diff that
 touches `.clang-tidy`, `tools/ci/lint-scope-expand.sh`,
 `tools/ci/lint-select-scope.sh`, `tools/gen_compilation_database.py`,
 `.bazelrc` or `pagespeed.bazelrc` forces the full-tree mode instead of the
 pull request scope, as does a `workflow_dispatch`, an unknown event or a diff
-that cannot be computed; a `.clang-format` change checks the whole tree with
-clang-format. The list is `LINT_TRIGGER_PATHS` in the selection script. The
+that cannot be computed (an empty base commit counts, and an output file that
+cannot be written fails the step); a `.clang-format`, `docker/Dockerfile` or
+`docker/Dockerfile.lint` change checks the whole tree with clang-format (the
+image pins the formatter). The list is `LINT_TRIGGER_PATHS` in the selection script. The
 reason is that a change to the lint's own plumbing can move
 findings in any translation unit. The dev image recipes
 (`docker/Dockerfile`, `docker/Dockerfile.lint`) no longer force the

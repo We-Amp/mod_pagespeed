@@ -2213,14 +2213,20 @@ jobs:
           : > "${CHANGED}"
           DIFF_RC=0
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
-            set +e
-            git diff --no-renames --name-status "${BASE}...HEAD" > "${CHANGED}"
-            DIFF_RC=$?
-            set -e
+            if [ -z "${BASE}" ]; then
+              # An empty base would diff to nothing and read as "nothing to
+              # lint": fail closed to the whole tree instead.
+              DIFF_RC=1
+            else
+              set +e
+              git diff --no-renames --name-status "${BASE}...HEAD" > "${CHANGED}"
+              DIFF_RC=$?
+              set -e
+            fi
           fi
           bash tools/ci/lint-select-scope.sh "${GITHUB_EVENT_NAME}" "${CHANGED}" "${DIFF_RC}" \
             "${GITHUB_WORKSPACE}/.lint-files.txt" "${GITHUB_WORKSPACE}/.lint-headers.txt" \
-            "${GITHUB_WORKSPACE}/.lint-format-files.txt" >> "${GITHUB_ENV}"
+            "${GITHUB_WORKSPACE}/.lint-format-files.txt" "${BASE}" >> "${GITHUB_ENV}"
 
       - name: Restore vendored dependencies (cache channel)
         if: needs.vendor.outputs.channel == 'cache' && env.LINT_MODE != 'none'

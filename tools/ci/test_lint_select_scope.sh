@@ -28,7 +28,7 @@ run_case() {
   local name="$1" event="$2" rc="$3" changed="$4" want_mode="$5" want_cc="$6" want_hdr="$7" want_fmt="$8"
   printf '%s' "${changed}" > "${WORK}/changed.txt"
   local out
-  out="$("${SELECT}" "${event}" "${WORK}/changed.txt" "${rc}" "${CC}" "${HDR}" "${FMT}" 2>/dev/null)"
+  out="$("${SELECT}" "${event}" "${WORK}/changed.txt" "${rc}" "${CC}" "${HDR}" "${FMT}" "${BASE_ARG-abc123}" 2>/dev/null)"
   local got_mode
   got_mode="$(printf '%s\n' "${out}" | sed -n 's/^LINT_MODE=//p;s/^FORMAT_MODE=//p;s/^LINT_NOTHING=//p' | paste -sd' ' -)"
   local got_cc got_hdr got_fmt
@@ -95,11 +95,34 @@ run_case "the selection script lints the whole tree" "${PR}" 0 "M${T}tools/ci/li
 run_case ".clang-format change formats the whole tree" "${PR}" 0 "M${T}.clang-format"$'\n' \
   "none full false" "" "" ""
 
+run_case "Dockerfile change formats the whole tree, tidy stays scoped" "${PR}" 0 "M${T}docker/Dockerfile"$'\n' \
+  "none full false" "" "" ""
+
+run_case "Dockerfile.lint change formats the whole tree" "${PR}" 0 "M${T}docker/Dockerfile.lint"$'\n' \
+  "none full false" "" "" ""
+
+BASE_ARG="" run_case "empty base: whole tree" "${PR}" 0 "" "full full false" "" "" ""
+BASE_ARG="" run_case "empty base, merge group: whole tree" "merge_group" 0 "M${T}docs/a.md"$'\n' "full full false" "" "" ""
+
+# Unwritable output paths must fail the script, not print a verdict.
+printf 'M\tdocs/a.md\n' > "${WORK}/changed.txt"
+for which in 4 5 6; do
+  args=("${PR}" "${WORK}/changed.txt" 0 "${CC}" "${HDR}" "${FMT}" abc123)
+  args[which - 1]="${WORK}/no-such-dir/out.txt"
+  rc=0
+  out="$("${SELECT}" "${args[@]}" 2>/dev/null)" || rc=$?
+  if [ "${rc}" -ne 0 ] && ! grep -q 'LINT_NOTHING=true' <<< "${out}"; then
+    pass "unwritable output ${which} fails closed"
+  else
+    fail "unwritable output ${which}: rc=${rc} out=[${out}]"
+  fi
+done
+
 run_case "diff failed: whole tree" "${PR}" 1 "" "full full false" "" "" ""
 
 run_case "empty diff: nothing to lint" "${PR}" 0 "" "none changed true" "" "" ""
 rm -f "${WORK}/changed.txt"
-out="$("${SELECT}" "${PR}" "${WORK}/changed.txt" 0 "${CC}" "${HDR}" "${FMT}" 2>/dev/null | paste -sd' ' -)"
+out="$("${SELECT}" "${PR}" "${WORK}/changed.txt" 0 "${CC}" "${HDR}" "${FMT}" "${BASE_ARG-abc123}" 2>/dev/null | paste -sd' ' -)"
 if [ "${out}" = "LINT_MODE=full FORMAT_MODE=full LINT_NOTHING=false" ]; then pass "missing changed-set file: whole tree"; else fail "missing changed-set file: ${out}"; fi
 
 run_case "dispatch: whole tree" "workflow_dispatch" 0 "" "full full false" "" "" ""
