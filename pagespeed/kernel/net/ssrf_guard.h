@@ -40,6 +40,9 @@ namespace pagespeed {
 // or out-of-range label => true (fail-closed). NOTE: in the real call path this
 // is only reached via IsPrivateIp() for canonical dotted-decimal (inet_pton-valid)
 // input; it is exposed for direct testing and to match ssrf.mjs exactly.
+// Beyond ssrf.mjs: the documentation ranges 192.0.2.0/24, 198.51.100.0/24 and
+// 203.0.113.0/24 (RFC 5737) and the 6to4 relay range 192.88.99.0/24 (RFC 7526)
+// are blocked too.
 bool IsPrivateV4(std::string_view ip);
 
 // Mirrors ssrf.mjs isPrivateV6. true => BLOCK. Operates on the textual address
@@ -52,7 +55,11 @@ bool IsPrivateV4(std::string_view ip);
 // NAT64 (64:ff9b::/96), 6to4 (2002::/16), Teredo (2001::/32, server and
 // de-obfuscated client), SIIT (::ffff:0:a.b.c.d) or ISATAP (::5efe:a.b.c.d)
 // form judged as that IPv4 address; Teredo, site-local fec0::/10 and the
-// discard prefix 100::/64 are never public.
+// discard prefix 100::/64 are never public.  Only global unicast 2000::/3 and
+// the NAT64 prefix 64:ff9b::/96 can be public at all; inside 2000::/3 the
+// documentation prefixes 2001:db8::/32 (any spelling) and 3fff::/20, the
+// benchmarking prefix 2001:2::/48 and the ORCHID prefixes 2001:10::/28 and
+// 2001:20::/28 are blocked.
 bool IsPrivateV6(std::string_view ip);
 
 // Mirrors ssrf.mjs isPrivateIp. Classifies via inet_pton (the net.isIP analog):
@@ -109,8 +116,10 @@ struct UrlAuthority {
 // Parse an http(s) URL's authority the way WHATWG `new URL()` does for the parts
 // we care about: requires a "scheme://" form; the host is the authority AFTER the
 // last '@' (userinfo stripped; `had_userinfo` records that it was present); IPv6
-// literals keep only the bracket contents; the port is captured (scheme default
-// applied when absent). Returns nullopt on any structural parse failure (=> caller
+// literals keep only the bracket contents, which must parse as an IPv6 address;
+// the port is captured (scheme default applied when absent). A host with a
+// control byte, space, '%' or any non-ASCII byte is rejected (callers pass the
+// ASCII/punycode form). Returns nullopt on any structural parse failure (=> caller
 // blocks). Does NOT validate the scheme or resolve DNS — that is ResolveSafe's job.
 std::optional<UrlAuthority> ParseHttpUrl(std::string_view raw_url);
 
@@ -126,6 +135,8 @@ struct ResolveSafeResult {
 //     is ignored), matching ssrf.mjs's `if (net.isIP(host)) ...` branch.
 //   - otherwise: resolved_addresses MUST be non-empty and EVERY entry must be
 //     public (IsPrivateIp==false); an empty set or any private entry => BLOCK.
+// In both cases a link-local or cloud metadata address (IsLinkLocalOrMetadataIp)
+// blocks as well, so a metadata address outside the private ranges is refused.
 // Returns the validated result, or nullopt on any block/parse failure (fail-closed).
 std::optional<ResolveSafeResult> ResolveSafe(
     std::string_view raw_url,

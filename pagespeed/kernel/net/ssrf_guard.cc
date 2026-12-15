@@ -286,13 +286,19 @@ bool IsPrivateV4(std::string_view ip) {
   }
   if (count != 4) return true;  // ssrf.mjs: p.length !== 4 => block
   const uint64_t a = p[0], b = p[1], c = p[2];
-  if (a == 0) return true;                           // 0.0.0.0/8            :28
-  if (a == 10) return true;                          // RFC1918 10/8        :29
-  if (a == 127) return true;                         // loopback 127/8      :30
-  if (a == 169 && b == 254) return true;             // link-local+metadata :31
-  if (a == 172 && b >= 16 && b <= 31) return true;   // RFC1918 172.16/12 :32
-  if (a == 192 && b == 168) return true;             // RFC1918 192.168/16  :33
-  if (a == 192 && b == 0 && c == 0) return true;     // 192.0.0.0/24      :34
+  if (a == 0) return true;                          // 0.0.0.0/8            :28
+  if (a == 10) return true;                         // RFC1918 10/8        :29
+  if (a == 127) return true;                        // loopback 127/8      :30
+  if (a == 169 && b == 254) return true;            // link-local+metadata :31
+  if (a == 172 && b >= 16 && b <= 31) return true;  // RFC1918 172.16/12 :32
+  if (a == 192 && b == 168) return true;            // RFC1918 192.168/16  :33
+  if (a == 192 && b == 0 && c == 0) return true;    // 192.0.0.0/24      :34
+  // Beyond ssrf.mjs: the documentation ranges (RFC 5737) and the deprecated
+  // 6to4 relay anycast range (RFC 7526) are never a real destination.
+  if (a == 192 && b == 0 && c == 2) return true;     // TEST-NET-1 192.0.2/24
+  if (a == 198 && b == 51 && c == 100) return true;  // TEST-NET-2 198.51.100/24
+  if (a == 203 && b == 0 && c == 113) return true;   // TEST-NET-3 203.0.113/24
+  if (a == 192 && b == 88 && c == 99) return true;   // 6to4 relay 192.88.99/24
   if (a == 100 && b >= 64 && b <= 127) return true;  // CGNAT 100.64/10  :35
   if (a == 198 && (b == 18 || b == 19)) return true;  // benchmark 198.18/15 :36
   if (a >= 224) return true;                          // multicast/reserved  :37
@@ -347,6 +353,32 @@ bool IsPrivateV6(std::string_view ip) {
     bool discard = b[0] == 0x01 && b[1] == 0x00;
     for (int i = 2; i < 8; ++i) discard = discard && b[i] == 0;
     if (discard) return true;
+    // Only global unicast 2000::/3 (RFC 4291) is public, plus the NAT64
+    // well-known prefix 64:ff9b::/96 (RFC 6052), whose embedded IPv4 address
+    // is judged by the IPv4 rules below.  Everything else (loopback, ULA,
+    // link-local, multicast, the SRv6 SID block 5f00::/16 of RFC 9602, and
+    // the unassigned space) is not.
+    bool nat64_wkp =
+        b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b;
+    for (int i = 4; i < 12; ++i) nat64_wkp = nat64_wkp && b[i] == 0;
+    if (!nat64_wkp && (b[0] & 0xe0) != 0x20) return true;
+    // Documentation 2001:db8::/32 (RFC 3849) in any spelling, and 3fff::/20
+    // (RFC 9637).
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) {
+      return true;
+    }
+    if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0x00) return true;
+    // Benchmarking 2001:2::/48 (RFC 5180).
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 &&
+        b[4] == 0x00 && b[5] == 0x00) {
+      return true;
+    }
+    // ORCHID 2001:10::/28 (RFC 4843) and ORCHIDv2 2001:20::/28 (RFC 7343):
+    // identifiers, not routable addresses.
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 &&
+        ((b[3] & 0xf0) == 0x10 || (b[3] & 0xf0) == 0x20)) {
+      return true;
+    }
     for (const std::string& v4 : EmbeddedV4Candidates(b)) {
       if (IsPrivateV4(v4)) return true;
     }
@@ -521,6 +553,13 @@ std::optional<UrlAuthority> ParseHttpUrl(std::string_view raw_url) {
     }
   }
   if (host.empty()) return std::nullopt;
+  // Bracketed contents must be an IPv6 address (WHATWG: a bracketed host is
+  // parsed only as IPv6). A zone id ('%') does not parse here either; it was
+  // never accepted (see the byte check below).
+  if (hostport.front() == '[') {
+    unsigned char b6[16];
+    if (inet_pton(AF_INET6, host.c_str(), b6) != 1) return std::nullopt;
+  }
   out.host = ToLowerAscii(host);
 
   // Port: explicit decimal in [0,65535], else the scheme default. A malformed or
@@ -543,8 +582,10 @@ std::optional<UrlAuthority> ParseHttpUrl(std::string_view raw_url) {
   // for link-local routing, and stripping-then-comparing it would let one zone
   // over-match the upstream pin and skip the G2 guard — so a zoned (or '%'-bearing)
   // host is simply not a valid pin target here. Link-local upstreams are unsupported.
+  // A non-ASCII byte is refused too: callers pass hosts in their ASCII
+  // (punycode) form, so a non-ASCII host form is not accepted.
   for (const unsigned char c : out.host) {
-    if (c <= 0x20 || c == '%') return std::nullopt;
+    if (c <= 0x20 || c >= 0x80 || c == '%') return std::nullopt;
   }
 
   // Classify the host as an IP literal in ANY form a special-scheme URL parser
@@ -570,7 +611,11 @@ std::optional<ResolveSafeResult> ResolveSafe(
 
   if (u->host_is_ip_literal) {
     // ssrf.mjs: `if (net.isIP(host)) { if (isPrivateIp(host)) throw; return [host]; }`
-    if (IsPrivateIp(u->host)) return std::nullopt;
+    // Beyond ssrf.mjs: a cloud metadata address outside the link-local ranges
+    // (and its IPv6 forms) is refused as well.
+    if (IsPrivateIp(u->host) || IsLinkLocalOrMetadataIp(u->host)) {
+      return std::nullopt;
+    }
     result.safe_addresses.push_back(u->host);
     return result;
   }
@@ -578,7 +623,9 @@ std::optional<ResolveSafeResult> ResolveSafe(
   // Hostname: the caller must have resolved it; every address must be public.
   if (resolved_addresses.empty()) return std::nullopt;  // no addresses => block
   for (const std::string& addr : resolved_addresses) {
-    if (IsPrivateIp(addr)) return std::nullopt;  // any private => block
+    if (IsPrivateIp(addr) || IsLinkLocalOrMetadataIp(addr)) {
+      return std::nullopt;  // any private or metadata address => block
+    }
   }
   result.safe_addresses = resolved_addresses;
   return result;

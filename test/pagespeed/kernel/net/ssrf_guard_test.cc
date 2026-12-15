@@ -71,9 +71,29 @@ TEST(SsrfGuardV4, ThisNetworkAndMulticastReservedBlocked) {
 
 TEST(SsrfGuardV4, Net192_0_0_24Blocked) {
   EXPECT_TRUE(IsPrivateV4("192.0.0.1"));
-  // ssrf.mjs covers 192.0.0.0/24 but NOT 192.0.2.0/24 (TEST-NET-1). Pin the
-  // (documented) gap so a future widening is a conscious change.
-  EXPECT_FALSE(IsPrivateV4("192.0.2.0"));
+  EXPECT_FALSE(IsPrivateV4("192.0.1.255"));
+}
+
+// Documentation (RFC 5737) and 6to4 relay anycast (RFC 7526) ranges, with
+// their neighbours.
+TEST(SsrfGuardV4, DocumentationAndRelayRangesBlocked) {
+  for (const char* ip :
+       {"192.0.2.0", "192.0.2.1", "192.0.2.255", "198.51.100.0", "198.51.100.7",
+        "198.51.100.255", "203.0.113.0", "203.0.113.5", "203.0.113.255",
+        "192.88.99.0", "192.88.99.1", "192.88.99.255"}) {
+    EXPECT_TRUE(IsPrivateV4(ip)) << ip;
+    EXPECT_TRUE(IsPrivateIp(ip)) << ip;
+    EXPECT_FALSE(IsPublicUrl(std::string("http://") + ip + "/", {})) << ip;
+    EXPECT_FALSE(IsPublicUrl("https://x.test/", {ip})) << ip;
+  }
+  for (const char* ip :
+       {"192.0.3.0", "198.51.99.255", "198.51.101.0", "203.0.112.255",
+        "203.0.114.0", "192.88.98.255", "192.88.100.0"}) {
+    EXPECT_FALSE(IsPrivateV4(ip)) << ip;
+  }
+  // Carried inside IPv6 forms that are otherwise judged by the embedded v4.
+  EXPECT_TRUE(IsPrivateV6("64:ff9b::c000:201"));  // 192.0.2.1
+  EXPECT_TRUE(IsPrivateV6("2002:cb00:7105::1"));  // 203.0.113.5
 }
 
 TEST(SsrfGuardV4, MalformedLabelsFailClosed) {
@@ -386,7 +406,7 @@ TEST(SsrfGuardHardening, MultiAddressPrivateAnyOrder) {
   EXPECT_FALSE(IsPublicUrl("https://x.test/", {"127.0.0.1", "93.184.216.34"}));
   EXPECT_FALSE(IsPublicUrl("https://x.test/",
                            {"93.184.216.34", "203.0.113.5", "10.0.0.5"}));
-  EXPECT_TRUE(IsPublicUrl("https://x.test/", {"93.184.216.34", "203.0.113.5"}));
+  EXPECT_TRUE(IsPublicUrl("https://x.test/", {"93.184.216.34", "8.8.4.4"}));
 }
 
 // S4 — zone-id handling end-to-end through IsPrivateIp / IsPublicUrl, incl. the
@@ -431,7 +451,7 @@ TEST(SsrfGuardHardening, ReservedV6Ranges) {
   EXPECT_TRUE(IsPrivateV6("2001::5db8:d822:0:0"));  // Teredo, any form
   EXPECT_TRUE(IsPrivateV6("100::1"));               // discard-only
   EXPECT_TRUE(IsPrivateV6("100::ffff:ffff:ffff:ffff"));
-  EXPECT_FALSE(IsPrivateV6("100:0:0:1::1"));     // outside 100::/64
+  EXPECT_TRUE(IsPrivateV6("100:0:0:1::1"));  // outside 100::/64, not 2000::/3
   EXPECT_FALSE(IsPrivateV6("2001:4860::8888"));  // public, not Teredo
   // SIIT and ISATAP carrying a private IPv4 address.
   EXPECT_TRUE(IsPrivateV6("::ffff:0:a00:5"));
@@ -553,6 +573,117 @@ TEST(SsrfGuardHardening, IsLinkLocalIpRanges) {
   EXPECT_FALSE(IsLinkLocalIp("2001:db8::1"));
   EXPECT_FALSE(IsLinkLocalIp("not-an-ip"));
   EXPECT_FALSE(IsLinkLocalIp("169.254.169.254.5"));  // not a valid literal
+}
+
+// A cloud metadata address outside the link-local ranges is refused by the
+// end-to-end verdict, as a literal host and as any resolved address, also in
+// its IPv6 forms.
+TEST(SsrfGuardResolve, MetadataAddressOutsideLinkLocalRefused) {
+  // Some of these were already private; 168.63.129.16 and its IPv6 forms
+  // are the ones the metadata check adds.
+  for (const char* ip :
+       {"168.63.129.16", "100.100.100.200", "192.0.0.192", "fd00:ec2::254",
+        "64:ff9b::a83f:8110", "2002:a83f:8110::", "::a83f:8110",
+        "::ffff:a83f:8110"}) {
+    EXPECT_FALSE(IsPublicUrl("https://x.test/", {ip})) << ip;
+    EXPECT_FALSE(IsPublicUrl("https://x.test/", {"93.184.216.34", ip})) << ip;
+    EXPECT_FALSE(ResolveSafe("https://x.test/", {ip}).has_value()) << ip;
+  }
+  EXPECT_FALSE(IsPublicUrl("http://168.63.129.16/", {}));
+  EXPECT_FALSE(IsPublicUrl("http://[64:ff9b::a83f:8110]/", {}));
+  EXPECT_FALSE(IsPublicUrl("http://[2002:a83f:8110::]/", {}));
+  EXPECT_FALSE(IsPublicUrl("http://[::a83f:8110]/", {}));
+  // Neighbours stay public.
+  EXPECT_TRUE(IsPublicUrl("http://168.63.129.17/", {}));
+  EXPECT_TRUE(IsPublicUrl("https://x.test/", {"168.63.129.15"}));
+  EXPECT_TRUE(IsPublicUrl("http://[64:ff9b::a83f:8111]/", {}));
+}
+
+// The documentation prefix is judged on the address, not its spelling.
+TEST(SsrfGuardV6, DocumentationPrefixAnySpelling) {
+  for (const char* ip : {"2001:0db8::1", "2001:0DB8::1", "2001:db8:0:0::1",
+                         "2001:0db8:0000:0000:0000:0000:0000:0001",
+                         "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"}) {
+    EXPECT_TRUE(IsPrivateV6(ip)) << ip;
+    EXPECT_TRUE(IsPrivateIp(ip)) << ip;
+    EXPECT_FALSE(IsPublicUrl("https://x.test/", {ip})) << ip;
+    EXPECT_FALSE(IsPublicUrl(std::string("http://[") + ip + "]/", {})) << ip;
+  }
+  EXPECT_FALSE(IsPrivateV6("2001:db9::1"));
+}
+
+// Special-purpose IPv6 ranges inside 2000::/3, and everything outside it.
+TEST(SsrfGuardV6, SpecialPurposeAndNonGlobalUnicastBlocked) {
+  for (const char* ip :
+       {"3fff::1", "3fff:fff:ffff::1",    // documentation 3fff::/20
+        "2001:2::1", "2001:2:0:ffff::1",  // benchmarking 2001:2::/48
+        "2001:10::1", "2001:1f:ffff::1",  // ORCHID 2001:10::/28
+        "2001:20::1", "2001:2f:ffff::1",  // ORCHIDv2 2001:20::/28
+        "5f00::1", "5f00:ffff::1",        // SRv6 SIDs 5f00::/16
+        "4000::1", "1::1", "8000::1", "e000::1", "::2", "::1:0:0:1"}) {
+    EXPECT_TRUE(IsPrivateV6(ip)) << ip;
+    EXPECT_TRUE(IsPrivateIp(ip)) << ip;
+    EXPECT_FALSE(IsPublicUrl("https://x.test/", {ip})) << ip;
+    EXPECT_FALSE(IsPublicUrl(std::string("http://[") + ip + "]/", {})) << ip;
+  }
+  // Neighbours inside 2000::/3 stay public.
+  for (const char* ip :
+       {"3fff:1000::1", "2001:2:1::1", "2001:3::1", "2001:30::1",
+        "2001:4860::8888", "2000::1", "3ffe:ffff::1", "2606:4700:4700::1111"}) {
+    EXPECT_FALSE(IsPrivateV6(ip)) << ip;
+  }
+  // The NAT64 well-known prefix stays usable for a public IPv4 address only.
+  EXPECT_FALSE(IsPrivateV6("64:ff9b::808:808"));
+  EXPECT_TRUE(IsPrivateV6("64:ff9b:0:1::808:808"));  // not the /96
+}
+
+// Operator-configured private origins keep their classification: loopback,
+// ULA and link-local stay private (and only link-local is link-local).
+TEST(SsrfGuardV6, LocalClassesUnchanged) {
+  EXPECT_TRUE(IsPrivateIp("::1"));
+  EXPECT_TRUE(IsPrivateIp("fd12:3456::1"));
+  EXPECT_FALSE(IsLinkLocalOrMetadataIp("::1"));
+  EXPECT_FALSE(IsLinkLocalOrMetadataIp("fd12:3456::1"));
+  EXPECT_TRUE(IsLinkLocalOrMetadataIp("fe80::1"));
+}
+
+// A bracketed host must hold an IPv6 address.
+TEST(SsrfGuardUrl, BracketedHostMustBeIpv6) {
+  for (const char* url :
+       {"http://[example.com]/", "http://[1.2.3.4]/", "http://[]/",
+        "http://[::1/", "http://[::g]/", "http://[1.2.3.4]:80/",
+        "http://[fe80::1%25eth0]/", "http://[::1]x/"}) {
+    EXPECT_FALSE(ParseHttpUrl(url).has_value()) << url;
+    EXPECT_FALSE(IsPublicUrl(url, {"93.184.216.34"})) << url;
+  }
+  auto u = ParseHttpUrl("http://[2606:4700::1111]:8080/");
+  ASSERT_TRUE(u.has_value());
+  EXPECT_EQ(u->host, "2606:4700::1111");
+  EXPECT_TRUE(u->host_is_ip_literal);
+  EXPECT_EQ(u->port, 8080);
+  EXPECT_TRUE(ParseHttpUrl("http://[::ffff:1.2.3.4]/").has_value());
+}
+
+// Hosts are passed in their ASCII form; any non-ASCII byte is refused.
+TEST(SsrfGuardUrl, NonAsciiHostRejected) {
+  for (const char* url :
+       {"http://\xef\xbc\x91\xef\xbc\x92\xef\xbc\x97.0.0.1/",  // fullwidth
+        "http://127\xe3\x80\x82"
+        "0\xe3\x80\x82"
+        "0\xe3\x80\x82"
+        "1/",  // ideographic full stops
+        "http://127\xef\xbc\x8e"
+        "0.0.1/",  // fullwidth full stop
+        "http://example\xef\xbd\xa1"
+        "com/",  // halfwidth ideographic stop
+        "http://b\xc3\xbc"
+        "cher.example/",                      // U+00FC
+        "http://user@\xe4\xbe\x8b.example/",  // after userinfo
+        "http://a.example\x80/", "http://a.example\xff:80/"}) {
+    EXPECT_FALSE(ParseHttpUrl(url).has_value()) << url;
+    EXPECT_FALSE(IsPublicUrl(url, {"93.184.216.34"})) << url;
+  }
+  EXPECT_TRUE(IsPublicUrl("http://xn--bcher-kva.example/", {"93.184.216.34"}));
 }
 
 }  // namespace
