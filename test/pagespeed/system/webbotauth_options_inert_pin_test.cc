@@ -18,6 +18,7 @@
 // with WEBBOTAUTH_INERT_PIN_ENVOY defined, for the Envoy check alone.
 
 #include <cctype>
+#include <regex>
 
 #include "pagespeed/kernel/base/file_system.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
@@ -111,6 +112,34 @@ GoogleString Stripped(const GoogleString& source) {
   return out;
 }
 
+// `source` with every run of whitespace made one space.
+GoogleString SingleSpaced(const GoogleString& source) {
+  GoogleString out;
+  bool space = false;
+  for (char c : source) {
+    if (isspace(static_cast<unsigned char>(c))) {
+      space = true;
+      continue;
+    }
+    if (space && !out.empty()) out += ' ';
+    space = false;
+    out += c;
+  }
+  return out;
+}
+
+// Any way of building a WebBotAuthService: a factory function, new
+// (placement new too), a temporary, or a named object.
+const std::regex& ServiceConstruction() {
+  static const std::regex* const pattern = new std::regex(
+      "(make_unique|make_shared|allocate_shared) ?< ?(const )?"
+      "WebBotAuthService ?>"
+      "|\\bnew ?(\\([^)]*\\) ?)?(const )?WebBotAuthService\\b"
+      "|(^|[^A-Za-z0-9_:>*&]) ?WebBotAuthService ?[({]"
+      "|\\bWebBotAuthService [A-Za-z_][A-Za-z0-9_]* ?[({]");
+  return *pattern;
+}
+
 TEST(WebBotAuthOptionsInertPinTest, ApacheDoesNotReadTheOptions) {
   EXPECT_GT(ExpectNoReaderIn("pagespeed/apache"), 20)
       << "too few Apache sources scanned; is the data dependency missing?";
@@ -183,16 +212,54 @@ TEST(WebBotAuthOptionsInertPinTest, SharedCodeBuildsTheServiceWhenSupported) {
     EXPECT_GT(at, gate) << "a WebBotAuth* option read outside the gate";
     EXPECT_LT(at, block_end) << "a WebBotAuth* option read outside the gate";
   }
-  // Nothing else in the shared code builds one.
-  ForEachSource("pagespeed/system", [](const GoogleString& path,
-                                       const GoogleString& source) {
-    if (BaseName(path) == "system_server_context.cc") return;
-    EXPECT_EQ(GoogleString::npos,
-              Stripped(source).find("make_unique<constWebBotAuthService>"))
-        << path;
-    EXPECT_EQ(GoogleString::npos, Stripped(source).find("newWebBotAuthService"))
-        << path;
+  // Nothing else in the shared code builds one, in any form: a factory
+  // function, new, a temporary or an object of its own. The service's own
+  // files declare and define it and are not scanned.
+  const std::regex& construction = ServiceConstruction();
+  int constructions = 0;
+  ForEachSource("pagespeed/system", [&](const GoogleString& path,
+                                        const GoogleString& source) {
+    const GoogleString base = BaseName(path);
+    if (base == "webbotauth_service.h" || base == "webbotauth_service.cc") {
+      return;
+    }
+    const GoogleString spaced = SingleSpaced(source);
+    for (auto it =
+             std::sregex_iterator(spaced.begin(), spaced.end(), construction);
+         it != std::sregex_iterator(); ++it) {
+      ++constructions;
+      EXPECT_EQ("system_server_context.cc", base)
+          << path << " builds a WebBotAuthService: " << it->str();
+    }
   });
+  EXPECT_EQ(1, constructions);
+}
+
+// The construction pattern above catches the forms it is meant to.
+TEST(WebBotAuthOptionsInertPinTest, ConstructionPatternCatchesEveryForm) {
+  const std::regex& construction = ServiceConstruction();
+  for (const char* built : {
+           "std::make_unique<WebBotAuthService>(config, fs)",
+           "std::make_shared<const WebBotAuthService>(config)",
+           "std::allocate_shared<WebBotAuthService>(alloc, config)",
+           "p = new WebBotAuthService(config);",
+           "p = new (buffer) WebBotAuthService(config);",
+           "return WebBotAuthService(config);",
+           "auto s = WebBotAuthService{config};",
+           "WebBotAuthService service(config, fs);",
+           "static const WebBotAuthService kService{config};",
+       }) {
+    EXPECT_TRUE(std::regex_search(SingleSpaced(built), construction)) << built;
+  }
+  for (const char* used : {
+           "const WebBotAuthService* service = sc->web_bot_auth_service();",
+           "std::unique_ptr<const WebBotAuthService> web_bot_auth_service_;",
+           "WebBotAuthService::InitStats(statistics);",
+           "WebBotAuthServiceConfig config;",
+           "const WebBotAuthService& service",
+       }) {
+    EXPECT_FALSE(std::regex_search(SingleSpaced(used), construction)) << used;
+  }
 }
 
 TEST(WebBotAuthOptionsInertPinTest, NginxReportsSupport) {
