@@ -919,6 +919,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
   Parse("huge_data_uri", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_EQ(input, output_buffer_);
 }
 
@@ -6232,6 +6233,8 @@ TEST_F(HtmlEndTagAtEofTest, PassedThroughPastNestingCapGetsNoEndTags) {
   html_parse_.set_pass_through_after(-1);
   ValidateExpected("nesting_cap", input, StrCat(input, "<script>s</script>"));
   EXPECT_TRUE(html_parse_.passing_through());
+  // This pass-through is the nesting cap's, not the token ceiling's.
+  EXPECT_FALSE(html_parse_.token_limit_reached());
   html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
 }
 

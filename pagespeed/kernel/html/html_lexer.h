@@ -120,10 +120,11 @@ class HtmlLexer {
   bool hidden_end_tag_seen() const { return hidden_end_tag_seen_; }
 
   // Whether a single token (a comment, a literal element's text, an attribute
-  // or a tag) grew past the 10 MB token ceiling, so that the token and the
-  // rest of the document are passed through from there.  Lets a caller tell
-  // this pass-through from the others (the pass_through_after limit, a hidden
-  // end tag): what it reads of the page ends inside that token.
+  // or a tag) grew past the token ceiling (kMaxTokenSize in html_lexer.cc),
+  // so that the token and the rest of the document are passed through from
+  // there.  Lets a caller tell this pass-through from the others (the
+  // pass_through_after limit, a hidden end tag, the nesting cap): what it
+  // reads of the page ends inside that token.
   bool token_limit_reached() const { return token_limit_reached_; }
 
   // Maximum allowed HTML element nesting depth.  Pathologically deep nesting
