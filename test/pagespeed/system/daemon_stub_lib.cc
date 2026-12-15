@@ -2726,12 +2726,13 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
   }
   out->age_seconds = age;
   out->effective_max_age = effective;
-  // STRICTLY GREATER, matching the peer's boundary: an entry exactly at its
-  // lifetime is still fresh (the peer computes is_stale as age > effective,
-  // and expired_by_age with the same comparison), so the model uses the same
-  // one or the boundary case would diverge from the library being stood in
-  // for.
-  const bool aged_out = age > effective;
+  // AT OR PAST ITS LIFETIME, matching the peer's boundary: an entry whose
+  // age equals its lifetime is already stale (the peer computes is_stale as
+  // age >= effective, and expired_by_age with the same comparison; RFC 9111
+  // section 4.2 calls a response fresh only while its age is below its
+  // lifetime), so the model uses the same one or the boundary case would
+  // diverge from the library being stood in for.
+  const bool aged_out = age >= effective;
   // THE PEER'S no-cache RULE (1.18), reproduced because the module relies on
   // it.  Any `no-cache` -- bare or qualified -- means "revalidate before each
   // use" and makes the entry permanently stale, EXCEPT a qualified one the

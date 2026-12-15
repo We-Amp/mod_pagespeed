@@ -1886,6 +1886,25 @@ TEST_F(DaemonServeArmTest, AStaleEntryFallsThroughInsteadOfBeingServed) {
   EXPECT_TRUE(decision.body.empty());
 }
 
+TEST_F(DaemonServeArmTest, AnEntryExactlyAtItsLifetimeFallsThrough) {
+  // THE BOUNDARY, on both sides.  A response is fresh only while its age is
+  // BELOW its lifetime (RFC 9111 section 4.2, and the peer's evaluator):
+  // one second short of max-age=600 is served, exactly 600 is not -- and
+  // that one is a genuine age-based expiry of the selected variant.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_INSERTED_AT", "501", 1);  // now is 1100: age 599
+  const DaemonServeDecision young = Serve(Request("image/webp"));
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, young.verdict);
+  EXPECT_EQ(599u, young.age_seconds);
+
+  setenv("PS_STUB_INSERTED_AT", "500", 1);  // now is 1100: age 600
+  const DaemonServeDecision at_lifetime = Serve(Request("image/webp"));
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, at_lifetime.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, at_lifetime.reason);
+  EXPECT_TRUE(at_lifetime.body.empty());
+  EXPECT_TRUE(at_lifetime.stale_variant_expired_by_age);
+}
+
 TEST_F(DaemonServeArmTest, ANonStatedLifetimeIsServedOnTheTypeDefault) {
   // THE PEER'S REAL ARITHMETIC, which this suite used to assume was the
   // opposite.  An entry whose stored state records neither a lifetime nor
@@ -2033,7 +2052,7 @@ TEST_F(DaemonServeArmTest, AnOriginNoCacheEntryIsNotAnExpiry) {
   // definition -- every use revalidates -- and counting that as expiry
   // would churn the worker's purge -> re-optimize cycle on every request
   // for a very common CMS default.  The stand-in is taught the peer's exact
-  // rule (expired_by_age = !no_cache && age > lifetime) for this case.
+  // rule (expired_by_age = !no_cache && age >= lifetime) for this case.
   //
   // 0x2201 = Cache-Control header present (0x0200) + bare no-cache (0x2000)
   // + the no-cache bit itself (0x0001), which is the combination the peer's
