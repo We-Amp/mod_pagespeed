@@ -773,6 +773,84 @@ TEST(DaemonHtmlBreakerTest, AWaitingTripSurvivesAReArm) {
   EXPECT_EQ(State::kContent, a->state());
 }
 
+// This process runs tripped as soon as it notes a trip; the record is
+// written a moment later.  A re-arm handled in that window writes the trip
+// first, so it answers with the real outcome instead of "not tripped".
+TEST(DaemonHtmlBreakerTest, AReArmSeesThisProcessesUnwrittenTrip) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> a = h.Make(path);
+  a->OnTick();
+  // Armed, nothing waiting: nothing to re-arm.
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kNotTripped,
+            a->Rearm(0, 0, AlwaysPurged).outcome);
+  ASSERT_TRUE(a->NoteInvariant(Inv::kUnexpectedValidate));
+  ASSERT_EQ(State::kHitPath, a->state());
+  ASSERT_TRUE(a->Status().write_pending);
+  const DaemonHtmlTripRecord waiting = a->Status().pending;
+  // An armed record's view (0:0) no longer matches: refused, naming the
+  // trip that is now in the record.
+  const DaemonHtmlRearmResult r = a->Rearm(0, 0, AlwaysPurged);
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kRefused, r.outcome);
+  EXPECT_EQ(State::kHitPath, r.before.state);
+  EXPECT_EQ(waiting.trip_time_s, r.before.trip_time_s);
+  EXPECT_NE(GoogleString::npos,
+            r.message.find("refused: the record now holds"));
+  EXPECT_FALSE(a->Status().write_pending);
+  EXPECT_EQ(State::kHitPath, a->state());
+  DaemonHtmlTripRecord on_disk;
+  ASSERT_TRUE(ParseDaemonHtmlTripRecord(ReadFile(path), &on_disk));
+  EXPECT_EQ(State::kHitPath, on_disk.state);
+  EXPECT_EQ(1, h.Count("daemon_html_breaker_rearm_refused"));
+}
+
+// The same window, with a re-arm that names the trip as it will be
+// written: it is written, then cleared.
+TEST(DaemonHtmlBreakerTest, AReArmNamingAnUnwrittenTripClearsIt) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  std::unique_ptr<DaemonHtmlBreaker> a = h.Make(path);
+  a->OnTick();
+  ASSERT_TRUE(a->NoteInvariant(Inv::kHitRecorded));
+  const DaemonHtmlTripRecord waiting = a->Status().pending;
+  const DaemonHtmlRearmResult r =
+      a->Rearm(0, waiting.trip_time_s, AlwaysPurged);
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kRearmed, r.outcome);
+  EXPECT_EQ(1u, r.after.generation);
+  EXPECT_FALSE(a->Status().write_pending);
+  EXPECT_EQ(State::kArmed, a->state());
+  // Nothing comes back at the next tick.
+  a->OnTick([] { return true; });
+  EXPECT_EQ(State::kArmed, a->state());
+  DaemonHtmlTripRecord on_disk;
+  ASSERT_TRUE(ParseDaemonHtmlTripRecord(ReadFile(path), &on_disk));
+  EXPECT_EQ(State::kArmed, on_disk.state);
+  EXPECT_EQ(1u, on_disk.generation);
+}
+
+// When the waiting trip cannot be written, the record stays armed but this
+// process stays tripped: the re-arm fails instead of claiming success.
+TEST(DaemonHtmlBreakerTest, AReArmOverATripThatCannotBeWrittenFails) {
+  BreakerHarness h;
+  const GoogleString path = TripPathFor(FreshVolumePath());
+  Faults faults;
+  std::unique_ptr<DaemonHtmlBreaker> a = h.Make(path, &faults);
+  a->OnTick();
+  ASSERT_TRUE(a->NoteInvariant(Inv::kHitForbiddenHeader));
+  faults.update_failures = 1;  // the write before the comparison
+  const DaemonHtmlRearmResult r = a->Rearm(0, 0, AlwaysPurged);
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kFailed, r.outcome);
+  EXPECT_NE(GoogleString::npos,
+            r.message.find("has a trip that is not in the record yet"));
+  EXPECT_TRUE(a->Status().write_pending);
+  EXPECT_EQ(State::kContent, a->state());
+  EXPECT_EQ(0, h.Count("daemon_html_breaker_rearmed"));
+  // Once the trip lands, the re-arm is refused with the record to name.
+  a->OnTick();
+  EXPECT_EQ(DaemonHtmlRearmOutcome::kRefused,
+            a->Rearm(0, 0, AlwaysPurged).outcome);
+}
+
 // An unreadable record is cleared only by naming generation 0 and trip
 // time 0, as a content trip (purged first).
 TEST(DaemonHtmlBreakerTest, AnUnreadableRecordIsClearedOnlyWhenNamed) {

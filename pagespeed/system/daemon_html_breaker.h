@@ -218,7 +218,8 @@ enum class DaemonHtmlRearmOutcome {
   kRearmed,     // cleared; the record now holds generation + 1
   kNotTripped,  // nothing to clear: the record is armed
   kRefused,     // the record no longer holds the named generation and trip
-  kFailed,      // the record or the purge could not be written
+  kFailed,      // the record, the purge or this process's trip could not
+                // be written
 };
 
 struct DaemonHtmlRearmResult {
@@ -320,8 +321,11 @@ class DaemonHtmlBreaker {
   // trip.  Clearing a content trip first runs `purge_site`, and the record
   // is cleared only when it returns true (so the entries that existed at
   // the trip never serve again).  This process's own trip that is still
-  // waiting to be written survives and is written into the new generation.
-  // Blocking.
+  // waiting to be written is written first, so the comparison sees it; if
+  // that write fails and the record is armed, the answer is kFailed (not
+  // kNotTripped), since the process stays tripped.  A trip that still waits
+  // after the re-arm (one the record could not take, or one noted
+  // meanwhile) survives and is written into the new generation.  Blocking.
   DaemonHtmlRearmResult Rearm(uint64 generation, int64 trip_time_s,
                               const std::function<bool()>& purge_site);
 
