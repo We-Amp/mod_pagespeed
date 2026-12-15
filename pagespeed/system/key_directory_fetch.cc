@@ -77,6 +77,9 @@ CurlKeyDirectoryTransport::CurlKeyDirectoryTransport(
     : fetcher_(new CurlUrlAsyncFetcher(
           "" /* proxy */, thread_system, nullptr /* statistics */, timer,
           0 /* timeout_ms: set per fetch */, handler)) {
+  // The CA store: SslCertFile / SslCertDirectory when set, as for the
+  // server's other fetches, else libcurl's default store. Either way the
+  // certificate and host name are always verified.
   fetcher_->SetSslCertificatesFile(ssl_cert_file);
   fetcher_->SetSslCertificatesDir(ssl_cert_dir);
 }

@@ -88,7 +88,9 @@ KeyDirectoryFetchCheck CheckKeyDirectoryFetch(StringPiece fetch_https,
                                               StringPiece ssl_cert_dir);
 
 // The statistic that is 1 while key-directory fetches are off for at least
-// one server because of the check above, and 0 otherwise.
+// one server because of the check above, and 0 otherwise. Each
+// configuration load starts with new statistics, so after a reload it
+// reflects the configuration loaded.
 extern const char kKeyDirectoryFetchDisabled[];
 
 // Registers kKeyDirectoryFetchDisabled with `statistics`.
