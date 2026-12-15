@@ -150,6 +150,9 @@ class ApacheRewriteDriverFactory : public SystemRewriteDriverFactory {
   // See FinalizeThreadCounts().
   bool ThreadCountsKnownAtInit() override { return false; }
 
+  // Apache verifies Web Bot Auth signatures (apache_webbotauth.h).
+  bool SupportsWebBotAuth() const override { return true; }
+
  protected:
   void LogThreadCountResolution() override;
 

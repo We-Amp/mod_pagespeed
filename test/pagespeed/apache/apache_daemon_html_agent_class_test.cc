@@ -334,12 +334,11 @@ TEST(ApacheDaemonHtmlAgentClassPinTest, TheServePointCountsAMarkdownAnswer) {
   EXPECT_LT(call - serve, 300u);
 }
 
-// Apache does not verify Web Bot Auth signatures yet: the WebBotAuth*
-// options parse on Apache (apache_config_test.cc), but nothing on the
-// request path reads them, and the class takes no option. A request that
-// carries a web-bot-auth signature is classed and counted exactly as the
-// same request without one, never as a signed agent, and no signature
-// counter moves.
+// With Web Bot Auth off (no service for the server, and here no server at
+// all) a request that carries a web-bot-auth signature is classed and
+// counted exactly as the same request without one, never as a signed agent,
+// and no signature counter moves. apache_webbotauth_test.cc covers the
+// verdict with it on.
 TEST_F(ApacheDaemonHtmlAgentClassTest, ASignedRequestIsClassedAsUnsigned) {
   const char* const kAgents[] = {
       kGptBot, "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0"};

@@ -49,6 +49,7 @@
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_server_context.h"
 #include "pagespeed/apache/apache_static_asset_path.h"
+#include "pagespeed/apache/apache_webbotauth.h"
 #include "pagespeed/apache/apache_writer.h"
 #include "pagespeed/apache/apr_timer.h"
 #include "pagespeed/apache/header_util.h"
@@ -248,6 +249,9 @@ ApacheFetch* InstawebHandler::MakeFetch(const GoogleString& url, bool buffered,
                            request_headers, request_context_, options_,
                            server_context_->message_handler());
   fetch_->set_buffered(buffered || options_->force_buffering());
+  // The fetch set the driver's request headers, which would discard it.
+  ApacheApplyWebBotAuthVerdict(request_, server_context_->global_config(),
+                               rewrite_driver_);
   return fetch_;
 }
 

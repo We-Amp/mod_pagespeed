@@ -45,6 +45,7 @@
 #include "pagespeed/apache/apache_rewrite_driver_factory.h"
 #include "pagespeed/apache/apache_self_fetch.h"
 #include "pagespeed/apache/apache_server_context.h"
+#include "pagespeed/apache/apache_webbotauth.h"
 #include "pagespeed/apache/apr_timer.h"
 #include "pagespeed/apache/header_util.h"
 #include "pagespeed/apache/html_flush_window.h"
@@ -1536,6 +1537,33 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
 
   factory->RootInit();
 
+  // The opt-in Web Bot Auth counter, mapped here in the parent so every
+  // child shares it, and only when some server turns Web Bot Auth or its
+  // counter endpoint on. A parent running as root gives the file to the
+  // children's user, as it does the cache volumes.
+  {
+    std::vector<const SystemRewriteOptions*> options;
+    for (SystemServerContext* context : server_contexts) {
+      options.push_back(context->global_system_rewrite_options());
+    }
+    ApacheWebBotAuthWarnUnsupported(options, factory->message_handler());
+    const GoogleString counter_path = ApacheWebBotAuthCounterPath(options);
+    if (!counter_path.empty() &&
+        ApacheWebBotAuthMapCounter(counter_path, factory->message_handler()) &&
+        apache_children_switch_user()) {
+      GoogleString why;
+      if (SetOwnerThroughDescriptor(
+              counter_path, unixd_config.user_id, unixd_config.group_id,
+              OwnerMatch::kUserOnly, &why) != SetOwnerResult::kDone) {
+        factory->message_handler()->Message(
+            kWarning,
+            "Unable to give the web-bot-auth counter file %s to the server's "
+            "User (%s); the counter may not record",
+            counter_path.c_str(), why.c_str());
+      }
+    }
+  }
+
   return APACHE_OK;
 }
 
@@ -1570,6 +1598,10 @@ int pagespeed_modify_request(request_rec* r) {
     return APACHE_OK;
   }
   ApacheTreatSelfFetchAsRemote(r);
+  // The Web Bot Auth verdict, once per client request and before the agent
+  // class, which reads it; an internal redirect only gets X_VERIFIED_BOT.
+  // Nothing when Web Bot Auth is off (no service).
+  ApacheWebBotAuthClassify(r, server_context->web_bot_auth_service());
   // The agent class, once per client request: an internal redirect runs this
   // hook again and finds the first pass's.  Only where the HTML cache engine
   // reads it; counting waits for the HTML page response (instaweb_out_filter).

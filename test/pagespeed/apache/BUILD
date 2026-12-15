@@ -46,6 +46,7 @@ pagespeed_cc_test(
         "apache_mmap_bucket_test.cc",
         "apache_mpm_detection_test.cc",
         "apache_self_fetch_test.cc",
+        "apache_webbotauth_test.cc",
         "apache_writer_test.cc",
         "apr_timer_test.cc",
         "daemon_seam_test.cc",
@@ -95,6 +96,7 @@ pagespeed_cc_test(
         "//test/pagespeed/apache:test_base",
         "//test/pagespeed/kernel/http:agent_vectors",
         "//test/pagespeed/kernel/http:url_backend_testing",
+        "//test/pagespeed/system:webbotauth_conformance",
     ],
 )
 
