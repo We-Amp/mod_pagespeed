@@ -419,10 +419,13 @@ void SystemRewriteOptions::AddProperties() {
   // SupportsWebBotAuth() act on them, the others log a notice and ignore
   // them.
   //
-  // None of them changes what PageSpeed produces: the verdict is per
-  // request, and the key material is read on the request path. So they stay
-  // out of the options signature, and turning them on never renames a
-  // configuration or splits its cache.
+  // All but WebBotAuthBotDetection leave what PageSpeed produces unchanged:
+  // they decide the verdict, which only $x_verified_bot, the counters and the
+  // counter endpoint report. So they stay out of the options signature, and
+  // turning them on never renames a configuration or splits its cache.
+  // WebBotAuthBotDetection lets a verified signature mark the request as a
+  // bot, which drops the measurement beacons and lazyload from the page, so it
+  // stays in the signature.
   AddSystemProperty(
       false, &SystemRewriteOptions::web_bot_auth_, "wba", kWebBotAuth,
       kServerScope,
@@ -453,7 +456,6 @@ void SystemRewriteOptions::AddProperties() {
       "the measurement beacons and lazyload for that request; never blocks it. "
       "Requires WebBotAuth. Default off (verdict stays observe-only).",
       false);
-  NotForSignature(system_properties_);
   // Experimental: opt-in verified-crawl counter mode. One of
   // off (default) | private | public; gates the well-known counter endpoint
   // /.well-known/webbotauth-counter. NON-secret; the gating bearer token is a

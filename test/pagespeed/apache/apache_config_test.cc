@@ -699,18 +699,21 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsParseButAreInert) {
             config_.web_bot_auth_key_directory_url());
 }
 
-// Turning the WebBotAuth* options on must not rename the configuration:
-// the optimizer would otherwise file this server's work under a second
-// context, and the classic cache would start cold. The same holds on every
-// port, because the options are registered once, in SystemRewriteOptions.
+// Turning the observe-only WebBotAuth* options on must not rename the
+// configuration: the optimizer would otherwise file this server's work under
+// a second context, and the classic cache would start cold. The same holds on
+// every port, because the options are registered once, in
+// SystemRewriteOptions. WebBotAuthBotDetection is the exception: it can
+// change the page (a verified bot gets no beacons and no lazyload), so it is
+// part of the signature.
 TEST_F(ApacheConfigTest, WebBotAuthOptionsDoNotRenameTheConfiguration) {
   GoogleString context_off, signature_off, context_on, signature_on;
   ASSERT_EQ(OptionContextStatus::kOk,
             OptionContext::Compute(config_, &context_off, &signature_off));
-  const char* const kWebBotAuthOptions[][2] = {
+  // name, value: every observe-only WebBotAuth* option.
+  const char* const kObserveOnlyOptions[][2] = {
       {"WebBotAuth", "on"},
       {"WebBotAuthTelemetry", "on"},
-      {"WebBotAuthBotDetection", "on"},
       {"WebBotAuthPublicCounter", "public"},
       {"WebBotAuthDirectoryHost", "keys.example.com"},
       {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
@@ -719,7 +722,7 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsDoNotRenameTheConfiguration) {
       {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
       {"WebBotAuthKeyDirectoryRefreshSec", "600"},
   };
-  for (const auto& option : kWebBotAuthOptions) {
+  for (const auto& option : kObserveOnlyOptions) {
     GoogleString msg;
     NullMessageHandler handler;
     ASSERT_EQ(RewriteOptions::kOptionOk,
@@ -731,6 +734,16 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsDoNotRenameTheConfiguration) {
             OptionContext::Compute(config_, &context_on, &signature_on));
   EXPECT_EQ(context_off, context_on);
   EXPECT_EQ(signature_off, signature_on);
+
+  GoogleString context_bot, signature_bot, msg;
+  NullMessageHandler handler;
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            config_.ParseAndSetOptionFromName1("WebBotAuthBotDetection", "on",
+                                               &msg, &handler))
+      << msg;
+  ASSERT_EQ(OptionContextStatus::kOk,
+            OptionContext::Compute(config_, &context_bot, &signature_bot));
+  EXPECT_NE(signature_on, signature_bot);
 }
 
 }  // namespace net_instaweb
