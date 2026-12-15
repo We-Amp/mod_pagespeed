@@ -155,6 +155,14 @@ describe("AlertTracker", () => {
     expect(out[0].message).toContain("could not write 2 optimized variants (2 since it started)");
   });
 
+  it("the connections finding names the management API, not dropped notifications or a limit to raise", () => {
+    const [alert] = new AlertTracker().evaluate(withStats({ connections: { active: 30, max: 32 } }), T0);
+    expect(alert.message).toContain("management API");
+    expect(alert.message).not.toContain("notifications");
+    expect(alert.fix).toContain("management API");
+    expect(alert.fix).not.toMatch(/raise/i);
+  });
+
   it("state rules: origin, threads, connections, browser", () => {
     const cases: Array<[AlertSnapshot, string]> = [
       [errors(0, 3), "origin-misconfiguration"],

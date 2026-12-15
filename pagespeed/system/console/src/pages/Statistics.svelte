@@ -121,6 +121,7 @@
 <div class="page">
   <PageHeader
     title="Statistics"
+    sticky
     subtitle={statisticsScopeLine(scope.isGlobal, scope.host)}
     updatedAt={updatedAt}
     refresh={{

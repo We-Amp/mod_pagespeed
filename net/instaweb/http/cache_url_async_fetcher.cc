@@ -884,6 +884,11 @@ bool CacheUrlAsyncFetcher::IsCorsSpecificResponse(
 
 bool CacheUrlAsyncFetcher::CorsAllowsSharedCopy(
     const RequestHeaders* request, const ResponseHeaders& response) {
+  // A request whose headers did not all fit is not fully known
+  // (Headers::HeadersOverflowed): no shared copy for it.
+  if (request != nullptr && request->HeadersOverflowed()) {
+    return false;
+  }
   ConstStringStarVector origins;
   if (request == nullptr ||
       !request->Lookup(HttpAttributes::kOrigin, &origins)) {

@@ -232,6 +232,8 @@ jobs:
         run: tools/ci/test_dnf_retry.sh
       - name: docker pull retry helper
         run: tools/ci/test_docker_pull_retry.sh
+      - name: Name-resolution retry helper
+        run: tools/ci/test_retry_on_resolve_failure.sh
       - name: SELinux policy check, missing recipe
         run: tools/ci/test_check_selinux_policy_loads.sh
       - name: Full tier scope

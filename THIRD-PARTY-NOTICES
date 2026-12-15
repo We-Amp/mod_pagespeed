@@ -1368,13 +1368,14 @@ libpsl 0.21.5
     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
     DEALINGS IN THE SOFTWARE.
 
-giflib 5.2.2
+giflib 6.1.3
   License: MIT
   Copyright (c) Eric S. Raymond
   https://sourceforge.net/projects/giflib/
-  License text (COPYING at the pinned 5.2.2 tag):
+  License text (COPYING at the pinned 6.1.3 release; the copyright line above
+  is from the source file headers):
 
-    The GIFLIB distribution is Copyright (c) 1997  Eric S. Raymond
+    = MIT LICENSE
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal

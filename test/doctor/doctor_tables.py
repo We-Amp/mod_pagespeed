@@ -35,6 +35,8 @@ WARN_ONLY = [
     "LogMobilizationSamples", "UseAnalyticsJs", "ContentExperimentID",
     "ContentExperimentVariantID", "IncreaseSpeedTracking",
     "UseExperimentalJsMinifier", "ExperimentVariable",
+    "DomainShardCount", "ExperimentSlot", "FinderPropertiesCacheRefreshTimeMs",
+    "NonCacheablesForCachePartialHtml",
 ]
 EXTRA_VALID = ["on", "off", "standby", "unplugged", "ProcessScriptVariables"]
 
@@ -124,7 +126,7 @@ def tables():
             valid.add(m.group(1))
         for m in re.finditer(r'AddDeprecatedProperty\(\s*"([A-Za-z]+)"', s):
             removed.add(m.group(1))
-        for m in re.finditer(r"Filter '([a-z_]+)' is deprecated", s):
+        for m in re.finditer(r"Filter '([a-z0-9_]+)' is deprecated", s):
             filters.add(m.group(1))
         for m in re.finditer(r'"([a-z_]+) is deprecated and is now a no-op', s):
             filters.add(m.group(1))

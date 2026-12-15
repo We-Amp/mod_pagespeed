@@ -1,0 +1,4 @@
+{
+  "about": "Reviewed removals from nvd-snapshot.json. A pull request that changes the snapshot passes the no-loss check only when every item it drops is listed here for the date of the new snapshot's generated stamp, and the pull request carries the nvd-snapshot-removal-reviewed label. scope and id are as check_snapshot_refresh.py reports a drop: the CPE and the CVE id; \"feed <url>\" and the entry id; \"OSV <dep>\" and the record id; id \"*\" for a whole CPE, feed or pin. See tools/dependency/README.md.",
+  "removals": []
+}
