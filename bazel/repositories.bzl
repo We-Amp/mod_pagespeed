@@ -783,7 +783,11 @@ filegroup(
     http_archive(
         name = "optipng",
         strip_prefix = "optipng-%s" % OPTIPNG_COMMIT,
-        url = "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+        urls = [
+            "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+            "https://distfiles.macports.org/optipng/optipng-%s.tar.gz" % OPTIPNG_COMMIT,
+        ],
+        type = "tar.gz",
         build_file_content = optipng_build_rule,
         sha256 = OPTIPNG_SHA,
     )

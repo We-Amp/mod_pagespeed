@@ -989,8 +989,10 @@ bool InstawebHandler::ServeFromDaemonSubstrate() {
     // classified the serve OPTIMIZED, the entry was produced by the worker,
     // and it carries the origin length the saving is measured against.  In
     // this topology the module is the only serving front end, so this is the
-    // only place the daemon's serve_savings counters can move.
-    if (decision.serve_class == kPsServeClassOptimized &&
+    // only place the daemon's serve_savings counters can move.  A HEAD sends
+    // no body, so it saves no bytes and records no hit.
+    if (request_->header_only == 0 &&
+        decision.serve_class == kPsServeClassOptimized &&
         decision.worker_processed && decision.origin_content_length > 0) {
       RecordDaemonServeHit(decision);
     }

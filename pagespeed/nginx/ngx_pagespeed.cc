@@ -4854,7 +4854,8 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
   // send because the send's early return must not skip it; reachable only
   // after ngx_http_output_filter is exactly where it must not be.  The hit
   // is recorded under Apache's exact condition -- optimized, worker
-  // processed, origin length known -- on the 200 leg only, never on a 304.
+  // processed, origin length known -- and only when the body is sent: never
+  // for a 304 or a HEAD, which send none.
   //
   // The sizes of an optimized response are counted by the same call, for a
   // GET that is answered with the whole body.  The method is the test, not
@@ -4866,7 +4867,7 @@ ngx_int_t PsServeFromDaemonSubstrate(ngx_http_request_t* r,
   sent.range_request = r->headers_in.range != nullptr;
   sent.user_agent = serve_request.user_agent;
   RecordDaemonServeCounters(server_context->rewrite_stats(), decision, sent);
-  if (serve_stats != nullptr && !decision.not_modified &&
+  if (serve_stats != nullptr && sent.body_sent &&
       decision.serve_class == kPsServeClassOptimized &&
       decision.worker_processed && decision.origin_content_length > 0) {
     // Attributed to a name this server block lists, never the request's
