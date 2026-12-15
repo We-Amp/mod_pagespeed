@@ -73,9 +73,10 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
     size_t max_response_bytes = size_t{256} * 1024;
     int64_t positive_ttl_sec = 3600;  // cache entry lifetime (clamped in core)
 
-    // How long one lease attempt may wait for the lock manager's answer. A
-    // shared-memory lock answers at once; other managers may answer later, and
-    // an attempt with no answer in time counts as not taken.
+    // How long one lease attempt may wait for the lock manager's answer. The
+    // shared-memory and in-process lock managers answer a non-waiting attempt
+    // at once; a lock may answer later, and an attempt with no answer in time
+    // counts as not taken.
     int64_t lock_decision_wait_ms = 1000;
   };
 

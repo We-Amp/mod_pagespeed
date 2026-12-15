@@ -148,8 +148,7 @@ bool KeyDirectoryWarmer::TakeLease() {
   }
   if (!attempt->answered()) {
     // Remember it: a lock with an attempt in flight must not be asked again
-    // until it answers. If it is granted later, lease_->Held() turns true and
-    // the next cycle renews it.
+    // until it answers. If it is granted later, the next cycle fetches.
     unanswered_attempt_ = attempt;
   }
   return false;
@@ -167,6 +166,9 @@ int KeyDirectoryWarmer::MaybeRefresh() {
       return kRefreshSkipped;
     }
     unanswered_attempt_.clear();
+    if (lease_->Held()) {
+      return RefreshOnce();  // granted late, so the lease is fresh
+    }
   }
   // Renew: the lock API has no way to refresh a held lock's age, so release
   // and take it again at once. Another process may take it in between; that

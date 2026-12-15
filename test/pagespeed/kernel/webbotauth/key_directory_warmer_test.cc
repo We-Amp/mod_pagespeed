@@ -538,28 +538,99 @@ TEST_F(KeyDirectoryWarmerLeaseTest, LeaseNameIsBounded) {
             NewWarmer(LeaseConfig(), &fetcher, nullptr)->LeaseName());
 }
 
-// A lock manager that answers a refused attempt later, from its scheduler
-// (the in-process one does): the warmer waits a bounded time, counts the
-// attempt as not taken, and asks again only after the answer arrived.
-TEST_F(KeyDirectoryWarmerLeaseTest, LateAnswerCountsAsNotTaken) {
+// The in-process lock manager (used when shared-memory locking is off)
+// answers a non-waiting attempt at once too, so warmers of one process share
+// the lease the same way.
+TEST_F(KeyDirectoryWarmerLeaseTest, InProcessLockManagerSharesLease) {
   ThreadSafeLockManager locks(&scheduler_);
   FakeFetcher fetcher_a(TwoKeyDoc());
   FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, &locks);
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, &locks);
+
+  EXPECT_EQ(2, warmer_a->MaybeRefresh());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+  EXPECT_EQ(0, fetcher_b.calls());
+}
+
+// A lock manager whose locks answer only when the test says so: the
+// NamedLock contract lets an answer arrive later, from another thread.
+class DeferredLockManager : public NamedLockManager {
+ public:
+  class Lock : public NamedLock {
+   public:
+    explicit Lock(DeferredLockManager* manager) : manager_(manager) {}
+    void LockTimedWait(int64 wait_ms, Function* callback) override {
+      LockTimedWaitStealOld(wait_ms, 0, callback);
+    }
+    void LockTimedWaitStealOld(int64 wait_ms, int64 steal_ms,
+                               Function* callback) override {
+      ++manager_->attempts_;
+      manager_->pending_ = callback;
+      manager_->pending_lock_ = this;
+    }
+    void Unlock() override { held_ = false; }
+    bool Held() override { return held_; }
+    GoogleString name() const override { return "deferred"; }
+
+   private:
+    friend class DeferredLockManager;
+    DeferredLockManager* manager_;
+    bool held_ = false;
+  };
+
+  NamedLock* CreateNamedLock(const StringPiece& name) override {
+    return new Lock(this);
+  }
+
+  // Answers the attempt in flight.
+  void Answer(bool grant) {
+    Function* callback = pending_;
+    pending_ = nullptr;
+    if (grant) {
+      pending_lock_->held_ = true;
+      callback->CallRun();
+    } else {
+      callback->CallCancel();
+    }
+  }
+
+  int attempts() const { return attempts_; }
+
+ private:
+  Function* pending_ = nullptr;
+  Lock* pending_lock_ = nullptr;
+  int attempts_ = 0;
+};
+
+// An attempt with no answer within lock_decision_wait_ms counts as not taken,
+// and the lock is not asked again until it answers. A late grant makes the
+// warmer the holder: its next cycle fetches without asking again.
+TEST_F(KeyDirectoryWarmerLeaseTest, LateAnswerCountsAsNotTaken) {
+  DeferredLockManager locks;
+  FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = LeaseConfig();
   cfg.lock_decision_wait_ms = 20;
-  auto warmer_b = NewWarmer(cfg, &fetcher_b, &locks);
-  {
-    auto warmer_a = NewWarmer(cfg, &fetcher_a, &locks);
-    ASSERT_EQ(2, warmer_a->MaybeRefresh());
+  auto warmer = NewWarmer(cfg, &fetcher, &locks);
 
-    // Refused, but the refusal waits for the scheduler.
-    EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
-    EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
-    scheduler_.AdvanceTimeMs(1);  // delivers the refusal
-  }
-  // The holder is gone; the next attempt is a new one, and it is granted.
-  EXPECT_EQ(2, warmer_b->MaybeRefresh());
-  EXPECT_EQ(1, fetcher_b.calls());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(1, locks.attempts());  // no second attempt while one is open
+  EXPECT_EQ(0, fetcher.calls());
+
+  locks.Answer(true);  // granted late
+  EXPECT_EQ(2, warmer->MaybeRefresh());
+  EXPECT_EQ(1, locks.attempts());  // the late grant needs no new attempt
+  EXPECT_EQ(1, fetcher.calls());
+
+  // The next cycle renews: release, ask again, and skip while it is open.
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(2, locks.attempts());
+  locks.Answer(false);
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(3, locks.attempts());
+  EXPECT_EQ(1, fetcher.calls());
+  locks.Answer(false);  // leave no callback behind
 }
 
 }  // namespace
