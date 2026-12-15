@@ -170,6 +170,31 @@ TEST(CheckKeyDirectoryFetchTest, TrustAnchorsMustBeReadable) {
   EXPECT_FALSE(CheckKeyDirectoryFetch("", "", "", missing).ca_store_found);
 }
 
+// A configured proxy and a missing CA store each give exactly one line, in
+// that order; a refused setting gives only its own line.
+TEST(CheckKeyDirectoryFetchTest, OneLinePerFinding) {
+  NoEnvironmentProxy no_proxy;
+  GoogleString missing = StrCat(GTestTempDir(), "/kdf_no_such_ca.pem");
+  KeyDirectoryFetchCheck both =
+      CheckKeyDirectoryFetch("enable", "proxy.example:3128", missing, "");
+  std::vector<GoogleString> lines = both.StartupLines();
+  ASSERT_EQ(2u, lines.size());
+  EXPECT_NE(GoogleString::npos, lines[0].find("go direct"));
+  EXPECT_EQ(GoogleString::npos, lines[0].find("SslCertFile"));
+  EXPECT_NE(GoogleString::npos, lines[1].find("SslCertFile"));
+  EXPECT_EQ(GoogleString::npos, lines[1].find("go direct"));
+  for (const GoogleString& line : lines) {
+    EXPECT_EQ(0u, line.find("Web Bot Auth: ")) << line;
+  }
+
+  KeyDirectoryFetchCheck refused = CheckKeyDirectoryFetch(
+      "enable,allow_self_signed", "proxy.example:3128", missing, "");
+  lines = refused.StartupLines();
+  ASSERT_EQ(1u, lines.size());
+  EXPECT_NE(GoogleString::npos,
+            lines[0].find("key-directory fetches are disabled"));
+}
+
 // Collects a fetch's result; done() may be read from another thread.
 class ResultFetch : public AsyncFetch {
  public:
