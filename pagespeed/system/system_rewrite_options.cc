@@ -50,6 +50,11 @@ const char kWebBotAuthKeyDirectoryAllowlist[] =
     "WebBotAuthKeyDirectoryAllowlist";
 const char kWebBotAuthKeyDirectoryRefreshSec[] =
     "WebBotAuthKeyDirectoryRefreshSec";
+// Keeps the property registered last out of the options signature.
+void NotForSignature(RewriteOptions::Properties* properties) {
+  properties->property(properties->size() - 1)
+      ->set_do_not_use_for_signature_computation(true);
+}
 }  // namespace
 
 const char SystemRewriteOptions::kCentralControllerPort[] =
@@ -413,6 +418,11 @@ void SystemRewriteOptions::AddProperties() {
   // parses them; only the ports whose factory reports
   // SupportsWebBotAuth() act on them, the others log a notice and ignore
   // them.
+  //
+  // None of them changes what PageSpeed produces: the verdict is per
+  // request, and the key material is read on the request path. So they stay
+  // out of the options signature, and turning them on never renames a
+  // configuration or splits its cache.
   AddSystemProperty(
       false, &SystemRewriteOptions::web_bot_auth_, "wba", kWebBotAuth,
       kServerScope,
@@ -420,6 +430,7 @@ void SystemRewriteOptions::AddProperties() {
       "classification, surfaced as $x_verified_bot. Never blocks. "
       "Default off.",
       false);
+  NotForSignature(system_properties_);
   AddSystemProperty(
       false, &SystemRewriteOptions::web_bot_auth_telemetry_, "wbat",
       kWebBotAuthTelemetry, kServerScope,
@@ -428,6 +439,7 @@ void SystemRewriteOptions::AddProperties() {
       "signature material in web_bot_auth_other_signature_requests). "
       "Default off.",
       false);
+  NotForSignature(system_properties_);
   // The one directive that lets the Web-Bot-Auth verdict change behaviour.
   // Kept separate from WebBotAuth, and default off, because WebBotAuth shipped
   // as observe-only: a deployment that enabled it for telemetry must not
@@ -441,6 +453,7 @@ void SystemRewriteOptions::AddProperties() {
       "the measurement beacons and lazyload for that request; never blocks it. "
       "Requires WebBotAuth. Default off (verdict stays observe-only).",
       false);
+  NotForSignature(system_properties_);
   // Experimental: opt-in verified-crawl counter mode. One of
   // off (default) | private | public; gates the well-known counter endpoint
   // /.well-known/webbotauth-counter. NON-secret; the gating bearer token is a
@@ -455,6 +468,7 @@ void SystemRewriteOptions::AddProperties() {
       "by the PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN env bearer token. Default "
       "off (endpoint invisible).",
       false);
+  NotForSignature(system_properties_);
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_directory_host_, "wbadh",
       kWebBotAuthDirectoryHost, kServerScope,
@@ -463,6 +477,7 @@ void SystemRewriteOptions::AddProperties() {
       "source in WebBotAuthVerifiedBots (keyid@host=name). Ignored by the "
       "local-file static provider. Never request-derived. Default empty.",
       false);
+  NotForSignature(system_properties_);
   AddSystemProperty("", &SystemRewriteOptions::web_bot_auth_verified_bots_,
                     "wbavb", kWebBotAuthVerifiedBots, kServerScope,
                     "Verified-bot registry: comma-separated keyid=name pairs. "
@@ -472,6 +487,7 @@ void SystemRewriteOptions::AddProperties() {
                     "names its key source: keyid@file=name or "
                     "keyid@<WebBotAuthDirectoryHost>=name.",
                     false);
+  NotForSignature(system_properties_);
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_key_directory_file_, "wbakdf",
       kWebBotAuthKeyDirectoryFile, kServerScope,
@@ -481,6 +497,7 @@ void SystemRewriteOptions::AddProperties() {
       "this file is verified with that key, also when "
       "WebBotAuthKeyDirectoryUrl is configured. Default empty.",
       false);
+  NotForSignature(system_properties_);
   // Network warm-fetch (default empty => off; local-file behavior intact).
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_key_directory_url_, "wbakdu",
@@ -490,6 +507,7 @@ void SystemRewriteOptions::AddProperties() {
       "never fetches. Requires WebBotAuthKeyDirectoryAllowlist and "
       "WebBotAuthDirectoryHost. Default empty (no network fetch).",
       false);
+  NotForSignature(system_properties_);
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_key_directory_allowlist_,
       "wbakda", kWebBotAuthKeyDirectoryAllowlist, kServerScope,
@@ -498,12 +516,14 @@ void SystemRewriteOptions::AddProperties() {
       "warm-fetch may contact. Empty => warm-fetch disabled (fail-closed). "
       "Default empty.",
       false);
+  NotForSignature(system_properties_);
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_key_directory_refresh_sec_,
       "wbakdr", kWebBotAuthKeyDirectoryRefreshSec, kServerScope,
       "Warm-fetch refresh interval in seconds (clamped). Empty => default "
       "3600. Default empty.",
       false);
+  NotForSignature(system_properties_);
 
   MergeSubclassProperties(system_properties_);
 
