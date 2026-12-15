@@ -954,8 +954,7 @@ uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b) {
     return (f & kPsCcOriginNoCacheQualified) == 0 ||
            (f & kPsCcOriginNoCacheVerified) != 0;
   };
-  if ((out & kPsCcOriginNoCacheQualified) != 0 && verified(a) &&
-      verified(b)) {
+  if ((out & kPsCcOriginNoCacheQualified) != 0 && verified(a) && verified(b)) {
     out |= kPsCcOriginNoCacheVerified;
   }
   return out;
