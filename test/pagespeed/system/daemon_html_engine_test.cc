@@ -3132,10 +3132,20 @@ TEST(DaemonHtmlMergeCcFlagsTest, KeepsTheMoreRestrictiveReading) {
   const uint16_t unverified = kHeader | kNoCache | kQualified;
   EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(verified, unverified));
   EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(unverified, verified));
-  // A blanket no-cache in either view keeps Bare, which wins over Verified.
+  // A blanket no-cache in either view keeps Bare and drops Verified.
   const uint16_t bare = kHeader | kNoCache | kBare;
-  EXPECT_NE(0, DaemonHtmlMergeCcFlags(verified, bare) & kBare);
-  EXPECT_NE(0, DaemonHtmlMergeCcFlags(bare, verified) & kBare);
+  EXPECT_EQ(kHeader | kNoCache | kQualified | kBare,
+            DaemonHtmlMergeCcFlags(verified, bare));
+  EXPECT_EQ(kHeader | kNoCache | kQualified | kBare,
+            DaemonHtmlMergeCcFlags(bare, verified));
+  // The base no-cache bit alone (neither form recorded) is not verified.
+  const uint16_t base_only = kHeader | kNoCache;
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(base_only, verified));
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(verified, base_only));
+  // no-cache="Link": qualified, but read as blanket.
+  const uint16_t other_field = kHeader | kNoCache | kQualified | kBare;
+  EXPECT_EQ(other_field, DaemonHtmlMergeCcFlags(other_field, verified));
+  EXPECT_EQ(other_field, DaemonHtmlMergeCcFlags(verified, other_field));
   // Verified alone, with no qualified no-cache, is never kept.
   EXPECT_EQ(kHeader, DaemonHtmlMergeCcFlags(kHeader | kVerified, kHeader));
 }

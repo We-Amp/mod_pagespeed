@@ -947,12 +947,16 @@ uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b) {
   uint16_t out = static_cast<uint16_t>(
       ((a | b) & ~(kPermissiveCcFlags | kPsCcOriginNoCacheVerified)) |
       (a & b & kPermissiveCcFlags));
-  // A view with no field-qualified no-cache has nothing to verify; one that
-  // has one must have verified it.  Bare, kept from either view, still
-  // makes the merged no-cache blanket.
+  // A view with no no-cache at all has nothing to verify; one with any
+  // no-cache must carry a verified field-qualified one.  Bare, kept from
+  // either view, still makes the merged no-cache blanket.
   const auto verified = [](uint16_t f) {
-    return (f & kPsCcOriginNoCacheQualified) == 0 ||
-           (f & kPsCcOriginNoCacheVerified) != 0;
+    constexpr uint16_t kAnyNoCache = kPsCcOriginNoCache |
+                                     kPsCcOriginNoCacheQualified |
+                                     kPsCcOriginNoCacheBare;
+    return (f & kAnyNoCache) == 0 ||
+           ((f & kPsCcOriginNoCacheQualified) != 0 &&
+            (f & kPsCcOriginNoCacheVerified) != 0);
   };
   if ((out & kPsCcOriginNoCacheQualified) != 0 && verified(a) && verified(b)) {
     out |= kPsCcOriginNoCacheVerified;
