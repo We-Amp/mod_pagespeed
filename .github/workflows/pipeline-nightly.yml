@@ -1640,7 +1640,22 @@ jobs:
           { echo "dev:x:$(id -u):$(id -g)::/tmp/ci-home:/bin/bash"
             docker run --rm --entrypoint cat "${DOCKER_IMAGE}" /etc/passwd; } > "${RUNNER_TEMP}/ci-passwd"
           docker rm -f "${CTR}" >/dev/null 2>&1 || true
-          docker run -d --init --name "${CTR}" "${EXTRA[@]}" \
+          # The IPv6 fetcher smoke needs the loopback ::1 and two host names
+          # that /etc/hosts cannot be edited for as a non-root user. A host
+          # with IPv6 disabled refuses the sysctls: the container then runs
+          # without them and that smoke is allowed to skip.
+          V6ARGS=(--add-host v6only.test:::1 --add-host dual.test:127.0.0.1)
+          if docker run --rm --entrypoint true \
+              --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+              --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
+              "${DOCKER_IMAGE}" >/dev/null 2>&1; then
+            V6ARGS+=(--sysctl net.ipv6.conf.all.disable_ipv6=0
+                     --sysctl net.ipv6.conf.lo.disable_ipv6=0)
+          else
+            echo "::notice::this host cannot enable IPv6 in the container: the IPv6 fetcher smoke may skip"
+            echo "NATIVE_IPV6_SMOKE_ALLOW_SKIP=1" >> "${GITHUB_ENV}"
+          fi
+          docker run -d --init --name "${CTR}" "${EXTRA[@]}" "${V6ARGS[@]}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${RAM_GB}g" --memory-swap="${RAM_GB}g" \
             --user "$(id -u):$(id -g)" \
@@ -1682,6 +1697,36 @@ jobs:
           export PROTOCOLS="${PROTOCOLS_INPUT:---http1.1 --http2}"
           echo "protocols: ${PROTOCOLS}"
           bash test/system/nginx/protocol_proxy_ipro_race_smoke.sh
+          EOS
+
+      # Failed-reload factory handling and the native fetcher over IPv6.
+      # A missing prerequisite is red, not silently green, except the IPv6
+      # smoke on a host that cannot enable IPv6 in a container. They run even
+      # when the race smoke failed, but not when the job was cancelled.
+      - name: Run the failed-reload smoke
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          export WORKSPACE=/workspace
+          export MODULE=/workspace/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+          export NGINX_BINARY=/usr/local/src/nginx/objs/nginx
+          export SMOKE_DIR="${RUNNER_TEMP}/protocol-race-logs/failed-reload"
+          mkdir -p "${SMOKE_DIR}"
+          bash test/system/nginx/failed_reload_factory_smoke.sh
+          EOS
+
+      - name: Run the native fetcher IPv6 smoke
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i -e NATIVE_IPV6_SMOKE_ALLOW_SKIP "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          export WORKSPACE=/workspace
+          export MODULE=/workspace/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+          export NGINX_BINARY=/usr/local/src/nginx/objs/nginx
+          export D="${RUNNER_TEMP}/protocol-race-logs/native-ipv6"
+          mkdir -p "${D}"
+          bash test/system/nginx/native_fetcher_ipv6_smoke.sh
           EOS
 
       - name: Collect the error logs
