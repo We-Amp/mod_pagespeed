@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 We-Amp B.V.
+//
+// Web Bot Auth (RFC 9421) for a server, independent of the server type: the
+// part of signature checking that needs a server (key sources, the verified
+// bot names, a clock, the caches, statistics and the opt-in counter) on top
+// of the request-free verifier in pagespeed/kernel/webbotauth.
+//
+// A port hands the service a view of the client request (WbaRequest) and
+// gets a WbaOutcome back. Classify() is synchronous and cache-only: it never
+// fetches, so it is safe on any request thread. Record() is the one writer
+// of the opt-in counter and of the Web Bot Auth statistics; a port calls it
+// once per client request. The verdict is observe-only: it never grants or
+// refuses anything.
+//
+// A server context builds one service at child init, and only when its
+// factory SupportsWebBotAuth() and WebBotAuth is on.
+
+#ifndef PAGESPEED_SYSTEM_WEBBOTAUTH_SERVICE_H_
+#define PAGESPEED_SYSTEM_WEBBOTAUTH_SERVICE_H_
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/kernel/webbotauth/classifier.h"
+#include "pagespeed/kernel/webbotauth/file_key_directory_cache.h"
+#include "pagespeed/kernel/webbotauth/key_directory.h"
+#include "pagespeed/kernel/webbotauth/static_key_directory.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
+
+namespace net_instaweb {
+
+class CacheInterface;
+class FileSystem;
+class MessageHandler;
+class Statistics;
+class Timer;
+
+namespace webbotauth {
+
+struct WebBotAuthCounterStats;
+
+// The request's header lines, as the port holds them. One implementation per
+// port; the view is lent for one call only.
+class HeaderView {
+ public:
+  virtual ~HeaderView() = default;
+  // True when any line of header `name` (ASCII case-insensitive) has a
+  // non-empty value. Looks at every line, so an empty first line cannot hide
+  // a second one, and must not allocate: it runs for every request.
+  virtual bool HasNonEmpty(StringPiece name) const = 0;
+  // Appends the value of every line of header `name`, in wire order, as the
+  // raw bytes the client sent.
+  virtual void Collect(StringPiece name,
+                       std::vector<StringPiece>* out) const = 0;
+};
+
+// The client request, as the port received it. Every byte is lent for the
+// duration of one call.
+struct WbaRequest {
+  StringPiece method;
+  // The authority "@authority" is bound to. Empty when the request named
+  // none, which gives kUnknown for signed requests.
+  StringPiece authority;
+  // The request-target path as sent on the wire, not decoded or merged.
+  // A query, if present, is dropped here.
+  StringPiece wire_path;
+  const HeaderView* headers = nullptr;
+};
+
+// What the service says about one request.
+struct WbaOutcome {
+  Verdict verdict = Verdict::kHuman;
+  // The registered name, for kVerifiedBot.
+  GoogleString bot_name;
+  // The string the per-signer counter is keyed on (see ClassifyVerified).
+  GoogleString counter_key;
+  // Signature material with no web-bot-auth member: classified as kHuman
+  // and counted separately.
+  bool other_signature = false;
+  // Time spent verifying, in microseconds; zero when nothing was verified.
+  uint64_t verify_us = 0;
+};
+
+// A key provider over an operator-local JWKS file that loads the file on
+// the first key lookup, through `cache`, and keeps it for the rest of the
+// request. The verifier asks for a key only after the signature material
+// parsed and passed the profile and freshness checks, so material that
+// fails earlier never costs a file read.
+class LazyFileKeyDirectory : public KeyDirectoryProvider {
+ public:
+  // None of the pointers are owned; `path` must outlive this object.
+  LazyFileKeyDirectory(FileKeyDirectoryCache* cache, FileSystem* file_system,
+                       Timer* timer, MessageHandler* handler,
+                       const GoogleString& path);
+
+  KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
+                         int64_t now_unix_sec) override;
+
+ private:
+  FileKeyDirectoryCache* const cache_;
+  FileSystem* const file_system_;
+  Timer* const timer_;
+  MessageHandler* const handler_;
+  const GoogleString& path_;
+  std::shared_ptr<StaticKeyDirectory> directory_;
+};
+
+}  // namespace webbotauth
+
+// The WebBotAuth* settings the service reads.
+struct WebBotAuthServiceConfig {
+  bool telemetry = false;
+  GoogleString verified_bots;
+  GoogleString key_directory_file;
+  GoogleString key_directory_url;
+  GoogleString key_directory_allowlist;
+  GoogleString directory_host;
+};
+
+class WebBotAuthService {
+ public:
+  // Statistics written when WebBotAuthTelemetry is on.
+  static const char kVerifiedSignedRequests[];
+  static const char kOtherSignatureRequests[];
+  // Appended to a verified bot's name in its label (see Label()).
+  static const char kVerifiedBotSuffix[];
+
+  // None of the pointers are owned. `metadata_cache` is the cache the key
+  // warmer fills; null when there is none. `statistics` may be null.
+  WebBotAuthService(const WebBotAuthServiceConfig& config,
+                    FileSystem* file_system, Timer* timer,
+                    MessageHandler* handler, CacheInterface* metadata_cache,
+                    Statistics* statistics);
+  WebBotAuthService(const WebBotAuthService&) = delete;
+  WebBotAuthService& operator=(const WebBotAuthService&) = delete;
+  ~WebBotAuthService();
+
+  // Registers the statistics Record() writes. Only a port that supports Web
+  // Bot Auth calls it.
+  static void InitStats(Statistics* statistics);
+
+  // The opt-in counter store of this process, mapped once before workers
+  // start; null when none is mapped, and then Record() does not count there.
+  static void SetCounterStore(webbotauth::WebBotAuthCounterStats* store);
+  static webbotauth::WebBotAuthCounterStats* counter_store();
+
+  // The cache of operator-local key files every reader in the process
+  // shares, so each file is read once per change.
+  static webbotauth::FileKeyDirectoryCache* key_file_cache();
+
+  // The names of the key sources a feature is configured with: "file" when
+  // its local key file is set, and the directory host when its fetched
+  // directory is fully configured (URL, allowlist and host).
+  static std::vector<GoogleString> ConfiguredKeySources(
+      const GoogleString& file, const GoogleString& url,
+      const GoogleString& allowlist, const GoogleString& host);
+
+  // The verdict for one request. Thread-safe, synchronous, never fetches.
+  // Unsigned requests return before any allocation.
+  webbotauth::WbaOutcome Classify(const webbotauth::WbaRequest& request) const;
+
+  // Counts one client request's outcome: the opt-in counter store always,
+  // the statistics when WebBotAuthTelemetry is on. Call once per client
+  // request, never for an internal redirect or a subrequest.
+  void Record(const webbotauth::WbaOutcome& outcome) const;
+
+  // The verdict as one token: the verdict token, or "<name>, ed25519-verified"
+  // for a verified bot.
+  static GoogleString Label(const webbotauth::WbaOutcome& outcome);
+
+  // What a verdict means for the request's agent class
+  // (daemon_html_agent_class.h): none when Web Bot Auth is off, not ready
+  // when it is on and there is no verdict for the request yet.
+  static DaemonHtmlAgentSignature AgentSignature(
+      bool enabled, const webbotauth::Verdict* verdict);
+
+  const webbotauth::VerifiedBotRegistry& registry() const { return registry_; }
+
+ private:
+  const WebBotAuthServiceConfig config_;
+  FileSystem* const file_system_;
+  Timer* const timer_;
+  MessageHandler* const handler_;
+  CacheInterface* const metadata_cache_;
+  Statistics* const statistics_;
+  webbotauth::VerifiedBotRegistry registry_;
+};
+
+}  // namespace net_instaweb
+
+#endif  // PAGESPEED_SYSTEM_WEBBOTAUTH_SERVICE_H_

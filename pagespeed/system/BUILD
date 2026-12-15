@@ -333,6 +333,22 @@ cc_library(
     ],
 )
 
+# Web Bot Auth for a server, whatever its type: the request seam the ports
+# adapt to, classification and the one writer of its counters, over the
+# request-free verifier in //pagespeed/kernel/webbotauth.
+cc_library(
+    name = "webbotauth_service",
+    srcs = ["webbotauth_service.cc"],
+    hdrs = ["webbotauth_service.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":daemon_html_agent_class",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/kernel/webbotauth:webbotauth_counter",
+    ],
+)
+
 # What keeps the HTML cache from serving agents, each with its fix: the single
 # source the console and pagespeed-doctor copy (test/doctor/serve_gap_tables.py).
 cc_library(
@@ -450,6 +466,15 @@ cc_library(
 filegroup(
     name = "system_rewrite_driver_factory_src",
     srcs = ["system_rewrite_driver_factory.cc"],
+    visibility = ["//visibility:public"],
+)
+
+# Every source here, read by test/pagespeed/system/
+# webbotauth_options_inert_pin_test.cc to pin that the shared code acts on
+# the WebBotAuth* options only for a server type that supports them.
+filegroup(
+    name = "system_sources",
+    srcs = glob(["*.cc", "*.h"]),
     visibility = ["//visibility:public"],
 )
 
