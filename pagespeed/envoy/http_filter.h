@@ -168,9 +168,7 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
 
   FilterDataStatus encodeData(Buffer::Instance& data, bool end_stream) override;
 
-  FilterTrailersStatus encodeTrailers(ResponseTrailerMap& trailers) override {
-    return FilterTrailersStatus::Continue;
-  };
+  FilterTrailersStatus encodeTrailers(ResponseTrailerMap& trailers) override;
   FilterMetadataStatus encodeMetadata(MetadataMap& metadata_map) override {
     return FilterMetadataStatus::Continue;
   };
@@ -329,6 +327,9 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   net_instaweb::ProxyFetchFactory* proxy_fetch_factory_{nullptr};
   // Stored response headers from encodeHeaders for modification after rewriting.
   ResponseHeaderMap* stored_response_headers_{nullptr};
+  // Whether the HTML response being rewritten ended with trailers.  They are
+  // held in encodeTrailers and follow the rewritten body.
+  bool html_response_has_trailers_{false};
 
   // Metrics collector for Prometheus metrics.
   net_instaweb::EnvoyMetricsCollectorSharedPtr metrics_collector_;
