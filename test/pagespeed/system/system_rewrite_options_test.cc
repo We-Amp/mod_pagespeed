@@ -525,4 +525,68 @@ TEST_F(SystemRewriteOptionsTest, RedisServerUnixSocket) {
   EXPECT_EQ("unix:/tmp/redis.sock", options_.redis_server().ToString());
 }
 
+// The WebBotAuth* options are shared system options: every port parses
+// them, at server scope, with the defaults nginx has always had.
+TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
+  // name, value: every WebBotAuth* option, set to a value other than its
+  // default.
+  const char* const kWebBotAuthOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "keys.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://keys.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://keys.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+
+  EXPECT_FALSE(options_.web_bot_auth());
+  EXPECT_FALSE(options_.web_bot_auth_telemetry());
+  EXPECT_FALSE(options_.web_bot_auth_bot_detection());
+  EXPECT_EQ("", options_.web_bot_auth_public_counter());
+  EXPECT_EQ("", options_.web_bot_auth_directory_host());
+  EXPECT_EQ("", options_.web_bot_auth_verified_bots());
+  EXPECT_EQ("", options_.web_bot_auth_key_directory_file());
+  EXPECT_EQ("", options_.web_bot_auth_key_directory_url());
+  EXPECT_EQ("", options_.web_bot_auth_key_directory_allowlist());
+  EXPECT_EQ("", options_.web_bot_auth_key_directory_refresh_sec());
+  EXPECT_FALSE(options_.AnyWebBotAuthOptionSet());
+
+  for (const auto& option : kWebBotAuthOptions) {
+    EXPECT_EQ(RewriteOptions::kServerScope, options_.GetOptionScope(option[0]))
+        << option[0];
+    SystemRewriteOptions one("one", &thread_system_);
+    GoogleString msg;
+    EXPECT_EQ(
+        RewriteOptions::kOptionOk,
+        one.ParseAndSetOptionFromName1(option[0], option[1], &msg, &handler_))
+        << option[0] << ": " << msg;
+    EXPECT_TRUE(one.AnyWebBotAuthOptionSet()) << option[0];
+  }
+
+  for (const auto& option : kWebBotAuthOptions) {
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              options_.ParseAndSetOptionFromName1(option[0], option[1], &msg,
+                                                  &handler_))
+        << option[0] << ": " << msg;
+  }
+  EXPECT_TRUE(options_.web_bot_auth());
+  EXPECT_TRUE(options_.web_bot_auth_telemetry());
+  EXPECT_TRUE(options_.web_bot_auth_bot_detection());
+  EXPECT_EQ("public", options_.web_bot_auth_public_counter());
+  EXPECT_EQ("keys.example.com", options_.web_bot_auth_directory_host());
+  EXPECT_EQ("k1=ExampleBot", options_.web_bot_auth_verified_bots());
+  EXPECT_EQ("/etc/pagespeed/keys.json",
+            options_.web_bot_auth_key_directory_file());
+  EXPECT_EQ("https://keys.example.com/jwks",
+            options_.web_bot_auth_key_directory_url());
+  EXPECT_EQ("https://keys.example.com",
+            options_.web_bot_auth_key_directory_allowlist());
+  EXPECT_EQ("600", options_.web_bot_auth_key_directory_refresh_sec());
+}
+
 }  // namespace net_instaweb

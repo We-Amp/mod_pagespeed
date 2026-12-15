@@ -39,6 +39,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# EVERY .cc and .h in the port, for the pin that asserts the port does not
+# read the WebBotAuth* options yet
+# (test/pagespeed/system/webbotauth_options_inert_pin_test.cc).
+filegroup(
+    name = "apache_port_sources",
+    srcs = glob(["*.cc", "*.h"]),
+    visibility = ["//visibility:public"],
+)
+
 # APR initialization utilities and thread-compatible pool.
 # (The APR memcached client lived here but was removed once the live
 # memcached path moved to libmemcached via //pagespeed/system MemcachedCache;
