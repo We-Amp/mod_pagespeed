@@ -837,6 +837,31 @@
    "reason": "verified"
   },
   {
+   "name": "authority-h3",
+   "method": "GET",
+   "authority": "example.com:8443",
+   "authority_source": "h3-authority",
+   "wire_path": "/wba-probe",
+   "headers": [
+    [
+     "User-Agent",
+     "TestBot/1.0"
+    ],
+    [
+     "Signature-Input",
+     "sig1=(\"@method\" \"@authority\" \"@path\");created=1765000000;expires=1765000300;keyid=\"test-key-1\";alg=\"ed25519\";tag=\"web-bot-auth\""
+    ],
+    [
+     "Signature",
+     "sig1=:0QnlwmyNXNGJIBxf6JlHqADQ+c1KYKirRUjpr8z7bpUVVLG0Di8grcODGpG3xq9n5SfEAsZMgeWQ8MeBQ5e1Bw==:"
+    ]
+   ],
+   "verdict": "verified-bot",
+   "label": "testbot, ed25519-verified",
+   "other_signature": false,
+   "reason": "verified"
+  },
+  {
    "name": "authority-absolute-form",
    "method": "GET",
    "authority": "example.com:8443",

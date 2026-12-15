@@ -79,6 +79,7 @@ bool LoadWbaConformanceSuite(WbaConformanceSuite* suite, GoogleString* error) {
     }
     if (vector.authority_source != "host" &&
         vector.authority_source != "h2-authority" &&
+        vector.authority_source != "h3-authority" &&
         vector.authority_source != "absolute-form") {
       *error = StrCat(path, ": unknown authority_source in ", vector.name);
       return false;

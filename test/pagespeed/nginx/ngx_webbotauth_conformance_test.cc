@@ -7,7 +7,8 @@
 // header lines are spread over list parts the way ngx_list_push spreads
 // them, so the walk across parts is exercised too. Each vector's authority
 // reaches the service the way nginx holds it: a Host header line, the line
-// nginx makes from an HTTP/2 ":authority", or an absolute-form request line.
+// nginx makes from an HTTP/2 ":authority", an HTTP/3 ":authority" held in
+// r->host_start and r->host_end, or an absolute-form request line.
 
 #include <cstddef>
 #include <cstring>
@@ -142,19 +143,33 @@ webbotauth::WbaOutcome ClassifyThroughNginxView(
   for (const auto& [name, value] : v.headers) {
     list.Push(name, value);
   }
-  // An absolute-form request line, with r->host_start and r->host_end
-  // pointing into it the way nginx's parser leaves them.
+  // The request line, and r->host_start and r->host_end the way nginx
+  // leaves them: for an absolute-form target, pointing into the request
+  // line, the host ending before the port (older nginx's parser); for an
+  // HTTP/3 ":authority", bounding the value in its own buffer, port
+  // included, with nothing readable after it.
+  const bool absolute_form = v.authority_source == "absolute-form";
   const GoogleString request_line =
-      StrCat(v.method, " http://", v.authority, v.wire_path, " HTTP/1.1");
+      absolute_form
+          ? StrCat(v.method, " http://", v.authority, v.wire_path, " HTTP/1.1")
+          : StrCat(v.method, " ", v.wire_path, " HTTP/1.1");
+  const auto* line =
+      reinterpret_cast<const unsigned char*>(request_line.data());
+  std::unique_ptr<unsigned char[]> h3_value;
   const unsigned char* host_start = nullptr;
   const unsigned char* host_end = nullptr;
-  if (v.authority_source == "absolute-form") {
-    host_start = reinterpret_cast<const unsigned char*>(request_line.data()) +
-                 v.method.size() + strlen(" http://");
+  if (absolute_form) {
+    host_start = line + v.method.size() + strlen(" http://");
     host_end = host_start + HostEnd(v.authority);
+  } else if (v.authority_source == "h3-authority") {
+    // Exactly the value's bytes: no NUL or other byte follows it.
+    h3_value = std::make_unique<unsigned char[]>(v.authority.size());
+    memcpy(h3_value.get(), v.authority.data(), v.authority.size());
+    host_start = h3_value.get();
+    host_end = host_start + v.authority.size();
   }
-  const StringPiece authority =
-      NgxWebBotAuthRawAuthority(host_start, host_end, list.Find("Host"));
+  const StringPiece authority = NgxWebBotAuthRawAuthority(
+      host_start, host_end, line, request_line.size(), list.Find("Host"));
   EXPECT_EQ(v.authority, authority) << v.name;
 
   HeaderView headers(list.list());
@@ -179,6 +194,36 @@ TEST(NgxWebBotAuthConformanceTest, VectorsThroughTheNginxHeaderView) {
           v, ClassifyThroughNginxView(harness.service(), v, nalloc));
     }
   }
+}
+
+// The port is read after host_end only inside the request line, and never
+// past its end.
+TEST(NgxWebBotAuthRawAuthorityTest, ReadsStayInBounds) {
+  const Elt* no_host = nullptr;
+  // An ":authority" value followed by bytes that look like more port: only
+  // the value counts.
+  const GoogleString buffer = "example.com:8443:1234";
+  const auto* value = reinterpret_cast<const unsigned char*>(buffer.data());
+  const GoogleString other_line = "GET / HTTP/3";
+  const auto* other = reinterpret_cast<const unsigned char*>(other_line.data());
+  EXPECT_EQ("example.com:8443",
+            NgxWebBotAuthRawAuthority(value, value + 16, other,
+                                      other_line.size(), no_host));
+  // A value that stops at a ':' outside the request line gets no port.
+  EXPECT_EQ("example.com",
+            NgxWebBotAuthRawAuthority(value, value + 11, other,
+                                      other_line.size(), no_host));
+  // In the request line, the port's digits stop at the line's end.
+  const GoogleString line = "GET http://example.com:8443";
+  const auto* l = reinterpret_cast<const unsigned char*>(line.data());
+  EXPECT_EQ("example.com:84", NgxWebBotAuthRawAuthority(
+                                  l + 11, l + 22, l, line.size() - 2, no_host));
+  // A host that ends at the line's end reads nothing after it.
+  EXPECT_EQ("example.com",
+            NgxWebBotAuthRawAuthority(l + 11, l + 22, l, 22, no_host));
+  // Newer nginx ends an absolute-form host after its port.
+  EXPECT_EQ("example.com:8443",
+            NgxWebBotAuthRawAuthority(l + 11, l + 27, l, line.size(), no_host));
 }
 
 TEST(NgxWebBotAuthHeaderViewTest, ProbeAndCollect) {

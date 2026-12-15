@@ -405,8 +405,9 @@ webbotauth::WbaOutcome ClassifyRequest(ngx_http_request_t* r,
   // No authority at all (e.g. a bare HTTP/1.0 request line) leaves it
   // empty, which fails a signed request closed. (ps_determine_host would
   // fall back to the local address there.)
-  request.authority =
-      NgxWebBotAuthRawAuthority(r->host_start, r->host_end, r->headers_in.host);
+  request.authority = NgxWebBotAuthRawAuthority(
+      r->host_start, r->host_end, r->request_line.data, r->request_line.len,
+      r->headers_in.host);
   // The raw (unparsed) request target, not nginx's decoded and merged
   // r->uri: a signer covering "@path" signs the bytes it sent.
   request.wire_path = str_to_string_piece(r->unparsed_uri);

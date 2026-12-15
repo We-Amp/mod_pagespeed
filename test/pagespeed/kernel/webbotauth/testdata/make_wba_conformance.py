@@ -239,6 +239,10 @@ def main():
       # HTTP/2 and HTTP/3: the authority arrives as ":authority".
       authority_vector("authority-h2", "example.com:8443", "example.com:8443",
                        *ok, source="h2-authority"),
+      # HTTP/3 (and HTTP/2 on newer servers): ":authority" kept apart from
+      # the header lines, with no Host line.
+      authority_vector("authority-h3", "example.com:8443", "example.com:8443",
+                       *ok, source="h3-authority"),
       # An absolute-form request target names the authority; Host is ignored
       # (RFC 9112 section 3.2.2).
       authority_vector("authority-absolute-form", "example.com:8443",
