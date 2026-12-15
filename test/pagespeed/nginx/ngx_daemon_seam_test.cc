@@ -523,6 +523,9 @@ TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersUseTheirOwnCheckedTransport) {
             body.find("RecordKeyDirectoryFetchCheck(fetch_check,"
                       "server_context->statistics());"));
   EXPECT_NE(GoogleString::npos, body.find("newCurlKeyDirectoryTransport("));
+  // Name lookups go through the resolver that bounds them in time.
+  EXPECT_NE(GoogleString::npos, body.find("std::make_unique<webbotauth::"
+                                          "BoundedKeyDirectoryResolver>("));
   EXPECT_EQ(GoogleString::npos, body.find("DefaultSystemFetcher("))
       << "key-directory fetches must not use the origin fetcher";
   const size_t init = cc.find("ngx_int_tps_init_module(");
