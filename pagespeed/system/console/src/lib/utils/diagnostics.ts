@@ -524,7 +524,21 @@ function warningLines(messages: unknown): string[] {
       : warnings.length === 1
         ? "The last warning or error:"
         : `The last ${warnings.length} warnings and errors, newest first:`;
-  return [heading, ...warnings.map((w) => `[${w.severity}] ${maskClientAddresses(oneLine(w.message))}`)];
+  return [heading, ...warnings.map((w) => `[${w.severity}] ${maskClientAddresses(cutPolicyText(oneLine(w.message)))}`)];
+}
+
+/** Marks where a message's DaemonHtmlCachePolicy text was cut off. */
+export const POLICY_TEXT_REMOVED = "[DaemonHtmlCachePolicy text removed]";
+
+/**
+ * A message that quotes a DaemonHtmlCachePolicy line (a refused rule, the note
+ * naming inherited rules a virtual host drops) can name site paths, so it is
+ * cut where the option's name starts, in any letter case: the text before it
+ * stays, the rest goes.
+ */
+export function cutPolicyText(message: string): string {
+  const at = message.search(/daemonhtmlcachepolicy/i);
+  return at < 0 ? message : `${message.slice(0, at)}${POLICY_TEXT_REMOVED}`;
 }
 
 function configLines(d: DiagnosticsData, options: DiagnosticsOptions): string[] {

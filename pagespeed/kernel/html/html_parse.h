@@ -453,6 +453,11 @@ class HtmlParse {
   void AddElement(HtmlElement* element, int line_number);
   void CloseElement(HtmlElement* element, HtmlElement::Style style,
                     int line_number);
+  // Removes element, a literal element that the lexer has just closed with
+  // no text in it, from the event stream; filters never see it.  Returns
+  // false, and changes nothing, if the element is not whole in the event
+  // window.
+  bool RemoveLiteralElement(HtmlElement* element);
 
   // Run a filter on the current queue of parse nodes.
   void ApplyFilter(HtmlFilter* filter);
@@ -489,11 +494,26 @@ class HtmlParse {
   // Whether the parse has got that far. Filters that edit text leave it alone
   // from then on, as the text no longer follows the document structure.
   bool passing_through() const;
+  // Whether node is an element, in the event window, that was still open
+  // where the rest of the input began to be passed through as text, such as
+  // a script whose text passed the token limit: it was closed without an end
+  // tag, and what follows its start tag, its end tag included, is in that
+  // text. Removing or replacing it, giving it content or putting anything
+  // right after it would part it from that text. It may also be true for
+  // another element closed without an end tag in the flush window where
+  // passing through starts (an unclosed <p>, an element ended by leaving
+  // foreign content, a script ended by an end tag with attributes); that is
+  // harmless, as callers only use it to leave an element alone.
+  bool IsPassedThroughElement(const HtmlNode* node) const;
   // Whether browsers end a noscript, noembed or noframes element at an end
   // tag that this parser reads as something else, such as one inside a
   // comment or a textarea; set as soon as it is read, and the rest of the
   // document is then passed through.  See HtmlLexer.
   bool hidden_end_tag_seen() const;
+  // Whether a single token grew past the lexer's 10 MB token ceiling, so
+  // that it and the rest of the document are passed through from there;
+  // passing_through() is then set too.  See HtmlLexer.
+  bool token_limit_reached() const;
 
   // For debugging purposes. If this vector is supplied, DetermineEnabledFilters
   // will populate it with the list of Filters that were disabled, plus the

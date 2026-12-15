@@ -285,6 +285,10 @@ SIMPLE = {
     "/mr": ("max-age=10, must-revalidate", [], "Must revalidate."),
     "/swr": ("max-age=2, stale-while-revalidate=600, stale-if-error=600", [],
              "Stale directives."),
+    # As /swr, with a lifetime that outlasts the runner's checks after a
+    # store, for a row that needs a fresh hit right after one.
+    "/swr5": ("max-age=5, stale-while-revalidate=600, stale-if-error=600", [],
+              "Stale directives."),
     "/ga-page": ("max-age=60", [], "Greets nobody."),
     "/setcookie": ("max-age=60", None, "Sets a cookie."),
     "/vary-cookie": ("max-age=60", [("Vary", "Cookie")], "Varies on Cookie."),
@@ -301,7 +305,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
     "/ssi-include-empty", "/mirror-target"})
-UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow", "/swr")
+UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow", "/swr", "/swr5")
 # A front controller's scripts (AdversarialHandler._front_controller).
 FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
               "/fc/short.php", "/fc/ssi.php", "/fc/plain.php")
@@ -415,7 +419,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                               _html("Method not allowed", "", _new_token(),
                                     self._cred()))
         self.state.count("%s %s" % (self.command, path))
-        if path in ("/fresh", "/slow", "/swr"):
+        if path in ("/fresh", "/slow", "/swr", "/swr5"):
             if self.command == "DELETE":
                 return self._send(204, [("Cache-Control", "no-store")], None)
             return self._page(200, "no-store", "Updated",

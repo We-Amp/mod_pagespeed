@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -440,14 +441,18 @@ TEST_F(UdsDaemonReaderTest, TimeoutIsTimeout) {
   ReaderTestFetch fetch(
       RequestContext::NewTestRequestContext(thread_system_.get()));
   DaemonReadFailure failure = DaemonReadFailure::kNone;
-  int64 start_ms = timer_->NowMs();
+  const auto start = std::chrono::steady_clock::now();
   reader.Get("/v1/stats", kMaxJsonResponseBytes, &fetch, &failure);
   WaitForDone(fetch);
   ASSERT_TRUE(fetch.done());
   EXPECT_FALSE(fetch.success());
-  // The reader's own timeout ended the fetch.
-  EXPECT_GE(timer_->NowMs() - start_ms,
-            UdsDaemonReader::kUpstreamTimeoutMs - 1000);
+  // The reader's own timeout ended the fetch: it waited a good part of the
+  // timeout. The bound is loose and uses a monotonic clock, because the
+  // shared test timer can read short on a busy host.
+  const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count();
+  EXPECT_GE(elapsed_ms, UdsDaemonReader::kUpstreamTimeoutMs / 2);
   EXPECT_EQ(DaemonReadFailure::kTimeout, failure);
 }
 

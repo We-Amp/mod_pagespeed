@@ -178,6 +178,9 @@ VHOST_KNOBS = frozenset(
         # answers 204 without the rewriter (its latency probe).
         "serve_read_delay_ms",
         "probe_204",
+        # DaemonHtmlCachePolicy: each line (a pattern and its keys) written
+        # in order at the row's server or virtual host.
+        "policy_rules",
         # nginx: the row's pages come through proxy_cache, its entries kept
         # one second, so a response may be one nginx answered from its cache:
         # {"use_stale": true} answers stale when the origin fails or while
@@ -353,6 +356,10 @@ EXPECT_KEYS = frozenset(
         # lines contain the text; every text of a list appears.
         "log_count",
         "log_contains",
+        # HTML cache decision-log lines written from the step's request on:
+        # each object names fields one line must hold (a value starting
+        # with "~" is a regular expression the field must match in full).
+        "decision_lines",
         # The body's credential-hash field is the one the origin mints for
         # this identity (daemon_html_m2_ops.IDENTITIES).
         "body_cred_identity",
@@ -378,6 +385,44 @@ TOKEN_BINDING_KEYS = frozenset(
 # case-insensitively and whitespace around a comma ignored (a server may join
 # list tokens with "," alone: RFC 9110 5.6.1).
 HEADER_EXPECT_KEYS = frozenset(["count", "value", "contains", "lacks", "tokens"])
+# How long a step waits for its decision lines: the log is written off the
+# request path.
+DECISION_WAIT_S = 10.0
+
+
+def decision_line_matches(fields: Dict[str, object], spec: Dict[str, str]) -> bool:
+    for name, want in spec.items():
+        got = fields.get(name)
+        if got is None:
+            return False
+        got = str(got)
+        if want.startswith("~"):
+            if re.fullmatch(want[1:], got) is None:
+                return False
+        elif got != want:
+            return False
+    return True
+
+
+def decision_line_failures(provider, specs: List[Dict[str, str]], since_ms: int) -> List[str]:
+    """The specs no decision line written at or after since_ms meets."""
+    deadline = time.time() + DECISION_WAIT_S
+    while True:
+        lines = []
+        for raw in provider.decision_lines():
+            try:
+                fields = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(fields, dict) and int(fields.get("ts_ms", 0) or 0) >= since_ms:
+                lines.append(fields)
+        missing = [s for s in specs if not any(decision_line_matches(f, s) for f in lines)]
+        if not missing or time.time() >= deadline:
+            return [f"no decision line holds {s!r} (lines: {lines[-6:]!r})"[:1200]
+                    for s in missing]
+        time.sleep(0.5)
+
+
 MODES = frozenset(["off", "report-only", "serve-variants", "serve-cached-html"])
 
 # The mode a row may run in only as a mode-audit rerun (mode_audit_rows); a
@@ -435,6 +480,44 @@ def worker_state_mismatches(want: dict, stated: dict) -> List[str]:
             out.append("the worker does not state that it derives the Markdown copy of "
                        f"module-stored pages (module_markdown {stated.get('module_markdown')!r})")
     return out
+
+
+def breaker_rearm_target(status: dict) -> Optional[str]:
+    """The "<generation>:<trip time>" a re-arm names for the breaker status
+    `status` (a GET /pagespeed_admin/html_cache_breaker answer), or None when
+    there is nothing to re-arm yet. The console's rule: a record that cannot
+    be read is cleared by naming 0:0; otherwise only a trip that is in the
+    record can be re-armed.
+
+    The status's "state" is not enough: a process runs tripped as soon as
+    its own invariant counter moves, before its trip is written (the status
+    then says "write_pending" and its "record" is still the armed one), and
+    a process that read a stronger record without adopting it yet runs at
+    that state too. Re-arming the record such a status names re-arms
+    nothing: a process holding the unwritten trip writes it first and
+    answers "refused"; another process answers "not tripped"."""
+    if not status.get("available"):
+        return None
+    if status.get("unreadable"):
+        return "0:0"
+    record = status.get("record") or {}
+    if record.get("state") in (None, "armed") or "generation" not in record:
+        return None
+    return f"{record['generation']}:{int(record['trip_time_s'])}"
+
+
+def rearm_answer_failure(target: str, status: int, body: bytes) -> Optional[str]:
+    """Why the answer to a re-arm of `target` did not re-arm the breaker, or
+    None when it did. The server answers 200 with {"success": false} for a
+    re-arm it refused or could not write, so the outcome is read from the
+    body."""
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    if status == 200 and isinstance(answer, dict) and answer.get("outcome") == "rearmed":
+        return None
+    return f"re-arm {target} answered {status}: {body[:300]!r}"
 
 
 class Provider(abc.ABC):
@@ -605,6 +688,10 @@ class Provider(abc.ABC):
         """The lines the server's error log gained since setup."""
         raise ProviderUnsupported("no error log")
 
+    def decision_lines(self) -> List[str]:
+        """Every line of the HTML cache decision logs under the row's LogDir."""
+        raise ProviderUnsupported("no decision log")
+
     # ---- the stored-page read queue (a port that reads off its event loop)
 
     #: How many stored-page reads one server process holds pending before it
@@ -760,9 +847,9 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
 LIVE_ROWS_THAT_RUN = 167
-LIVE_ROWS_PENDING = 192
+LIVE_ROWS_PENDING = 211
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 353
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 372
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -784,11 +871,13 @@ def _prefers_markdown(step: dict) -> bool:
 
 def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
     """The mode audit: every row that runs serve-variants and asks for a
-    Markdown copy, again in serve-cached-html, with DaemonHtmlCacheGrace 0.
-    The audit claims parity with serve-variants only at grace 0: there that
-    mode serves the Markdown copies exactly as serve-variants does (its
-    stored-HTML answer is a request without a Markdown preference), so each
-    row must pass unchanged, with one
+    Markdown copy, again in serve-cached-html. That mode serves the Markdown
+    copies exactly as serve-variants does (its stored-HTML answer is a
+    request without a Markdown preference), except inside the grace window:
+    the copies of rows whose parent page is past its lifetime when the copy
+    is asked for (MODE_AUDIT_STALE_PARENT) run with DaemonHtmlCacheGrace 0,
+    every other copy with the mode's default grace. So each row must pass
+    unchanged, with one
     exception on a port that serves cached HTML (CACHED_HTML_PORTS): there a
     request without a Markdown preference is also looked up, and the request
     policy that refuses its store refuses that lookup too, so a counter of
@@ -812,11 +901,14 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
         audit["live"]["mode"] = AUDIT_MODE
         # The grace window is the one way serve-cached-html answers Markdown
         # copies differently on purpose: it answers a stale copy (or a 304
-        # for it) inside the window. The copy runs with DaemonHtmlCacheGrace
+        # for it) inside the window. A row whose parent page is past its
+        # lifetime when it asks for the copy runs with DaemonHtmlCacheGrace
         # 0, which keeps the earlier behaviour, so it compares like with
-        # like; the grace rows cover the window itself.
-        audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
-        audit["live"]["vhost"].setdefault("grace_s", 0)
+        # like; the grace rows cover the window itself. Every other copy
+        # only ever reads a fresh parent, so it runs at the default grace.
+        if row["id"] in MODE_AUDIT_STALE_PARENT:
+            audit["live"]["vhost"] = dict(audit["live"].get("vhost", {}))
+            audit["live"]["vhost"].setdefault("grace_s", 0)
         if port in CACHED_HTML_PORTS:
             for step in audit["live"]["steps"]:
                 delta = step.get("expect", {}).get("counter_delta")
@@ -838,6 +930,18 @@ def mode_audit_rows(rows: List[dict], port: Optional[str] = None) -> List[dict]:
 MODE_AUDIT_ROWS = 143
 MODE_AUDIT_ADJUSTED_CACHED_HTML = frozenset([
     "live-ajax-never-stores-never-hits-in-serve-cached-html",
+])
+# The audited rows whose parent page is past its lifetime when they ask for
+# its Markdown copy (a max-age the row sleeps past, or a page stored with no
+# lifetime): only their copies run with DaemonHtmlCacheGrace 0 (pinned, so
+# the grace setting of no copy changes unnoticed). This set is the source of
+# truth; the core test's structural finder is only a backstop, and reads
+# max-age alone.
+MODE_AUDIT_STALE_PARENT = frozenset([
+    "live-parent-stale",
+    "live-inm-stale-parent-200-html",
+    # No max-age: nginx stores the page with lifetime 0, so it is stale.
+    "live-expires-not-lifetime-nginx",
 ])
 # The audit's ids, sorted and joined with newlines, as SHA-256: a row that
 # leaves the audit while another joins it changes this, not the size.
@@ -1197,6 +1301,12 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
             not isinstance(expect["log_contains"], list) or not expect["log_contains"]
             or not all(isinstance(t, str) and t for t in expect["log_contains"])):
         errors.append(f"{rid}: {where} log_contains is a list of texts")
+    if "decision_lines" in expect and (
+            not isinstance(expect["decision_lines"], list) or not expect["decision_lines"]
+            or not all(isinstance(o, dict) and o
+                       and all(isinstance(k, str) and isinstance(v, str) for k, v in o.items())
+                       for o in expect["decision_lines"])):
+        errors.append(f"{rid}: {where} decision_lines is a list of field objects")
     if "body_cred_identity" in expect and expect["body_cred_identity"] not in m2.IDENTITIES:
         errors.append(f"{rid}: {where} body_cred_identity is one of "
                       f"{', '.join(m2.IDENTITIES)}")
@@ -1715,6 +1825,7 @@ class RowRunner:
                                       f"{expect['origin_requests_delta']}")
             return
         origin_before = len(self.provider.origin_requests())
+        self._step_start_ms = int(time.time() * 1000)
         # The class counters around the one request, after the pre ops.
         class_before = (m2.agent_class_counters(self.provider)
                         if "agent_class_once" in expect else None)
@@ -1996,6 +2107,10 @@ class RowRunner:
             for text in expect.get("log_contains", []):
                 if not any(text in line for line in lines):
                     fail(f"no error log line contains {text!r}")
+        if "decision_lines" in expect:
+            for spec in decision_line_failures(self.provider, expect["decision_lines"],
+                                               getattr(self, "_step_start_ms", 0)):
+                fail(spec)
         if "content_type" in expect:
             want = expect["content_type"]
             got = r.lines("Content-Type")

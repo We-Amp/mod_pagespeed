@@ -693,6 +693,11 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
   // InPlaceCorsGuard: a CORS request is not answered from the volume.
   reader->set_cors_guard(iis_options == nullptr ||
                          iis_options->in_place_cors_guard());
+  // Lets the arm notice, while it serves a stored original, that the URL's
+  // optimized copy has gone missing (DaemonServeDecision::lost_optimized_copy).
+  // The limiter is this process's own: one look per URL per window, however
+  // many requests and threads serve it.
+  reader->set_heal_notify_limiter(ProcessDaemonHealNotifyLimiter());
 
   // The site of the IIS site that admitted the request, from its server
   // context's fragment (set per IIS site in GetServerContext); "" when the
@@ -875,6 +880,27 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
           option_context, option_signature,
           stats->ipro_daemon_fallback_notified(),
           stats->ipro_daemon_fallback_notify_failed());
+    }
+  }
+  // A LOST OPTIMIZED COPY WAS SERVED AS THE ORIGINAL -- and is ASKED FOR.
+  // The stored original is a correct answer and the response above is
+  // unchanged by this. But a stored-original serve records nothing, and the
+  // URL's entry still looks optimized, so nothing else would ask the worker
+  // to write the optimized copy again until the stored original expired.
+  // One notification, fire and forget; the arm's limiter has already held it
+  // to about once per URL per window. The same single ask answers an original
+  // recorded while the worker was down (renotify_original_only). Counted on
+  // send outcomes only, as the fallback re-notify above.
+  if (decision.lost_optimized_copy || decision.renotify_original_only) {
+    DaemonAdapter* adapter = server_context->daemon_adapter();
+    GoogleString option_context, option_signature;
+    if (adapter != nullptr && adapter->abi() != nullptr && options != nullptr &&
+        OptionContext::Compute(*options, &option_context, &option_signature) ==
+            OptionContextStatus::kOk) {
+      DaemonServeLostCopyNotify(
+          *adapter->abi(), adapter->socket_path(), serve_request, decision,
+          option_context, option_signature, stats->ipro_daemon_heal_notified(),
+          stats->ipro_daemon_heal_notify_failed());
     }
   }
   return true;

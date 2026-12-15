@@ -483,6 +483,23 @@ IisRewriteOptions::ParseAndSetOptions(
     result = ParseAndSetOptionFromName3(
         directive, args[1], args[2], args[3], &msg, handler);
   } else {
+    // A DaemonHtmlCachePolicy line this long is refused, and the refusal
+    // recorded, so the site's HTML cache stays closed rather than run with
+    // a rule missing (RewriteOptions::daemon_html_cache_policy_refused).
+    if (StringCaseEqual(directive, kDaemonHtmlCachePolicy)) {
+      GoogleString rest;
+      for (int i = 1; i < n_args; ++i) {
+        StrAppend(&rest, i > 1 ? " " : "", args[i]);
+      }
+      RefuseDaemonHtmlCachePolicy(
+          rest,
+          "takes a path pattern and a key list; separate keys with commas "
+          "and no spaces");
+      handler->Message(kWarning, "Error handling config line [%s]: [%s]",
+                       JoinString(args, ' ').c_str(),
+                       daemon_html_cache_policy_refused().c_str());
+      return nullptr;
+    }
     // Too many arguments for any option; a deprecated name still gets its
     // deprecation warning.
     if (IsDeprecatedOptionName(directive)) {
@@ -493,6 +510,20 @@ IisRewriteOptions::ParseAndSetOptions(
       return nullptr;
     }
     return "unknown option";
+  }
+
+  // A DaemonHtmlCachePolicy line refused for any reason, the bare name
+  // among them, closes the site's HTML cache (a refusal the option parser
+  // recorded already is kept: only the first is).
+  if (result != RewriteOptions::kOptionOk &&
+      StringCaseEqual(directive, kDaemonHtmlCachePolicy)) {
+    GoogleString rest;
+    for (int i = 1; i < n_args; ++i) {
+      StrAppend(&rest, i > 1 ? " " : "", args[i]);
+    }
+    RefuseDaemonHtmlCachePolicy(
+        rest, msg.empty() ? GoogleString("takes a path pattern and a key list")
+                          : msg);
   }
 
   // A name that was once a valid option is accepted as a no-op, with the
