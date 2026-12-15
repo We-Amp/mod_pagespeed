@@ -280,6 +280,8 @@ export const HTML_CACHE_WARNINGS: ReadonlyArray<readonly [string, string]> = [
   ["daemon_html_serve_cached_html_unavailable", "HTML responses and Markdown requests while the optimizer library is below 1.15: serve-cached-html runs report-only on every server, so nothing is stored or served."],
   ["daemon_html_breaker_file_unreadable", "The circuit breaker's record could not be read; the site ran report-only until it could."],
   ["daemon_html_trip_write_failed", "A circuit breaker trip could not be written to its record; the process stayed tripped and tried again."],
+  ["daemon_html_fallthrough_mode", "The optimizer library did not read a lookup of the stored page as one although the module did. Must stay at zero."],
+  ["daemon_html_fallthrough_other", "A lookup of the stored page went to the origin for a reason the optimizer library gave and this module has no counter for. Should stay at zero."],
   ["daemon_markdown_transport_conflict", "A Markdown answer still carried a Content-Encoding or Content-Range header (a compression or range filter ignored the module's no-compress mark). Must stay at zero. On Apache a stage that applies the compressed copy's own coding a second time is not detected."],
 ];
 

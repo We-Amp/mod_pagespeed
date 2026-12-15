@@ -14,14 +14,21 @@
 //   off            the path is neither looked up in nor stored into the HTML
 //                  cache, and a page stored for it earlier is removed at the
 //                  next plain request.  Alone only.
+//   default-max-age=N
+//                  the lifetime, 0 to 86400 seconds, a page of the path is
+//                  stored with when neither the origin nor the server sent
+//                  any caching line (a fill, never an override; capped by
+//                  DaemonHtmlCacheMaxAge).  0 gives the path no such
+//                  lifetime, DaemonHtmlCacheAgentDefaultMaxAge's included;
+//                  it does not keep the path out of the cache (off does).
 //   grace=N        the grace window for the path, 0 to 86400 seconds, in
 //                  place of DaemonHtmlCacheGrace (every limit of that option
 //                  still applies).
 //   scope=agents|all
 //                  who the stored page is answered to on the path, in place
 //                  of DaemonHtmlCacheServeScope.
-// default-max-age is refused as not available yet; the reserved keys
-// (stale-if-error, override-origin) are refused with a message saying so.
+// The reserved keys (stale-if-error, override-origin) are refused with a
+// message saying so; max-age is refused as unknown, naming default-max-age.
 //
 // STORAGE.  The option holds the rules of the scope that set them on ONE
 // line, pattern and canonical key list alternating, separated by single
@@ -62,7 +69,8 @@ struct DaemonHtmlPathRule {
   // (The decision log's grammar caps a rule's index at 63; a larger limit
   // needs a new optimizer C API minor.)
   static constexpr size_t kMaxRules = 64;
-  // The largest grace= value, in seconds.
+  // The largest default-max-age= and grace= values, in seconds.
+  static constexpr int64 kMaxFillS = 86400;
   static constexpr int64 kMaxGraceS = 86400;
   // The scope= key: absent, or the scope it names.
   enum Scope { kScopeAbsent = -1, kScopeAgents = 0, kScopeAll = 1 };
@@ -78,6 +86,8 @@ struct DaemonHtmlPathRule {
   // Compiled from `pattern` once, when the rule is parsed.
   std::unique_ptr<Wildcard> matcher;
   bool off = false;
+  // default-max-age=N, in seconds, or -1 when absent (0: no fill here).
+  int64 fill_s = -1;
   // grace=N, in seconds, or -1 when absent.
   int64 grace_s = -1;
   // scope=agents|all.
@@ -109,11 +119,12 @@ size_t DaemonHtmlPathRuleCount(StringPiece stored);
 int MatchDaemonHtmlPathRule(const std::vector<DaemonHtmlPathRule>& rules,
                             StringPiece lowered_path);
 
-// Whether a matched rule's keys other than `off` (grace, scope) may apply to
-// a request path (without its query): false when the path holds ";" or
-// "\\".  A back end may route such a path elsewhere than its spelling says
-// (a Java servlet container reads "/blog/..;/cart" as "/cart"), so a rule
-// must not widen what the cache does for it; an off rule still matches it.
+// Whether a matched rule's keys other than `off` (default-max-age, grace,
+// scope) may apply to a request path (without its query): false when the
+// path holds ";" or "\\".  A back end may route such a path elsewhere than
+// its spelling says (a Java servlet container reads "/blog/..;/cart" as
+// "/cart"), so a rule must not change what the cache does for it; an off
+// rule still matches it.
 bool DaemonHtmlPathRulePositiveApplies(StringPiece path);
 
 // Whether a request path (without its query) is one the rules may be matched

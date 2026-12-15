@@ -12,8 +12,7 @@ namespace net_instaweb {
 
 namespace {
 
-// The keys a later release adds, and the reserved ones.
-const char* const kLaterKeys[] = {"default-max-age"};
+// The reserved keys.
 const char* const kReservedKeys[] = {"stale-if-error", "override-origin"};
 
 bool IsAsciiSpace(char c) {
@@ -111,6 +110,7 @@ DaemonHtmlPathRule::DaemonHtmlPathRule(const DaemonHtmlPathRule& other)
     : pattern(other.pattern),
       matcher(other.matcher == nullptr ? nullptr : other.matcher->Duplicate()),
       off(other.off),
+      fill_s(other.fill_s),
       grace_s(other.grace_s),
       scope(other.scope),
       keys(other.keys),
@@ -137,7 +137,7 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
     if (IsAsciiSpace(c)) {
       *error =
           "separate keys with commas and no spaces, for example "
-          "grace=600,scope=all";
+          "default-max-age=600,grace=86400";
       return false;
     }
   }
@@ -149,6 +149,7 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
   SplitStringPieceToVector(keys, ",", &parts, false);
   std::vector<GoogleString> seen;
   bool off = false;
+  int64 fill_s = -1;
   int64 grace_s = -1;
   DaemonHtmlPathRule::Scope scope = DaemonHtmlPathRule::kScopeAbsent;
   for (StringPiece part : parts) {
@@ -173,6 +174,17 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
         return false;
       }
       off = true;
+    } else if (name == "default-max-age") {
+      if (equals == GoogleString::npos ||
+          !ParseSeconds(StringPiece(key).substr(equals + 1),
+                        DaemonHtmlPathRule::kMaxFillS, &fill_s)) {
+        *error = StrCat(
+            "the key default-max-age takes a whole number of seconds from "
+            "0 to ",
+            Integer64ToString(DaemonHtmlPathRule::kMaxFillS),
+            ", for example default-max-age=600");
+        return false;
+      }
     } else if (name == "grace") {
       if (equals == GoogleString::npos ||
           !ParseSeconds(StringPiece(key).substr(equals + 1),
@@ -196,9 +208,6 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
         *error = "the key scope takes agents or all, for example scope=all";
         return false;
       }
-    } else if (ValueIn(name, std::begin(kLaterKeys), std::end(kLaterKeys))) {
-      *error = StrCat("the key ", name, " is not available yet");
-      return false;
     } else if (ValueIn(name, std::begin(kReservedKeys),
                        std::end(kReservedKeys))) {
       *error = StrCat("the key ", name, " is not available in this release");
@@ -219,6 +228,7 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
   }
   out->pattern = Lowered(pattern);
   out->off = off;
+  out->fill_s = fill_s;
   out->grace_s = grace_s;
   out->scope = scope;
   // The canonical order: off, default-max-age, grace, scope.
@@ -226,6 +236,10 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
     out->keys = "off";
   } else {
     StringVector canonical;
+    if (fill_s >= 0) {
+      canonical.push_back(
+          StrCat("default-max-age=", Integer64ToString(fill_s)));
+    }
     if (grace_s >= 0) {
       canonical.push_back(StrCat("grace=", Integer64ToString(grace_s)));
     }

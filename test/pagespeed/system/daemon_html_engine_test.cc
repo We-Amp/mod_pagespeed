@@ -4484,6 +4484,974 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIgnoredReadsTheRuleScopes) {
             Logged().find("applies only where the resolved scope is agents"));
 }
 
+// ---------------------------------------------------------------------------
+// DaemonHtmlCachePolicy default-max-age: the fill, the stamp an entry stored
+// with it records, and the scope a lookup sends for such an entry.
+
+// The rule-fill stamp: a function of the request's stamp and the lifetime,
+// under its own domain string, never 0, never the request's own stamp and
+// never the agent-default stamp of the same lifetime.
+TEST(DaemonHtmlRuleFillStampTest, DerivedAndDistinct) {
+  const uint64 stamp = 0x5a17c0de00000001ULL;
+  const uint64 a = DaemonHtmlRuleFillStamp(stamp, 300);
+  EXPECT_EQ(a, DaemonHtmlRuleFillStamp(stamp, 300));
+  EXPECT_NE(a, DaemonHtmlRuleFillStamp(stamp, 301));
+  EXPECT_NE(a, DaemonHtmlRuleFillStamp(stamp + 1, 300));
+  for (const uint64 own :
+       {uint64{1}, uint64{2}, uint64{0x5A5A}, stamp, ~uint64{0}}) {
+    for (const uint32_t lifetime : {0u, 1u, 300u, 86400u}) {
+      const uint64 v = DaemonHtmlRuleFillStamp(own, lifetime);
+      EXPECT_NE(0u, v) << own << " " << lifetime;
+      EXPECT_NE(own, v) << own << " " << lifetime;
+      EXPECT_NE(DaemonHtmlAgentDefaultStamp(own, lifetime), v)
+          << own << " " << lifetime;
+    }
+  }
+}
+
+// The stamps persist in stored header blocks, so their derivation is
+// pinned: these values were computed from the documented construction
+// (SHA-256 of the domain string, its NUL, the stamp and the lifetime, big-
+// endian) outside this code.  A change here leaves every page stored with a
+// fill lifetime unanswered after an upgrade.
+TEST(DaemonHtmlRuleFillStampTest, GoldenVectors) {
+  struct Vector {
+    uint64 stamp;
+    uint32_t lifetime_s;
+    uint64 rule_fill;
+    uint64 agent_default;
+  };
+  const Vector kVectors[] = {
+      {0x0123456789abcdefULL, 600, 0xef79537313b1aaedULL,
+       0x1603e3830f820a0dULL},
+      {1, 0, 0x8e0e6c54a9de84c4ULL, 0x6db8a1169de4d587ULL},
+      {0x5A5A, 300, 0xbb5fbab0e544361dULL, 0xcc5647a6b6bded26ULL},
+      {0xffffffffffffffffULL, 86400, 0x32eaaf5ac0e288faULL,
+       0x89ec0d410de38fe9ULL},
+  };
+  for (const Vector& v : kVectors) {
+    EXPECT_EQ(v.rule_fill, DaemonHtmlRuleFillStamp(v.stamp, v.lifetime_s))
+        << v.stamp << " " << v.lifetime_s;
+    EXPECT_EQ(v.agent_default,
+              DaemonHtmlAgentDefaultStamp(v.stamp, v.lifetime_s))
+        << v.stamp << " " << v.lifetime_s;
+  }
+}
+
+// The rule-fill stamp's last step: a derived value that is 0, the
+// request's stamp or the agent-default stamp becomes one that is none of
+// them, also where avoiding one lands on another and where stepping on
+// wraps through 0.
+TEST(DaemonHtmlRuleFillStampTest, OtherThanBothSkipsAllThree) {
+  const uint64 kMax = ~uint64{0};
+  // Nothing to avoid: unchanged.
+  EXPECT_EQ(7u, DaemonHtmlStampOtherThanBoth(7, 3, 5));
+  // 0 passes the first step (stamp not 0) and is stepped past.
+  EXPECT_EQ(1u, DaemonHtmlStampOtherThanBoth(0, 3, 5));
+  // 0, then 1 the stamp, then 2 the other: 3.
+  EXPECT_EQ(3u, DaemonHtmlStampOtherThanBoth(0, 1, 2));
+  // The stamp: flipped to its neighbour.
+  EXPECT_EQ(9u, DaemonHtmlStampOtherThanBoth(8, 8, 5));
+  // The other: flipped to its neighbour.
+  EXPECT_EQ(4u, DaemonHtmlStampOtherThanBoth(5, 3, 5));
+  // Neighbours: the stamp flips onto the other, which flips back onto the
+  // stamp; stepped past both.
+  EXPECT_EQ(6u, DaemonHtmlStampOtherThanBoth(4, 4, 5));
+  // The same at the top of the range: past both, through 0, to 1.
+  EXPECT_EQ(1u, DaemonHtmlStampOtherThanBoth(kMax - 1, kMax - 1, kMax));
+  // Stamp 1 is flipped to 2 (never 0), which is the other: past it, to 3.
+  EXPECT_EQ(3u, DaemonHtmlStampOtherThanBoth(1, 1, 2));
+  // Every result is none of the three.
+  for (const uint64 derived :
+       {uint64{0}, uint64{1}, uint64{2}, kMax - 1, kMax}) {
+    for (const uint64 stamp : {uint64{1}, uint64{2}, kMax - 1, kMax}) {
+      for (const uint64 other : {uint64{0}, uint64{1}, uint64{2}, kMax}) {
+        const uint64 v = DaemonHtmlStampOtherThanBoth(derived, stamp, other);
+        EXPECT_NE(0u, v);
+        EXPECT_NE(stamp, v);
+        EXPECT_NE(other, v);
+      }
+    }
+  }
+}
+
+class DaemonHtmlRuleFillTest : public DaemonHtmlNoLifetimeTest {
+ protected:
+  static constexpr uint64 kOwn = 0x5A5A;
+
+  DaemonHtmlRuleFillTest() {
+    // The stored facts every lookup below reads: a current entry, recorded
+    // for an anonymous request; each test says which stamp it records.
+    abi_.mutable_injection()->facts.flags = kPsHtmlFactsPresent |
+                                            kPsHtmlFactsStoreV2 |
+                                            kPsHtmlFactsAnonymousRecorded;
+  }
+
+  DaemonHtmlRequestFacts Page(const char* path) {
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.path = path;
+    return facts;
+  }
+  DaemonHtmlRequestFacts Html(const char* path, int agent_class) {
+    DaemonHtmlRequestFacts facts = Page(path);
+    facts.accept_lines = {"text/html"};
+    facts.agent_class = agent_class;
+    return facts;
+  }
+
+  // What one response with the origin's `lines` for `path` is stored as by
+  // a new engine on config_: the stamp the entry records, or 0 when nothing
+  // is written, with its lifetime in *lifetime.  Read from the write
+  // parameters and the counters, not from the volume, so an entry an
+  // earlier store left there does not matter; checked against the stamp of
+  // the header block whenever one is written.
+  uint64 StoredStamp(const char* path, const DaemonHtmlHeaderLines& lines,
+                     uint32_t* lifetime = nullptr) {
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    abi_.ResetHtmlCalls();
+    const int64 rule_fill = Count("daemon_html_would_store_rule_fill");
+    const int64 agent_default = Count("daemon_html_would_store_agent_default");
+    const DaemonHtmlRequestFacts facts = Page(path);
+    Record(engine.get(), &port, lines, nullptr, nullptr, &facts);
+    const std::vector<GoogleString> args = WriteParamsArgs();
+    if (args.size() < 2) return 0;
+    int64 parsed = 0;
+    EXPECT_TRUE(StringToInt64(args[1], &parsed)) << args[1];
+    const uint32_t seconds = static_cast<uint32_t>(parsed);
+    if (lifetime != nullptr) *lifetime = seconds;
+    const bool by_rule = Count("daemon_html_would_store_rule_fill") > rule_fill;
+    const bool by_default =
+        Count("daemon_html_would_store_agent_default") > agent_default;
+    EXPECT_FALSE(by_rule && by_default);
+    const uint64 stamp = by_rule ? DaemonHtmlRuleFillStamp(kOwn, seconds)
+                         : by_default
+                             ? DaemonHtmlAgentDefaultStamp(kOwn, seconds)
+                             : kOwn;
+    for (const uint64 written : abi_.sidecar_stamps()) {
+      EXPECT_EQ(stamp, written) << path;
+    }
+    return stamp;
+  }
+
+  // One lookup by a new engine on config_ of an entry that records `entry`:
+  // false when none is sent (with the result's reason in *reason).
+  bool Lookup(const DaemonHtmlRequestFacts& facts, uint64 entry,
+              RecordedServeRequest* out, GoogleString* reason = nullptr) {
+    abi_.mutable_injection()->facts.entry_policy_stamp = entry;
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    const DaemonHtmlServeResult result = engine->Serve(facts, &port);
+    if (reason != nullptr) *reason = result.reason;
+    if (abi_.serve_requests().empty()) return false;
+    *out = abi_.serve_requests()[0];
+    return true;
+  }
+
+  DaemonHtmlHeaderLines WithMaxAge(uint32_t seconds) {
+    return {{"Content-Type", "text/html"},
+            {"Cache-Control",
+             StrCat("max-age=", IntegerToString(static_cast<int>(seconds)))}};
+  }
+};
+
+// A rule's default-max-age stores a page with no caching line, for an
+// anonymous request, with that lifetime: classified again with it stated,
+// recorded with no directive the origin did not send, under the rule-fill
+// stamp; whatever the virtual host's scope (the scope is decided per entry
+// at the lookup).  A page with any caching line keeps its own answer.
+TEST_F(DaemonHtmlRuleFillTest, FillStoresOnlyAPageWithNoCachingLine) {
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/blog/* default-max-age=600");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  const DaemonHtmlRequestFacts blog = Page("/blog/a");
+  Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, &blog);
+  ASSERT_EQ(4u, abi_.store_views.size());
+  EXPECT_FALSE(HasLine(abi_.store_views[0], "Cache-Control", "max-age=600"));
+  EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=600"));
+  EXPECT_TRUE(HasLine(abi_.store_views[3], "Cache-Control", "max-age=600"));
+  std::vector<GoogleString> args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 4u);
+  EXPECT_EQ("600", args[1]);
+  EXPECT_EQ(IntegerToString(kPsHtmlStoreFlagRequestAnonymous), args[2]);
+  EXPECT_EQ("0", args[3]);
+  ASSERT_EQ(1u, abi_.sidecar_writes().size());
+  for (const auto& line : abi_.sidecar_writes()[0]) {
+    EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
+  }
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 600), abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(0, Count("daemon_html_refused_no_lifetime"));
+
+  // The origin's own lifetime stands, under the request's own stamp, and
+  // is never classified again.
+  EXPECT_EQ(kOwn, StoredStamp("/blog/a", WithMaxAge(60)));
+  EXPECT_EQ(2u, abi_.store_views.size() - 4);
+  // Any caching line, a directive that refuses included: never filled.
+  const DaemonHtmlHeaderLines kRefusing[] = {
+      {{"Content-Type", "text/html"}, {"Cache-Control", "no-store"}},
+      {{"Content-Type", "text/html"}, {"Cache-Control", "private"}},
+      {{"Content-Type", "text/html"}, {"Cache-Control", "no-cache"}},
+      {{"Content-Type", "text/html"}, {"Cache-Control", "max-age=0"}},
+      {{"Content-Type", "text/html"}, {"Expires", "0"}},
+  };
+  for (const DaemonHtmlHeaderLines& lines : kRefusing) {
+    const size_t views = abi_.store_views.size();
+    EXPECT_EQ(0u, StoredStamp("/blog/a", lines)) << lines[1].second;
+    EXPECT_EQ(views + 2, abi_.store_views.size()) << lines[1].second;
+  }
+  // A refusal before the lifetime (Set-Cookie, say) is never lifted.
+  abi_.by_lifetime = false;
+  abi_.Queue(kPsHtmlStoreActionRefuse, "private");
+  abi_.Queue(kPsHtmlStoreActionRefuse, "private");
+  {
+    const size_t views = abi_.store_views.size();
+    EXPECT_EQ(0u, StoredStamp("/blog/a", {{"Content-Type", "text/html"},
+                                          {"Set-Cookie", "session=1"}}));
+    EXPECT_EQ(views + 2, abi_.store_views.size());
+  }
+  abi_.by_lifetime = true;
+  // A request with a blocking cookie, which explicit-public lets reach the
+  // library: not anonymous, never filled.
+  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
+  engine = NewEngine();
+  DaemonHtmlRequestFacts cookie = AnalyticsCookieRequest();
+  cookie.path = "/blog/a";
+  abi_.ResetHtmlCalls();
+  const size_t views = abi_.store_views.size();
+  Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, &cookie);
+  EXPECT_EQ(views + 2, abi_.store_views.size());
+  EXPECT_TRUE(abi_.sidecar_stamps().empty());
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+}
+
+// A request with credentials is never filled: an Authorization header or
+// an authenticated user, with either credentialed policy.  And a lookup
+// for such a request is never answered from a rule-filled entry, even
+// under the rule's own scope=all and a library that says serve: it is
+// refused (auth_request) before the entry is read.
+TEST_F(DaemonHtmlRuleFillTest, NeverForARequestWithCredentials) {
+  config_.path_rules = PolicyRules("/blog/* default-max-age=600,scope=all");
+  for (const int credentialed :
+       {kPsHtmlCredentialedAnonymousOnly, kPsHtmlCredentialedExplicitPublic}) {
+    config_.credentialed = credentialed;
+    for (const bool header : {true, false}) {
+      SCOPED_TRACE(StrCat(header ? "Authorization" : "authenticated user",
+                          " ", IntegerToString(credentialed)));
+      std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+      InlinePort port;
+      abi_.ResetHtmlCalls();
+      DaemonHtmlRequestFacts facts = Page("/blog/a");
+      facts.has_authorization = header;
+      facts.authenticated_user = !header;
+      std::unique_ptr<DaemonHtmlRecording> rec =
+          engine->StartRecording(facts, &port);
+      if (rec != nullptr) {
+        rec->set_status(200);
+        rec->SetOriginHeaders(kHtmlOnly);
+        rec->SetBaselineHeaders(kHtmlOnly);
+        rec->NoteStoreHeaders(kHtmlOnly);
+        rec->NoteFinalHeaders(kHtmlOnly);
+        rec->AddBody(kBody, sizeof(kBody) - 1);
+        rec->set_body_ended();
+        rec->Finish(false);
+      }
+      EXPECT_TRUE(abi_.sidecar_stamps().empty());
+      EXPECT_EQ(0, Count("daemon_html_would_store_rule_fill"));
+
+      config_.mode = DaemonHtmlMode::kServeCachedHtml;
+      abi_.mutable_injection()->wants_markdown = 0;
+      abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+      DaemonHtmlRequestFacts html = facts;
+      html.accept_lines = {"text/html"};
+      html.agent_class = 3;
+      abi_.mutable_injection()->facts.entry_policy_stamp =
+          DaemonHtmlRuleFillStamp(kOwn, 600);
+      engine = NewEngine();
+      abi_.ResetHtmlCalls();
+      const DaemonHtmlServeResult served = engine->Serve(html, &port);
+      // Refused before the entry is read, for the credentials: the library
+      // is never asked, so nothing it says can reach the client.
+      EXPECT_EQ(DaemonHtmlServeResult::kFallThrough, served.kind);
+      EXPECT_EQ("auth_request", served.reason);
+      EXPECT_TRUE(abi_.serve_requests().empty());
+      config_.mode = DaemonHtmlMode::kServeVariants;
+      abi_.mutable_injection()->wants_markdown = 1;
+      abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+    }
+  }
+}
+
+// A page with validators and no caching header, which would be stored with
+// no lifetime (and never answered), is stored with the rule's lifetime
+// instead, validators kept, under the rule-fill stamp; with
+// default-max-age=0 it is stored as before, with no lifetime.
+TEST_F(DaemonHtmlRuleFillTest, StoresAValidatorOnlyPage) {
+  config_.path_rules =
+      PolicyRules("/blog/* default-max-age=600 /news/* default-max-age=0");
+  const DaemonHtmlHeaderLines kValidated = {
+      {"Content-Type", "text/html"},
+      {"ETag", "\"v1\""},
+      {"Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT"}};
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  abi_.ResetHtmlCalls();
+  abi_.store_views.clear();
+  const DaemonHtmlRequestFacts blog = Page("/blog/a");
+  Record(engine.get(), &port, kValidated, nullptr, nullptr, &blog);
+  ASSERT_EQ(4u, abi_.store_views.size());
+  EXPECT_TRUE(HasLine(abi_.store_views[2], "Cache-Control", "max-age=600"));
+  std::vector<GoogleString> args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 4u);
+  EXPECT_EQ("600", args[1]);
+  EXPECT_EQ(IntegerToString(kPsHtmlStoreFlagRequestAnonymous |
+                            StoreAbi::kHasValidatorsBit),
+            args[2]);
+  EXPECT_EQ("0", args[3]);
+  ASSERT_EQ(1u, abi_.sidecar_writes().size());
+  EXPECT_TRUE(HasLine(abi_.sidecar_writes()[0], "ETag", "\"v1\""));
+  for (const auto& line : abi_.sidecar_writes()[0]) {
+    EXPECT_FALSE(StringCaseEqual(line.first, "Cache-Control")) << line.second;
+  }
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 600), abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_EQ(0, Count("daemon_html_would_store_validators_only"));
+
+  // default-max-age=0: kept for its validators alone, with no lifetime,
+  // under the request's own stamp.
+  abi_.ResetHtmlCalls();
+  abi_.store_views.clear();
+  const DaemonHtmlRequestFacts news = Page("/news/a");
+  Record(engine.get(), &port, kValidated, nullptr, nullptr, &news);
+  EXPECT_EQ(2u, abi_.store_views.size());
+  args = WriteParamsArgs();
+  ASSERT_GE(args.size(), 2u);
+  EXPECT_EQ("0", args[1]);
+  ASSERT_EQ(1u, abi_.sidecar_stamps().size());
+  EXPECT_EQ(kOwn, abi_.sidecar_stamps()[0]);
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_EQ(1, Count("daemon_html_would_store_validators_only"));
+}
+
+// default-max-age=0 gives the path no fill, the agent default's included,
+// and does not turn caching off: an origin lifetime is still stored.
+TEST_F(DaemonHtmlRuleFillTest, DefaultMaxAgeZeroTurnsTheAgentDefaultOff) {
+  ConfigureAgentDefault(300);
+  config_.path_rules = PolicyRules("/news/* default-max-age=0");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(GoogleString::npos, Logged().find("has no effect"));
+  const int64 absent = Count("daemon_html_refused_no_lifetime_absent");
+  EXPECT_EQ(0u, StoredStamp("/news/a", kHtmlOnly));
+  EXPECT_EQ(absent + 1, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(kOwn, 300),
+            StoredStamp("/page", kHtmlOnly));
+  uint32_t lifetime = 0;
+  EXPECT_EQ(kOwn, StoredStamp("/news/a", WithMaxAge(60), &lifetime));
+  EXPECT_EQ(60u, lifetime);
+  // An agent-default entry stored there earlier is no longer matched.
+  RecordedServeRequest sent;
+  ASSERT_TRUE(
+      Lookup(Page("/news/a"), DaemonHtmlAgentDefaultStamp(kOwn, 300), &sent));
+  EXPECT_EQ(kOwn, sent.policy_stamp);
+}
+
+// DaemonHtmlCacheMaxAge caps the fill, and the stamp records the capped
+// lifetime; with no cap the rule's own value applies, up to 86400.
+TEST_F(DaemonHtmlRuleFillTest, FillIsCappedByMaxAge) {
+  config_.path_rules =
+      PolicyRules("/blog/* default-max-age=600 /long/* default-max-age=86400");
+  config_.max_age_s = 60;
+  uint32_t lifetime = 0;
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 60),
+            StoredStamp("/blog/a", kHtmlOnly, &lifetime));
+  EXPECT_EQ(60u, lifetime);
+  EXPECT_TRUE(HasLine(abi_.store_views.back(), "Cache-Control", "max-age=60"));
+  config_.max_age_s = 0;
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 600),
+            StoredStamp("/blog/a", kHtmlOnly, &lifetime));
+  EXPECT_EQ(600u, lifetime);
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 86400),
+            StoredStamp("/long/a", kHtmlOnly, &lifetime));
+  EXPECT_EQ(86400u, lifetime);
+}
+
+// No fill where the configuration does not store: below C API 1.15, in
+// report-only (counted as an absent refusal, what it would store), with
+// AgentOptimize off; and none for a path holding ";" or a backslash, which
+// takes the virtual host's values.
+TEST_F(DaemonHtmlRuleFillTest, FillOnlyWhereItCanApply) {
+  config_.path_rules = PolicyRules("/blog/* default-max-age=600");
+  struct Case {
+    const char* what;
+    bool set_15;
+    DaemonHtmlMode mode;
+    bool agent_optimize;
+    const char* path;
+  };
+  const Case kCases[] = {
+      {"below 1.15", false, DaemonHtmlMode::kServeVariants, true, "/blog/a"},
+      {"report-only", true, DaemonHtmlMode::kReportOnly, true, "/blog/a"},
+      {"AgentOptimize off", true, DaemonHtmlMode::kServeVariants, false,
+       "/blog/a"},
+      {"a ; path", true, DaemonHtmlMode::kServeVariants, true, "/blog/a;x=1"},
+      {"a \\ path", true, DaemonHtmlMode::kServeVariants, true, "/blog/a\\b"},
+  };
+  for (const Case& c : kCases) {
+    abi_.mutable_injection()->has_set_15 = c.set_15;
+    config_.mode = c.mode;
+    config_.agent_optimize = c.agent_optimize;
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    abi_.ResetHtmlCalls();
+    const size_t views = abi_.store_views.size();
+    const DaemonHtmlRequestFacts facts = Page(c.path);
+    std::unique_ptr<DaemonHtmlRecording> rec =
+        engine->StartRecording(facts, &port);
+    if (rec != nullptr) {
+      rec->set_status(200);
+      rec->SetOriginHeaders(kHtmlOnly);
+      rec->SetBaselineHeaders(kHtmlOnly);
+      rec->NoteStoreHeaders(kHtmlOnly);
+      rec->NoteFinalHeaders(kHtmlOnly);
+      rec->AddBody(kBody, sizeof(kBody) - 1);
+      rec->set_body_ended();
+      rec->Finish(false);
+    }
+    EXPECT_LE(abi_.store_views.size(), views + 2) << c.what;
+    EXPECT_TRUE(abi_.sidecar_stamps().empty()) << c.what;
+  }
+  EXPECT_EQ(0, Count("daemon_html_would_store_rule_fill"));
+  EXPECT_LE(2, Count("daemon_html_rule_positive_ignored"));
+}
+
+// The scope a lookup sends for a rule-filled entry is the control: all only
+// when the path's rule itself says scope=all; agents under an inherited all
+// and under agents.  An entry the origin gave a lifetime takes the path's
+// resolved scope, as before.  Scope edits never change the stamp sent.
+TEST_F(DaemonHtmlRuleFillTest, ARuleFilledEntryReachesAllOnlyUnderItsRule) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->wants_markdown = 0;
+  const uint64 kFill = DaemonHtmlRuleFillStamp(kOwn, 300);
+  struct Case {
+    const char* what;
+    int vhost_scope;
+    const char* rules;
+    uint64 entry;
+    // The scope sent to an agent and to another visitor (-1: pre-gated).
+    int agent_scope;
+    int other_scope;
+  };
+  const int kAgents = kPsHtmlServeScopeAgents;
+  const int kAll = kPsHtmlServeScopeAll;
+  const Case kCases[] = {
+      {"inherited all", kAll, "/docs/* default-max-age=300", kFill, kAgents,
+       kAgents},
+      {"rule all on an all vhost", kAll,
+       "/docs/* default-max-age=300,scope=all", kFill, kAll, kAll},
+      {"rule all on an agents vhost", kAgents,
+       "/docs/* default-max-age=300,scope=all", kFill, kAll, kAll},
+      {"agents vhost", kAgents, "/docs/* default-max-age=300", kFill, kAgents,
+       -1},
+      {"rule agents on an all vhost", kAll,
+       "/docs/* default-max-age=300,scope=agents", kFill, kAgents, -1},
+      {"an origin entry, inherited all", kAll, "/docs/* default-max-age=300",
+       kOwn, kAll, kAll},
+      {"an origin entry, agents vhost", kAgents, "/docs/* default-max-age=300",
+       kOwn, kAgents, -1},
+  };
+  for (const Case& c : kCases) {
+    config_.serve_scope = c.vhost_scope;
+    config_.path_rules = PolicyRules(c.rules);
+    for (const int agent_class : {3, 0}) {
+      const int want = agent_class == 3 ? c.agent_scope : c.other_scope;
+      RecordedServeRequest sent;
+      GoogleString reason;
+      const bool looked_up =
+          Lookup(Html("/docs/a", agent_class), c.entry, &sent, &reason);
+      if (want < 0) {
+        EXPECT_FALSE(looked_up) << c.what;
+        EXPECT_EQ("scope", reason) << c.what;
+        continue;
+      }
+      ASSERT_TRUE(looked_up) << c.what << " " << agent_class;
+      EXPECT_EQ(c.entry, sent.policy_stamp) << c.what << " " << agent_class;
+      EXPECT_EQ(want, sent.serve_scope) << c.what << " " << agent_class;
+    }
+  }
+  // The Markdown lookup of a rule-filled entry follows the same rule.
+  config_.mode = DaemonHtmlMode::kServeVariants;
+  abi_.mutable_injection()->wants_markdown = 1;
+  config_.serve_scope = kAll;
+  config_.path_rules = PolicyRules("/docs/* default-max-age=300");
+  RecordedServeRequest sent;
+  ASSERT_TRUE(Lookup(Page("/docs/a"), kFill, &sent));
+  EXPECT_EQ(kFill, sent.policy_stamp);
+  EXPECT_EQ(kAgents, sent.serve_scope);
+}
+
+// An agent-default entry on a path whose rule has its own default-max-age
+// (with or without scope=all) is never matched there, and never sent the
+// scope all.
+TEST_F(DaemonHtmlRuleFillTest, AnAgentDefaultEntryUnderAFillRule) {
+  ConfigureAgentDefault(300);
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->wants_markdown = 0;
+  for (const char* rules : {"/docs/* default-max-age=300",
+                            "/docs/* default-max-age=300,scope=all"}) {
+    config_.path_rules = PolicyRules(rules);
+    RecordedServeRequest sent;
+    ASSERT_TRUE(Lookup(Html("/docs/a", 3),
+                       DaemonHtmlAgentDefaultStamp(kOwn, 300), &sent))
+        << rules;
+    EXPECT_EQ(kOwn, sent.policy_stamp) << rules;
+    EXPECT_EQ(kPsHtmlServeScopeAgents, sent.serve_scope) << rules;
+  }
+}
+
+// DaemonHtmlCacheCredentialed explicit-public: a request with a blocking
+// cookie is never answered from a rule-filled entry, even under the rule's
+// own scope=all and even if the library said serve (the engine refuses it,
+// as an invariant); an entry the origin gave a lifetime is the library's to
+// judge, as before.
+TEST_F(DaemonHtmlRuleFillTest, ACookieRequestNeverGetsARuleFilledEntry) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
+  config_.path_rules = PolicyRules("/docs/* default-max-age=300,scope=all");
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+  DaemonHtmlRequestFacts cookie = AnalyticsCookieRequest();
+  cookie.path = "/docs/a";
+  cookie.accept_lines = {"text/html"};
+  const int64 refused = Count("daemon_html_served_credentialed_refused");
+  RecordedServeRequest sent;
+  GoogleString reason;
+  ASSERT_TRUE(
+      Lookup(cookie, DaemonHtmlRuleFillStamp(kOwn, 300), &sent, &reason));
+  EXPECT_NE(0u, sent.request_flags & kPsHtmlServeRequestHasCookie);
+  EXPECT_EQ("credentialed", reason);
+  EXPECT_EQ(refused + 1, Count("daemon_html_served_credentialed_refused"));
+  // Without the cookie the same entry is answered under the rule's scope.
+  DaemonHtmlRequestFacts plain = Html("/docs/a", 0);
+  ASSERT_TRUE(
+      Lookup(plain, DaemonHtmlRuleFillStamp(kOwn, 300), &sent, &reason));
+  EXPECT_EQ(kPsHtmlServeScopeAll, sent.serve_scope);
+  EXPECT_NE("credentialed", reason);
+  // An origin entry with the cookie: the engine leaves it to the library.
+  ASSERT_TRUE(Lookup(cookie, kOwn, &sent, &reason));
+  EXPECT_NE("credentialed", reason);
+  EXPECT_EQ(refused + 1, Count("daemon_html_served_credentialed_refused"));
+}
+
+// Under explicit-public a cookie request reaches the library for an origin
+// entry; the library's cookie_request refusal is counted as an HTML
+// fall-through, not as a refused answer.
+TEST_F(DaemonHtmlRuleFillTest, ALibraryCookieRefusalIsCounted) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.credentialed = kPsHtmlCredentialedExplicitPublic;
+  config_.path_rules = PolicyRules("/docs/* default-max-age=300,scope=all");
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->cookies.cookie_class = kPsHtmlCookiesBlocking;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  abi_.mutable_injection()->verdict.reason = 3;  // cookie_request
+  DaemonHtmlRequestFacts cookie = AnalyticsCookieRequest();
+  cookie.path = "/docs/a";
+  cookie.accept_lines = {"text/html"};
+  const int64 counted = Count("daemon_html_fallthrough_cookie_request");
+  const int64 refused = Count("daemon_html_served_credentialed_refused");
+  RecordedServeRequest sent;
+  GoogleString reason;
+  ASSERT_TRUE(Lookup(cookie, kOwn, &sent, &reason));
+  EXPECT_NE(0u, sent.request_flags & kPsHtmlServeRequestHasCookie);
+  EXPECT_EQ("cookie_request", reason);
+  EXPECT_EQ(counted + 1, Count("daemon_html_fallthrough_cookie_request"));
+  EXPECT_EQ(refused, Count("daemon_html_served_credentialed_refused"));
+  EXPECT_EQ(0, Count("daemon_html_fallthrough_other"));
+}
+
+// Every fall-through the library gives for a stored page is counted exactly
+// once under daemon_html_fallthrough_: its own counter, or "other" for a
+// reason with none (a name this module does not know, or no name at all).
+TEST_F(DaemonHtmlRuleFillTest, EveryLibraryFallThroughIsCounted) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  auto total = [this] {
+    int64 sum = 0;
+    for (const char* const* r = RewriteStats::kDaemonHtmlFallthroughReasons;
+         *r != nullptr; ++r) {
+      sum += Count(StrCat("daemon_html_fallthrough_", *r).c_str());
+    }
+    return sum;
+  };
+  std::vector<GoogleString> library;
+  for (const char* name : abi_.mutable_injection()->reason_names) {
+    library.push_back(name);
+  }
+  const int kNoName = static_cast<int>(library.size());
+  for (int code = 0; code <= kNoName; ++code) {
+    abi_.mutable_injection()->verdict.reason = code;
+    const GoogleString name = code < kNoName ? library[code] : "other";
+    GoogleString counter = StrCat("daemon_html_fallthrough_", name);
+    if (stats_.FindVariable(counter) == nullptr) {
+      counter = "daemon_html_fallthrough_other";
+    }
+    const int64 before = Count(counter.c_str());
+    const int64 sum = total();
+    RecordedServeRequest sent;
+    GoogleString reason;
+    ASSERT_TRUE(Lookup(Html("/docs/a", 3), kOwn, &sent, &reason)) << name;
+    EXPECT_EQ(name, reason) << name;
+    EXPECT_EQ(before + 1, Count(counter.c_str())) << name;
+    EXPECT_EQ(sum + 1, total()) << name;
+  }
+  // Each reason the library gives on the HTML path has its own counter.
+  const char* const kHtmlPath[] = {"mode",
+                                   "auth_request",
+                                   "cookie_request",
+                                   "client_no_cache",
+                                   "needs_validation",
+                                   "stale",
+                                   "headers_not_reproducible",
+                                   "sidecar_missing",
+                                   "purged",
+                                   "absent",
+                                   "method",
+                                   "range",
+                                   "cors",
+                                   "no_transform",
+                                   "skew",
+                                   "scope",
+                                   "capped",
+                                   "conditional",
+                                   "credentialed",
+                                   "legacy_entry",
+                                   "policy_mismatch"};
+  for (const char* name : kHtmlPath) {
+    EXPECT_NE(nullptr,
+              stats_.FindVariable(StrCat("daemon_html_fallthrough_", name)))
+        << name;
+  }
+}
+
+// Auto grace gives a rule-filled entry none (its lifetime is the
+// configuration's guess), counted as a rule_fill veto; an explicit grace,
+// the rule's or the virtual host's, applies to it.
+TEST_F(DaemonHtmlRuleFillTest, AutoGraceIsZeroForARuleFilledEntry) {
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAgents;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  abi_.mutable_injection()->verdict.reason = 6;  // stale
+  const uint64 kFill = DaemonHtmlRuleFillStamp(kOwn, 300);
+  struct Case {
+    const char* what;
+    const char* rules;
+    int64 vhost_grace;
+    uint64 entry;
+    uint32_t sent;
+    int64 vetoed;
+  };
+  const Case kCases[] = {
+      {"auto, filled", "/docs/* default-max-age=300", -1, kFill, 0, 1},
+      {"auto, origin", "/docs/* default-max-age=300", -1, kOwn, 3600, 0},
+      {"rule grace, filled", "/docs/* default-max-age=300,grace=120", -1, kFill,
+       120, 0},
+      {"vhost grace, filled", "/docs/* default-max-age=300", 90, kFill, 90, 0},
+  };
+  for (const Case& c : kCases) {
+    config_.path_rules = PolicyRules(c.rules);
+    config_.grace_s = c.vhost_grace;
+    const int64 vetoed = Count("daemon_html_grace_vetoed_rule_fill");
+    RecordedServeRequest sent;
+    GoogleString reason;
+    ASSERT_TRUE(Lookup(Html("/docs/a", 3), c.entry, &sent, &reason)) << c.what;
+    EXPECT_EQ("stale", reason) << c.what;
+    EXPECT_EQ(c.entry, sent.policy_stamp) << c.what;
+    EXPECT_EQ(c.sent, sent.grace_s) << c.what;
+    EXPECT_EQ(vetoed + c.vetoed, Count("daemon_html_grace_vetoed_rule_fill"))
+        << c.what;
+  }
+  EXPECT_EQ(0, Count("daemon_html_grace_vetoed_agent_default"));
+}
+
+// Monotonicity: a response stored through a fill is also stored, with the
+// same lifetime, when the origin itself sends Cache-Control: max-age with
+// that lifetime, for any fill, cap, scope and later refusal.
+TEST_F(DaemonHtmlRuleFillTest, AFilledPageIsOneTheOriginLifetimeStores) {
+  int filled = 0;
+  for (const uint32_t fill : {1u, 60u, 600u, 86400u}) {
+    for (const uint32_t cap : {0u, 300u}) {
+      for (const char* scope : {"", ",scope=all", ",scope=agents"}) {
+        for (const char* refusal :
+             {static_cast<const char*>(nullptr), "size"}) {
+          const GoogleString rules = StrCat(
+              "/p default-max-age=", IntegerToString(static_cast<int>(fill)),
+              scope);
+          SCOPED_TRACE(StrCat(rules, " cap ",
+                              IntegerToString(static_cast<int>(cap)), " ",
+                              refusal == nullptr ? "-" : refusal));
+          config_.path_rules = PolicyRules(rules);
+          config_.max_age_s = cap;
+          abi_.refuse_with_lifetime = refusal;
+          uint32_t lifetime = 0;
+          const uint64 stamp = StoredStamp("/p", kHtmlOnly, &lifetime);
+          EXPECT_EQ(refusal == nullptr, stamp != 0);
+          if (stamp == 0) continue;
+          ++filled;
+          EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, lifetime), stamp);
+          uint32_t origin_lifetime = 0;
+          EXPECT_EQ(kOwn,
+                    StoredStamp("/p", WithMaxAge(lifetime), &origin_lifetime));
+          EXPECT_EQ(lifetime, origin_lifetime);
+        }
+      }
+    }
+  }
+  abi_.refuse_with_lifetime = nullptr;
+  EXPECT_EQ(24, filled);
+}
+
+// What a configuration change invalidates: two engines on one volume, an
+// old and a new configuration, in both directions.  An entry one stored is
+// matched by the other's lookup exactly when the other would store it with
+// the same stamp (neither serves an entry it would not store), and the rows
+// of the table say which entries are kept.
+TEST_F(DaemonHtmlRuleFillTest, ConfigurationChangesInvalidateOnlyTheFill) {
+  struct Setup {
+    const char* rules;
+    uint32_t agent_default;
+    int scope;
+    uint32_t max_age;
+    int64 grace;
+  };
+  const int kAgents = kPsHtmlServeScopeAgents;
+  const int kAll = kPsHtmlServeScopeAll;
+  struct Row {
+    const char* what;
+    Setup a;
+    Setup b;
+    // The entry stored for a page with no caching line is kept.
+    bool fill_kept;
+  };
+  const Row kRows[] = {
+      {"reorder",
+       {"/x off /blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* default-max-age=600 /x off", 0, kAgents, 3600, -1},
+       true},
+      {"pattern edit, same fill",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/b* default-max-age=600", 0, kAgents, 3600, -1},
+       true},
+      {"rule grace and scope",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* default-max-age=600,grace=60,scope=all", 0, kAgents, 3600, -1},
+       true},
+      {"vhost scope and grace",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* default-max-age=600", 0, kAll, 3600, 120},
+       true},
+      {"fill changed",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* default-max-age=300", 0, kAgents, 3600, -1},
+       false},
+      {"MaxAge changes the effective fill",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* default-max-age=600", 0, kAgents, 300, -1},
+       false},
+      {"rule removed",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"", 0, kAgents, 3600, -1},
+       false},
+      {"rule without a fill",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* grace=60", 0, kAgents, 3600, -1},
+       false},
+      {"default-max-age=0 added",
+       {"", 300, kAgents, 3600, -1},
+       {"/blog/* default-max-age=0", 300, kAgents, 3600, -1},
+       false},
+      {"scope=all added on an agents vhost",
+       {"", 300, kAgents, 3600, -1},
+       {"/blog/* scope=all", 300, kAgents, 3600, -1},
+       false},
+      {"a rule fill where the agent default was",
+       {"", 600, kAgents, 3600, -1},
+       {"/blog/* default-max-age=600", 600, kAgents, 3600, -1},
+       false},
+      {"agent default kept beside an unrelated rule",
+       {"", 300, kAgents, 3600, -1},
+       {"/other/* default-max-age=60", 300, kAgents, 3600, -1},
+       true},
+      {"off added",
+       {"/blog/* default-max-age=600", 0, kAgents, 3600, -1},
+       {"/blog/* off", 0, kAgents, 3600, -1},
+       false},
+  };
+  auto apply = [this](const Setup& setup) {
+    config_.path_rules = PolicyRules(setup.rules);
+    config_.agent_default_max_age_s = setup.agent_default;
+    config_.serve_scope = setup.scope;
+    config_.max_age_s = setup.max_age;
+    config_.grace_s = setup.grace;
+  };
+  for (const Row& row : kRows) {
+    for (const bool forward : {true, false}) {
+      const Setup& from = forward ? row.a : row.b;
+      const Setup& to = forward ? row.b : row.a;
+      const GoogleString what =
+          StrCat(row.what, forward ? " (old to new)" : " (new to old)");
+      for (const bool with_line : {false, true}) {
+        const DaemonHtmlHeaderLines lines =
+            with_line ? WithMaxAge(60) : kHtmlOnly;
+        // A page under an off rule is never stored.
+        if (StringPiece(from.rules) == "/blog/* off") continue;
+        apply(from);
+        const uint64 stored = StoredStamp("/blog/a", lines);
+        if (stored == 0) continue;
+        apply(to);
+        // An off rule on the page records nothing and looks nothing up.
+        const bool off = StringPiece(to.rules) == "/blog/* off";
+        const uint64 would_store = off ? 0 : StoredStamp("/blog/a", lines);
+        RecordedServeRequest sent;
+        GoogleString reason;
+        const bool served = Lookup(Page("/blog/a"), stored, &sent, &reason) &&
+                            sent.policy_stamp == stored;
+        const char* entry = with_line ? ", origin entry" : ", filled entry";
+        EXPECT_EQ(would_store == stored, served) << what << entry;
+        EXPECT_EQ(with_line ? !off : row.fill_kept, served) << what << entry;
+      }
+    }
+  }
+}
+
+// Breaker-capped modes with a fill: a content trip while a page is being
+// recorded stores nothing (the page is only reported); after a hit-path
+// trip only the Markdown copy of a filled page is answered.
+TEST_F(DaemonHtmlRuleFillTest, FillUnderABreakerTrip) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.path_rules = PolicyRules("/page default-max-age=300");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  abi_.ResetHtmlCalls();
+  std::unique_ptr<DaemonHtmlRecording> rec =
+      engine->StartRecording(Page("/page"), &port);
+  ASSERT_NE(nullptr, rec);
+  rec->set_status(200);
+  rec->SetOriginHeaders(kHtmlOnly);
+  rec->SetBaselineHeaders(kHtmlOnly);
+  rec->NoteStoreHeaders(kHtmlOnly);
+  rec->NoteFinalHeaders(kHtmlOnly);
+  rec->AddBody(kBody, sizeof(kBody) - 1);
+  rec->set_body_ended();
+  // The content breaker trips: the library served an entry the credentialed
+  // check refuses (one recorded under another stamp).
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionServeHtml;
+  abi_.mutable_injection()->facts.entry_policy_stamp = 0x1234;
+  engine->Serve(Html("/other", 3), &port);
+  ASSERT_EQ(DaemonHtmlBreakerState::kContent, engine->BreakerStatus().state);
+  rec->Finish(false);
+  EXPECT_TRUE(WriteParamsArgs().empty());
+  EXPECT_TRUE(abi_.sidecar_stamps().empty());
+  EXPECT_EQ(1, Count("daemon_html_would_store_rule_fill"));
+
+  // A hit-path trip: the HTML lookup answered with a validation.
+  const uint64 kFill = DaemonHtmlRuleFillStamp(kOwn, 300);
+  engine = NewEngine();
+  abi_.mutable_injection()->facts.entry_policy_stamp = kFill;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionValidate;
+  engine->Serve(Html("/page", 3), &port);
+  ASSERT_EQ(DaemonHtmlBreakerState::kHitPath, engine->BreakerStatus().state);
+  abi_.ResetHtmlCalls();
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  engine->Serve(Html("/page", 3), &port);
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  abi_.mutable_injection()->wants_markdown = 1;
+  DaemonHtmlRequestFacts markdown = Page("/page");
+  markdown.agent_class = 3;
+  engine->Serve(markdown, &port);
+  ASSERT_FALSE(abi_.serve_requests().empty());
+  EXPECT_EQ(kFill, abi_.serve_requests()[0].policy_stamp);
+  EXPECT_EQ(kPsHtmlServeScopeAgents, abi_.serve_requests()[0].serve_scope);
+}
+
+// The shared vectors pagespeed-doctor's resolver reads: for each case that
+// states a fill, what a page with no caching line is stored with (the
+// virtual host has no agent default, so -1 stores nothing).
+TEST_F(DaemonHtmlRuleFillTest, SharedVectorsFill) {
+  std::ifstream in(
+      StrCat(GTestSrcDir(), "/test/system/daemon_html/policy_rule_vectors.json")
+          .c_str(),
+      std::ios::binary);
+  ASSERT_TRUE(in.good());
+  Json::Value root;
+  Json::CharReaderBuilder builder;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(builder, in, &root, &errors)) << errors;
+  config_.max_age_s = 0;
+  int cases = 0;
+  for (const Json::Value& set : root["sets"]) {
+    if (!set.isMember("vhost")) continue;
+    config_.serve_scope = set["vhost"]["scope"].asString() == "all"
+                              ? kPsHtmlServeScopeAll
+                              : kPsHtmlServeScopeAgents;
+    GoogleString stored;
+    for (const Json::Value& rule : set["rules"]) {
+      StrAppend(&stored, stored.empty() ? "" : " ", rule[0].asString(), " ",
+                rule[1].asString());
+    }
+    config_.path_rules = PolicyRules(stored);
+    for (const Json::Value& c : set["cases"]) {
+      if (!c.isMember("fill")) continue;
+      ++cases;
+      const GoogleString path = c["path"].asString();
+      const int64 fill = c["fill"].asInt64();
+      uint32_t lifetime = 0;
+      const uint64 stamp = StoredStamp(path.c_str(), kHtmlOnly, &lifetime);
+      if (fill <= 0) {
+        EXPECT_EQ(0u, stamp) << stored << " " << path;
+        continue;
+      }
+      EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, static_cast<uint32_t>(fill)),
+                stamp)
+          << stored << " " << path;
+      EXPECT_EQ(static_cast<uint32_t>(fill), lifetime) << stored << " " << path;
+    }
+  }
+  EXPECT_GE(cases, 6);
+}
+
+// The agent default is said to have no effect where no path can use it: a
+// rule's own default-max-age replaces it on that rule's paths.
+TEST_F(DaemonHtmlRuleFillTest, AgentDefaultIgnoredWhereEveryRuleFills) {
+  ConfigureAgentDefault(300);
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/docs/* scope=agents,default-max-age=60");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_NE(GoogleString::npos,
+            Logged().find("applies only where the resolved scope is agents"));
+  // On an agents virtual host it still applies to the other paths.
+  config_.serve_scope = kPsHtmlServeScopeAgents;
+  const size_t mark = Logged().size();
+  engine = NewEngine();
+  EXPECT_EQ(GoogleString::npos, Logged().substr(mark).find("has no effect"));
+  EXPECT_EQ(DaemonHtmlRuleFillStamp(kOwn, 60),
+            StoredStamp("/docs/a", kHtmlOnly));
+  EXPECT_EQ(DaemonHtmlAgentDefaultStamp(kOwn, 300),
+            StoredStamp("/page", kHtmlOnly));
+}
+
 TEST(DaemonHtmlRuleLogValueTest, IndexDecimalIdZeroPadded) {
   EXPECT_EQ("0:00000000", DaemonHtmlRuleLogValue(0, 0));
   EXPECT_EQ("12:0000abcd", DaemonHtmlRuleLogValue(12, 0xabcd));

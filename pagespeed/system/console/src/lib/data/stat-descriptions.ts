@@ -60,6 +60,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Would-store responses that forbid transformation, so the optimizer would not be told about them. Inside the would-store count.",
   daemon_html_would_store_agent_default:
     "Pages judged storable (not entries written) only through the agents-only default lifetime (DaemonHtmlCacheAgentDefaultMaxAge): neither the origin nor the server configuration sent a caching header. Inside the would-store count.",
+  daemon_html_would_store_rule_fill:
+    "Pages judged storable (not entries written) only through a DaemonHtmlCachePolicy rule's default-max-age: no caching header was sent. Answered to agents only unless the rule itself says scope=all. Inside the would-store count.",
   daemon_html_would_store_validators_only:
     "Pages judged storable with no lifetime, kept only for their ETag or Last-Modified with no caching header, so never answered from. The agents-only default lifetime stores these for agents instead. Inside the would-store count.",
   daemon_html_would_store_bytes:
@@ -146,7 +148,7 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   daemon_html_removed_rule_off:
     "Stored copies removed because a DaemonHtmlCachePolicy off rule now covers their path, at the first plain request for each. Counted as removed too.",
   daemon_html_rule_positive_ignored:
-    "Responses whose path a DaemonHtmlCachePolicy rule with grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's grace and scope applied instead. An off rule still applies to such paths.",
+    "Responses whose path a DaemonHtmlCachePolicy rule with default-max-age=, grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's values applied instead. An off rule still applies to such paths.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
   daemon_html_epoch_read_failed:
@@ -186,6 +188,8 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Lookups of a page past its lifetime that got no grace window because the request carried a cookie that keeps it from the cache.",
   daemon_html_grace_vetoed_agent_default:
     "Lookups of a page past its lifetime that got no grace window because the page was stored under DaemonHtmlCacheAgentDefaultMaxAge, which gets no automatic grace.",
+  daemon_html_grace_vetoed_rule_fill:
+    "Lookups of a page past its lifetime that got no grace window because the page was stored under a DaemonHtmlCachePolicy rule's default-max-age, which gets no automatic grace.",
   daemon_html_grace_vetoed_unparsed:
     "Lookups of a page past its lifetime that got no grace window because its stored header block predates C API 1.15 (no policy stamp); it gets grace once stored again.",
   daemon_html_serve_unavailable:
@@ -262,10 +266,44 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests whose stored page could have been answered but went to the origin, because the module's HTML rewriter is not in the request's filter chain under its own name (Apache).",
   daemon_html_fallthrough_path:
     "Requests that fell through to the origin page because of the request path's form, or the stored page's.",
+  daemon_html_fallthrough_serve_queue_full:
+    "Requests whose stored page was not read because the server had no room to queue the read off its event thread (nginx); the request went to the origin.",
   daemon_html_fallthrough_rule_off:
     "Requests not looked up because a DaemonHtmlCachePolicy off rule covers the path (Markdown and HTML requests).",
   daemon_html_fallthrough_rule_noncanonical:
     "Requests not looked up because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form.",
+  daemon_html_fallthrough_mode:
+    "Expected to stay at zero: in serve-cached-html, the optimizer library did not read a lookup of the stored page (an HTML request, or a Markdown request falling back to it) as one although the module did.",
+  daemon_html_fallthrough_auth_request:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request carried credentials.",
+  daemon_html_fallthrough_cookie_request:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request carried a cookie and the stored page was not marked shareable (under the explicit-public credential policy).",
+  daemon_html_fallthrough_client_no_cache:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the client asked for no cached answer.",
+  daemon_html_fallthrough_needs_validation:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page must be checked with the origin first.",
+  daemon_html_fallthrough_stale:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page is past its lifetime and no grace window applies.",
+  daemon_html_fallthrough_headers_not_reproducible:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the saved response headers could not be reproduced.",
+  daemon_html_fallthrough_sidecar_missing:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the saved response headers are missing.",
+  daemon_html_fallthrough_purged:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page was purged.",
+  daemon_html_fallthrough_absent:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because nothing is stored for the URL (a miss).",
+  daemon_html_fallthrough_method:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request method is not served (not GET or HEAD).",
+  daemon_html_fallthrough_range:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request has a Range or If-Range header.",
+  daemon_html_fallthrough_cors:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request is a cross-origin (Origin) request.",
+  daemon_html_fallthrough_no_transform:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the request forbids transformation (no-transform).",
+  daemon_html_fallthrough_skew:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin because the stored page's time lies more than 5 seconds after the request's (a clock step).",
+  daemon_html_fallthrough_other:
+    "Lookups of the stored page in serve-cached-html (HTML requests, and Markdown requests that fall back to it) that went to the origin for a reason the optimizer library gave and this module has no counter for. Expected to stay at zero.",
   daemon_html_would_fallthrough_fresh:
     "Shadow sample: sampled requests that would have fallen through to the origin page for the reason fresh, had the scope admitted them. Nothing was served because of it.",
   daemon_html_would_fallthrough_mode:

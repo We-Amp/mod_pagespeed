@@ -546,9 +546,11 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyBothForms) {
   IisRewriteOptions rwo(nullptr);
   ParseAndGetConfig(
       "pagespeed DaemonHtmlCachePolicy /Cart* off\n"
-      "DaemonHtmlCachePolicy /account/* off\n",
+      "DaemonHtmlCachePolicy /account/* off\n"
+      "pagespeed DaemonHtmlCachePolicy /blog/* grace=60,default-max-age=600\n",
       "", &rwo);
-  EXPECT_EQ("/cart* off /account/* off", rwo.daemon_html_cache_policy());
+  EXPECT_EQ("/cart* off /account/* off /blog/* default-max-age=600,grace=60",
+            rwo.daemon_html_cache_policy());
   EXPECT_EQ("", rwo.daemon_html_cache_policy_refused());
 }
 
@@ -558,7 +560,7 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalSticks) {
   for (const char* line : {
            "pagespeed DaemonHtmlCachePolicy /cart* of\n",
            "pagespeed DaemonHtmlCachePolicy /cart* off extra\n",
-           "pagespeed DaemonHtmlCachePolicy /cart* default-max-age=600\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* default-max-age=86401\n",
            "DaemonHtmlCachePolicy /cart?x off\n",
        }) {
     IisRewriteOptions rwo(nullptr);
@@ -606,6 +608,8 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyUnreadLineRefusesTheSite) {
            "DaemonHtmlCachePolicy:/cart* off\n",
            "daemonhtmlcachepolicy:/cart* off\n",
            "pagespeed DaemonHtmlCachePolicy:/cart* off\n",
+           "ModPagespeedDaemonHtmlCachePolicy:/cart* off\n",
+           "modpagespeeddaemonhtmlcachepolicy:/cart* off\n",
        }) {
     IisRewriteOptions rwo(nullptr);
     ParseAndGetConfig(text, "", &rwo);
@@ -615,6 +619,9 @@ TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyUnreadLineRefusesTheSite) {
            "  # DaemonHtmlCachePolicy /cart* off\n",
            "# DaemonHtmlCachePolicy /cart* off\n",
            "pagespeed DaemonHtmlCachePolicy /cart* grace=60,scope=all\n",
+           "ModPagespeedDaemonHtmlCachePolicy /cart* default-max-age=0\n",
+           // A match line on some other header is not a rule.
+           "ModPagespeedHeader:/cart*\npagespeed EnableFilters combine_css\n",
        }) {
     IisRewriteOptions rwo(nullptr);
     ParseAndGetConfig(text, "", &rwo);

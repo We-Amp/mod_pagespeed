@@ -1607,6 +1607,10 @@ class NginxProvider(conf.Provider):
         """The serve-cached-html knobs, the server's own body filters and
         compression, and the rewriter the adversarial origin's rows run."""
         lines: List[str] = []
+        if "policy_rules" in vhost:
+            lines += [f"pagespeed DaemonHtmlCachePolicy {line};"
+                      for line in vhost["policy_rules"]]
+            applied.add("policy_rules")
         directives = (("serve_scope", "DaemonHtmlCacheServeScope", str),
                       ("max_age_s", "DaemonHtmlCacheMaxAge", int),
                       ("grace_s", "DaemonHtmlCacheGrace", int),
@@ -1922,6 +1926,17 @@ http {{
             return os.path.getsize(os.path.join(inst.root, "logs", "error.log"))
         except OSError:
             return 0
+
+    def decision_lines(self) -> List[str]:
+        out: List[str] = []
+        for inst in self.instances.values():
+            d = os.path.join(inst.root, "logs", "daemon-html")
+            for dirpath, _, files in os.walk(d):
+                for name in sorted(files):
+                    if name.endswith(".jsonl"):
+                        with open(os.path.join(dirpath, name), errors="replace") as f:
+                            out += f.read().splitlines()
+        return out
 
     def log_lines(self) -> List[str]:
         out: List[str] = []
