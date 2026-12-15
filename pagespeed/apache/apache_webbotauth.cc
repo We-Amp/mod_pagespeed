@@ -41,26 +41,21 @@ apr_status_t DestroyOutcome(void* data) {
   return APR_SUCCESS;
 }
 
-// `value` without empty list members at either end. httpd joins repeated
-// lines of a field with ", " even when one is empty, so an empty first line
-// leaves a leading ", ": RFC 9110 section 5.6.1 has a recipient ignore
-// such members, and the service joins the lines of other ports the same way.
-StringPiece TrimEmptyListMembers(StringPiece value) {
-  auto empty_member_char = [](char c) {
-    return c == ',' || c == ' ' || c == '\t';
-  };
-  while (!value.empty() && empty_member_char(value.front())) {
-    value.remove_prefix(1);
-  }
-  while (!value.empty() && empty_member_char(value.back())) {
-    value.remove_suffix(1);
+// `value` as the service's join of the lines would read on nginx. httpd
+// joins repeated lines of a field with ", " even when one is empty; the
+// service's join skips empty lines before the first non-empty one and keeps
+// every later separator. So only the ", " an empty leading line left is
+// dropped; a trailing one stays, as it does on nginx.
+StringPiece DropEmptyLeadingLines(StringPiece value) {
+  while (value.size() >= 2 && value[0] == ',' && value[1] == ' ') {
+    value.remove_prefix(2);
   }
   return value;
 }
 
 // Calls `fn` with the value of every line of `name` (ASCII
-// case-insensitive), in table order, without empty list members at either
-// end, until it returns false.
+// case-insensitive), in table order, without the separators of empty
+// leading lines, until it returns false.
 template <typename Fn>
 void ForEachLine(const apr_table_t* table, StringPiece name, Fn fn) {
   if (table == nullptr) return;
@@ -74,7 +69,7 @@ void ForEachLine(const apr_table_t* table, StringPiece name, Fn fn) {
     }
     if (!fn(entries[i].val == nullptr
                 ? StringPiece()
-                : TrimEmptyListMembers(StringPiece(entries[i].val)))) {
+                : DropEmptyLeadingLines(StringPiece(entries[i].val)))) {
       return;
     }
   }
@@ -281,13 +276,23 @@ void ApacheWebBotAuthWarnUnsupported(
 
 bool ApacheWebBotAuthMapCounter(const GoogleString& path,
                                 MessageHandler* handler) {
-  if (WebBotAuthService::counter_store() != nullptr || path.empty()) {
+  // The path the current mapping is of. A configuration pass with the same
+  // path keeps it; one with another path (a graceful restart that changed
+  // it) maps the new file and unmaps the old one in this parent process.
+  // Children of the earlier generation keep their own copy of the mapping.
+  static GoogleString* const mapped_path = new GoogleString;
+  webbotauth::WebBotAuthCounterStats* old = WebBotAuthService::counter_store();
+  if (path.empty() || (old != nullptr && path == *mapped_path)) {
     return true;
   }
   webbotauth::WebBotAuthCounterStats* store =
       webbotauth::OpenOrCreateWebBotAuthCounter(
           std::string(path.data(), path.size()));
   WebBotAuthService::SetCounterStore(store);
+  *mapped_path = store == nullptr ? GoogleString() : path;
+  if (old != nullptr) {
+    webbotauth::CloseWebBotAuthCounter(old);
+  }
   if (store == nullptr) {
     handler->Message(kWarning,
                      "web-bot-auth counter file could not be mapped (\"%s\"); "

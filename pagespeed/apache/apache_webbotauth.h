@@ -41,8 +41,8 @@ extern const char kApacheVerifiedBotEnv[];
 
 // The request's header table as the service's HeaderView. httpd keeps the
 // fields in the order it read them and joins repeated lines of one field
-// with ", ", as RFC 9110 reads them; empty list members at either end of a
-// value are dropped.
+// with ", ", as RFC 9110 reads them; the separators empty leading lines
+// leave are dropped, so the service reads what it reads on nginx.
 class ApacheWebBotAuthHeaderView : public webbotauth::HeaderView {
  public:
   explicit ApacheWebBotAuthHeaderView(const apr_table_t* table)
@@ -114,9 +114,11 @@ void ApacheWebBotAuthWarnUnsupported(
     const std::vector<const SystemRewriteOptions*>& options,
     MessageHandler* handler);
 
-// Maps the counter file at `path` once, in the parent before children
-// start. Idempotent; a later configuration pass keeps the mapping. Returns
-// false, after logging a warning, when the file cannot be mapped.
+// Maps the counter file at `path` in the parent before children start.
+// A later configuration pass with the same path keeps the mapping; one with
+// another path replaces it and unmaps the old one. Returns false, after
+// logging a warning, when the file cannot be mapped (nothing is counted
+// then).
 bool ApacheWebBotAuthMapCounter(const GoogleString& path,
                                 MessageHandler* handler);
 

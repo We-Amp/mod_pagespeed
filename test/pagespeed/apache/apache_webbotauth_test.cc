@@ -17,6 +17,7 @@
 #include "apr_pools.h"    // NOLINT
 #include "apr_strings.h"  // NOLINT
 #include "apr_tables.h"   // NOLINT
+#include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
@@ -137,7 +138,9 @@ TEST_F(ApacheWebBotAuthTest, RawAuthorityAndWirePath) {
   EXPECT_EQ("", ApacheWebBotAuthRawAuthority("/x", nullptr));
 }
 
-TEST_F(ApacheWebBotAuthTest, HeaderViewDropsEmptyMembersAtTheEnds) {
+// The view reads what the service's join reads on nginx: empty leading
+// lines are skipped, every later separator stays.
+TEST_F(ApacheWebBotAuthTest, HeaderViewReadsLikeTheJoinOnNginx) {
   request_rec r;
   memset(&r, 0, sizeof(r));
   MockApache::PrepareRequest(&r);
@@ -145,6 +148,9 @@ TEST_F(ApacheWebBotAuthTest, HeaderViewDropsEmptyMembersAtTheEnds) {
   apr_table_add(r.headers_in, "signature-input", "sig1=()");
   apr_table_add(r.headers_in, "Signature", "");
   apr_table_add(r.headers_in, "Signature", "");
+  apr_table_add(r.headers_in, "Signature-Agent", "\"a\"");
+  apr_table_add(r.headers_in, "Signature-Agent", "");
+  apr_table_add(r.headers_in, "X-One", ",x,");
   apr_table_compress(r.headers_in, APR_OVERLAP_TABLES_MERGE);
   ApacheWebBotAuthHeaderView view(r.headers_in);
   EXPECT_TRUE(view.HasNonEmpty("SIGNATURE-INPUT"));
@@ -154,7 +160,47 @@ TEST_F(ApacheWebBotAuthTest, HeaderViewDropsEmptyMembersAtTheEnds) {
   view.Collect("Signature-Input", &lines);
   ASSERT_EQ(1u, lines.size());
   EXPECT_EQ("sig1=()", lines[0]);
+  // A trailing empty line keeps its separator, as the join does on nginx
+  // ("\"a\"" then "" joins to "\"a\", ").
+  lines.clear();
+  view.Collect("Signature-Agent", &lines);
+  ASSERT_EQ(1u, lines.size());
+  EXPECT_EQ("\"a\", ", lines[0]);
+  // A single line is passed as sent.
+  lines.clear();
+  view.Collect("X-One", &lines);
+  ASSERT_EQ(1u, lines.size());
+  EXPECT_EQ(",x,", lines[0]);
   MockApache::CleanupRequest(&r);
+}
+
+// A configuration pass with the same counter path keeps the mapping; one
+// with another path maps the new file instead.
+TEST_F(ApacheWebBotAuthTest, CounterMappingFollowsThePath) {
+  NullMessageHandler handler;
+  const GoogleString a = StrCat(GTestTempDir(), "/apache_wba_counter_a");
+  const GoogleString b = StrCat(GTestTempDir(), "/apache_wba_counter_b");
+  std::remove(a.c_str());
+  std::remove(b.c_str());
+  ASSERT_TRUE(ApacheWebBotAuthMapCounter(a, &handler));
+  webbotauth::WebBotAuthCounterStats* first =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, first);
+  ASSERT_TRUE(ApacheWebBotAuthMapCounter(a, &handler));
+  EXPECT_EQ(first, WebBotAuthService::counter_store());
+  ASSERT_TRUE(ApacheWebBotAuthMapCounter(b, &handler));
+  webbotauth::WebBotAuthCounterStats* second =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, second);
+  webbotauth::RecordWebBotAuthOtherSignature(second);
+  ASSERT_TRUE(ApacheWebBotAuthMapCounter(a, &handler));
+  webbotauth::WebBotAuthCounterStats* third =
+      WebBotAuthService::counter_store();
+  ASSERT_NE(nullptr, third);
+  // The file at `a`, not `b`: its count did not move.
+  EXPECT_EQ(0u, third->other_total);
+  WebBotAuthService::SetCounterStore(nullptr);
+  webbotauth::CloseWebBotAuthCounter(third);
 }
 
 // The client request is classified and counted once. An internal redirect

@@ -22,6 +22,7 @@ Auth off is unchanged.
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import time
@@ -221,6 +222,46 @@ class TestWebBotAuthApache:
         if deltas is not None:
             assert deltas == {"web_bot_auth_verified_signed_requests": 1,
                               "daemon_html_agent_class_c1": 1}
+
+    def test_an_error_document_carries_the_client_verdict(self):
+        # httpd answers a missing page with the local ErrorDocument, an
+        # internal redirect of its own: it carries the client request's
+        # verdict, counted once, and an unsigned client's is "human".
+        def fetch(headers):
+            return _site(ON_HOST).get(f"/webbotauth/missing.html?wba={time.time()}",
+                                      headers=dict(headers, **{"User-Agent": "TestBot/1.0"}))
+        response, deltas = _counted(lambda: fetch(signed_headers(ON_HOST)))
+        assert response.status == 404
+        assert "probe" in response.text
+        assert _verdict(response) == VERIFIED
+        if deltas is not None:
+            assert deltas["web_bot_auth_verified_signed_requests"] == 1
+        unsigned = fetch({})
+        assert unsigned.status == 404
+        assert _verdict(unsigned) == "human"
+
+    def test_each_request_on_a_kept_alive_connection_has_its_own_verdict(self):
+        conn = http.client.HTTPConnection(
+            "localhost", int(os.environ["PAGESPEED_SECONDARY_PORT"]), timeout=30)
+        try:
+            verdicts = []
+            sock = None
+            for headers in (signed_headers(ON_HOST), {},
+                            signed_headers(ON_HOST, tamper=True),
+                            signed_headers(ON_HOST, kid="unreg-kid", secret=KEY_UNREG)):
+                conn.request("GET", f"http://{ON_HOST}{PAGE}?wba={time.time()}",
+                             headers=dict(headers, **{"Host": ON_HOST,
+                                                      "User-Agent": "TestBot/1.0"}))
+                response = conn.getresponse()
+                response.read()
+                assert response.status == 200
+                # One connection throughout.
+                assert sock is None or conn.sock is sock
+                sock = conn.sock
+                verdicts.append(response.getheader("X-Verified-Bot"))
+            assert verdicts == [VERIFIED, "human", "unknown", "signed-agent"]
+        finally:
+            conn.close()
 
     def test_off_is_unchanged(self):
         response, deltas = _counted(

@@ -2947,6 +2947,7 @@ $wba
   <Directory "/var/www/html/webbotauth">
     RewriteEngine on
     RewriteRule ^redirect\.html\$ page.html [L]
+    ErrorDocument 404 /webbotauth/page.html
   </Directory>
 </VirtualHost>
 
