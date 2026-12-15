@@ -1400,6 +1400,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   end_tag_matched_[0] = end_tag_matched_[1] = end_tag_matched_[2] = 0;
   text_elements_before_end_tag_.clear();
   hidden_end_tag_seen_ = false;
+  token_limit_reached_ = false;
   pending_literal_text_.clear();
   pending_literal_close_.clear();
   pending_literal_close_bytes_.clear();
@@ -1766,6 +1767,7 @@ void HtmlLexer::Parse(const char* text, int size) {
                            "HTML from a token over %zu bytes is served "
                            "unoptimized",
                            kMaxTokenSize);
+      token_limit_reached_ = true;
       PassThroughFromMidToken(/*literal_element_as_text=*/true);
       PassThrough(text + i, size - i);
       return;

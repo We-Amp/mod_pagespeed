@@ -1192,5 +1192,85 @@ TEST_F(HttpFilterTest, AsyncFetchIsReleasedAfterHandleDoneReturns) {
   }
 }
 
+// An HTML response that ends with trailers is rewritten like any other: the
+// rewritten body is sent, and the trailers, held until then, follow it.
+TEST_F(HttpFilterTest, HtmlResponseWithTrailersKeepsItsBody) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  testing::MockStreamEncoderFilterCallbacks encoder_callbacks;
+  ON_CALL(encoder_callbacks, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(encoder_callbacks, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, requestHeaders())
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  std::string sent_body;
+  bool continued = false;
+  {
+    // The body goes out first; continuing then releases the held trailers.
+    ::testing::InSequence in_order;
+    EXPECT_CALL(encoder_callbacks, addEncodedData(::testing::_, false))
+        .WillOnce([&sent_body](Envoy::Buffer::Instance& data, bool) {
+          sent_body = data.toString();
+        });
+    EXPECT_CALL(encoder_callbacks, continueEncoding()).WillOnce([&continued]() {
+      continued = true;
+    });
+  }
+
+  ProxyFetchFactory proxy_fetch_factory(server_context_);
+  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, &proxy_fetch_factory);
+  filter->setDecoderFilterCallbacks(decoder_callbacks_);
+  filter->setEncoderFilterCallbacks(encoder_callbacks);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                {":path", "/page.html"},
+                                                {":authority", "example.com"}};
+  ASSERT_EQ(FilterHeadersStatus::Continue,
+            filter->decodeHeaders(request, true));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"}, {"content-type", "text/html"}};
+  ASSERT_EQ(FilterHeadersStatus::StopIteration,
+            filter->encodeHeaders(response, false));
+  Envoy::Buffer::OwnedImpl body(
+      "<html><body><p>a page with trailers</p></body></html>");
+  EXPECT_EQ(Envoy::Http::FilterDataStatus::StopIterationAndBuffer,
+            filter->encodeData(body, false));
+  Envoy::Http::TestResponseTrailerMapImpl trailers{{"x-checksum", "abc"}};
+  // The trailers are held until the rewritten body has been sent.
+  EXPECT_EQ(Envoy::Http::FilterTrailersStatus::StopIteration,
+            filter->encodeTrailers(trailers));
+
+  // The rewrite completes on a PageSpeed thread and posts the reply.
+  for (int i = 0; i < 1000 && !continued; ++i) {
+    fake_dispatcher.runAllPendingCallbacks();
+    if (!continued) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(continued);
+  EXPECT_NE(std::string::npos, sent_body.find("a page with trailers"))
+      << sent_body;
+  // Sent without a length, so an HTTP/1.1 client gets it chunked, with the
+  // trailers.
+  EXPECT_TRUE(response.getContentLengthValue().empty());
+  EXPECT_EQ("abc", trailers.get_("x-checksum"));
+  filter.reset();
+}
+
 }  // namespace
 }  // namespace net_instaweb

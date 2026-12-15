@@ -10,7 +10,11 @@
 // processed, so the fall-through first sends the origin-refreshed sentinel,
 // which makes the worker drop the URL's stale variants and rebuild them.  A
 // fallback hit is served, records nothing, and asks the worker once for the
-// variant the client's capabilities name.  What each notification carries
+// variant the client's capabilities name.  A stored original served for a
+// URL whose optimized copy has gone missing, or that has no variant at all,
+// is also served and records nothing, so it asks the worker once to write
+// the copy again, held to about once per URL per window by the process's
+// heal limiter.  What each notification carries
 // (the sentinel mask, the request's URL, the counters it moves, when it is
 // suppressed) is decided by the shared helpers and tested in
 // daemon_serve_arm_test.cc.  What is pinned here is the WIRING inside
@@ -41,6 +45,7 @@ namespace {
 
 const char kRefreshNotify[] = "DaemonServeOriginRefreshedNotify(";
 const char kFallbackRenotify[] = "DaemonServeFallbackRenotify(";
+const char kLostCopyNotify[] = "DaemonServeLostCopyNotify(";
 
 GoogleString ReadStrippedSource(const GoogleString& file_name) {
   StdioFileSystem file_system;
@@ -229,12 +234,67 @@ TEST_F(IisDaemonServeNotifyPinTest, TheDeclinesBeforeTheServeNotifyNothing) {
   for (const GoogleString* part : {&before, &between}) {
     EXPECT_EQ(GoogleString::npos, part->find(kRefreshNotify)) << *part;
     EXPECT_EQ(GoogleString::npos, part->find(kFallbackRenotify)) << *part;
+    EXPECT_EQ(GoogleString::npos, part->find(kLostCopyNotify)) << *part;
     EXPECT_EQ(GoogleString::npos, part->find("NotifyWorker(")) << *part;
   }
   // One configuration computed per notification, and only for them.
-  EXPECT_EQ(2, CountSubstring(body_, "OptionContext::Compute("))
-      << "the refresh and fallback notifications each name the request's "
-         "configuration exactly once";
+  EXPECT_EQ(3, CountSubstring(body_, "OptionContext::Compute("))
+      << "the refresh, fallback and lost-copy notifications each name the "
+         "request's configuration exactly once";
+}
+
+TEST_F(IisDaemonServeNotifyPinTest, TheReaderLooksForALostCopyUnderALimiter) {
+  // Without a limiter the arm never flags a lost copy or an original-only
+  // entry, and the ask below would never fire.  The limiter is the process's
+  // own, shared with the HTML engine, set before the reader decides.
+  const GoogleString set_limiter =
+      "reader->set_heal_notify_limiter(ProcessDaemonHealNotifyLimiter());";
+  const size_t limiter = body_.find(set_limiter);
+  ASSERT_NE(GoogleString::npos, limiter)
+      << "the serve reader has no heal limiter; a lost optimized copy is "
+         "served as the original until it expires, and never asked for";
+  const size_t decided = body_.find("reader->Serve(serve_request,");
+  ASSERT_NE(GoogleString::npos, decided);
+  EXPECT_LT(limiter, decided);
+  EXPECT_EQ(1, CountSubstring(body_, set_limiter));
+}
+
+TEST_F(IisDaemonServeNotifyPinTest, ALostCopyIsAskedForOnceAfterTheServe) {
+  const size_t gate = body_.find(
+      "if(decision.lost_optimized_copy||decision.renotify_original_only){",
+      served_);
+  ASSERT_NE(GoogleString::npos, gate)
+      << "the lost-copy ask is no longer conditioned on the arm's detection "
+         "(a lost optimized copy or an original-only entry), or no longer "
+         "follows the serve";
+  const size_t context = body_.find(
+      "OptionContext::Compute(*options,&option_context,&option_signature)=="
+      "OptionContextStatus::kOk",
+      gate);
+  ASSERT_NE(GoogleString::npos, context)
+      << "the lost-copy ask would go out without naming the request's "
+         "configuration";
+  const size_t notify = body_.find(
+      "DaemonServeLostCopyNotify(*adapter->abi(),adapter->socket_path(),"
+      "serve_request,decision,option_context,option_signature,stats->ipro_"
+      "daemon_heal_notified(),stats->ipro_daemon_heal_notify_failed());",
+      context);
+  ASSERT_NE(GoogleString::npos, notify)
+      << "a lost optimized copy is no longer asked for, for the decided "
+         "request and counted on the heal counters";
+  EXPECT_LT(gate, context);
+  EXPECT_LT(context, notify);
+  EXPECT_EQ(1, CountSubstring(body_, kLostCopyNotify));
+  EXPECT_EQ(1, CountSubstring(source_, kLostCopyNotify))
+      << "the lost-copy ask has more than one call site";
+  EXPECT_EQ(GoogleString::npos, branch_.find(kLostCopyNotify))
+      << "a fall-through sends the lost-copy ask";
+  for (const char* name : {"iis_daemon_serve.cc", "iis_daemon_record.cc",
+                           "iis_daemon_html_serve.cc"}) {
+    EXPECT_EQ(GoogleString::npos,
+              ReadStrippedSource(name).find(kLostCopyNotify))
+        << name << " sends the lost-copy ask";
+  }
 }
 
 }  // namespace
