@@ -19,7 +19,16 @@
 
 #include "pagespeed/system/curl_url_async_fetcher.h"
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#endif
+
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -35,6 +44,8 @@
 #include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 
 namespace net_instaweb {
@@ -93,6 +104,28 @@ void CurlGlobalCleanup() {
   if (--g_curl_global_refcount == 0) {
     curl_global_cleanup();
   }
+}
+
+// An IPv4 address is stored v4-mapped, so both families compare as bytes.
+using IpBytes = std::array<unsigned char, 16>;
+
+// Parses a bare IPv4 or IPv6 address (no brackets) into *out.
+bool ParseIpAddress(StringPiece text, IpBytes* out) {
+  GoogleString ip(text.data(), text.size());
+  struct in_addr addr4;
+  struct in6_addr addr6;
+  out->fill(0);
+  if (inet_pton(AF_INET, ip.c_str(), &addr4) == 1) {
+    (*out)[10] = 0xff;
+    (*out)[11] = 0xff;
+    memcpy(out->data() + 12, &addr4, 4);
+    return true;
+  }
+  if (inet_pton(AF_INET6, ip.c_str(), &addr6) == 1) {
+    memcpy(out->data(), &addr6, 16);
+    return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -200,21 +233,69 @@ void CurlUrlAsyncFetcher::ShutDown() {
 void CurlUrlAsyncFetcher::Fetch(const GoogleString& url,
                                 MessageHandler* message_handler,
                                 AsyncFetch* async_fetch) {
-  StartFetch(url, "" /* socket_path */, 0 /* timeout_ms */,
-             0 /* max_response_body_bytes */, message_handler, async_fetch,
-             nullptr /* timed_out */);
+  StartFetch(url, "" /* socket_path */, "" /* pinned_address */,
+             0 /* timeout_ms */, 0 /* max_response_body_bytes */,
+             message_handler, async_fetch, nullptr /* timed_out */);
 }
 
 void CurlUrlAsyncFetcher::FetchOverUnixSocket(
     const GoogleString& url, StringPiece socket_path, int64 timeout_ms,
     size_t max_response_body_bytes, MessageHandler* message_handler,
     AsyncFetch* async_fetch, bool* timed_out) {
-  StartFetch(url, socket_path, timeout_ms, max_response_body_bytes,
-             message_handler, async_fetch, timed_out);
+  StartFetch(url, socket_path, "" /* pinned_address */, timeout_ms,
+             max_response_body_bytes, message_handler, async_fetch, timed_out);
+}
+
+void CurlUrlAsyncFetcher::FetchPinned(const GoogleString& url,
+                                      StringPiece pinned_address,
+                                      int64 timeout_ms,
+                                      size_t max_response_body_bytes,
+                                      MessageHandler* message_handler,
+                                      AsyncFetch* async_fetch) {
+  // The address must be a bare IP address, and an URL that names an address
+  // itself must name this one.
+  IpBytes pinned;
+  GoogleUrl gurl(url);
+  bool ok = ParseIpAddress(pinned_address, &pinned) && gurl.IsWebValid() &&
+            gurl.SchemeIs("https");
+  if (ok) {
+    StringPiece host = gurl.Host();
+    if (host.size() > 2 && host[0] == '[' && host[host.size() - 1] == ']') {
+      host = host.substr(1, host.size() - 2);
+    }
+    IpBytes named;
+    if (ParseIpAddress(host, &named)) {
+      ok = (named == pinned);
+    }
+  }
+  if (!ok) {
+    message_handler->Message(
+        kWarning, "Pinned fetch needs an https URL and an IP address: %s",
+        url.c_str());
+    FailBeforeStart(async_fetch);
+    return;
+  }
+  StartFetch(url, "" /* socket_path */, pinned_address, timeout_ms,
+             max_response_body_bytes, message_handler, async_fetch,
+             nullptr /* timed_out */);
+}
+
+void CurlUrlAsyncFetcher::FailBeforeStart(AsyncFetch* async_fetch) {
+  async_fetch->response_headers()->set_status_code(HttpStatus::kNotFound);
+  async_fetch->HeadersComplete();
+  async_fetch->Done(false);
+  if (failure_count_ != nullptr) {
+    failure_count_->Add(1);
+  }
+  if (ultimate_failure_ != nullptr) {
+    ultimate_failure_->Add(1);
+  }
 }
 
 void CurlUrlAsyncFetcher::StartFetch(const GoogleString& url,
-                                     StringPiece socket_path, int64 timeout_ms,
+                                     StringPiece socket_path,
+                                     StringPiece pinned_address,
+                                     int64 timeout_ms,
                                      size_t max_response_body_bytes,
                                      MessageHandler* message_handler,
                                      AsyncFetch* async_fetch, bool* timed_out) {
@@ -226,19 +307,13 @@ void CurlUrlAsyncFetcher::StartFetch(const GoogleString& url,
     return;
   }
 
-  // Reject HTTPS URLs when HTTPS is not enabled
-  if (!allow_https() && StringCaseStartsWith(url, "https:")) {
+  // Reject HTTPS URLs when HTTPS is not enabled.  A pinned fetch is https
+  // with full verification by its own rule, so the setting does not apply.
+  if (pinned_address.empty() && !allow_https() &&
+      StringCaseStartsWith(url, "https:")) {
     message_handler->Message(
         kWarning, "HTTPS fetching is disabled, cannot fetch: %s", url.c_str());
-    async_fetch->response_headers()->set_status_code(HttpStatus::kNotFound);
-    async_fetch->HeadersComplete();
-    async_fetch->Done(false);
-    if (failure_count_ != nullptr) {
-      failure_count_->Add(1);
-    }
-    if (ultimate_failure_ != nullptr) {
-      ultimate_failure_->Add(1);
-    }
+    FailBeforeStart(async_fetch);
     return;
   }
 
@@ -248,6 +323,9 @@ void CurlUrlAsyncFetcher::StartFetch(const GoogleString& url,
       new CurlFetch(url, async_fetch, message_handler, timer_);
   if (!socket_path.empty()) {
     curl_fetch->set_unix_socket_path(socket_path);
+  }
+  if (!pinned_address.empty()) {
+    curl_fetch->set_pinned_address(pinned_address);
   }
   curl_fetch->set_timed_out_flag(timed_out);
   if (timeout_ms > 0) {

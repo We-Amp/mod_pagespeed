@@ -92,6 +92,22 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
                            MessageHandler* message_handler,
                            AsyncFetch* async_fetch, bool* timed_out = nullptr);
 
+  // Fetches the https `url` over a connection to `pinned_address` (an IPv4
+  // or IPv6 address, without brackets) instead of an address looked up for
+  // the URL's host.  The host name in the URL is still the TLS server name,
+  // and the server certificate and host name are always verified against
+  // the configured trust anchors (SetSslCertificatesDir/File, else libcurl's
+  // default store), whatever SetHttpsOptions() says.  The fetch never goes
+  // through a proxy, configured or from the environment, uses only https,
+  // does not follow redirects and opens a new connection that is not reused.
+  // `timeout_ms` and `max_response_body_bytes` (> 0) override the fetcher's
+  // defaults as in FetchOverUnixSocket().  Fails without connecting when the
+  // URL is not https, `pinned_address` is not an IP address, or the URL
+  // names an IP address other than `pinned_address`.
+  void FetchPinned(const GoogleString& url, StringPiece pinned_address,
+                   int64 timeout_ms, size_t max_response_body_bytes,
+                   MessageHandler* message_handler, AsyncFetch* async_fetch);
+
   // SSL/TLS Configuration
   void SetSslCertificatesDir(StringPiece dir);
   const GoogleString& ssl_certificates_dir() const {
@@ -205,13 +221,18 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
  private:
   friend class CurlFetch;
 
-  // Shared implementation of Fetch() and FetchOverUnixSocket().  An empty
-  // `socket_path` means a regular TCP connection; `timeout_ms` and
-  // `max_response_body_bytes` <= 0 keep the fetcher's defaults.
+  // Shared implementation of Fetch(), FetchOverUnixSocket() and
+  // FetchPinned().  An empty `socket_path` means a regular TCP connection; a
+  // non-empty `pinned_address` makes it a FetchPinned() fetch; `timeout_ms`
+  // and `max_response_body_bytes` <= 0 keep the fetcher's defaults.
   void StartFetch(const GoogleString& url, StringPiece socket_path,
-                  int64 timeout_ms, size_t max_response_body_bytes,
+                  StringPiece pinned_address, int64 timeout_ms,
+                  size_t max_response_body_bytes,
                   MessageHandler* message_handler, AsyncFetch* async_fetch,
                   bool* timed_out);
+
+  // Completes `async_fetch` as a failed fetch that never started.
+  void FailBeforeStart(AsyncFetch* async_fetch);
 
   // Frees every fetch that has finished. Called by the poll thread, and by
   // ShutDown() once that thread has been joined.

@@ -153,7 +153,17 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
   // Proxy.  Unix-domain socket connections never leave the host and never go
   // through a proxy: suppress it explicitly (not just by omission) so the
   // invariant holds regardless of libcurl version.
-  if (unix_socket_path_.empty()) {
+  if (!pinned_address_.empty()) {
+    // A pinned fetch goes straight to its address: no proxy, neither the
+    // configured one nor one from the environment.  It uses only https,
+    // follows no redirect, and uses a connection of its own.
+    curl_easy_setopt(curl_handle_, CURLOPT_PROXY, "");
+    curl_easy_setopt(curl_handle_, CURLOPT_NOPROXY, "*");
+    curl_easy_setopt(curl_handle_, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl_handle_, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl_handle_, CURLOPT_FRESH_CONNECT, 1L);
+    curl_easy_setopt(curl_handle_, CURLOPT_FORBID_REUSE, 1L);
+  } else if (unix_socket_path_.empty()) {
     if (!fetcher->proxy().empty()) {
       curl_easy_setopt(curl_handle_, CURLOPT_PROXY, fetcher->proxy().c_str());
     }
@@ -166,9 +176,12 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
   }
 
   // SSL configuration
-  if (fetcher->allow_https()) {
-    if (fetcher->allow_self_signed() ||
-        fetcher->allow_unknown_certificate_authority()) {
+  if (fetcher->allow_https() || !pinned_address_.empty()) {
+    // A pinned fetch always verifies the certificate and host name; the
+    // FetchHttps relaxations apply to other fetches only.
+    if (pinned_address_.empty() &&
+        (fetcher->allow_self_signed() ||
+         fetcher->allow_unknown_certificate_authority())) {
       curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYPEER, 0L);
     } else {
       curl_easy_setopt(curl_handle_, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -203,7 +216,8 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
         async_fetch_->request_headers()->Lookup1(HttpAttributes::kHost);
     if (host_header != nullptr && gurl.IsWebValid() && gurl.SchemeIs("https") &&
         IsIpLiteral(gurl.Host()) && fetcher->proxy().empty() &&
-        !HasEnvironmentProxy() && unix_socket_path_.empty()) {
+        !HasEnvironmentProxy() && unix_socket_path_.empty() &&
+        pinned_address_.empty()) {
       GoogleUrl tls_name(StrCat("https://", host_header, "/"));
       if (tls_name.IsWebValid() && tls_name.Host() != gurl.Host()) {
         GoogleString port = IntegerToString(gurl.EffectiveIntPort());
@@ -215,6 +229,23 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
             StrCat("https://", tls_name.Host(), ":", port, gurl.PathAndLeaf())
                 .c_str());
       }
+    }
+
+    // A pinned fetch connects to its address while the URL's host stays the
+    // TLS server name. CURLOPT_CONNECT_TO applies to this transfer only;
+    // libcurl's shared name cache is left alone.
+    if (!pinned_address_.empty()) {
+      if (!gurl.IsWebValid()) {
+        return false;
+      }
+      GoogleString port = IntegerToString(gurl.EffectiveIntPort());
+      bool v6 = pinned_address_.find(':') != GoogleString::npos;
+      GoogleString target =
+          v6 ? StrCat("[", pinned_address_, "]") : pinned_address_;
+      // An empty HOST:PORT matches this transfer's only host and port.
+      connect_to_list_ =
+          curl_slist_append(nullptr, StrCat("::", target, ":", port).c_str());
+      curl_easy_setopt(curl_handle_, CURLOPT_CONNECT_TO, connect_to_list_);
     }
   }
 
