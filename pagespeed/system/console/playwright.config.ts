@@ -23,10 +23,9 @@ export default defineConfig({
       // Against a live console: CONSOLE_LIVE_URL, default localhost:8080 (vite
       // dev or a real server). The nightly runs it against the Apache test server.
       name: "live",
-      // An allow-list: the other live specs predate the current pages (the
-      // old Messages, Statistics, Caches and Histograms selectors) and fail
-      // against a real server. Add a spec here once it passes live.
-      testMatch: /check-graphs\.spec\.ts$/,
+      // An allow-list of the specs that pass against a server; add a new live
+      // spec here once it does.
+      testMatch: /(check-graphs|check-statistics|check-caches|check-histograms-config|admin-console)\.spec\.ts$/,
       use: { browserName: "chromium", baseURL: LIVE_ORIGIN },
     },
   ],
