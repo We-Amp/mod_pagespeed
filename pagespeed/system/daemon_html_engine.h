@@ -94,6 +94,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
+#include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
 #include "pagespeed/system/daemon_markdown_reasons.h"
@@ -477,6 +478,12 @@ class DaemonHtmlPort : public DaemonHtmlBlockingRunner {
   // page again).  Apache: the note pagespeed-html-cache; nginx: the variable
   // $pagespeed_html_cache.  Never sent to the client.
   virtual void NoteHtmlCacheAnswer(const char* /*answer*/) {}
+  // Which DaemonHtmlCachePolicy rule matched this request's path, for the
+  // server's access log: "<index>:<id>" (DaemonHtmlRuleLogValue), the
+  // rule's position and a short id.  Apache: the note
+  // pagespeed-html-cache-rule; nginx: the variable $pagespeed_html_cache_rule.
+  // Not called when no rule matched.
+  virtual void NoteHtmlCacheRule(const GoogleString& /*rule*/) {}
 };
 
 // The optimizer's shared volume, through the run-time binding.
@@ -835,6 +842,10 @@ class DaemonHtmlRecording {
   // With C API 1.15: the stamp the stored page records, bound to the
   // request's target (DaemonHtmlBoundPolicyStamp).
   uint64 request_stamp_ = 0;
+  // The lifetime DaemonHtmlCacheAgentDefaultMaxAge gives this request's
+  // page, under the scope resolved for its path (AgentDefaultLifetime), or
+  // 0: decided when the recording starts.
+  uint32_t agent_default_s_ = 0;
 };
 
 // One serve, split for a server that must not block its event thread
@@ -943,6 +954,18 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // configuration (not from the engines created so far): the global purge
     // epoch is written for each of them.  Empty means `site` alone.
     std::vector<GoogleString> epoch_sites;
+    // DaemonHtmlCachePolicy (FillDaemonHtmlPathRules): the virtual host's
+    // rules, first match decides.  With any rule, a path that is not in
+    // canonical form is kept out of the cache too (rule_noncanonical).  A
+    // rule's grace= and scope= replace grace_s and serve_scope for the
+    // paths it matches (ResolvePagePolicy); every read of either goes
+    // through the request's resolved values.
+    std::vector<DaemonHtmlPathRule> path_rules;
+    // The first refused DaemonHtmlCachePolicy line and its reason, or empty
+    // (RewriteOptions::daemon_html_cache_policy_refused).  When set, the
+    // engine runs report-only whatever `mode` says, and names the gap
+    // policy_rule_refused: the rules in force are not the ones written.
+    GoogleString policy_rule_refused;
   };
 
   struct Deps {
@@ -1190,6 +1213,54 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   struct StoreVerdict;
   struct RequestPolicy;
 
+  // What the DaemonHtmlCachePolicy rules say about one request's path.
+  struct PagePolicy {
+    // The index of the rule that matched, or -1, and its id.
+    int rule = -1;
+    uint32_t rule_id = 0;
+    // "rule_off" or "rule_noncanonical" when the path is kept out of the
+    // HTML cache, nullptr otherwise.
+    const char* off_reason = nullptr;
+    // The serve scope (kPsHtmlServeScope*) and the grace (seconds, or -1
+    // for auto, resolved against serve_scope) for this path: the matched
+    // rule's grace= and scope=, else the virtual host's.  A rule that sets
+    // scope=all on a virtual host whose scope is agents widens the
+    // audience, and does not inherit the virtual host's explicit grace:
+    // its grace is its own grace=, else auto (0 under all).
+    int serve_scope = 0;
+    int64 grace_s = -1;
+    // The matched rule itself says scope=all.
+    bool rule_says_all = false;
+    // The matched rule has grace= or scope=, which this path does not get:
+    // it holds ";" or "\\" (DaemonHtmlPathRulePositiveApplies).
+    bool positive_ignored = false;
+  };
+  // Memoized per thread for the last path this engine resolved, so the
+  // lookup, the store and each decision line of one request match once.
+  PagePolicy ResolvePagePolicy(const GoogleString& path) const;
+  PagePolicy MatchPagePolicy(StringPiece path) const;
+  // The policy of a path no rule matches: the virtual host's values.
+  PagePolicy VhostPagePolicy() const;
+  // The policy of a path rule `index` matches; `positive` false for a path
+  // whose rule may only keep it out (DaemonHtmlPathRulePositiveApplies).
+  PagePolicy RulePagePolicy(int index, bool positive) const;
+  // Tells the port, for its access log, which rule matched (none: nothing).
+  static void NoteRule(const PagePolicy& page, DaemonHtmlPort* port);
+  // Counts and logs a store an off rule (or a non-canonical path) refused.
+  void NoteRuleRefused(const DaemonHtmlRequestFacts& facts,
+                       const PagePolicy& page, const char* mode);
+  // Removes the page stored for a path the rules now keep out (`reason`
+  // rule_off or rule_noncanonical), at a clean GET: the gates of
+  // MaybeRemoveOnRefusal, at most once a minute per key.
+  void RemoveForRule(const DaemonHtmlRequestFacts& facts, const char* reason,
+                     DaemonHtmlPort* port);
+  // The decision line's `rule` value for a request path: the rule that
+  // matched, only for a library whose grammar has the key; else empty.
+  GoogleString RuleLogField(const GoogleString& path) const;
+  // A plain GET nothing about the client changes the answer of: the only
+  // request whose response removes a stored page.
+  static bool CleanRequestForRemoval(const DaemonHtmlRequestFacts& facts);
+
   // The credentialed policy, the request guard and the cookie classes of one
   // request (C API 1.15 only; see RequestPolicy).
   void EvaluateRequestPolicy(const DaemonHtmlRequestFacts& facts,
@@ -1283,10 +1354,11 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   void FinishRecording(DaemonHtmlRecording* recording, bool aborted);
   bool Classify(const DaemonHtmlRecording& r, const DaemonHtmlHeaderLines& view,
                 int mode, bool body_complete, StoreVerdict* out);
-  // The lifetime DaemonHtmlCacheAgentDefaultMaxAge gives a page, capped by
-  // DaemonHtmlCacheMaxAge; 0 when it gives none in this configuration (off,
-  // the scope all, no C API 1.15 set or no policy stamp).
-  uint32_t AgentDefaultLifetime() const;
+  // The lifetime DaemonHtmlCacheAgentDefaultMaxAge gives a page whose path
+  // resolves to `serve_scope` (PagePolicy::serve_scope), capped by
+  // DaemonHtmlCacheMaxAge; 0 when it gives none (off, a resolved scope
+  // other than agents, no C API 1.15 set or no policy stamp).
+  uint32_t AgentDefaultLifetime(int serve_scope) const;
   // Logs once, from the constructor, that DaemonHtmlCacheAgentDefaultMaxAge
   // is set but gives no lifetime here, and why.
   void NoteAgentDefaultIgnored() const;
@@ -1313,23 +1385,38 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // the scope all would answer).
   uint64 ServeStamp(const RequestPolicy& policy,
                     const PsHtmlStoredFacts& stored, bool shadow) const;
+  // The serve scope a lookup sends for an entry with these stored facts:
+  // the path's resolved scope, but agents for an entry stored under the
+  // agent-default lifetime on a path whose rule says scope=all (a second
+  // barrier: ServeStamp already offers that entry's stamp only under a
+  // resolved agents scope, so the entry is a policy_mismatch there).
+  int EntryServeScope(const RequestPolicy& policy,
+                      const PsHtmlStoredFacts& stored) const;
   // Whether a lookup in this mode may be sent a grace window: one under
   // serve-cached-html, or any serving lookup with
   // Config::markdown_grace_when_serving (IIS).
   bool GraceAppliesTo(bool cached_html) const;
   // The grace window a lookup sends for an entry with these stored facts
-  // (Config::grace_s resolved): 0 without the C API 1.18 set, for a lookup
+  // (the path's resolved grace, GraceCeilingFor): 0 without the C API 1.18
+  // set, for a lookup
   // GraceAppliesTo refuses, for the shadow sample, and, under auto, for an
   // entry stored under the agent-default lifetime.
   uint32_t GraceFor(const RequestPolicy& policy,
                     const PsHtmlStoredFacts& stored, bool shadow,
                     bool cached_html) const;
-  // The longest grace window any entry of this vhost is sent: 0 without
-  // the C API 1.18 set, and 0 unless the configured mode is
-  // serve-cached-html (or a serving mode, with
-  // Config::markdown_grace_when_serving).  The unsafe-method fence and
-  // stale revocation use it.
-  uint32_t MaxGraceS() const;
+  // The grace window a path with this policy may be sent: its resolved
+  // grace (auto: 3600 under a resolved agents scope, 0 under all), capped
+  // at the option's limit; 0 without the C API 1.18 set, and 0 unless the
+  // configured mode is serve-cached-html (or a serving mode, with
+  // Config::markdown_grace_when_serving).
+  uint32_t GraceCeilingFor(const PagePolicy& page) const;
+  // The longest grace window any entry of this vhost is sent: the largest
+  // GraceCeilingFor over the virtual host's own values and every rule's,
+  // auto included under the rule's own scope.  The unsafe-method fence and
+  // stale revocation use it.  Computed once, in the constructor: the
+  // configuration and the rules do not change after it.
+  uint32_t MaxGraceS() const { return max_grace_s_; }
+  uint32_t ComputeMaxGraceS() const;
   // Counts why a lookup that found an entry past its lifetime got no grace
   // (daemon_html_grace_vetoed_<cause>), when grace was asked for.
   void CountGraceVeto(const DaemonHtmlRequestFacts& facts,
@@ -1436,9 +1523,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   bool PurgeSiteForRearm();
 
   Config config_;
+  // Tells this engine's memoized page policies from another's.
+  const uint64 policy_memo_key_;
   Deps deps_;
   DaemonHtmlPurgeOracle oracle_;
   std::unique_ptr<Counters> counters_;
+  // MaxGraceS(), set in the constructor.
+  uint32_t max_grace_s_ = 0;
   // Used when Deps::grace_leak is null.
   DaemonHtmlGraceLeak grace_leak_;
   const DaemonHtmlAgentClassCounters agent_class_counters_;
@@ -1511,9 +1602,19 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
 };
 
 // Copies the serve-cached-html settings (scope, cap, credentialed policy,
-// ignore list) from `options` into `config`.
+// ignore list) and the path rules (FillDaemonHtmlPathRules) from `options`
+// into `config`.
 void FillDaemonHtmlServeSettings(const RewriteOptions& options,
                                  DaemonHtmlEngine::Config* config);
+
+// Copies the DaemonHtmlCachePolicy rules, and the refusal of a line, from
+// `options` into `config`.  Stored rules that cannot be read again (never
+// expected: each line was checked as it was read) count as a refusal.
+void FillDaemonHtmlPathRules(const RewriteOptions& options,
+                             DaemonHtmlEngine::Config* config);
+
+// The decision-log value naming a rule: "<index>:<id as 8 hex digits>".
+GoogleString DaemonHtmlRuleLogValue(int index, uint32_t id);
 
 // A RewriteOptions::DaemonHtmlIgnoreCookieCheck backed by the optimizer
 // library under its default name, loaded for each check and released after
@@ -1565,7 +1666,10 @@ bool DaemonHtmlCacheQuiet(RewriteOptions::DaemonHtmlCacheMode mode,
 std::unique_ptr<DaemonHtmlEngine> NewDaemonHtmlEngineForPort(
     RewriteOptions::DaemonHtmlCacheMode mode, int64 max_bytes,
     const GoogleString& log_dir, const DaemonAbi* abi, Statistics* statistics,
-    Timer* timer, MessageHandler* handler, bool agent_optimize = false);
+    Timer* timer, MessageHandler* handler, bool agent_optimize = false,
+    // The configuration, for its DaemonHtmlCachePolicy rules, so that an
+    // off rule shapes the report too; none: no rules.
+    const RewriteOptions* options = nullptr);
 
 }  // namespace net_instaweb
 

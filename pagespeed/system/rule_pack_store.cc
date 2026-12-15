@@ -480,6 +480,16 @@ RulePackStatus RulePackStore::Status(const std::string& path) const {
   }
   if (entry.loaded.pack != nullptr)
     status.warnings = entry.loaded.pack->warnings;
+  // The signature verdict is kept with the copy a trust configuration
+  // accepted, not with the entry: show the key of one that verified this
+  // very pack.
+  for (const auto& slot : accepted_) {
+    if (entry.loaded.pack != nullptr && slot.first.first == canonical &&
+        slot.second.pack == entry.loaded.pack && !slot.second.key_id.empty()) {
+      status.loaded.key_id = slot.second.key_id;
+      break;
+    }
+  }
   return status;
 }
 

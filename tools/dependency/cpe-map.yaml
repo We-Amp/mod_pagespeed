@@ -15,6 +15,12 @@
 #                 the matcher appends `:*:*:...` and queries NVD by
 #                 virtualMatchString, then date-filters). Set to "N/A" for deps
 #                 with no applicable CPE in the NVD dictionary.
+#   cpe_aliases   OPTIONAL, with a real cpe. Further `cpe:2.3:a:vendor:product`
+#                 names NVD files the same library under (a project known
+#                 under several vendor names), comma-separated. cve_scan.py
+#                 queries each name, keeps each in nvd-snapshot.json, and
+#                 counts a record filed under more than one name once; the
+#                 SBOM carries a versioned cpe23Type reference for each.
 #   release_date  ISO date (YYYY-MM-DD) of the pinned version's upstream release
 #                 (or, for commit pins, the commit/branch-tag date). CVEs
 #                 published BEFORE this date are pre-fix and filtered out, which
@@ -237,7 +243,7 @@ deps:
     osv_git: "https://git.code.sf.net/p/giflib/code"
     osv_ref: "{version}"
     cpe: "cpe:2.3:a:giflib_project:giflib"     # NVD: 14 CVEs
-    release_date: "2024-02-19"                  # 5.2.2 — in-tarball source mtimes all 2024-02-19; NEWS says 5.2.2 fixes CVE-2023-48161 (2023-11-22) + CVE-2022-28506, so it postdates those. (SourceForge file-upload date 2026-03-10 is a bulk re-host, NOT the release date — do not use it.)
+    release_date: "2026-04-12"                  # 6.1.3 — in-tarball file mtimes all 2026-04-12; NEWS lists 6.1.2 (CVE-2026-23868, published 2026-03-10) before it, so it postdates that.
 
   optipng:
     osv_none: "no public git repository with release tags (releases are SourceForge tarballs), so OSV.dev cannot be queried by commit; NVD only"

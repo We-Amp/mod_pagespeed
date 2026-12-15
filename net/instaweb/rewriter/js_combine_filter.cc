@@ -870,6 +870,13 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
     return;
   }
 
+  // A script whose text is in the passed-through rest of the page is a
+  // barrier: replacing it would leave that text as page content.
+  if (driver()->IsPassedThroughElement(element)) {
+    NextCombination();
+    return;
+  }
+
   // An inline script.
   if (src == nullptr || src->DecodedValueOrNull() == nullptr) {
     NextCombination();
@@ -898,6 +905,39 @@ void JsCombineFilter::ConsiderJsForCombination(HtmlElement* element,
   if (ScriptTagScanner::HasIntegrityAttribute(element)) {
     NextCombination();
     return;
+  }
+
+  // The combined element is a bare <script>, so an attribute the browser
+  // or the page acts on would be lost. nomodule is a barrier: without it a
+  // legacy bundle runs in modern browsers too. So are crossorigin (the CORS
+  // mode of the fetch), nonce (a nonce-based CSP already stops combining
+  // above; this also covers a policy the filter has not seen) and data-*
+  // attributes, which document.currentScript.dataset readers depend on.
+  // Attributes that change nothing about how the combined code runs are
+  // ignored, so that the ids and hints common CMSes put on every script do
+  // not turn combining off.
+  static const char* const kIgnorableAttributes[] = {
+      "src",          "type",           "charset",          "language",
+      "id",           "class",          "referrerpolicy",   "fetchpriority",
+      "data-cfasync", "data-noptimize", "data-no-optimize", "data-wp-strategy",
+  };
+  for (const HtmlElement::Attribute& attr : element->attributes()) {
+    const StringPiece name = attr.name_str();
+    if (StringCaseEqual(name, "nomodule")) {
+      NextCombination();
+      return;
+    }
+    bool ignorable = false;
+    for (const char* ignorable_name : kIgnorableAttributes) {
+      if (StringCaseEqual(name, ignorable_name)) {
+        ignorable = true;
+        break;
+      }
+    }
+    if (!ignorable) {
+      NextCombination();
+      return;
+    }
   }
 
   // Now we see if policy permits us merging this element with previous ones.

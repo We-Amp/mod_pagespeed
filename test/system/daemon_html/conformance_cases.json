@@ -73308,6 +73308,409 @@
       }
     },
     {
+      "id": "live-grace-markdown-post-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a POST to its URL a Markdown copy served stale is gone; the next Markdown request gets the origin",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "origin_requests_delta": 0,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "POST",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "counter_delta": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-global-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a global purge a page served stale is a miss, never stale",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            },
+            "pre": [
+              {
+                "purge_global": {
+                  "via": "admin"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 6
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 0
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-markdown-global-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a global purge a Markdown copy served stale is gone; the next Markdown request gets the origin",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=15"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 16
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "age_at_least": 16,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_global": {
+                  "via": "admin"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 6
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-grace-fc-apache-hop-refreshes-once",
       "runners": [
         "live"
@@ -73548,7 +73951,7 @@
           {
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",
@@ -73567,13 +73970,13 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 3.5
+                  "s": 6.5
                 }
               }
             ],
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",
@@ -73596,7 +73999,7 @@
           {
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",

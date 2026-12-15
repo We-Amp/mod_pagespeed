@@ -4,7 +4,7 @@
   "scripts": { "build": "nuxt generate" },
   "dependencies": { "nuxt": "4.7.0", "vue": "3.5.46" },
   "overrides": {
-    "readdir-glob": { "minimatch": "11.0.9" },
+    "readdir-glob": { "minimatch": "11.0.10" },
     "@mapbox/node-pre-gyp": { "tar": "8.0.5" }
   }
 }

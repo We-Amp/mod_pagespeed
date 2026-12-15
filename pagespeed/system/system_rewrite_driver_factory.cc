@@ -189,6 +189,12 @@ SystemRewriteDriverFactory::AllocateAndInitSharedMemStatistics(
     // Only enable statistics logging if a log_dir() is actually specified.
     log_filename = StrCat(options.log_dir(), "/stats_log_", name);
     logging_enabled = options.statistics_logging_enabled();
+  } else if (!local && options.statistics_logging_enabled()) {
+    message_handler()->Message(
+        kWarning,
+        "StatisticsLogging is on but LogDir is not set, so no statistics "
+        "history is recorded and the console's Graphs page stays empty. Set "
+        "LogDir to a writable directory.");
   }
   SharedMemStatistics* stats = new SharedMemStatistics(
       options.statistics_logging_interval_ms(),

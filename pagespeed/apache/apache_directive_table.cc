@@ -63,6 +63,12 @@ ProcessScopeUse CheckProcessScopeUse(StringPiece directive, VHostHandling mode,
   return result;
 }
 
+const char* ConditionalDirectiveRefusal(StringPiece directive) {
+  return StringCaseEqual(directive, kModPagespeedDaemonHtmlCachePolicy)
+             ? kConditionalPolicyError
+             : nullptr;
+}
+
 bool ParseConditionalArgument(StringPiece arg, bool* for_spdy) {
   if (StringCaseEqual(arg, "spdy>")) {
     *for_spdy = true;

@@ -216,6 +216,12 @@ export const HTML_CACHE_GAPS: ReadonlyArray<HtmlCacheGap> = [
     what: "LogDir is not set, so the decision log is off",
     fix: "Set LogDir to a directory the web server user can write, for the decision log.",
   },
+  {
+    code: "policy_rule_refused",
+    severity: "blocking",
+    what: "a DaemonHtmlCachePolicy line was refused, so the HTML cache stores and serves nothing",
+    fix: "Correct or remove the refused DaemonHtmlCachePolicy line named in the server's log, then restart the web server.",
+  },
 ];
 // END SERVE GAP TABLE
 

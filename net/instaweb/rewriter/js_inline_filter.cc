@@ -215,7 +215,11 @@ void JsInlineFilter::StartElementImpl(HtmlElement* element) {
 }
 
 void JsInlineFilter::EndElementImpl(HtmlElement* element) {
-  if (should_inline_ && driver()->IsRewritable(element)) {
+  // A script whose text is in the passed-through rest of the page is not
+  // inlined: the file would go before that text, which would then run after
+  // it.
+  if (should_inline_ && driver()->IsRewritable(element) &&
+      !driver()->IsPassedThroughElement(element)) {
     DCHECK(element->keyword() == HtmlName::kScript);
     HtmlElement::Attribute* attr = element->FindAttribute(HtmlName::kSrc);
     CHECK(attr != nullptr);
