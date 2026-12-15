@@ -276,6 +276,55 @@ class SystemRewriteOptions : public RewriteOptions {
   // non-loopback admin requests; no access check consults it.
   bool public_admin_access() const { return public_admin_access_.value(); }
   bool fetch_with_gzip() const { return fetch_with_gzip_.value(); }
+
+  // Web-Bot-Auth (default off; observe-only unless
+  // WebBotAuthBotDetection is also on -- see that accessor below). Parsed on
+  // every port; read only by ports whose factory SupportsWebBotAuth().
+  bool web_bot_auth() const { return web_bot_auth_.value(); }
+  bool web_bot_auth_telemetry() const {
+    return web_bot_auth_telemetry_.value();
+  }
+  // Default off: only with this on does a verified signature feed PageSpeed's
+  // bot detection (RequestProperties::IsBot). Everything WebBotAuth does
+  // otherwise stays observe-only.
+  bool web_bot_auth_bot_detection() const {
+    return web_bot_auth_bot_detection_.value();
+  }
+  // Opt-in counter mode (experimental): "off" (default/empty) |
+  // "private" | "public". Gates the /.well-known/webbotauth-counter endpoint.
+  const GoogleString& web_bot_auth_public_counter() const {
+    return web_bot_auth_public_counter_.value();
+  }
+  const GoogleString& web_bot_auth_directory_host() const {
+    return web_bot_auth_directory_host_.value();
+  }
+  const GoogleString& web_bot_auth_verified_bots() const {
+    return web_bot_auth_verified_bots_.value();
+  }
+  // Path to a local JWKS file (the signer's published key directory, copied
+  // locally by the operator). A1 v1 verifies against this file; automatic
+  // network refresh is a follow-up.
+  const GoogleString& web_bot_auth_key_directory_file() const {
+    return web_bot_auth_key_directory_file_.value();
+  }
+  // Network warm-fetch (all default empty => off; the local-file behavior is
+  // preserved exactly when unset). The operator maps the signer's directory_host
+  // to a JWKS `Url` that a background thread fetches off-request, SSRF-guarded by
+  // the `Allowlist` of https origins; resolved keys are cached and read
+  // cache-only on the request path. Warm-fetch is active only when the url AND
+  // the allowlist AND web_bot_auth_directory_host are all non-empty.
+  const GoogleString& web_bot_auth_key_directory_url() const {
+    return web_bot_auth_key_directory_url_.value();
+  }
+  const GoogleString& web_bot_auth_key_directory_allowlist() const {
+    return web_bot_auth_key_directory_allowlist_.value();
+  }
+  const GoogleString& web_bot_auth_key_directory_refresh_sec() const {
+    return web_bot_auth_key_directory_refresh_sec_.value();
+  }
+  // True when the configuration sets any of the WebBotAuth* options, to any
+  // value.
+  bool AnyWebBotAuthOptionSet() const;
   int64 ipro_max_response_bytes() const {
     return ipro_max_response_bytes_.value();
   }
@@ -565,6 +614,19 @@ class SystemRewriteOptions : public RewriteOptions {
   // accept-encoding:gzip, even when used in a context when we want
   // cleartext.  We'll decompress as we read the content if needed.
   Option<bool> fetch_with_gzip_;
+
+  // Web-Bot-Auth options (default off / empty).
+  Option<bool> web_bot_auth_;
+  Option<bool> web_bot_auth_telemetry_;
+  Option<bool> web_bot_auth_bot_detection_;
+  Option<GoogleString> web_bot_auth_public_counter_;
+  Option<GoogleString> web_bot_auth_directory_host_;
+  Option<GoogleString> web_bot_auth_verified_bots_;
+  Option<GoogleString> web_bot_auth_key_directory_file_;
+  // Network warm-fetch options (default empty / off).
+  Option<GoogleString> web_bot_auth_key_directory_url_;
+  Option<GoogleString> web_bot_auth_key_directory_allowlist_;
+  Option<GoogleString> web_bot_auth_key_directory_refresh_sec_;
 
   static bool IsCentralControllerOption(StringPiece name);
 

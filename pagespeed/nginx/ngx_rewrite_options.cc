@@ -51,18 +51,6 @@ const char kDaemonApiSocketPath[] = "DaemonApiSocketPath";
 const char kDaemonServeStoredEncodings[] = "DaemonServeStoredEncodings";
 const char kDaemonServeHonorRequestFreshness[] =
     "DaemonServeHonorRequestFreshness";
-const char kWebBotAuth[] = "WebBotAuth";
-const char kWebBotAuthTelemetry[] = "WebBotAuthTelemetry";
-const char kWebBotAuthBotDetection[] = "WebBotAuthBotDetection";
-const char kWebBotAuthPublicCounter[] = "WebBotAuthPublicCounter";
-const char kWebBotAuthDirectoryHost[] = "WebBotAuthDirectoryHost";
-const char kWebBotAuthVerifiedBots[] = "WebBotAuthVerifiedBots";
-const char kWebBotAuthKeyDirectoryFile[] = "WebBotAuthKeyDirectoryFile";
-const char kWebBotAuthKeyDirectoryUrl[] = "WebBotAuthKeyDirectoryUrl";
-const char kWebBotAuthKeyDirectoryAllowlist[] =
-    "WebBotAuthKeyDirectoryAllowlist";
-const char kWebBotAuthKeyDirectoryRefreshSec[] =
-    "WebBotAuthKeyDirectoryRefreshSec";
 const char kRslCapEnforcement[] = "RslCapEnforcement";
 const char kRslCapKeyDirectoryFile[] = "RslCapKeyDirectoryFile";
 const char kRslCapDirectoryHost[] = "RslCapDirectoryHost";
@@ -203,98 +191,6 @@ void NgxRewriteOptions::AddProperties() {
   // the optimizer produces.
   ngx_properties_->property(ngx_properties_->size() - 1)
       ->set_do_not_use_for_signature_computation(true);
-
-  // Web-Bot-Auth (observe-only RFC 9421 verifier). All default off /
-  // empty: zero behavior change unless the operator opts in.
-  add_ngx_option(false, &NgxRewriteOptions::web_bot_auth_, "wba", kWebBotAuth,
-                 kServerScope,
-                 "Enable observe-only Web-Bot-Auth (RFC 9421) request "
-                 "classification, surfaced as $x_verified_bot. Never blocks. "
-                 "Default off.",
-                 false);
-  add_ngx_option(
-      false, &NgxRewriteOptions::web_bot_auth_telemetry_, "wbat",
-      kWebBotAuthTelemetry, kServerScope,
-      "Count verified/signed-agent requests in the opt-in "
-      "web_bot_auth_verified_signed_requests statistic (and non-web-bot-auth "
-      "signature material in web_bot_auth_other_signature_requests). "
-      "Default off.",
-      false);
-  // The one directive that lets the Web-Bot-Auth verdict change behaviour.
-  // Kept separate from WebBotAuth, and default off, because WebBotAuth shipped
-  // as observe-only: a deployment that enabled it for telemetry must not
-  // silently acquire a change in which requests beacon.
-  add_ngx_option(
-      false, &NgxRewriteOptions::web_bot_auth_bot_detection_, "wbabd",
-      kWebBotAuthBotDetection, kServerScope,
-      "Let a verified Web-Bot-Auth signature classify the request as an "
-      "automated client for PageSpeed's own bot detection, so a signed agent "
-      "is recognised even when it presents a browser user-agent. Suppresses "
-      "the measurement beacons and lazyload for that request; never blocks it. "
-      "Requires WebBotAuth. Default off (verdict stays observe-only).",
-      false);
-  // Experimental: opt-in verified-crawl counter mode. One of
-  // off (default) | private | public; gates the well-known counter endpoint
-  // /.well-known/webbotauth-counter. NON-secret; the gating bearer token is a
-  // SEPARATE secret carried via the PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN env
-  // var, NEVER a directive (a directive would land in world-readable config).
-  add_ngx_option(
-      "", &NgxRewriteOptions::web_bot_auth_public_counter_, "wbapc",
-      kWebBotAuthPublicCounter, kServerScope,
-      "Opt-in verified-crawl counter mode (experimental): off (default) | "
-      "private | public. Enabling a non-off mode publishes a discoverable "
-      "marker at /.well-known/webbotauth-counter; the exact document is gated "
-      "by the PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN env bearer token. Default "
-      "off (endpoint invisible).",
-      false);
-  add_ngx_option(
-      "", &NgxRewriteOptions::web_bot_auth_directory_host_, "wbadh",
-      kWebBotAuthDirectoryHost, kServerScope,
-      "The signer directory's host identity: the warm-fetch cache key, "
-      "paired with WebBotAuthKeyDirectoryUrl, and the name of that key "
-      "source in WebBotAuthVerifiedBots (keyid@host=name). Ignored by the "
-      "local-file static provider. Never request-derived. Default empty.",
-      false);
-  add_ngx_option("", &NgxRewriteOptions::web_bot_auth_verified_bots_, "wbavb",
-                 kWebBotAuthVerifiedBots, kServerScope,
-                 "Verified-bot registry: comma-separated keyid=name pairs. "
-                 "With both WebBotAuthKeyDirectoryFile and "
-                 "WebBotAuthKeyDirectoryUrl configured, a name is applied "
-                 "only when keyid is the key's JWK thumbprint or the entry "
-                 "names its key source: keyid@file=name or "
-                 "keyid@<WebBotAuthDirectoryHost>=name.",
-                 false);
-  add_ngx_option("", &NgxRewriteOptions::web_bot_auth_key_directory_file_,
-                 "wbakdf", kWebBotAuthKeyDirectoryFile, kServerScope,
-                 "Path to a local JWKS file (the signer's published key "
-                 "directory, copied locally by the operator) used to verify "
-                 "signatures. No network fetch. A key id that names a key in "
-                 "this file is verified with that key, also when "
-                 "WebBotAuthKeyDirectoryUrl is configured. Default empty.",
-                 false);
-  // Network warm-fetch (default empty => off; local-file behavior intact).
-  add_ngx_option(
-      "", &NgxRewriteOptions::web_bot_auth_key_directory_url_, "wbakdu",
-      kWebBotAuthKeyDirectoryUrl, kServerScope,
-      "HTTPS URL of the signer's JWKS directory, fetched off-request by a "
-      "background thread and cached; the request path reads cache-only and "
-      "never fetches. Requires WebBotAuthKeyDirectoryAllowlist and "
-      "WebBotAuthDirectoryHost. Default empty (no network fetch).",
-      false);
-  add_ngx_option(
-      "", &NgxRewriteOptions::web_bot_auth_key_directory_allowlist_, "wbakda",
-      kWebBotAuthKeyDirectoryAllowlist, kServerScope,
-      "SSRF allowlist: comma-separated https origins (scheme://host[:port]) "
-      "the "
-      "warm-fetch may contact. Empty => warm-fetch disabled (fail-closed). "
-      "Default empty.",
-      false);
-  add_ngx_option(
-      "", &NgxRewriteOptions::web_bot_auth_key_directory_refresh_sec_, "wbakdr",
-      kWebBotAuthKeyDirectoryRefreshSec, kServerScope,
-      "Warm-fetch refresh interval in seconds (clamped). Empty => default "
-      "3600. Default empty.",
-      false);
 
   // RSL-CAP enforcement (PAID; demand-gated). All default off /
   // empty: zero behavior change unless the operator explicitly opts in. When
