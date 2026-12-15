@@ -217,14 +217,14 @@ SystemCaches::ExternalCacheInterfaces SystemCaches::NewMemcached(
     if (num_threads != 1) {
       factory_->message_handler()->Message(
           kWarning,
-          "ModPagespeedMemcachedThreads support for >1 thread "
-          "is not supported yet; changing to 1 thread (was %d)",
+          "MemcachedThreads values above 1 are not supported yet; "
+          "using 1 thread (was %d)",
           num_threads);
       num_threads = 1;
     }
 
     if (memcached_pool_.get() == nullptr) {
-      // Note -- we will use the first value of ModPagespeedMemCacheThreads
+      // Note -- we will use the first value of MemcachedThreads
       // that we see in a VirtualHost, ignoring later ones.
       memcached_pool_ = std::make_unique<QueuedWorkerPool>(
           num_threads, "memcached", factory_->thread_system());

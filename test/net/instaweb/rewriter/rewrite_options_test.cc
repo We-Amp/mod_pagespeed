@@ -1463,6 +1463,150 @@ TEST_F(RewriteOptionsTest, DaemonHtmlCacheLaterReleaseSettingsMerge) {
             merged.daemon_html_cache_serve_scope());
 }
 
+// DaemonHtmlCachePolicy: each two-argument line adds a rule to one line of
+// storage, in the canonical form; every refused form sets the refusal
+// field; a scope that sets any rule replaces the inherited list; neither
+// option is part of the signature, and neither is safe to print.
+TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyLines) {
+  NullMessageHandler handler;
+  GoogleString msg;
+  EXPECT_EQ("", options_.daemon_html_cache_policy());
+  EXPECT_FALSE(options_.daemon_html_cache_policy_was_set());
+  options_.ComputeSignature();
+  const GoogleString signature_before = options_.signature();
+  options_.ClearSignatureForTesting();
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName2(
+                "DaemonHtmlCachePolicy", "/Cart*", "OFF", &msg, &handler))
+      << msg;
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName2(
+                "daemonhtmlcachepolicy", "/account/*", "off", &msg, &handler))
+      << msg;
+  ASSERT_EQ(
+      RewriteOptions::kOptionOk,
+      options_.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/Blog/*",
+                                          "Scope=All,GRACE=60", &msg, &handler))
+      << msg;
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            options_.ParseAndSetOptionFromName2(
+                "DaemonHtmlCachePolicy", "/docs/*",
+                "grace=86400,Default-Max-Age=600", &msg, &handler))
+      << msg;
+  EXPECT_EQ(
+      "/cart* off /account/* off /blog/* grace=60,scope=all /docs/* "
+      "default-max-age=600,grace=86400",
+      options_.daemon_html_cache_policy());
+  EXPECT_EQ("", options_.daemon_html_cache_policy_refused());
+  options_.ComputeSignature();
+  EXPECT_EQ(signature_before, options_.signature());
+
+  for (const char* name : {RewriteOptions::kDaemonHtmlCachePolicy,
+                           RewriteOptions::kDaemonHtmlCachePolicyRefused}) {
+    const RewriteOptions::PropertyBase* property =
+        RewriteOptions::LookupOptionByName(name);
+    ASSERT_TRUE(property != nullptr) << name;
+    EXPECT_EQ(RewriteOptions::kServerScope, property->scope()) << name;
+    EXPECT_FALSE(property->safe_to_print()) << name;
+    // No help text: no server registers either as a one-argument directive.
+    EXPECT_TRUE(property->help_text() == nullptr) << name;
+  }
+}
+
+TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyRefusals) {
+  NullMessageHandler handler;
+  struct Refusal {
+    int args;  // 1, 2 or 3
+    const char* a1;
+    const char* a2;
+    const char* a3;
+    const char* message;
+  };
+  const Refusal kRefusals[] = {
+      {2, "cart*", "off", nullptr, "must start with / or be *"},
+      {2, "/cart*", "of", nullptr, "unknown key of"},
+      {2, "/cart*", "default-max-age=86401", nullptr, "from 0 to 86400"},
+      {2, "/cart*", "grace=86401", nullptr, "from 0 to 86400"},
+      {2, "/cart*", "scope=some", nullptr, "scope takes agents or all"},
+      {2, "/cart*", "override-origin", nullptr,
+       "not available in this release"},
+      {2, "/cart*", "max-age=60", nullptr, "use default-max-age=N"},
+      {1, "/cart*", nullptr, nullptr, "takes a path pattern and a key list"},
+      {3, "/cart*", "off,", "grace=1",
+       "DaemonHtmlCachePolicy: separate keys with commas and no spaces, for "
+       "example default-max-age=600,grace=86400"},
+  };
+  for (const Refusal& r : kRefusals) {
+    RewriteOptions options(&thread_system_);
+    GoogleString msg;
+    RewriteOptions::OptionSettingResult result =
+        r.args == 1 ? options.ParseAndSetOptionFromName1(
+                          "DaemonHtmlCachePolicy", r.a1, &msg, &handler)
+        : r.args == 2
+            ? options.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", r.a1,
+                                                 r.a2, &msg, &handler)
+            : options.ParseAndSetOptionFromName3("DaemonHtmlCachePolicy", r.a1,
+                                                 r.a2, r.a3, &msg, &handler);
+    EXPECT_EQ(RewriteOptions::kOptionValueInvalid, result) << r.message;
+    EXPECT_NE(GoogleString::npos, msg.find(r.message)) << msg;
+    EXPECT_NE(GoogleString::npos,
+              options.daemon_html_cache_policy_refused().find(r.a1))
+        << r.message;
+    EXPECT_EQ("", options.daemon_html_cache_policy());
+  }
+
+  // The 65th rule of a scope is refused; the first refusal is kept.
+  RewriteOptions options(&thread_system_);
+  GoogleString msg;
+  for (int i = 0; i < 64; ++i) {
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              options.ParseAndSetOptionFromName2(
+                  "DaemonHtmlCachePolicy", StrCat("/p", IntegerToString(i)),
+                  "off", &msg, &handler));
+  }
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            options.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/p64",
+                                               "off", &msg, &handler));
+  EXPECT_NE(GoogleString::npos, msg.find("at most 64 rules")) << msg;
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            options.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/q",
+                                               "of", &msg, &handler));
+  EXPECT_EQ("/p64 off: at most 64 rules per server or virtual host",
+            options.daemon_html_cache_policy_refused());
+}
+
+TEST_F(RewriteOptionsTest, DaemonHtmlCachePolicyReplaceMerge) {
+  NullMessageHandler handler;
+  GoogleString msg;
+  RewriteOptions global(&thread_system_);
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            global.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/cart*",
+                                              "off", &msg, &handler));
+  RewriteOptions untouched(&thread_system_);
+  RewriteOptions vhost(&thread_system_);
+  ASSERT_EQ(RewriteOptions::kOptionOk,
+            vhost.ParseAndSetOptionFromName2("DaemonHtmlCachePolicy", "/blog/*",
+                                             "off", &msg, &handler));
+  RewriteOptions inherited(&thread_system_);
+  inherited.Merge(global);
+  inherited.Merge(untouched);
+  EXPECT_EQ("/cart* off", inherited.daemon_html_cache_policy());
+  RewriteOptions replaced(&thread_system_);
+  replaced.Merge(global);
+  replaced.Merge(vhost);
+  EXPECT_EQ("/blog/* off", replaced.daemon_html_cache_policy());
+  // A refusal in an outer scope reaches every scope below it.
+  RewriteOptions refused_global(&thread_system_);
+  EXPECT_EQ(RewriteOptions::kOptionValueInvalid,
+            refused_global.ParseAndSetOptionFromName2(
+                "DaemonHtmlCachePolicy", "/cart*", "of", &msg, &handler));
+  RewriteOptions site(&thread_system_);
+  site.Merge(refused_global);
+  site.Merge(vhost);
+  EXPECT_EQ("/cart* of: unknown key of",
+            site.daemon_html_cache_policy_refused());
+}
+
 TEST_F(RewriteOptionsTest, RulePackOptionsDefaultParseAndRoundTrip) {
   EXPECT_TRUE(options_.rule_pack_files().empty());
   EXPECT_EQ(RewriteOptions::kRulePackModeReport, options_.rule_pack_mode());
@@ -2022,6 +2166,8 @@ TEST_F(RewriteOptionsTest, LookupOptionByNameTest) {
       RewriteOptions::kDaemonHtmlCacheIgnoreCookie,
       RewriteOptions::kDaemonHtmlCacheIgnoreCookies,
       RewriteOptions::kDaemonHtmlCacheMaxAge,
+      RewriteOptions::kDaemonHtmlCachePolicy,
+      RewriteOptions::kDaemonHtmlCachePolicyRefused,
       RewriteOptions::kDaemonHtmlCacheServeScope,
       RewriteOptions::kDaemonHtmlMaxBytes,
       RewriteOptions::kRulePackRequireSigned,
@@ -2863,6 +3009,43 @@ TEST_F(RewriteOptionsTest, AnalyticsIDWarns) {
   ASSERT_EQ(1U, handler.messages().size());
   EXPECT_NE(GoogleString::npos, handler.messages()[0].find(
                                     "'AnalyticsID' is deprecated and ignored"))
+      << handler.messages()[0];
+}
+
+TEST_F(RewriteOptionsTest, OptionsNothingReadsWarn) {
+  // These options are accepted so that old configurations keep loading, but
+  // nothing reads them any more: say so instead of staying silent.
+  const struct {
+    const char* name;
+    const char* value;
+  } kCases[] = {
+      {RewriteOptions::kDomainShardCount, "2"},
+      {RewriteOptions::kExperimentSlot, "2"},
+      {RewriteOptions::kFinderPropertiesCacheRefreshTimeMs, "1000"},
+      {RewriteOptions::kNonCacheablesForCachePartialHtml, "class=item"},
+  };
+  for (const auto& c : kCases) {
+    TestMessageHandler handler;
+    GoogleString msg;
+    EXPECT_EQ(RewriteOptions::kOptionOk, options_.ParseAndSetOptionFromName1(
+                                             c.name, c.value, &msg, &handler))
+        << c.name;
+    ASSERT_EQ(1U, handler.messages().size()) << c.name;
+    EXPECT_NE(GoogleString::npos,
+              handler.messages()[0].find("is deprecated and ignored"))
+        << handler.messages()[0];
+  }
+}
+
+TEST_F(RewriteOptionsTest, DeprecatedExperimentHttp2FilterWarns) {
+  TestMessageHandler handler;
+  EXPECT_TRUE(
+      options_.EnableFiltersByCommaSeparatedList("experiment_http2", &handler));
+  ASSERT_EQ(1U, handler.messages().size());
+  EXPECT_NE(GoogleString::npos,
+            handler.messages()[0].find(
+                "Filter 'experiment_http2' is deprecated and has no visible "
+                "effect"))
       << handler.messages()[0];
 }
 
