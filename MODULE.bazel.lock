@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "kZEwNXQa2dNFFREcu4Dvgp8X91gwvlIknG5gywk/res=",
+        "bzlTransitiveDigest": "Jw9kla0DLc3w6Jpzvha1LaDXM/A+4K+If8OCwqGL08E=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -928,7 +928,11 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "strip_prefix": "optipng-0.7.8",
-              "url": "https://prdownloads.sourceforge.net/optipng/optipng-0.7.8.tar.gz?download",
+              "urls": [
+                "https://prdownloads.sourceforge.net/optipng/optipng-0.7.8.tar.gz?download",
+                "https://distfiles.macports.org/optipng/optipng-0.7.8.tar.gz"
+              ],
+              "type": "tar.gz",
               "build_file_content": "\ncc_library(\n    name = \"opngreduc\",\n    srcs = [\n        \"src/opngreduc/opngreduc.c\",\n    ],\n    hdrs = [\n        \"src/opngreduc/opngreduc.h\"\n    ],\n    # Our sources include these headers as \"external/optipng/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/optipng\",\n    # NOTE:export_dependent_settings not included.\n    deps = [\"@libpng//:libpng\",],\n    visibility = [\"//visibility:public\"],\n)\n",
               "sha256": "25a3bd68481f21502ccaa0f4c13f84dcf6b20338e4c4e8c51f2cefbd8513398c"
             }
