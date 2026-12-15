@@ -5,13 +5,17 @@
 // view, on structs laid out like ngx_list_t, ngx_list_part_t and
 // ngx_table_elt_t (nginx itself cannot be linked into a test). Each vector's
 // header lines are spread over list parts the way ngx_list_push spreads
-// them, so the walk across parts is exercised too.
+// them, so the walk across parts is exercised too. Each vector's authority
+// reaches the service the way nginx holds it: a Host header line, the line
+// nginx makes from an HTTP/2 ":authority", or an absolute-form request line.
 
 #include <cstddef>
+#include <cstring>
 #include <memory>
 #include <vector>
 
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/nginx/ngx_webbotauth_header_view.h"
 #include "pagespeed/system/webbotauth_service.h"
 #include "test/pagespeed/kernel/base/gtest.h"
@@ -78,6 +82,23 @@ class FakeHeaderList {
     e->lowcase_key = nullptr;
   }
 
+  // The first line named `name` (ASCII case-insensitive), as nginx keeps
+  // r->headers_in.host; null when there is none.
+  const Elt* Find(StringPiece name) const {
+    for (const Part* part = &list_.part; part != nullptr; part = part->next) {
+      const Elt* e = static_cast<const Elt*>(part->elts);
+      for (size_t i = 0; i < part->nelts; ++i) {
+        if (StringCaseEqual(
+                StringPiece(reinterpret_cast<const char*>(e[i].key.data),
+                            e[i].key.len),
+                name)) {
+          return &e[i];
+        }
+      }
+    }
+    return nullptr;
+  }
+
   const List* list() const { return &list_; }
   size_t parts() const { return parts_.size() + 1; }
 
@@ -101,17 +122,45 @@ class FakeHeaderList {
   std::vector<std::unique_ptr<GoogleString>> bytes_;
 };
 
+// Where nginx's request line parser leaves r->host_end for `authority`:
+// after an IP literal's ']', else at the port's ':' or the end.
+size_t HostEnd(StringPiece authority) {
+  const StringPiece::size_type end =
+      authority[0] == '[' ? authority.find(']') + 1 : authority.find(':');
+  return end == StringPiece::npos ? authority.size() : end;
+}
+
 webbotauth::WbaOutcome ClassifyThroughNginxView(
     const WebBotAuthService& service, const WbaConformanceVector& v,
     size_t nalloc) {
   FakeHeaderList list(nalloc);
+  // HTTP/2 and HTTP/3: nginx turns ":authority" into a Host header line,
+  // ahead of the regular fields.
+  if (v.authority_source == "h2-authority") {
+    list.Push("host", v.authority);
+  }
   for (const auto& [name, value] : v.headers) {
     list.Push(name, value);
   }
+  // An absolute-form request line, with r->host_start and r->host_end
+  // pointing into it the way nginx's parser leaves them.
+  const GoogleString request_line =
+      StrCat(v.method, " http://", v.authority, v.wire_path, " HTTP/1.1");
+  const unsigned char* host_start = nullptr;
+  const unsigned char* host_end = nullptr;
+  if (v.authority_source == "absolute-form") {
+    host_start = reinterpret_cast<const unsigned char*>(request_line.data()) +
+                 v.method.size() + strlen(" http://");
+    host_end = host_start + HostEnd(v.authority);
+  }
+  const StringPiece authority =
+      NgxWebBotAuthRawAuthority(host_start, host_end, list.Find("Host"));
+  EXPECT_EQ(v.authority, authority) << v.name;
+
   HeaderView headers(list.list());
   webbotauth::WbaRequest request;
   request.method = v.method;
-  request.authority = v.authority;
+  request.authority = authority;
   request.wire_path = v.wire_path;
   request.headers = &headers;
   return service.Classify(request);

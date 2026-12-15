@@ -72,6 +72,17 @@ bool LoadWbaConformanceSuite(WbaConformanceSuite* suite, GoogleString* error) {
       *error = StrCat(path, ": malformed vector ", vector.name);
       return false;
     }
+    if (v.isMember("authority_source") &&
+        !StringMember(v, "authority_source", &vector.authority_source)) {
+      *error = StrCat(path, ": malformed authority_source in ", vector.name);
+      return false;
+    }
+    if (vector.authority_source != "host" &&
+        vector.authority_source != "h2-authority" &&
+        vector.authority_source != "absolute-form") {
+      *error = StrCat(path, ": unknown authority_source in ", vector.name);
+      return false;
+    }
     vector.other_signature = v["other_signature"].asBool();
     for (const Json::Value& line : v["headers"]) {
       if (!line.isArray() || line.size() != 2 || !line[0].isString() ||
