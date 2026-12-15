@@ -5,10 +5,20 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <mutex>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
@@ -28,6 +38,8 @@ const char WebBotAuthService::kVerifiedSignedRequests[] =
 const char WebBotAuthService::kOtherSignatureRequests[] =
     "web_bot_auth_other_signature_requests";
 const char WebBotAuthService::kVerifiedBotSuffix[] = ", ed25519-verified";
+const char WebBotAuthService::kCounterPath[] =
+    "/.well-known/webbotauth-counter";
 
 namespace {
 
@@ -66,6 +78,264 @@ void CollectFields(const webbotauth::HeaderView& headers, StringPiece name,
     field.value = line;
     out->push_back(field);
   }
+}
+
+// The opt-in counter's document (experimental), the same on every port.
+
+// The SECRET bearer token gating the EXACT counter document. Read ONCE from the
+// environment (PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN) at child or worker init -- NEVER via
+// a config directive (pagespeed config is world-readable). Empty = no token
+// configured (the exact doc is then unreachable; only the coarse/404 surfaces
+// exist). NEVER logged, echoed, or exposed on any surface.
+GoogleString g_wba_counter_token;
+
+// JSON-escape operator-controlled free text (signer names, keyids): escape the
+// two structural characters (" and \), ALSO escape < and > (as </>)
+// so a `</script>` in an operator name can never break out of a <script> block
+// if this doc is ever embedded in HTML (stored-XSS defense -- names are operator
+// free text), DROP control characters entirely, and cap the input length on a
+// UTF-8 codepoint boundary (a mid-multibyte cut would emit invalid JSON a
+// malicious operator could weaponize as denial-of-parsing downstream). Non-ASCII
+// bytes otherwise pass through unchanged (valid UTF-8 in a JSON string needs no
+// escaping).
+std::string CounterJsonEscape(std::string_view in, size_t max_len) {
+  size_t n = in.size() > max_len ? max_len : in.size();
+  if (n < in.size()) {
+    while (n > 0 && (static_cast<unsigned char>(in[n]) & 0xC0) == 0x80) {
+      --n;
+    }
+  }
+  std::string out;
+  out.reserve(n + 8);
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = static_cast<unsigned char>(in[i]);
+    if (c == '"') {
+      out += "\\\"";
+    } else if (c == '\\') {
+      out += "\\\\";
+    } else if (c == '<') {
+      out += "\\u003c";
+    } else if (c == '>') {
+      out += "\\u003e";
+    } else if (c < 0x20 || c == 0x7f) {
+      continue;  // drop control chars (incl. CR/LF/TAB)
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out;
+}
+
+// Render a 16-byte boot identity as a canonical RFC-4122 UUID string.
+std::string CounterFormatUuid(const uint8_t id[16]) {
+  static const char* kHex = "0123456789abcdef";
+  std::string s;
+  s.reserve(36);
+  for (int i = 0; i < 16; ++i) {
+    if (i == 4 || i == 6 || i == 8 || i == 10) s += '-';
+    s += kHex[(id[i] >> 4) & 0x0F];
+    s += kHex[id[i] & 0x0F];
+  }
+  return s;
+}
+
+// 64-bit hash -> 16 lowercase hex chars (reproducible identifier for a verified
+// signer whose keyid is not in the operator registry -- the engine stores only
+// the unsalted FNV-1a-64 of the keyid, never the raw keyid).
+std::string CounterFormatHashHex(uint64_t h) {
+  static const char* kHex = "0123456789abcdef";
+  std::string s;
+  s.reserve(16);
+  for (int shift = 60; shift >= 0; shift -= 4) {
+    s += kHex[(h >> shift) & 0x0F];
+  }
+  return s;
+}
+
+// Days since the Unix epoch -> "YYYY-MM-DD" (UTC, Hinnant civil-from-days).
+std::string CounterFormatSince(uint64_t unix_day) {
+  int64_t z = static_cast<int64_t>(unix_day) + 719468;
+  int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  uint64_t doe = static_cast<uint64_t>(z - era * 146097);
+  uint64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  int64_t y = static_cast<int64_t>(yoe) + era * 400;
+  uint64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  uint64_t mp = (5 * doy + 2) / 153;
+  uint64_t d = doy - (153 * mp + 2) / 5 + 1;
+  uint64_t m = mp < 10 ? mp + 3 : mp - 9;
+  y += (m <= 2);
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%04lld-%02llu-%02llu",
+                static_cast<long long>(y), static_cast<unsigned long long>(m),
+                static_cast<unsigned long long>(d));
+  return std::string(buf);
+}
+
+// Coarse count tier (~2 significant figures) for the public/unauthenticated
+// doc. Fixed, monotone buckets -- the exact cumulative value is never exposed to
+// an unauthenticated caller.
+const char* CounterCoarseTier(uint64_t n) {
+  if (n == 0) return "0";
+  if (n < 100) return "1-99";
+  if (n < 1000) return "100-999";
+  if (n < 10000) return "1k-10k";
+  if (n < 100000) return "10k-100k";
+  if (n < 1000000) return "100k-1M";
+  return "1M+";
+}
+
+inline uint64_t CounterLoad(uint64_t& f) {
+  return std::atomic_ref<uint64_t>(f).load(std::memory_order_relaxed);
+}
+
+// Build the counter doc. `exact` selects the token-gated EXACT doc vs the public
+// COARSE doc. The two docs differ deliberately, to minimise fingerprinting on
+// the unauthenticated surface:
+//   EXACT : {since, boot_id, raw totals, by_signer:[{kid,name?,count}] for
+//            EVERY verified signer (registered + hash-only), other_verified_bots}
+//   COARSE: {tiered totals, by_signer:[{name,count-tier}] for REGISTERED signers
+//            ONLY, other_verified_bots tier} -- no `since` (instance-age
+//            fingerprint), no boot_id, no hash-only entries, no exact distinct-
+//            signer count, no raw cumulative.
+// Verify latency is NEVER on either doc (first-party statistics only). The doc
+// is byte-compatible with ModPageSpeed 2.0's identical schema.
+std::string BuildCounterDoc(bool exact,
+                            const webbotauth::VerifiedBotRegistry& registry) {
+  webbotauth::WebBotAuthCounterStats* s =
+      g_counter_store.load(std::memory_order_acquire);
+
+  uint64_t verified = 0, invalid = 0, other = 0, other_bots = 0, since_day = 0;
+  uint8_t boot[16] = {0};
+  struct Sig {
+    uint64_t hash;
+    uint64_t count;
+  };
+  std::vector<Sig> sigs;
+  if (s != nullptr) {
+    verified = CounterLoad(s->verified_total);
+    invalid = CounterLoad(s->invalid_total);
+    other = CounterLoad(s->other_total);
+    other_bots = CounterLoad(s->other_verified_bots);
+    since_day = s->counting_since_unix_day;  // instance identity, set at create
+    std::memcpy(boot, s->boot_id, sizeof(boot));
+    for (auto& slot : s->signers) {
+      uint64_t h = CounterLoad(slot.kid_hash);
+      if (h != 0) sigs.push_back({h, CounterLoad(slot.count)});
+    }
+  }
+
+  std::string doc;
+  doc.reserve(256);
+  doc += "{";
+  bool first_field = true;
+  auto sep = [&]() {
+    if (!first_field) doc += ",";
+    first_field = false;
+  };
+  if (exact) {
+    // `since` and `boot_id` are exact-doc only (both instance fingerprints).
+    sep();
+    doc += "\"since\":\"";
+    doc += CounterFormatSince(since_day);
+    doc += "\"";
+    sep();
+    doc += "\"boot_id\":\"";
+    doc += CounterFormatUuid(boot);
+    doc += "\"";
+  }
+  auto count_field = [&](const char* key, uint64_t n) {
+    sep();
+    doc += "\"";
+    doc += key;
+    doc += "\":";
+    if (exact) {
+      doc += std::to_string(n);
+    } else {
+      doc += "\"";
+      doc += CounterCoarseTier(n);
+      doc += "\"";
+    }
+  };
+  count_field("verified_total", verified);
+  count_field("invalid_total", invalid);
+  count_field("other_total", other);
+  sep();
+  doc += "\"by_signer\":[";
+  bool first_sig = true;
+  for (const auto& sig : sigs) {
+    std::string kid, name;
+    registry.ForEach([&](StringPiece k, StringPiece nm) {
+      if (webbotauth::HashWebBotAuthKeyid(
+              std::string_view(k.data(), k.size())) == sig.hash) {
+        kid.assign(k.data(), k.size());
+        name.assign(nm.data(), nm.size());
+      }
+    });
+    const bool registered = !kid.empty();
+    if (!exact && !registered) {
+      // COARSE doc lists REGISTERED signers only (drop hash-only entries; do not
+      // reveal the exact distinct-signer count).
+      continue;
+    }
+    if (!registered) {
+      // EXACT doc: verified signer not in the operator registry -- identify by
+      // the reproducible (unsalted FNV-1a-64) keyid hash.
+      kid = "hash:" + CounterFormatHashHex(sig.hash);
+    }
+    if (!first_sig) doc += ",";
+    first_sig = false;
+    doc += "{";
+    if (exact) {
+      doc += "\"kid\":\"";
+      doc += CounterJsonEscape(kid, 128);
+      doc += "\"";
+      if (!name.empty()) {
+        doc += ",\"name\":\"";
+        doc += CounterJsonEscape(name, 64);
+        doc += "\"";
+      }
+      doc += ",\"count\":";
+      doc += std::to_string(sig.count);
+    } else {
+      // COARSE: name -> tier only (no kid/hash, no raw count).
+      doc += "\"name\":\"";
+      doc += CounterJsonEscape(name, 64);
+      doc += "\",\"count\":\"";
+      doc += CounterCoarseTier(sig.count);
+      doc += "\"";
+    }
+    doc += "}";
+  }
+  doc += "]";
+  count_field("other_verified_bots", other_bots);
+  doc += "}";
+  return doc;
+}
+
+std::mutex g_counter_render_mutex;
+struct CounterRenderCache {
+  std::string body;
+  time_t rendered_at = 0;
+  bool valid = false;
+};
+CounterRenderCache g_counter_exact_cache;
+CounterRenderCache g_counter_coarse_cache;
+
+// Render the requested doc into a short-lived per-kind cache under a lock, then
+// copy it out. Bounds render cost under load; the returned copy is what the
+// caller emits, so the served bytes outlive this lock.
+void RenderCounterDoc(bool exact,
+                      const webbotauth::VerifiedBotRegistry& registry,
+                      time_t now, std::string* out) {
+  std::lock_guard<std::mutex> lk(g_counter_render_mutex);
+  CounterRenderCache& c =
+      exact ? g_counter_exact_cache : g_counter_coarse_cache;
+  if (!c.valid || now - c.rendered_at >= 1) {
+    c.body = BuildCounterDoc(exact, registry);
+    c.rendered_at = now;
+    c.valid = true;
+  }
+  *out = c.body;
 }
 
 }  // namespace
@@ -323,6 +593,83 @@ DaemonHtmlAgentSignature WebBotAuthService::AgentSignature(
       break;
   }
   return DaemonHtmlAgentSignature::kNone;
+}
+
+bool WebBotAuthService::CounterEndpointOn(StringPiece mode) {
+  return mode == "public" || mode == "private";
+}
+
+void WebBotAuthService::ReadCounterToken() {
+  // Log PRESENCE only -- never the value.
+  const char* tok = getenv("PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN");
+  if (tok != nullptr && tok[0] != '\0') {
+    g_wba_counter_token = tok;
+  }
+}
+
+bool WebBotAuthService::CounterResponse(
+    StringPiece mode, StringPiece authorization,
+    const webbotauth::VerifiedBotRegistry& registry, int64_t now_ms,
+    ResponseHeaders* headers, GoogleString* body) {
+  const bool public_mode = (mode == "public");
+  const bool private_mode = (mode == "private");
+  if (!public_mode && !private_mode) {
+    // off / unknown: hide (the router should not have reached us, but fail
+    // safe).
+    return false;
+  }
+
+  // Inline bearer-token check against the env-configured secret. The "Bearer "
+  // prefix and the length are non-secret (early-exit is fine), but the token
+  // bytes are compared in constant time to avoid a timing oracle on the secret.
+  bool token_ok = false;
+  if (!g_wba_counter_token.empty() && !authorization.empty()) {
+    std::string_view av(authorization.data(), authorization.size());
+    static constexpr std::string_view kBearer = "Bearer ";
+    const size_t tok_len = g_wba_counter_token.size();
+    if (av.size() == kBearer.size() + tok_len &&
+        av.substr(0, kBearer.size()) == kBearer) {
+      const char* a = av.data() + kBearer.size();
+      const char* b = g_wba_counter_token.data();
+      unsigned char diff = 0;
+      for (size_t i = 0; i < tok_len; ++i) {
+        diff |= static_cast<unsigned char>(a[i] ^ b[i]);
+      }
+      token_ok = (diff == 0);
+    }
+  }
+
+  bool exact;
+  if (token_ok) {
+    exact = true;  // valid token (any non-off mode) -> exact doc
+  } else if (public_mode) {
+    exact = false;  // public + no/invalid token -> coarse doc
+  } else {
+    // private + no/invalid token -> hide (the caller declines -> normal 404).
+    return false;
+  }
+
+  RenderCounterDoc(exact, registry,
+                   static_cast<time_t>(now_ms / Timer::kSecondMs), body);
+
+  headers->SetStatusAndReason(HttpStatus::kOK);
+  headers->set_major_version(1);
+  headers->set_minor_version(1);
+  headers->Add(HttpAttributes::kContentType, "application/json");
+  // Never let a browser sniff this JSON as HTML (stored-XSS defense in depth).
+  headers->Add("X-Content-Type-Options", "nosniff");
+  if (exact) {
+    headers->Add(HttpAttributes::kCacheControl, "no-store");
+  } else {
+    headers->Add(HttpAttributes::kCacheControl, "public, max-age=300");
+  }
+  // Vary: Authorization on BOTH docs. The response CONTENT depends on the token
+  // (present -> exact, absent -> coarse/404), so a shared cache must key on
+  // Authorization either way -- defense-in-depth against a nonconformant CDN
+  // that would ignore no-store on the exact response.
+  headers->Add(HttpAttributes::kVary, "Authorization");
+  headers->SetDate(now_ms);
+  return true;
 }
 
 }  // namespace net_instaweb

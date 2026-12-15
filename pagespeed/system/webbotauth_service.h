@@ -36,6 +36,7 @@ namespace net_instaweb {
 class CacheInterface;
 class FileSystem;
 class MessageHandler;
+class ResponseHeaders;
 class Statistics;
 class Timer;
 
@@ -188,6 +189,27 @@ class WebBotAuthService {
       bool enabled, const webbotauth::Verdict* verdict);
 
   const webbotauth::VerifiedBotRegistry& registry() const { return registry_; }
+
+  // The opt-in counter's endpoint (experimental), the same path and document
+  // on every port. Served for GET and HEAD when WebBotAuthPublicCounter is
+  // public or private; the document reflects no request data.
+  static const char kCounterPath[];
+  static bool CounterEndpointOn(StringPiece mode);
+
+  // Reads the bearer token that unlocks the exact document from
+  // PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN, once per serving process, never
+  // from configuration. The value is never logged.
+  static void ReadCounterToken();
+
+  // The response for the counter endpoint under `mode`, given the request's
+  // Authorization value: the exact document for the right bearer token, else
+  // the coarse document in public mode. Returns false to hide the endpoint
+  // (private mode without the token; off), and the port then answers as for
+  // any path it does not serve. `registry` names the registered signers.
+  static bool CounterResponse(StringPiece mode, StringPiece authorization,
+                              const webbotauth::VerifiedBotRegistry& registry,
+                              int64_t now_ms, ResponseHeaders* headers,
+                              GoogleString* body);
 
  private:
   const WebBotAuthServiceConfig config_;

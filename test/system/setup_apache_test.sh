@@ -2905,7 +2905,8 @@ EOF
 # Lane fixture "webbotauth": Web Bot Auth on Apache
 # (system/test_webbotauth_apache.py). webbotauth.example.com verifies
 # signatures against a local key file and sends the verdict back from
-# X_VERIFIED_BOT; webbotauth-bd.example.com adds WebBotAuthBotDetection;
+# X_VERIFIED_BOT, and serves the counter endpoint in public mode;
+# webbotauth-bd.example.com adds WebBotAuthBotDetection instead;
 # webbotauth-off.example.com is the same without Web Bot Auth. All three
 # inject the instrumentation beacon. The key file holds the public halves of
 # the two fixed test keys the test signs with: test-key-1 (a verified bot)
@@ -2927,6 +2928,8 @@ configure_webbotauth_vhosts() {
   ModPagespeedWebBotAuthKeyDirectoryFile \"$keys\"
   ModPagespeedWebBotAuthVerifiedBots \"test-key-1=testbot\""
         case "$host" in
+            webbotauth) wba="$wba
+  ModPagespeedWebBotAuthPublicCounter public" ;;
             webbotauth-bd) wba="$wba
   ModPagespeedWebBotAuthBotDetection on" ;;
             webbotauth-off) wba="" ;;

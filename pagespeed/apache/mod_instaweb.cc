@@ -74,6 +74,7 @@
 #include "pagespeed/system/ipro_recorder.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_server_context.h"
+#include "pagespeed/system/webbotauth_service.h"
 #include "util_filter.h"  // NOLINT
 // Note: a very useful reference is this file, which demos many Apache module
 // options:
@@ -1220,6 +1221,9 @@ apr_status_t instaweb_in_place_check_headers_filter(ap_filter_t* filter,
 }
 
 void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
+  // The bearer token of the Web Bot Auth counter endpoint, from the
+  // environment httpd was started with.
+  WebBotAuthService::ReadCounterToken();
   // Create PageSpeed context used by instaweb rewrite-driver.  This is
   // per-process, so we initialize all the server's context by iterating the
   // server lists in server->next.

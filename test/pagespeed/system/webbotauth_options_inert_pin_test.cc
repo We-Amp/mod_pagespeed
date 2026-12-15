@@ -152,6 +152,7 @@ TEST(WebBotAuthOptionsInertPinTest, ApacheReadsThemInItsAdapterOnly) {
       "apache_rewrite_driver_factory.cc",
       "apache_daemon_html.cc",
       "mod_instaweb.cc",
+      "instaweb_handler.cc",
   };
   const int scanned = ForEachSource(
       "pagespeed/apache",

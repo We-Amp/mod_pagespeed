@@ -81,6 +81,7 @@
 #include "pagespeed/system/ipro_recorder.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/site_cache_fragment.h"
+#include "pagespeed/system/webbotauth_service.h"
 #include "util_filter.h"
 
 namespace net_instaweb {
@@ -2013,6 +2014,21 @@ apr_status_t InstawebHandler::instaweb_handler_impl(request_rec* request) {
       if (!gurl.IsWebValid()) {
         ap_log_rerror(APLOG_MARK, APLOG_DEBUG, APR_SUCCESS, request,
                       "Ignoring invalid URL: %s", gurl.spec_c_str());
+      } else if (WebBotAuthService::CounterEndpointOn(
+                     global_config->web_bot_auth_public_counter()) &&
+                 request->main == nullptr && request->method_number == M_GET &&
+                 gurl.PathSansQuery() == WebBotAuthService::kCounterPath) {
+        // The opt-in Web Bot Auth counter (GET and HEAD; httpd sends no body
+        // for a HEAD). Hidden, it is left to httpd and answered as any
+        // missing file is.
+        ResponseHeaders response_headers(global_config->ComputeHttpOptions());
+        GoogleString body;
+        if (ApacheWebBotAuthCounterResponse(
+                request, global_config, server_context->web_bot_auth_service(),
+                AprTimer().NowMs(), &response_headers, &body)) {
+          send_out_headers_and_body(request, response_headers, body);
+          ret = APACHE_OK;
+        }
       } else if (IsBeaconUrl(global_config->beacon_url(), gurl)) {
         ret = instaweb_beacon_handler(request, server_context);
         // For the beacon accept any method; for all others only allow GETs.

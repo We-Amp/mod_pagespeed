@@ -18,6 +18,7 @@
 #ifndef PAGESPEED_APACHE_APACHE_WEBBOTAUTH_H_
 #define PAGESPEED_APACHE_APACHE_WEBBOTAUTH_H_
 
+#include <cstdint>
 #include <vector>
 
 #include "pagespeed/kernel/base/string.h"
@@ -31,6 +32,7 @@ struct request_rec;
 namespace net_instaweb {
 
 class MessageHandler;
+class ResponseHeaders;
 class RewriteDriver;
 class SystemRewriteOptions;
 
@@ -92,6 +94,18 @@ void ApacheApplyWebBotAuthVerdict(const request_rec* r,
 // than off; empty otherwise.
 GoogleString ApacheWebBotAuthCounterPath(
     const std::vector<const SystemRewriteOptions*>& options);
+
+// The opt-in counter endpoint's answer for `r`
+// (WebBotAuthService::CounterResponse): false to leave the request to httpd,
+// which then answers as for any missing file. Call only for a GET or HEAD
+// of WebBotAuthService::kCounterPath on a server whose counter mode is
+// public or private. `service` is the server's, null when Web Bot Auth is
+// off; the registered names then come from the options.
+bool ApacheWebBotAuthCounterResponse(const request_rec* r,
+                                     const SystemRewriteOptions* options,
+                                     const WebBotAuthService* service,
+                                     int64_t now_ms, ResponseHeaders* headers,
+                                     GoogleString* body);
 
 // Logs a warning for each server that has Web Bot Auth on with a fetched key
 // directory configured (WebBotAuthKeyDirectoryUrl): Apache does not fetch

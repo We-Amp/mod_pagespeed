@@ -235,6 +235,35 @@ GoogleString ApacheWebBotAuthCounterPath(
       std::string(cache_dir.data(), cache_dir.size()));
 }
 
+bool ApacheWebBotAuthCounterResponse(const request_rec* r,
+                                     const SystemRewriteOptions* options,
+                                     const WebBotAuthService* service,
+                                     int64_t now_ms, ResponseHeaders* headers,
+                                     GoogleString* body) {
+  if (r == nullptr || options == nullptr) return false;
+  webbotauth::VerifiedBotRegistry parsed;
+  const webbotauth::VerifiedBotRegistry* registry = &parsed;
+  if (service != nullptr) {
+    registry = &service->registry();
+  } else {
+    webbotauth::ParseVerifiedBotMap(
+        options->web_bot_auth_verified_bots(),
+        WebBotAuthService::ConfiguredKeySources(
+            options->web_bot_auth_key_directory_file(),
+            options->web_bot_auth_key_directory_url(),
+            options->web_bot_auth_key_directory_allowlist(),
+            options->web_bot_auth_directory_host()),
+        &parsed, /*diagnostics=*/nullptr);
+  }
+  const char* authorization =
+      r->headers_in == nullptr ? nullptr
+                               : apr_table_get(r->headers_in, "Authorization");
+  return WebBotAuthService::CounterResponse(
+      options->web_bot_auth_public_counter(),
+      authorization == nullptr ? StringPiece() : StringPiece(authorization),
+      *registry, now_ms, headers, body);
+}
+
 void ApacheWebBotAuthWarnUnsupported(
     const std::vector<const SystemRewriteOptions*>& options,
     MessageHandler* handler) {

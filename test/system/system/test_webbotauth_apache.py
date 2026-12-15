@@ -6,7 +6,8 @@
 
 Uses the name-based virtual hosts of the "webbotauth" lane fixture:
 
-  webbotauth.example.com      WebBotAuth on, a local key file, telemetry on
+  webbotauth.example.com      WebBotAuth on, a local key file, telemetry on,
+                              the counter endpoint in public mode
   webbotauth-bd.example.com   the same plus WebBotAuthBotDetection
   webbotauth-off.example.com  the same without Web Bot Auth
 
@@ -15,12 +16,13 @@ signs its own requests with two fixed Ed25519 test keys whose public halves
 the fixture's key file holds: test-key-1 (verified-bot entry "testbot") and
 unreg-kid (in no entry). It covers the verdicts, the internal redirect
 (classified and counted once, the verdict still set), the agent class, the
-bot-detection gate, and that a server with Web Bot Auth off is
-unchanged.
+bot-detection gate, the counter endpoint, and that a server with Web Bot
+Auth off is unchanged.
 """
 
 import base64
 import hashlib
+import json
 import os
 import time
 from typing import Dict, Optional
@@ -34,6 +36,7 @@ BD_HOST = "webbotauth-bd.example.com"
 OFF_HOST = "webbotauth-off.example.com"
 PAGE = "/webbotauth/page.html"
 REDIRECT = "/webbotauth/redirect.html"
+COUNTER = "/.well-known/webbotauth-counter"
 VERIFIED = "testbot, ed25519-verified"
 BROWSER = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
            "Chrome/131.0.0.0 Safari/537.36")
@@ -248,6 +251,28 @@ class TestWebBotAuthApache:
                         user_agent=BROWSER)
         assert _verdict(failed) == "unknown"
         assert BEACON in failed.text
+
+    def test_the_public_counter_endpoint(self):
+        _fetch(ON_HOST, PAGE, signed_headers(ON_HOST))
+        response = _site(ON_HOST).get(COUNTER)
+        assert response.status == 200
+        assert response.header("Content-Type") == "application/json"
+        assert response.header("Cache-Control") == "public, max-age=300"
+        doc = json.loads(response.text)
+        # The coarse document: tiers, registered signers only, no instance
+        # identity.
+        assert doc["verified_total"] != "0"
+        assert {"name": "testbot"}.items() <= doc["by_signer"][0].items()
+        assert "since" not in doc and "boot_id" not in doc
+        head = _site(ON_HOST).head(COUNTER)
+        assert head.status == 200 and not head.body
+        # A wrong token is the coarse document too.
+        wrong = _site(ON_HOST).get(COUNTER, headers={"Authorization": "Bearer wrong"})
+        assert "boot_id" not in json.loads(wrong.text)
+
+    def test_no_counter_endpoint_where_its_mode_is_off(self):
+        assert _site(BD_HOST).get(COUNTER).status == 404
+        assert _site(OFF_HOST).get(COUNTER).status == 404
 
 
 if __name__ == "__main__":

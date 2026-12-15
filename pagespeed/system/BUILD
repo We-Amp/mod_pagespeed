@@ -344,6 +344,7 @@ cc_library(
     deps = [
         ":daemon_html_agent_class",
         "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
     ],
