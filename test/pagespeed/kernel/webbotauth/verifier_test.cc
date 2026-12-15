@@ -2051,6 +2051,59 @@ TEST(ClassifierTest, VerdictTokens) {
   EXPECT_STREQ("unknown", VerdictToken(Verdict::kUnknown));
 }
 
+// RFC 9421 Appendix B.2.6, byte for byte: the signature base built from the
+// Appendix B.2 test request and the published Signature-Input is the one the
+// RFC prints, and the published signature verifies over it with the
+// Appendix B.1.4 test-key-ed25519. (VerifyAndClassify selects only
+// web-bot-auth-tagged signatures, and this one carries no tag; the
+// conformance vectors re-sign the same request with the tag.)
+TEST(Rfc9421ExampleTest, AppendixB26Ed25519Verifies) {
+  BaseRequestView req;
+  req.method = "POST";
+  req.authority = "example.com";
+  req.path = "/foo";
+  req.fields.push_back({"date", "Tue, 20 Apr 2021 02:07:55 GMT"});
+  req.fields.push_back({"content-type", "application/json"});
+  req.fields.push_back({"content-length", "18"});
+  const std::vector<GoogleString> covered = {"date",         "@method",
+                                             "@path",        "@authority",
+                                             "content-type", "content-length"};
+  const char kParams[] =
+      "(\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" "
+      "\"content-length\");created=1618884473;keyid=\"test-key-ed25519\"";
+  GoogleString base;
+  ASSERT_TRUE(BuildSignatureBase(req, covered, kParams, &base));
+  EXPECT_EQ(StrCat("\"date\": Tue, 20 Apr 2021 02:07:55 GMT\n"
+                   "\"@method\": POST\n"
+                   "\"@path\": /foo\n"
+                   "\"@authority\": example.com\n"
+                   "\"content-type\": application/json\n"
+                   "\"content-length\": 18\n"
+                   "\"@signature-params\": ",
+                   kParams),
+            base);
+
+  GoogleString public_key, signature;
+  ASSERT_TRUE(Base64UrlDecode("JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs",
+                              &public_key));
+  ASSERT_TRUE(Base64Decode(
+      "wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6"
+      "vuQv5lIp5WPpBKRCw==",
+      &signature));
+  ASSERT_EQ(32u, public_key.size());
+  ASSERT_EQ(64u, signature.size());
+  const auto verify = [&](const GoogleString& message) {
+    return ed25519_verify(
+        reinterpret_cast<const unsigned char*>(signature.data()),
+        reinterpret_cast<const unsigned char*>(message.data()), message.size(),
+        reinterpret_cast<const unsigned char*>(public_key.data()));
+  };
+  EXPECT_EQ(1, verify(base));
+  GoogleString altered = base;
+  altered[altered.find("POST")] = 'G';
+  EXPECT_EQ(0, verify(altered));
+}
+
 }  // namespace
 }  // namespace webbotauth
 }  // namespace net_instaweb

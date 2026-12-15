@@ -41,6 +41,9 @@ struct WbaConformanceVector {
   GoogleString verdict;
   GoogleString label;
   bool other_signature = false;
+  // The expected reason (WbaOutcome::reason): which check decided, so a
+  // failing vector fails for the cause it was written for.
+  GoogleString reason;
 };
 
 struct WbaConformanceSuite {

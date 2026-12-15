@@ -67,6 +67,7 @@ bool LoadWbaConformanceSuite(WbaConformanceSuite* suite, GoogleString* error) {
         !StringMember(v, "wire_path", &vector.wire_path) ||
         !StringMember(v, "verdict", &vector.verdict) ||
         !StringMember(v, "label", &vector.label) ||
+        !StringMember(v, "reason", &vector.reason) ||
         !v["other_signature"].isBool() || !v["headers"].isArray()) {
       *error = StrCat(path, ": malformed vector ", vector.name);
       return false;
@@ -110,6 +111,7 @@ void ExpectWbaConformance(const WbaConformanceVector& vector,
       << vector.name;
   EXPECT_EQ(vector.label, WebBotAuthService::Label(outcome)) << vector.name;
   EXPECT_EQ(vector.other_signature, outcome.other_signature) << vector.name;
+  EXPECT_EQ(vector.reason, outcome.reason) << vector.name;
 }
 
 }  // namespace net_instaweb
