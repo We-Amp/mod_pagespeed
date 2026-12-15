@@ -245,7 +245,13 @@ bool CurlFetch::InitCurl(CurlUrlAsyncFetcher* fetcher) {
       // An empty HOST:PORT matches this transfer's only host and port.
       connect_to_list_ =
           curl_slist_append(nullptr, StrCat("::", target, ":", port).c_str());
-      curl_easy_setopt(curl_handle_, CURLOPT_CONNECT_TO, connect_to_list_);
+      // Without the entry libcurl would look the host up itself: fail the
+      // fetch instead.
+      if (connect_to_list_ == nullptr ||
+          curl_easy_setopt(curl_handle_, CURLOPT_CONNECT_TO,
+                           connect_to_list_) != CURLE_OK) {
+        return false;
+      }
     }
   }
 
