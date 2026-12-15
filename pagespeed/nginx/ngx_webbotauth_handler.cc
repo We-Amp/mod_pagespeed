@@ -19,12 +19,10 @@
 #include "ngx_webbotauth_handler.h"
 
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -33,9 +31,9 @@
 #include "ngx_daemon_html.h"
 #include "ngx_rewrite_options.h"
 #include "ngx_server_context.h"
+#include "ngx_webbotauth_header_view.h"
 #include "pagespeed/kernel/base/file_system.h"
 #include "pagespeed/kernel/base/message_handler.h"
-#include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
@@ -43,33 +41,13 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
-#include "pagespeed/kernel/webbotauth/file_key_directory_cache.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/rsl_cap_token.h"
 #include "pagespeed/kernel/webbotauth/rsl_cap_validator.h"
-#include "pagespeed/kernel/webbotauth/static_key_directory.h"
-#include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
-
-const char kWebBotAuthVerifiedSignedRequests[] =
-    "web_bot_auth_verified_signed_requests";
-// Signature material that is NOT web-bot-auth (parseable Signature-Input but
-// no member tagged "web-bot-auth" -- e.g. a CDN or other RFC 9421 signing
-// scheme). Such requests are classified as if unsigned ($x_verified_bot ==
-// "human", never "unknown"); this counter keeps them visible instead of
-// silently ignored. Bare/unparseable signature material (e.g. draft-cavage
-// `Signature` headers from fediverse/webhook signers) cannot be attributed to
-// any scheme, so it fail-closes to "unknown" and is counted NOWHERE -- the
-// verdict variable is its only surface. (Upstreamed from the optimizer.)
-const char kWebBotAuthOtherSignatureRequests[] =
-    "web_bot_auth_other_signature_requests";
-
-void ps_webbotauth_init_stats(Statistics* statistics) {
-  statistics->AddVariable(kWebBotAuthVerifiedSignedRequests);
-  statistics->AddVariable(kWebBotAuthOtherSignatureRequests);
-}
 
 namespace {
 
@@ -77,9 +55,6 @@ namespace {
 // (ps_init) so the preaccess handler can store the computed verdict directly,
 // making the variable get-handler a no-recompute reader on the common path.
 ngx_int_t g_xvb_var_index = NGX_ERROR;
-
-// Maximum size of the local JWKS key-directory file we will read.
-const int64_t kMaxKeyDirectoryFileBytes = int64_t{256} * 1024;
 
 // Hardening: cap the Authorization header length BEFORE parsing an
 // RSL-CAP token, so an abusive multi-KB header cannot drive parser work. A real
@@ -90,13 +65,6 @@ const size_t kMaxRslCapAuthHeaderBytes = size_t{8} * 1024;
 // =================================================================
 // Web Bot Auth opt-in counter (experimental) state + doc builder
 // =================================================================
-
-// The shared memory-mapped counter store. Mapped once by the master in
-// ps_webbotauth_counter_map (before workers fork); the MAP_SHARED region is
-// inherited by every forked worker, so all workers increment the same physical
-// counters. nullptr until mapped (or if mapping failed) -- every Record* /
-// reader treats null as "no counting".
-webbotauth::WebBotAuthCounterStats* g_wba_counter = nullptr;
 
 // The SECRET bearer token gating the EXACT counter document. Read ONCE from the
 // environment (PAGESPEED_WEB_BOT_AUTH_COUNTER_TOKEN) at worker init -- NEVER via
@@ -217,7 +185,7 @@ inline uint64_t CounterLoad(uint64_t& f) {
 // is byte-compatible with ModPageSpeed 2.0's identical schema.
 std::string BuildCounterDoc(bool exact,
                             const webbotauth::VerifiedBotRegistry& registry) {
-  webbotauth::WebBotAuthCounterStats* s = g_wba_counter;
+  webbotauth::WebBotAuthCounterStats* s = WebBotAuthService::counter_store();
 
   uint64_t verified = 0, invalid = 0, other = 0, other_bots = 0, since_day = 0;
   uint8_t boot[16] = {0};
@@ -382,161 +350,38 @@ StringPiece FindRequestHeader(ngx_http_request_t* r, const char* name,
   return StringPiece();
 }
 
-// Append one HeaderField (with the canonical lowercase `canonical_name`) for
-// EVERY occurrence of request header `name` -- RFC 9421 field
-// canonicalization joins repeated field lines, so all instances must be
-// wired, not just the first. Values are the raw wire bytes (StringPieces into
-// the request pool; valid for the synchronous duration of the request).
-void CollectRequestHeaderFields(ngx_http_request_t* r, const char* name,
-                                size_t name_len, StringPiece canonical_name,
-                                std::vector<webbotauth::HeaderField>* out) {
-  ngx_list_part_t* part = &r->headers_in.headers.part;
-  ngx_table_elt_t* h = static_cast<ngx_table_elt_t*>(part->elts);
-  for (ngx_uint_t i = 0;; i++) {
-    if (i >= part->nelts) {
-      if (part->next == nullptr) {
-        break;
-      }
-      part = part->next;
-      h = static_cast<ngx_table_elt_t*>(part->elts);
-      i = 0;
-    }
-    if (h[i].key.len == name_len &&
-        ngx_strncasecmp(h[i].key.data,
-                        reinterpret_cast<u_char*>(const_cast<char*>(name)),
-                        name_len) == 0) {
-      webbotauth::HeaderField field;
-      field.name = canonical_name;
-      field.value = h[i].value.data == nullptr
-                        ? StringPiece()
-                        : StringPiece(reinterpret_cast<char*>(h[i].value.data),
-                                      h[i].value.len);
-      out->push_back(field);
-    }
-  }
-}
+using NgxHeaderView =
+    NgxWebBotAuthHeaderView<ngx_table_elt_t, ngx_list_part_t, ngx_list_t>;
 
-// True iff ANY field line of request header `name` has a non-empty value.
-// This is the signature-material presence probe: it must look at EVERY line
-// (not just the first) so that an empty first field line cannot hide a real
-// signature on a second line -- but it never allocates, keeping the common
-// unsigned path allocation-free.
-bool HasNonEmptyRequestHeader(ngx_http_request_t* r, const char* name,
-                              size_t name_len) {
-  ngx_list_part_t* part = &r->headers_in.headers.part;
-  ngx_table_elt_t* h = static_cast<ngx_table_elt_t*>(part->elts);
-  for (ngx_uint_t i = 0;; i++) {
-    if (i >= part->nelts) {
-      if (part->next == nullptr) {
-        break;
-      }
-      part = part->next;
-      h = static_cast<ngx_table_elt_t*>(part->elts);
-      i = 0;
-    }
-    if (h[i].key.len == name_len && h[i].value.len > 0 &&
-        ngx_strncasecmp(h[i].key.data,
-                        reinterpret_cast<u_char*>(const_cast<char*>(name)),
-                        name_len) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
+const char* const kVerifiedBotSuffix = WebBotAuthService::kVerifiedBotSuffix;
 
-// The operator-local JWKS files, loaded once per change of the file (one
-// stat per lookup, the read only when the file's mtime or size moved).
-webbotauth::FileKeyDirectoryCache g_key_directory_files(
-    kMaxKeyDirectoryFileBytes);
-
-// KeyDirectoryProvider over the operator-local JWKS file that defers loading
-// it until the FIRST actual key lookup, memoized for the rest of the request.
-// The verifier only calls GetKey after the signature material parsed, was
-// tagged web-bot-auth, and passed the profile + freshness gates -- so
-// requests that fail closed earlier (bare Signature header, untagged/other-tag
-// material, malformed or unsupported profiles) never touch the file.
-class LazyFileKeyDirectory : public webbotauth::KeyDirectoryProvider {
- public:
-  LazyFileKeyDirectory(NgxServerContext* server_context,
-                       const GoogleString& kd_file)
-      : server_context_(server_context), kd_file_(kd_file) {}
-
-  webbotauth::KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
-                                     int64_t now_unix_sec) override {
-    if (directory_ == nullptr) {
-      // An empty/unreadable file yields an empty directory -> kNotFound ->
-      // Verdict::kUnknown, the honest result when no key is available. The
-      // path comes ONLY from operator config, never the request.
-      //
-      // The cache has no clock of its own: callers inject now_ms. Take it
-      // from the factory's timer, which exists before child initialization
-      // where the context's own timer is still null, and from its monotonic
-      // clock: the recheck interval is an elapsed-time comparison, which a
-      // backwards wall-clock step would freeze until the clock caught up.
-      directory_ = g_key_directory_files.Get(
-          server_context_->file_system(),
-          server_context_->factory()->timer()->NowMonotonicMs(), kd_file_,
-          server_context_->message_handler());
-    }
-    return directory_->GetKey(host, keyid, now_unix_sec);
-  }
-
- private:
-  NgxServerContext* const server_context_;
-  const GoogleString& kd_file_;
-  std::shared_ptr<webbotauth::StaticKeyDirectory> directory_;
-};
-
-// The comma-joined value of every occurrence of request header `name`
-// (RFC 9110: repeated list-typed field lines are semantically the ", "-join).
-// RFC 9421 section 4.1 explicitly contemplates an intermediary adding its
-// signature as a SEPARATE Signature-Input/Signature field line, so parsing
-// only the first line would either hide the bot's tagged signature behind a
-// CDN's line or split a label from its signature bytes. Allocates -- call it
-// only on the signed-request path.
-GoogleString JoinRequestHeaderValues(ngx_http_request_t* r, const char* name,
-                                     size_t name_len) {
-  std::vector<webbotauth::HeaderField> lines;
-  CollectRequestHeaderFields(r, name, name_len, /*canonical_name=*/"", &lines);
-  GoogleString joined;
-  for (const webbotauth::HeaderField& line : lines) {
-    if (!joined.empty()) joined += ", ";
-    StrAppend(&joined, line.value);
-  }
-  return joined;
-}
-
-// The names of the key sources one feature is configured with: "file" when
-// its local key file is set, and the directory host when its fetched
-// directory is fully configured (URL + allowlist + host, the same condition
-// that starts the warmer). Operator configuration only.
-std::vector<GoogleString> ConfiguredKeySources(const GoogleString& file,
-                                               const GoogleString& url,
-                                               const GoogleString& allowlist,
-                                               const GoogleString& host) {
-  std::vector<GoogleString> sources;
-  if (!file.empty()) {
-    sources.push_back(webbotauth::kKeySourceFile);
-  }
-  if (!url.empty() && !allowlist.empty() && !host.empty()) {
-    sources.push_back(host);
-  }
-  return sources;
+// The operator-local key file of one feature, read lazily through the
+// process-wide key file cache (see webbotauth::LazyFileKeyDirectory). The
+// factory's timer exists before child initialization, where the context's
+// own timer is still null.
+webbotauth::LazyFileKeyDirectory LocalKeyFile(NgxServerContext* server_context,
+                                              const GoogleString& path) {
+  return webbotauth::LazyFileKeyDirectory(
+      WebBotAuthService::key_file_cache(), server_context->file_system(),
+      server_context->factory()->timer(), server_context->message_handler(),
+      path);
 }
 
 std::vector<GoogleString> WebBotAuthKeySources(
     const NgxRewriteOptions* options) {
-  return ConfiguredKeySources(options->web_bot_auth_key_directory_file(),
-                              options->web_bot_auth_key_directory_url(),
-                              options->web_bot_auth_key_directory_allowlist(),
-                              options->web_bot_auth_directory_host());
+  return WebBotAuthService::ConfiguredKeySources(
+      options->web_bot_auth_key_directory_file(),
+      options->web_bot_auth_key_directory_url(),
+      options->web_bot_auth_key_directory_allowlist(),
+      options->web_bot_auth_directory_host());
 }
 
 std::vector<GoogleString> RslCapKeySources(const NgxRewriteOptions* options) {
-  return ConfiguredKeySources(options->rsl_cap_key_directory_file(),
-                              options->rsl_cap_key_directory_url(),
-                              options->rsl_cap_key_directory_allowlist(),
-                              options->rsl_cap_directory_host());
+  return WebBotAuthService::ConfiguredKeySources(
+      options->rsl_cap_key_directory_file(),
+      options->rsl_cap_key_directory_url(),
+      options->rsl_cap_key_directory_allowlist(),
+      options->rsl_cap_directory_host());
 }
 
 // Parse the operator verified-bot registry:
@@ -548,187 +393,24 @@ void ParseVerifiedBots(const NgxRewriteOptions* options,
                                   /*diagnostics=*/nullptr);
 }
 
-// Classify the current request. Returns the verdict; sets *bot_name_out and
-// *counter_key_out (the string the per-signer counter is keyed on, see
-// ClassifyVerified) when applicable, and *other_signature_out (may be null) when the
-// request carried signature material with NO web-bot-auth-tagged member
-// (classified as if unsigned -- the verdict is kHuman -- but kept visible via
-// the other-signature counter). The common human path (no non-empty
-// Signature-Input or Signature field line) short-circuits BEFORE any file
-// read or allocation, so THIS FUNCTION is allocation-free for unsigned
-// traffic (the caller still allocates the $x_verified_bot variable value once
-// per enabled request); the presence probe scans every field line without
-// allocating, and the full ", "-join below runs only once material is
-// present. The operator-local JWKS key-directory file is read LAZILY -- only
-// when the verifier performs an actual key lookup, i.e. after the material
-// parsed, was tagged web-bot-auth, and passed the profile + freshness gates
-// -- so fail-closed material never costs a file read. No network, ever.
-webbotauth::Verdict ClassifyRequest(ngx_http_request_t* r,
-                                    NgxServerContext* server_context,
-                                    NgxRewriteOptions* options,
-                                    GoogleString* bot_name_out,
-                                    GoogleString* counter_key_out,
-                                    bool* other_signature_out,
-                                    uint64_t* verify_latency_us_out) {
-  if (other_signature_out != nullptr) {
-    *other_signature_out = false;
-  }
-  if (verify_latency_us_out != nullptr) {
-    *verify_latency_us_out = 0;
-  }
-  // No signature material at all -> human. The probe checks EVERY field line
-  // (an empty first line must not hide a real signature on a second line) but
-  // never allocates. (A bare Signature header WITHOUT Signature-Input
-  // proceeds to the verifier and fail-closes to "unknown" -- the core's
-  // partial-headers posture.)
-  bool has_sig_input = HasNonEmptyRequestHeader(r, "Signature-Input",
-                                                sizeof("Signature-Input") - 1);
-  bool has_sig =
-      HasNonEmptyRequestHeader(r, "Signature", sizeof("Signature") - 1);
-  if (!has_sig_input && !has_sig) {
-    return webbotauth::Verdict::kHuman;
-  }
-
-  // No validated Host header (e.g. a bare HTTP/1.0 request line): there is no
-  // authority to bind "@authority" against, and ps_determine_host's fallback
-  // returns a view into a function-local buffer (dangling by the time the
-  // verifier would read it). No legitimate signer signs "@authority" for a
-  // request that carries none -- fail closed.
-  if (r->headers_in.server.len == 0) {
-    return webbotauth::Verdict::kUnknown;
-  }
-
-  // RFC 9110/9421: repeated Signature-Input / Signature field lines are the
-  // comma-joined value (an intermediary legitimately adds its signature as a
-  // SEPARATE line, RFC 9421 section 4.1). Join ALL lines before parsing so a
-  // bot's tagged signature on a second line -- or signature bytes split from
-  // their label across lines -- is still seen. The parse bounds
-  // (member/component caps) apply to the joined value.
-  GoogleString sig_input_joined = JoinRequestHeaderValues(
-      r, "Signature-Input", sizeof("Signature-Input") - 1);
-  GoogleString sig_joined =
-      JoinRequestHeaderValues(r, "Signature", sizeof("Signature") - 1);
-
-  StringPiece user_agent =
-      FindRequestHeader(r, "User-Agent", sizeof("User-Agent") - 1);
-
-  // RFC 9421 binds "@path" to the WIRE request-target path: the raw
-  // (unparsed) URI minus any query, NOT nginx's decoded/merged r->uri --
-  // a signer covering "@path" signs the bytes it sent, so an escaped or
-  // normalizable path must verify over those exact bytes.
-  StringPiece wire_path = str_to_string_piece(r->unparsed_uri);
-  StringPiece::size_type query_pos = wire_path.find('?');
-  if (query_pos != StringPiece::npos) {
-    wire_path = wire_path.substr(0, query_pos);
-  }
-
-  webbotauth::RequestView req;
-  req.method = str_to_string_piece(r->method_name);
-  req.authority = ps_determine_host(r);
-  req.path = wire_path;
-  req.signature_input = sig_input_joined;
-  req.signature = sig_joined;
-  req.user_agent = user_agent;
-  // Wire the HTTP fields the verifier may need as RFC 9421 covered field
-  // components (raw wire bytes, EVERY field line; canonicalization happens in
-  // the core). The Web Bot Auth draft covers ("@authority" "signature-agent");
-  // the Signature-Agent value is advisory-only here -- it participates in the
-  // signature base but NEVER selects a key directory (directory hosts stay
-  // operator-configured). Allocation happens only on this signed-request
-  // path, never for plain traffic.
-  CollectRequestHeaderFields(r, "Signature-Agent",
-                             sizeof("Signature-Agent") - 1, "signature-agent",
-                             &req.fields);
-  CollectRequestHeaderFields(r, "User-Agent", sizeof("User-Agent") - 1,
-                             "user-agent", &req.fields);
-  // directory_host is unused by the static provider (single local directory).
-
-  // The registry is parsed against the configured key sources: with more than
-  // one, a name is applied only to the key or the source its entry is bound
-  // to (see ClassifyVerified).
-  webbotauth::VerifiedBotRegistry registry;
-  ParseVerifiedBots(options, &registry);
-
-  // Operator-local key directory (local file, no fetch), read lazily on the
-  // first actual key lookup only (see LazyFileKeyDirectory).
-  LazyFileKeyDirectory local_provider(
-      server_context, options->web_bot_auth_key_directory_file());
-
-  // Warm-fetch: when the operator has configured a remote key directory (URL
-  // + SSRF allowlist + directory_host all set), keys are also resolved
-  // CACHE-ONLY from the shared blocking cache the background warmer
-  // populates. The cache-only read never fetches on the event loop. With both
-  // sources the precedence is: a keyid that names a key in the local file
-  // (by kid or thumbprint), then the fetched directory, then the local file's
-  // single key without a kid (see LocalFirstKeyDirectoryProvider). With no
-  // remote directory configured the provider is just the local file.
-  webbotauth::KeyDirectoryProvider* provider = &local_provider;
-  webbotauth::CachedKeyDirectoryProvider cache_only(
-      nullptr, server_context->metadata_cache(), /*realm=*/"wba",
-      /*read_through=*/false);
-  webbotauth::LocalFirstKeyDirectoryProvider layered(
-      options->web_bot_auth_key_directory_file().empty() ? nullptr
-                                                         : &local_provider,
-      &cache_only);
-  if (!options->web_bot_auth_key_directory_url().empty() &&
-      !options->web_bot_auth_key_directory_allowlist().empty() &&
-      !options->web_bot_auth_directory_host().empty() &&
-      server_context->metadata_cache() != nullptr) {
-    // The cache key is (directory_host, keyid); the warmer writes under the same
-    // operator-configured host, so the request lookup must use it too.
-    req.directory_host = options->web_bot_auth_directory_host();
-    provider = &layered;
-  }
-
-  // Use the engine's injectable Timer (unix seconds) rather than time(), so the
-  // clock is the single mockable time source the rest of the engine uses.
-  const int64_t now_unix_sec =
-      server_context->timer()->NowMs() / Timer::kSecondMs;
-  // Measure the verify latency around the (synchronous, store-backed) verify
-  // call for the opt-in counter's coarse latency histogram. The
-  // cost is a pair of steady_clock reads on the signed-request path only.
-  const auto verify_t0 = std::chrono::steady_clock::now();
-  webbotauth::VerifyResult result =
-      webbotauth::VerifyAndClassify(req, provider, registry, now_unix_sec);
-  if (verify_latency_us_out != nullptr) {
-    *verify_latency_us_out = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now() - verify_t0)
-            .count());
-  }
-  if (counter_key_out != nullptr) {
-    *counter_key_out = result.counter_key;
-  }
-  if (bot_name_out != nullptr) {
-    *bot_name_out = result.bot_name;
-  }
-  // Signature material with no web-bot-auth-tagged member: some other
-  // RFC 9421 signing scheme. Classified exactly like an unsigned request --
-  // $x_verified_bot == "human", never "unknown" -- but kept visible via the
-  // other-signature counter. Matched on the verifier's REASON (not just the
-  // kHuman verdict) so a future kHuman return path in the core cannot
-  // silently miscount (see the classifier.h invariant note).
-  if (result.verdict == webbotauth::Verdict::kHuman &&
-      result.reason == "no-web-bot-auth-signature" &&
-      other_signature_out != nullptr) {
-    *other_signature_out = true;
-  }
-  return result.verdict;
-}
-
-// Render the verdict as the $x_verified_bot token. A verified bot is emitted as
-// "<bot-name>, ed25519-verified"; otherwise the bare verdict token.
-// Suffix FormatVerdict appends for a registered verified bot. Named because
-// ps_webbotauth_signature_verified below recognises the stored value by it;
-// the two must agree, and this constant is what makes them agree.
-const char kVerifiedBotSuffix[] = ", ed25519-verified";
-
-GoogleString FormatVerdict(webbotauth::Verdict verdict,
-                           const GoogleString& bot_name) {
-  if (verdict == webbotauth::Verdict::kVerifiedBot) {
-    return StrCat(bot_name, kVerifiedBotSuffix);
-  }
-  return webbotauth::VerdictToken(verdict);
+// Classify the current request through the server's Web Bot Auth service.
+// The nginx side is only the request view: the method, the validated host
+// nginx already parsed (r->headers_in.server), the raw request target and
+// the header list. Unsigned requests return before any allocation.
+webbotauth::WbaOutcome ClassifyRequest(ngx_http_request_t* r,
+                                       const WebBotAuthService& service) {
+  NgxHeaderView headers(&r->headers_in.headers);
+  webbotauth::WbaRequest request;
+  request.method = str_to_string_piece(r->method_name);
+  // No validated Host header (e.g. a bare HTTP/1.0 request line) leaves the
+  // authority empty, which fails a signed request closed. (ps_determine_host
+  // would fall back to the local address there.)
+  request.authority = str_to_string_piece(r->headers_in.server);
+  // The raw (unparsed) request target, not nginx's decoded and merged
+  // r->uri: a signer covering "@path" signs the bytes it sent.
+  request.wire_path = str_to_string_piece(r->unparsed_uri);
+  request.headers = &headers;
+  return service.Classify(request);
 }
 
 // Store `out` into an nginx variable value, allocated from the request pool.
@@ -780,71 +462,24 @@ ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r) {
     return NGX_DECLINED;
   }
 
-  // Compute the verdict EXACTLY ONCE per client transaction here.
-  GoogleString bot_name;
-  GoogleString counter_key;
-  bool other_signature = false;
-  uint64_t verify_latency_us = 0;
-  webbotauth::Verdict verdict =
-      ClassifyRequest(r, server_context, options, &bot_name, &counter_key,
-                      &other_signature, &verify_latency_us);
-
-  // Opt-in counter (experimental): record into the shared
-  // memory-mapped counter store whenever Web Bot Auth is enabled -- INDEPENDENT
-  // of WebBotAuthTelemetry (the first-party statistics counters) and of the
-  // counter MODE (which gates only PUBLICATION at the well-known endpoint).
-  // Records ALL verified keyids, including our own probe key -- probe-kid /
-  // first-party exclusion is an aggregator-side concern; the engine stays
-  // neutral. The per-signer slot is keyed on the classifier's counter key, not
-  // the bare keyid, so a count is joined to a registry name only for requests
-  // that name was applied to. g_wba_counter is null when the counter file could not be mapped, in
-  // which case every Record* call is a no-op.
-  if (g_wba_counter != nullptr) {
-    const bool verified = verdict == webbotauth::Verdict::kSignedAgent ||
-                          verdict == webbotauth::Verdict::kVerifiedBot;
-    if (verified) {
-      webbotauth::RecordWebBotAuthSigned(g_wba_counter, true);
-      webbotauth::RecordWebBotAuthVerifiedSigner(
-          g_wba_counter,
-          std::string_view(counter_key.data(), counter_key.size()),
-          verify_latency_us);
-    } else if (verdict == webbotauth::Verdict::kUnknown) {
-      // Signature material was present but fail-closed to unknown (bad key /
-      // expired / tampered / unparseable): the "invalid" bucket.
-      webbotauth::RecordWebBotAuthSigned(g_wba_counter, false);
-    } else if (other_signature) {
-      // Parseable signature material with no web-bot-auth-tagged member.
-      webbotauth::RecordWebBotAuthOtherSignature(g_wba_counter);
-    }
+  // Built at child init whenever WebBotAuth is on; never null here.
+  const WebBotAuthService* service = server_context->web_bot_auth_service();
+  if (service == nullptr) {
+    return NGX_DECLINED;
   }
 
-  if (options->web_bot_auth_telemetry()) {
-    Statistics* stats = server_context->statistics();
-    if (stats != nullptr) {
-      if (verdict == webbotauth::Verdict::kSignedAgent ||
-          verdict == webbotauth::Verdict::kVerifiedBot) {
-        Variable* v = stats->GetVariable(kWebBotAuthVerifiedSignedRequests);
-        if (v != nullptr) {
-          v->Add(1);
-        }
-      } else if (other_signature) {
-        // Parseable signature material with no web-bot-auth-tagged member:
-        // classified as if unsigned (verdict "human", no trust), counted
-        // separately so other signing schemes stay visible.
-        Variable* v = stats->GetVariable(kWebBotAuthOtherSignatureRequests);
-        if (v != nullptr) {
-          v->Add(1);
-        }
-      }
-    }
-  }
+  // Compute the verdict EXACTLY ONCE per client transaction here, and count
+  // it once (the opt-in counter, and the statistics when
+  // WebBotAuthTelemetry is on).
+  const webbotauth::WbaOutcome outcome = ClassifyRequest(r, *service);
+  service->Record(outcome);
 
   // Store the verdict into the indexed $x_verified_bot value so the variable
   // get-handler reads it instead of recomputing (counter and variable now
   // reflect the same single computation).
   if (g_xvb_var_index != NGX_ERROR) {
     ngx_http_variable_value_t* vv = &r->variables[g_xvb_var_index];
-    SetNgxVarValue(r, vv, FormatVerdict(verdict, bot_name));
+    SetNgxVarValue(r, vv, WebBotAuthService::Label(outcome));
   }
 
   // Observe-only: never block, never alter the request.
@@ -887,8 +522,8 @@ ngx_int_t ps_rsl_cap_preaccess_handler(ngx_http_request_t* r) {
   // The file is loaded only when the validator actually asks for a key (a
   // request with no or a malformed token never does), and then from the
   // per-change cache rather than read again.
-  LazyFileKeyDirectory local_provider(server_context,
-                                      options->rsl_cap_key_directory_file());
+  webbotauth::LazyFileKeyDirectory local_provider =
+      LocalKeyFile(server_context, options->rsl_cap_key_directory_file());
 
   // Warm-fetch (mirrors Web Bot Auth): when a remote RSL-CAP issuer directory
   // is configured, keys are also read cache-only from the warmed cache, with
@@ -979,12 +614,12 @@ ngx_int_t ps_x_verified_bot_variable(ngx_http_request_t* r,
   // phase pipeline that skipped it). Recompute once. (No counter here --
   // only the preaccess handler counts, so a recompute can never
   // double-count.)
-  GoogleString bot_name;
-  webbotauth::Verdict verdict = ClassifyRequest(
-      r, server_context, server_context->config(), &bot_name,
-      /*counter_key_out=*/nullptr, /*other_signature_out=*/nullptr,
-      /*verify_latency_us_out=*/nullptr);
-  SetNgxVarValue(r, v, FormatVerdict(verdict, bot_name));
+  const WebBotAuthService* service = server_context->web_bot_auth_service();
+  if (service == nullptr) {
+    v->not_found = 1;
+    return NGX_OK;
+  }
+  SetNgxVarValue(r, v, WebBotAuthService::Label(ClassifyRequest(r, *service)));
   return NGX_OK;
 }
 
@@ -1005,7 +640,7 @@ bool ps_webbotauth_signature_verified(ngx_http_request_t* r) {
   }
   const StringPiece value(reinterpret_cast<const char*>(mv->data), mv->len);
   // Positive verdicts only. kSignedAgent formats as its own token;
-  // kVerifiedBot formats as "<bot name>" + kVerifiedBotSuffix (FormatVerdict).
+  // kVerifiedBot formats as "<bot name>" + kVerifiedBotSuffix (Label).
   // kHuman and kUnknown format as their own tokens and are not matched here.
   const StringPiece signed_agent_token(
       webbotauth::VerdictToken(webbotauth::Verdict::kSignedAgent));
@@ -1159,12 +794,14 @@ void ps_webbotauth_counter_map(const GoogleString& path) {
   // Mapped once (in the master, before workers fork); the MAP_SHARED region is
   // inherited by every worker. Idempotent: a config reload re-runs the master
   // init but the mapping already exists, so keep it (do NOT re-open / reset).
-  if (g_wba_counter != nullptr || path.empty()) {
+  if (WebBotAuthService::counter_store() != nullptr || path.empty()) {
     return;
   }
   const std::string p(path.data(), path.size());
-  g_wba_counter = webbotauth::OpenOrCreateWebBotAuthCounter(p);
-  if (g_wba_counter == nullptr) {
+  webbotauth::WebBotAuthCounterStats* store =
+      webbotauth::OpenOrCreateWebBotAuthCounter(p);
+  WebBotAuthService::SetCounterStore(store);
+  if (store == nullptr) {
     // Mapping ultimately failed -> every Record* is a silent no-op. Surface it
     // so the silent-disable is observable. Path + errno only; NEVER the token or
     // any secret (none is involved here).

@@ -35,7 +35,6 @@
 #include "ngx_rewrite_options.h"
 #include "ngx_server_context.h"
 #include "ngx_url_async_fetcher.h"
-#include "ngx_webbotauth_handler.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/null_shared_mem.h"
 #include "pagespeed/kernel/base/posix_timer.h"
@@ -52,6 +51,7 @@
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_rewrite_options.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
 
@@ -276,7 +276,7 @@ void NgxRewriteDriverFactory::InitStats(Statistics* statistics) {
   NgxServerContext::InitStats(statistics);
   InPlaceResourceRecorder::InitStats(statistics);
   CurlUrlAsyncFetcher::InitStats(statistics);
-  ps_webbotauth_init_stats(statistics);
+  WebBotAuthService::InitStats(statistics);
   // The daemon record arm's drop counter.  Registration has to live HERE,
   // run for every statistics object before that object is initialised:
   // adding a variable to an already-frozen shared-memory segment is fatal.

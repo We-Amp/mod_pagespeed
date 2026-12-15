@@ -34,12 +34,11 @@
 namespace net_instaweb {
 
 class NgxRewriteOptions;
-class Statistics;
 class ResponseHeaders;
 
 // PREACCESS/PRECONTENT phase handler. When WebBotAuth is enabled, classifies
-// the request and (when WebBotAuthTelemetry is enabled) increments the opt-in
-// counter for verified/signed-agent requests. ALWAYS returns NGX_DECLINED so
+// the request through the server's WebBotAuthService
+// (pagespeed/system/webbotauth_service.h) and records the outcome once. ALWAYS returns NGX_DECLINED so
 // the request proceeds untouched -- observe-only, never blocks.
 ngx_int_t ps_webbotauth_preaccess_handler(ngx_http_request_t* r);
 
@@ -84,11 +83,6 @@ bool ps_webbotauth_signature_verified(ngx_http_request_t* r);
 // for the server, not ready when it is on but the preaccess handler stored
 // no verdict for the request (yet), else the stored verdict's reading.
 DaemonHtmlAgentSignature ps_webbotauth_agent_signature(ngx_http_request_t* r);
-
-// Registers the opt-in telemetry counters (verified/signed-agent requests +
-// non-web-bot-auth "other signature" requests). Called from
-// NgxRewriteDriverFactory::InitStats.
-void ps_webbotauth_init_stats(Statistics* statistics);
 
 // Records the index of the $x_verified_bot variable (from
 // ngx_http_get_variable_index at postconfiguration) so the preaccess handler

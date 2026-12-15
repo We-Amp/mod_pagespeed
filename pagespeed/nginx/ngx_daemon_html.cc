@@ -17,6 +17,7 @@
 #include "pagespeed/kernel/webbotauth/classifier.h"
 #include "pagespeed/nginx/ngx_daemon_record_completion.h"
 #include "pagespeed/system/module_entity_tags.h"
+#include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
 
@@ -255,19 +256,23 @@ bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify) {
 
 DaemonHtmlAgentSignature NgxDaemonHtmlAgentSignature(
     bool enabled, const StringPiece* verdict, StringPiece verified_bot_suffix) {
-  if (!enabled) return DaemonHtmlAgentSignature::kNone;
-  if (verdict == nullptr) return DaemonHtmlAgentSignature::kNotReady;
+  if (verdict == nullptr) {
+    return WebBotAuthService::AgentSignature(enabled, nullptr);
+  }
+  // The stored label back to its verdict, then the mapping every port
+  // shares. Anything but the exact tokens reads as no signature.
   using webbotauth::Verdict;
   using webbotauth::VerdictToken;
-  if (*verdict == VerdictToken(Verdict::kSignedAgent) ||
-      (!verified_bot_suffix.empty() &&
-       verdict->ends_with(verified_bot_suffix))) {
-    return DaemonHtmlAgentSignature::kVerified;
+  Verdict parsed = Verdict::kHuman;
+  if (*verdict == VerdictToken(Verdict::kSignedAgent)) {
+    parsed = Verdict::kSignedAgent;
+  } else if (!verified_bot_suffix.empty() &&
+             verdict->ends_with(verified_bot_suffix)) {
+    parsed = Verdict::kVerifiedBot;
+  } else if (*verdict == VerdictToken(Verdict::kUnknown)) {
+    parsed = Verdict::kUnknown;
   }
-  if (*verdict == VerdictToken(Verdict::kUnknown)) {
-    return DaemonHtmlAgentSignature::kFailed;
-  }
-  return DaemonHtmlAgentSignature::kNone;
+  return WebBotAuthService::AgentSignature(enabled, &parsed);
 }
 
 void FillDaemonHtmlRequestHeaderFacts(const std::vector<NgxHeaderLine>& lines,
