@@ -13,7 +13,7 @@ namespace net_instaweb {
 namespace {
 
 // The keys a later release adds, and the reserved ones.
-const char* const kLaterKeys[] = {"default-max-age", "grace", "scope"};
+const char* const kLaterKeys[] = {"default-max-age"};
 const char* const kReservedKeys[] = {"stale-if-error", "override-origin"};
 
 bool IsAsciiSpace(char c) {
@@ -80,6 +80,20 @@ GoogleString PatternError(StringPiece pattern) {
   return GoogleString();
 }
 
+// A whole number of seconds from 0 to `max`, digits only, as
+// DaemonHtmlCacheGrace takes it.
+bool ParseSeconds(StringPiece text, int64 max, int64* out) {
+  if (text.empty() || text.size() > 6) return false;
+  int64 value = 0;
+  for (const char c : text) {
+    if (c < '0' || c > '9') return false;
+    value = value * 10 + (c - '0');
+  }
+  if (value > max) return false;
+  *out = value;
+  return true;
+}
+
 uint32_t RuleId(StringPiece pattern, StringPiece keys) {
   const GoogleString canonical = StrCat(pattern, " ", keys);
   uint8_t digest[SHA256_DIGEST_LENGTH];
@@ -97,6 +111,8 @@ DaemonHtmlPathRule::DaemonHtmlPathRule(const DaemonHtmlPathRule& other)
     : pattern(other.pattern),
       matcher(other.matcher == nullptr ? nullptr : other.matcher->Duplicate()),
       off(other.off),
+      grace_s(other.grace_s),
+      scope(other.scope),
       keys(other.keys),
       id(other.id) {}
 
@@ -121,7 +137,7 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
     if (IsAsciiSpace(c)) {
       *error =
           "separate keys with commas and no spaces, for example "
-          "default-max-age=600,grace=86400";
+          "grace=600,scope=all";
       return false;
     }
   }
@@ -133,6 +149,8 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
   SplitStringPieceToVector(keys, ",", &parts, false);
   std::vector<GoogleString> seen;
   bool off = false;
+  int64 grace_s = -1;
+  DaemonHtmlPathRule::Scope scope = DaemonHtmlPathRule::kScopeAbsent;
   for (StringPiece part : parts) {
     const GoogleString key = Lowered(part);
     if (key.empty()) {
@@ -155,6 +173,29 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
         return false;
       }
       off = true;
+    } else if (name == "grace") {
+      if (equals == GoogleString::npos ||
+          !ParseSeconds(StringPiece(key).substr(equals + 1),
+                        DaemonHtmlPathRule::kMaxGraceS, &grace_s)) {
+        *error = StrCat(
+            "the key grace takes a whole number of seconds from "
+            "0 to ",
+            Integer64ToString(DaemonHtmlPathRule::kMaxGraceS),
+            ", for example grace=600");
+        return false;
+      }
+    } else if (name == "scope") {
+      const StringPiece value = equals == GoogleString::npos
+                                    ? StringPiece()
+                                    : StringPiece(key).substr(equals + 1);
+      if (value == "agents") {
+        scope = DaemonHtmlPathRule::kScopeAgents;
+      } else if (value == "all") {
+        scope = DaemonHtmlPathRule::kScopeAll;
+      } else {
+        *error = "the key scope takes agents or all, for example scope=all";
+        return false;
+      }
     } else if (ValueIn(name, std::begin(kLaterKeys), std::end(kLaterKeys))) {
       *error = StrCat("the key ", name, " is not available yet");
       return false;
@@ -178,7 +219,23 @@ bool ParseDaemonHtmlPathRule(StringPiece pattern, StringPiece keys,
   }
   out->pattern = Lowered(pattern);
   out->off = off;
-  out->keys = "off";
+  out->grace_s = grace_s;
+  out->scope = scope;
+  // The canonical order: off, default-max-age, grace, scope.
+  if (off) {
+    out->keys = "off";
+  } else {
+    StringVector canonical;
+    if (grace_s >= 0) {
+      canonical.push_back(StrCat("grace=", Integer64ToString(grace_s)));
+    }
+    if (scope != DaemonHtmlPathRule::kScopeAbsent) {
+      canonical.push_back(scope == DaemonHtmlPathRule::kScopeAll
+                              ? "scope=all"
+                              : "scope=agents");
+    }
+    out->keys = JoinCollection(canonical, ",");
+  }
   out->matcher = std::make_unique<Wildcard>(out->pattern);
   out->id = RuleId(out->pattern, out->keys);
   return true;
@@ -229,6 +286,11 @@ int MatchDaemonHtmlPathRule(const std::vector<DaemonHtmlPathRule>& rules,
     }
   }
   return -1;
+}
+
+bool DaemonHtmlPathRulePositiveApplies(StringPiece path) {
+  return path.find(';') == StringPiece::npos &&
+         path.find('\\') == StringPiece::npos;
 }
 
 bool DaemonHtmlPathRulesCanonicalPath(StringPiece path) {

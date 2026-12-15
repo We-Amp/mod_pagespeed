@@ -10,11 +10,18 @@
 // It is matched ASCII case-insensitively against the request path without
 // its query string; the first rule that matches decides, and keys never
 // combine across rules.  The key list is comma-separated with no spaces.
-// This release has one key, `off`: the path is neither looked up in nor
-// stored into the HTML cache, and a page stored for it earlier is removed at
-// the next plain request.  The keys a later release adds (default-max-age,
-// grace, scope) and the reserved ones (stale-if-error, override-origin) are
-// refused with a message saying so.
+// Keys:
+//   off            the path is neither looked up in nor stored into the HTML
+//                  cache, and a page stored for it earlier is removed at the
+//                  next plain request.  Alone only.
+//   grace=N        the grace window for the path, 0 to 86400 seconds, in
+//                  place of DaemonHtmlCacheGrace (every limit of that option
+//                  still applies).
+//   scope=agents|all
+//                  who the stored page is answered to on the path, in place
+//                  of DaemonHtmlCacheServeScope.
+// default-max-age is refused as not available yet; the reserved keys
+// (stale-if-error, override-origin) are refused with a message saying so.
 //
 // STORAGE.  The option holds the rules of the scope that set them on ONE
 // line, pattern and canonical key list alternating, separated by single
@@ -52,7 +59,13 @@ struct DaemonHtmlPathRule {
   static constexpr size_t kMaxPatternBytes = 512;
   static constexpr int kMaxStars = 8;
   // At most this many rules in one scope; the next line is refused.
+  // (The decision log's grammar caps a rule's index at 63; a larger limit
+  // needs a new optimizer C API minor.)
   static constexpr size_t kMaxRules = 64;
+  // The largest grace= value, in seconds.
+  static constexpr int64 kMaxGraceS = 86400;
+  // The scope= key: absent, or the scope it names.
+  enum Scope { kScopeAbsent = -1, kScopeAgents = 0, kScopeAll = 1 };
 
   DaemonHtmlPathRule() = default;
   DaemonHtmlPathRule(const DaemonHtmlPathRule& other);
@@ -65,6 +78,10 @@ struct DaemonHtmlPathRule {
   // Compiled from `pattern` once, when the rule is parsed.
   std::unique_ptr<Wildcard> matcher;
   bool off = false;
+  // grace=N, in seconds, or -1 when absent.
+  int64 grace_s = -1;
+  // scope=agents|all.
+  Scope scope = kScopeAbsent;
   // The canonical key list: lowercased keys in a fixed order.
   GoogleString keys;
   // The first 4 bytes, big-endian, of SHA-256 of "<pattern> <keys>": names
@@ -91,6 +108,13 @@ size_t DaemonHtmlPathRuleCount(StringPiece stored);
 // request path without its query string, ASCII-lowercased by the caller.
 int MatchDaemonHtmlPathRule(const std::vector<DaemonHtmlPathRule>& rules,
                             StringPiece lowered_path);
+
+// Whether a matched rule's keys other than `off` (grace, scope) may apply to
+// a request path (without its query): false when the path holds ";" or
+// "\\".  A back end may route such a path elsewhere than its spelling says
+// (a Java servlet container reads "/blog/..;/cart" as "/cart"), so a rule
+// must not widen what the cache does for it; an off rule still matches it.
+bool DaemonHtmlPathRulePositiveApplies(StringPiece path);
 
 // Whether a request path (without its query) is one the rules may be matched
 // against: it starts with "/", and holds no "%", no "." or ".." segment and

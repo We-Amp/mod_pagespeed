@@ -298,7 +298,7 @@ describe("serve-variants", () => {
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
       "fallthrough_rule_off", "fallthrough_rule_noncanonical", "refused_rule_off", "refused_rule_noncanonical",
-      "removed_rule_off",
+      "removed_rule_off", "rule_positive_ignored",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
     ].map((n) => `daemon_html_${n}`);
     const markdown = [

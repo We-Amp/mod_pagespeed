@@ -357,6 +357,10 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     // A stored page removed because a DaemonHtmlCachePolicy off rule now
     // covers its path (at the first clean GET of it).
     "daemon_html_removed_rule_off",
+    // A response whose path a DaemonHtmlCachePolicy rule with grace= or
+    // scope= matched, but which holds ";" or a backslash: the virtual
+    // host's values applied instead (an off rule still applies).
+    "daemon_html_rule_positive_ignored",
     "daemon_html_restore_skipped",
     // A failed read of the site's purge-epoch file: the site's stored copies
     // count as purged until a read succeeds.

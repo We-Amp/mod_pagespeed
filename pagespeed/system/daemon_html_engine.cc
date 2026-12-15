@@ -1341,6 +1341,8 @@ struct DaemonHtmlEngine::Counters {
         removed(s->GetVariable("daemon_html_removed")),
         removed_on_refusal(s->GetVariable("daemon_html_removed_on_refusal")),
         removed_rule_off(s->GetVariable("daemon_html_removed_rule_off")),
+        rule_positive_ignored(
+            s->GetVariable("daemon_html_rule_positive_ignored")),
         restore_skipped(s->GetVariable("daemon_html_restore_skipped")),
         epoch_read_failed(s->GetVariable("daemon_html_epoch_read_failed")),
         epoch_write_failed(s->GetVariable("daemon_html_epoch_write_failed")),
@@ -1486,6 +1488,9 @@ struct DaemonHtmlEngine::Counters {
   Variable* removed;
   Variable* removed_on_refusal;
   Variable* removed_rule_off;
+  // A response whose path a rule with grace= or scope= matched, but which
+  // holds ";" or "\\", so only the virtual host's values applied.
+  Variable* rule_positive_ignored;
   Variable* restore_skipped;
   Variable* epoch_read_failed;
   Variable* epoch_write_failed;
@@ -1608,6 +1613,10 @@ struct DaemonHtmlEngine::RequestPolicy {
   // (DaemonHtmlBoundPolicyStamp).  Written into a stored page and compared
   // on every lookup, for both bodies.
   uint64 stamp = 0;
+  // What the DaemonHtmlCachePolicy rules resolve for the request's path
+  // (ResolvePagePolicy): every read of the scope and the grace for this
+  // request reads it.  Set on every library, after EvaluateRequestPolicy.
+  PagePolicy page;
 
   // The refusal before any read, credentials first, then the guard, then
   // the cookies; empty when the request may be read.  With
@@ -1824,9 +1833,12 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
   breaker_deps.write_failed = counters_->trip_write_failed;
   breaker_ = std::make_unique<DaemonHtmlBreaker>(std::move(breaker_deps));
   // An entry is servable until its age reaches the cap, grace included (a
-  // hard ceiling); the fence is kept the cap plus the longest grace window,
-  // so it outlives any capture committed before the unsafe request.  No
+  // hard ceiling); the fence is kept the cap plus the longest grace window
+  // of the virtual host or any of its DaemonHtmlCachePolicy rules (auto
+  // included, under each rule's own scope), so it outlives any capture
+  // committed before the unsafe request, whichever path it was for.  No
   // cap still means "never dropped for age".
+  max_grace_s_ = ComputeMaxGraceS();
   oracle_.SetUnsafeRetentionCap(
       config_.max_age_s == 0 ? 0 : config_.max_age_s + MaxGraceS());
   ReadConditions(/*log_change=*/false);
@@ -1846,8 +1858,20 @@ DaemonHtmlEngine::DaemonHtmlEngine(Config config, Deps deps)
 }
 
 void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
-  if (config_.agent_default_max_age_s == 0 || AgentDefaultLifetime() != 0 ||
-      deps_.handler == nullptr) {
+  if (config_.agent_default_max_age_s == 0 || deps_.handler == nullptr) {
+    return;
+  }
+  // It applies wherever a path resolves to the scope agents: the virtual
+  // host's own, or a rule's scope=agents.
+  bool agents_somewhere = config_.serve_scope == kPsHtmlServeScopeAgents;
+  for (size_t i = 0; i < config_.path_rules.size(); ++i) {
+    const PagePolicy page = RulePagePolicy(static_cast<int>(i), true);
+    if (page.off_reason == nullptr &&
+        page.serve_scope == kPsHtmlServeScopeAgents) {
+      agents_somewhere = true;
+    }
+  }
+  if (agents_somewhere && AgentDefaultLifetime(kPsHtmlServeScopeAgents) != 0) {
     return;
   }
   // Once, when the engine is built: the setting is known not to apply for
@@ -1859,8 +1883,10 @@ void DaemonHtmlEngine::NoteAgentDefaultIgnored() const {
             "on (daemon_html_refused_no_lifetime_absent and "
             "daemon_html_would_store_validators_only count the pages it "
             "would store)"
-      : config_.serve_scope != kPsHtmlServeScopeAgents
-          ? "it applies only under DaemonHtmlCacheServeScope agents"
+      : !agents_somewhere
+          ? "it applies only where the resolved scope is agents "
+            "(DaemonHtmlCacheServeScope, or a DaemonHtmlCachePolicy scope= "
+            "key)"
       : abi == nullptr || !abi->HasHtmlServe15Set()
           ? "the optimizer library is older than C API 1.15"
           : "the credentialed policy of this configuration has no stamp";
@@ -3042,8 +3068,13 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
     if (may_store) RemoveForRule(facts, page.off_reason, port);
     return nullptr;
   }
+  // A rule's grace= and scope= do not reach a path holding ";" or "\\":
+  // counted once per response, at the store decision (before the request
+  // policy, which may refuse such a path as well).
+  if (page.positive_ignored) counters_->rule_positive_ignored->Add(1);
   RequestPolicy policy;
   EvaluateRequestPolicy(facts, &policy);
+  policy.page = page;
   if (policy.applies) {
     // The request policy of C API 1.15, before anything is recorded:
     // credentials, the headers a cache key does not contain (the AJAX
@@ -3074,6 +3105,9 @@ std::unique_ptr<DaemonHtmlRecording> DaemonHtmlEngine::StartRecording(
   }
   std::unique_ptr<DaemonHtmlRecording> recording(
       new DaemonHtmlRecording(this, facts, port, may_store));
+  // The agent-default lifetime under the scope this path resolves to:
+  // none where a rule resolves the scope to all.
+  recording->agent_default_s_ = AgentDefaultLifetime(page.serve_scope);
   if (policy.applies) {
     // The engine's own reading of the credential lines reaches the
     // library's classification too (the report-only path among them).
@@ -3147,15 +3181,15 @@ bool DaemonHtmlEngine::Classify(const DaemonHtmlRecording& r,
   return true;
 }
 
-uint32_t DaemonHtmlEngine::AgentDefaultLifetime() const {
+uint32_t DaemonHtmlEngine::AgentDefaultLifetime(int serve_scope) const {
   const DaemonAbi* abi = deps_.substrate.abi;
   // A configuration that serves: report-only leaves the pages refused, and
   // daemon_html_refused_no_lifetime_absent counts what it would store.
   if (config_.agent_default_max_age_s == 0 ||
       config_.mode < DaemonHtmlMode::kServeVariants ||
-      !config_.agent_optimize ||
-      config_.serve_scope != kPsHtmlServeScopeAgents || abi == nullptr ||
-      !abi->HasHtmlServe15Set() || config_.policy_stamp == 0) {
+      !config_.agent_optimize || serve_scope != kPsHtmlServeScopeAgents ||
+      abi == nullptr || !abi->HasHtmlServe15Set() ||
+      config_.policy_stamp == 0) {
     return 0;
   }
   return config_.max_age_s == 0
@@ -3165,7 +3199,7 @@ uint32_t DaemonHtmlEngine::AgentDefaultLifetime() const {
 
 bool DaemonHtmlEngine::AgentDefaultLifts(const DaemonHtmlRecording& r,
                                          const StoreVerdict& v) const {
-  if (AgentDefaultLifetime() == 0) return false;
+  if (r.agent_default_s_ == 0) return false;
   // Only a refusal for the lifetime alone, or a store with no lifetime kept
   // for the validators alone (validators_only): every earlier rule (method,
   // status, credentials, Set-Cookie, private, no-store, the cookie rule,
@@ -3196,7 +3230,7 @@ bool DaemonHtmlEngine::ClassifyWithAgentDefault(
   stated.emplace_back(
       "Cache-Control",
       StrCat("max-age=",
-             IntegerToString(static_cast<int>(AgentDefaultLifetime()))));
+             IntegerToString(static_cast<int>(r.agent_default_s_))));
   StoreVerdict v;
   if (!Classify(r, stated, mode, body_complete, &v)) return false;
   // What the origin sent, not the stated line: no directive bit, and the
@@ -3580,8 +3614,8 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     // stamp: no lookup but one under the agents scope with the same default
     // ever matches it (ServeStamp).
     const uint64 stamp = verdict.agent_default
-                             ? DaemonHtmlAgentDefaultStamp(
-                                   r->request_stamp_, AgentDefaultLifetime())
+                             ? DaemonHtmlAgentDefaultStamp(r->request_stamp_,
+                                                           r->agent_default_s_)
                              : r->request_stamp_;
     r->port_->RunBlocking(DaemonHtmlCommit(
         [this, facts = std::move(facts), url, hostname, verdict,
@@ -3848,9 +3882,47 @@ bool DaemonHtmlEngine::CleanRequestForRemoval(
            HasDirective(facts.cache_control, "no-store"));
 }
 
+DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::VhostPagePolicy() const {
+  PagePolicy page;
+  page.serve_scope = config_.serve_scope;
+  page.grace_s = config_.grace_s;
+  return page;
+}
+
+DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::RulePagePolicy(
+    int index, bool positive) const {
+  PagePolicy page = VhostPagePolicy();
+  const DaemonHtmlPathRule& rule = config_.path_rules[index];
+  page.rule = index;
+  page.rule_id = rule.id;
+  if (rule.off) {
+    page.off_reason = kRuleOffReason;
+    return page;
+  }
+  const bool scope_set = rule.scope != DaemonHtmlPathRule::kScopeAbsent;
+  if (!positive) {
+    page.positive_ignored = scope_set || rule.grace_s >= 0;
+    return page;
+  }
+  if (scope_set) {
+    page.rule_says_all = rule.scope == DaemonHtmlPathRule::kScopeAll;
+    page.serve_scope =
+        page.rule_says_all ? kPsHtmlServeScopeAll : kPsHtmlServeScopeAgents;
+  }
+  if (rule.grace_s >= 0) {
+    page.grace_s = rule.grace_s;
+  } else if (page.rule_says_all &&
+             config_.serve_scope == kPsHtmlServeScopeAgents) {
+    // The rule opens the path to every visitor: the virtual host's grace
+    // was chosen for agents, so the rule's own (none) is auto, 0 under all.
+    page.grace_s = -1;
+  }
+  return page;
+}
+
 DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::ResolvePagePolicy(
     const GoogleString& path) const {
-  if (config_.path_rules.empty()) return PagePolicy();
+  if (config_.path_rules.empty()) return VhostPagePolicy();
   // One request resolves its path up to four times (lookup, store, decision
   // lines), on one thread; the engine is shared between threads, so the
   // memo is the thread's.
@@ -3869,7 +3941,7 @@ DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::ResolvePagePolicy(
 
 DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::MatchPagePolicy(
     StringPiece path) const {
-  PagePolicy page;
+  PagePolicy page = VhostPagePolicy();
   // The path the cache key holds, without its query string.
   const size_t query = path.find('?');
   if (query != StringPiece::npos) path = path.substr(0, query);
@@ -3885,11 +3957,7 @@ DaemonHtmlEngine::PagePolicy DaemonHtmlEngine::MatchPagePolicy(
   for (const char c : path) lowered.push_back(LowerChar(c));
   const int index = MatchDaemonHtmlPathRule(config_.path_rules, lowered);
   if (index < 0) return page;
-  const DaemonHtmlPathRule& rule = config_.path_rules[index];
-  page.rule = index;
-  page.rule_id = rule.id;
-  if (rule.off) page.off_reason = kRuleOffReason;
-  return page;
+  return RulePagePolicy(index, DaemonHtmlPathRulePositiveApplies(path));
 }
 
 void DaemonHtmlEngine::NoteRule(const PagePolicy& page, DaemonHtmlPort* port) {
@@ -4258,6 +4326,7 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     return pending;
   }
   EvaluateRequestPolicy(facts, &s.policy);
+  s.policy.page = page;
   if (s.policy.applies) {
     // The request policy of C API 1.15, before any read and for both
     // bodies: credentials, the headers a cache key does not contain (the
@@ -4290,9 +4359,11 @@ DaemonHtmlPendingServe DaemonHtmlEngine::PrepareServe(
     counters_->agent_html_requests->Add(1);
   }
   State::Kind kind = markdown_request ? State::kMarkdown : State::kHtml;
-  if (!markdown_request && config_.serve_scope != kPsHtmlServeScopeAll &&
+  if (!markdown_request && page.serve_scope != kPsHtmlServeScopeAll &&
       !agent_classed) {
-    // The pre-gate: under `agents`, a request that neither prefers Markdown
+    // The pre-gate: under `agents` (the scope this path resolves to: a
+    // rule's scope=all on an agents virtual host reads every request), a
+    // request that neither prefers Markdown
     // nor comes from a known agent is never read (the library would say
     // `scope`).  It can only skip, never serve.  One in kShadowSampleEvery
     // is read and classified as `all` to measure what `all` would serve,
@@ -4424,7 +4495,9 @@ void DaemonHtmlEngine::FillServeRequest(const DaemonHtmlRequestFacts& facts,
       CStrOrNull(facts.has_if_none_match, facts.if_none_match);
   request->request_flags = request_flags;
   request->now_seconds = static_cast<uint32_t>(now_s);
-  request->serve_scope = config_.serve_scope;
+  // The path's resolved scope; the caller narrows it to agents for an
+  // agent-default entry once the stored facts are read (EntryServeScope).
+  request->serve_scope = policy.page.serve_scope;
   request->agent_class = facts.agent_class;
   // Always sent, so the cap holds whatever the library's default.
   request->html_max_lifetime_s = config_.max_age_s;
@@ -4438,7 +4511,9 @@ uint64 DaemonHtmlEngine::ServeStamp(const RequestPolicy& policy,
                                     bool shadow) const {
   const uint64 own = policy.applies ? policy.stamp : config_.policy_stamp;
   if (shadow || !policy.applies || own == 0) return own;
-  const uint32_t lifetime = AgentDefaultLifetime();
+  // Only under a resolved agents scope: a rule's scope=all on this
+  // path makes an agent-default entry a policy_mismatch for everyone.
+  const uint32_t lifetime = AgentDefaultLifetime(policy.page.serve_scope);
   if (lifetime == 0) return own;
   const uint64 agent_default = DaemonHtmlAgentDefaultStamp(own, lifetime);
   // The agent-default stamp only for the entry that records it: any other
@@ -4447,11 +4522,27 @@ uint64 DaemonHtmlEngine::ServeStamp(const RequestPolicy& policy,
   return stored.entry_policy_stamp == agent_default ? agent_default : own;
 }
 
+int DaemonHtmlEngine::EntryServeScope(const RequestPolicy& policy,
+                                      const PsHtmlStoredFacts& stored) const {
+  // Only where a rule's own scope=all is in force: elsewhere the field is
+  // the virtual host's, as it is without rules (an agent-default entry is
+  // then a policy_mismatch under all, by its stamp).
+  const uint64 own = policy.applies ? policy.stamp : config_.policy_stamp;
+  if (policy.page.rule_says_all && policy.applies && own != 0) {
+    const uint32_t lifetime = AgentDefaultLifetime(kPsHtmlServeScopeAgents);
+    if (lifetime != 0 && stored.entry_policy_stamp ==
+                             DaemonHtmlAgentDefaultStamp(own, lifetime)) {
+      return kPsHtmlServeScopeAgents;
+    }
+  }
+  return policy.page.serve_scope;
+}
+
 bool DaemonHtmlEngine::GraceAppliesTo(bool cached_html) const {
   return cached_html || config_.markdown_grace_when_serving;
 }
 
-uint32_t DaemonHtmlEngine::MaxGraceS() const {
+uint32_t DaemonHtmlEngine::GraceCeilingFor(const PagePolicy& page) const {
   const DaemonAbi* abi = deps_.substrate.abi;
   if (abi == nullptr || !abi->HasHtmlServe18Set()) return 0;
   // Grace is for serve-cached-html; IIS has it for its Markdown copies in
@@ -4461,13 +4552,25 @@ uint32_t DaemonHtmlEngine::MaxGraceS() const {
                           (config_.markdown_grace_when_serving &&
                            config_.mode >= DaemonHtmlMode::kServeVariants);
   if (!configured) return 0;
-  if (config_.grace_s >= 0) {
+  if (page.grace_s >= 0) {
     return static_cast<uint32_t>(std::min<int64>(
-        config_.grace_s, RewriteOptions::kDaemonHtmlCacheMaxAgeLimitS));
+        page.grace_s, RewriteOptions::kDaemonHtmlCacheMaxAgeLimitS));
   }
-  // Auto.
-  return config_.serve_scope == kPsHtmlServeScopeAgents ? kDaemonHtmlGraceAutoS
-                                                        : 0;
+  // Auto, under the path's resolved scope.
+  return page.serve_scope == kPsHtmlServeScopeAgents ? kDaemonHtmlGraceAutoS
+                                                     : 0;
+}
+
+uint32_t DaemonHtmlEngine::ComputeMaxGraceS() const {
+  // Every grace a lookup may send: the virtual host's (paths no rule
+  // matches, and the paths that get no positive rule) and each rule's.
+  uint32_t longest = GraceCeilingFor(VhostPagePolicy());
+  for (size_t i = 0; i < config_.path_rules.size(); ++i) {
+    const PagePolicy page = RulePagePolicy(static_cast<int>(i), true);
+    if (page.off_reason != nullptr) continue;
+    longest = std::max(longest, GraceCeilingFor(page));
+  }
+  return longest;
 }
 
 uint32_t DaemonHtmlEngine::GraceFor(const RequestPolicy& policy,
@@ -4475,8 +4578,9 @@ uint32_t DaemonHtmlEngine::GraceFor(const RequestPolicy& policy,
                                     bool shadow, bool cached_html) const {
   // The shadow sample asks what the scope all would answer today: fresh.
   if (shadow || !GraceAppliesTo(cached_html)) return 0;
-  const uint32_t grace = MaxGraceS();
-  if (grace == 0 || config_.grace_s >= 0) return grace;
+  // This path's own grace, never the longest of the virtual host.
+  const uint32_t grace = GraceCeilingFor(policy.page);
+  if (grace == 0 || policy.page.grace_s >= 0) return grace;
   // Auto gives an agent-default entry no grace: its lifetime is this
   // module's guess, not the origin's statement.
   const uint64 own = policy.applies ? policy.stamp : config_.policy_stamp;
@@ -4491,8 +4595,9 @@ void DaemonHtmlEngine::CountGraceVeto(const DaemonHtmlRequestFacts& facts,
   if (abi == nullptr || !abi->HasHtmlServe18Set()) return;
   const char* cause = nullptr;
   if (grace_s == 0) {
-    // Auto withheld it from an agent-default entry.
-    if (MaxGraceS() != 0) cause = "agent_default";
+    // Auto withheld it from an agent-default entry: only when this path
+    // could be sent a grace at all (not another rule's).
+    if (GraceCeilingFor(policy.page) != 0) cause = "agent_default";
   } else if ((stored.stale_flags & kPsHtmlStaleEvaluated) == 0) {
     cause = "unparsed";
   } else if (facts.has_cache_control &&
@@ -4672,6 +4777,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishMarkdownServe(
     // The stamp for this entry: an agent-default entry is answered only
     // under the agents scope (ServeStamp).
     request.policy_stamp = ServeStamp(policy, stored, /*shadow=*/false);
+    request.serve_scope = EntryServeScope(policy, stored);
     // The grace window for this entry (read only by a 1.18 library).
     request.grace_s = GraceFor(policy, stored, /*shadow=*/false, cached_html);
     // Zeroed before each call: nothing of an earlier verdict is read as
@@ -5044,6 +5150,7 @@ DaemonHtmlServeResult DaemonHtmlEngine::FinishHtmlServe(
   if (abi->HasHtmlServe16Set()) {
     request.request_flags |= kPsHtmlServeRequestIdentityOk;
   }
+  request.serve_scope = EntryServeScope(s->policy, stored);
   // The shadow sample asks what scope `all` would answer, so it sends the
   // request's own stamp: an agent-default entry is a policy_mismatch there,
   // as it is for every lookup under the scope all.
@@ -5278,7 +5385,8 @@ DaemonHtmlServeResult DaemonHtmlEngine::EmitStoredPage(
   by_class->Add(1);
   LogServeSide("served_html", result.reason, facts.host, facts.path, 200,
                head ? 0 : body_len, stored.lifetime_s, nullptr, verdict.age_s,
-               nullptr, GoogleString(), agent_class, config_.serve_scope);
+               nullptr, GoogleString(), agent_class,
+               EntryServeScope(s->policy, stored));
   return result;
 }
 

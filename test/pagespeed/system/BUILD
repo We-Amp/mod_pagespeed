@@ -855,6 +855,7 @@ pagespeed_cc_test(
         "injected_verdict_daemon_abi.h",
         "recording_daemon_abi.h",
     ],
+    data = ["//test/system/daemon_html:policy_rule_vectors.json"],
     shard_count = 1,
     deps = [
         "//net/instaweb/rewriter",

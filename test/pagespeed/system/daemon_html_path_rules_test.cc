@@ -58,8 +58,20 @@ const LineCase kLines[] = {
      "use default-max-age=N (a lifetime used only when the origin sends no "
      "caching header)"},
     {"/cart*", "default-max-age=600", "not available yet"},
-    {"/cart*", "grace=60", "not available yet"},
-    {"/cart*", "scope=all", "not available yet"},
+    {"/cart*", "grace=60,default-max-age=60", "not available yet"},
+    {"/cart*", "grace", "grace takes a whole number of seconds"},
+    {"/cart*", "grace=", "grace takes a whole number of seconds"},
+    {"/cart*", "grace=-1", "grace takes a whole number of seconds"},
+    {"/cart*", "grace=1.5", "grace takes a whole number of seconds"},
+    {"/cart*", "grace=86401", "from 0 to 86400"},
+    {"/cart*", "grace=9999999", "from 0 to 86400"},
+    {"/cart*", "grace=60,grace=60", "given twice"},
+    {"/cart*", "scope", "scope takes agents or all"},
+    {"/cart*", "scope=", "scope takes agents or all"},
+    {"/cart*", "scope=everyone", "scope takes agents or all"},
+    {"/cart*", "scope=all,scope=agents", "given twice"},
+    {"/cart*", "off,grace=60", "off takes no other key"},
+    {"/cart*", "scope=all,off", "off takes no other key"},
     {"/cart*", "stale-if-error=60", "not available in this release"},
     {"/cart*", "override-origin", "not available in this release"},
     {"/cart*", "off, grace=1", "separate keys with commas and no spaces"},
@@ -82,6 +94,66 @@ TEST(DaemonHtmlPathRulesTest, LineTable) {
           << c.pattern << " " << c.keys << ": " << error;
     }
   }
+}
+
+// grace= and scope=: accepted, stored in the canonical form (lowercased,
+// grace before scope, a number without leading zeros).
+TEST(DaemonHtmlPathRulesTest, GraceAndScope) {
+  struct Case {
+    const char* keys;
+    const char* canonical;
+    int64 grace_s;
+    DaemonHtmlPathRule::Scope scope;
+  };
+  const Case kCases[] = {
+      {"grace=0", "grace=0", 0, DaemonHtmlPathRule::kScopeAbsent},
+      {"grace=86400", "grace=86400", 86400, DaemonHtmlPathRule::kScopeAbsent},
+      {"GRACE=0600", "grace=600", 600, DaemonHtmlPathRule::kScopeAbsent},
+      {"scope=all", "scope=all", -1, DaemonHtmlPathRule::kScopeAll},
+      {"Scope=Agents", "scope=agents", -1, DaemonHtmlPathRule::kScopeAgents},
+      {"scope=all,grace=60", "grace=60,scope=all", 60,
+       DaemonHtmlPathRule::kScopeAll},
+  };
+  for (const Case& c : kCases) {
+    DaemonHtmlPathRule rule;
+    GoogleString error;
+    ASSERT_TRUE(ParseDaemonHtmlPathRule("/blog/*", c.keys, &rule, &error))
+        << c.keys << ": " << error;
+    EXPECT_FALSE(rule.off) << c.keys;
+    EXPECT_EQ(c.canonical, rule.keys) << c.keys;
+    EXPECT_EQ(c.grace_s, rule.grace_s) << c.keys;
+    EXPECT_EQ(c.scope, rule.scope) << c.keys;
+    // The canonical form reads back as itself, with the same id.
+    DaemonHtmlPathRule again;
+    ASSERT_TRUE(
+        ParseDaemonHtmlPathRule(rule.pattern, rule.keys, &again, &error));
+    EXPECT_EQ(rule.keys, again.keys);
+    EXPECT_EQ(rule.id, again.id);
+    // A copy keeps the keys.
+    const DaemonHtmlPathRule copy(rule);
+    EXPECT_EQ(rule.grace_s, copy.grace_s);
+    EXPECT_EQ(rule.scope, copy.scope);
+  }
+  // The stored form keeps them.
+  std::vector<DaemonHtmlPathRule> rules;
+  GoogleString error;
+  ASSERT_TRUE(ParseDaemonHtmlPathRules("/cart* off /blog/* grace=60,scope=all",
+                                       &rules, &error))
+      << error;
+  ASSERT_EQ(2u, rules.size());
+  EXPECT_EQ(60, rules[1].grace_s);
+  EXPECT_EQ(DaemonHtmlPathRule::kScopeAll, rules[1].scope);
+  EXPECT_EQ(-1, rules[0].grace_s);
+  EXPECT_EQ(DaemonHtmlPathRule::kScopeAbsent, rules[0].scope);
+}
+
+// A path holding ";" or a backslash gets no rule's grace= or scope=.
+TEST(DaemonHtmlPathRulesTest, PositiveApplies) {
+  EXPECT_TRUE(DaemonHtmlPathRulePositiveApplies("/blog/a"));
+  EXPECT_TRUE(DaemonHtmlPathRulePositiveApplies("/"));
+  EXPECT_FALSE(DaemonHtmlPathRulePositiveApplies("/blog/..;/cart"));
+  EXPECT_FALSE(DaemonHtmlPathRulePositiveApplies("/blog/a;jsessionid=1"));
+  EXPECT_FALSE(DaemonHtmlPathRulePositiveApplies("/blog\\..\\cart"));
 }
 
 TEST(DaemonHtmlPathRulesTest, PatternLengthLimit) {
@@ -133,7 +205,7 @@ TEST(DaemonHtmlPathRulesTest, StoredFormRoundTrip) {
   EXPECT_NE(GoogleString::npos, error.find("odd number")) << error;
   // A refused rule refuses the whole value.
   EXPECT_FALSE(
-      ParseDaemonHtmlPathRules("/cart* off /x grace=1", &rules, &error));
+      ParseDaemonHtmlPathRules("/cart* off /x grace=x", &rules, &error));
   EXPECT_TRUE(rules.empty());
 }
 

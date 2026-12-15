@@ -43,6 +43,47 @@
         {"path": "/a//b", "rule": -1, "off": null},
         {"path": "/cart%2f", "rule": -1, "off": null}
       ]
+    },
+    {
+      "comment": "grace and scope keys, and ; and \\ paths: a matched rule's grace and scope do not apply to such a path (the virtual host's do), while an off rule still matches it. Optional fields read by the doctor's resolver only: vhost (DaemonHtmlCacheServeScope and DaemonHtmlCacheGrace), and per case the resolved scope, grace in seconds, and ignored.",
+      "vhost": {"scope": "agents", "grace": "auto"},
+      "rules": [["/blog/*", "grace=600,scope=all"], ["/cart*", "off"], ["/docs/*", "scope=agents"], ["/news/*", "Grace=0"]],
+      "cases": [
+        {"path": "/blog/a", "rule": 0, "off": null, "scope": "all", "grace": 600, "ignored": false},
+        {"path": "/BLOG/A?x=;", "rule": 0, "off": null, "scope": "all", "grace": 600, "ignored": false},
+        {"path": "/blog/a;jsessionid=1", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/blog/..;/cart", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/blog/a\\b", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/cart;x", "rule": 1, "off": "rule_off"},
+        {"path": "/cart\\x", "rule": 1, "off": "rule_off"},
+        {"path": "/docs/x", "rule": 2, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/news/x", "rule": 3, "off": null, "scope": "agents", "grace": 0, "ignored": false},
+        {"path": "/other", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/other;x", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/blog/./a", "rule": -1, "off": "rule_noncanonical"}
+      ]
+    },
+    {
+      "comment": "A virtual host that answers everyone with an explicit grace: rules that narrow scope, keep it, or set their own grace.",
+      "vhost": {"scope": "all", "grace": "120"},
+      "rules": [["/a/*", "scope=agents"], ["/b/*", "scope=all"], ["/c/*", "grace=30"]],
+      "cases": [
+        {"path": "/a/x", "rule": 0, "off": null, "scope": "agents", "grace": 120},
+        {"path": "/b/x", "rule": 1, "off": null, "scope": "all", "grace": 120},
+        {"path": "/c/x", "rule": 2, "off": null, "scope": "all", "grace": 30},
+        {"path": "/d", "rule": -1, "off": null, "scope": "all", "grace": 120}
+      ]
+    },
+    {
+      "comment": "A rule that widens scope to all on an agents virtual host does not inherit the virtual host's explicit grace: auto, which is 0 under all, unless the rule sets its own.",
+      "vhost": {"scope": "agents", "grace": "120"},
+      "rules": [["/b/*", "scope=all"], ["/c/*", "scope=all,grace=90"], ["/d/*", "scope=agents"]],
+      "cases": [
+        {"path": "/b/x", "rule": 0, "off": null, "scope": "all", "grace": 0},
+        {"path": "/c/x", "rule": 1, "off": null, "scope": "all", "grace": 90},
+        {"path": "/d/x", "rule": 2, "off": null, "scope": "agents", "grace": 120},
+        {"path": "/z", "rule": -1, "off": null, "scope": "agents", "grace": 120}
+      ]
     }
   ]
 }
