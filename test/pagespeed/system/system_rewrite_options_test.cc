@@ -556,8 +556,10 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
   EXPECT_FALSE(options_.AnyWebBotAuthOptionSet());
 
   for (const auto& option : kWebBotAuthOptions) {
-    EXPECT_EQ(RewriteOptions::kServerScope, options_.GetOptionScope(option[0]))
-        << option[0];
+    const RewriteOptions::PropertyBase* property =
+        RewriteOptions::LookupOptionByName(option[0]);
+    ASSERT_TRUE(property != nullptr) << option[0];
+    EXPECT_EQ(RewriteOptions::kServerScope, property->scope()) << option[0];
     SystemRewriteOptions one("one", &thread_system_);
     GoogleString msg;
     EXPECT_EQ(
