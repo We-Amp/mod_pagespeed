@@ -601,7 +601,7 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # volume file; with no file to attach to it fails as before.  Directory
 # lookups carry ThreadSanitizer annotations, which compile to nothing in
 # this build.  No on-disk format change, no new source file, define or link
-# flag; //bazel:cyclone.bzl needs no change.  The other 4 commits are
+# flag; //bazel:cyclone.bzl needs no change.  The other 5 commits are
 # documentation and CI only.
 CYCLONE_COMMIT = "ff8102c16de696d140118d460a05139d11e4bc9a"
 
@@ -783,7 +783,11 @@ filegroup(
     http_archive(
         name = "optipng",
         strip_prefix = "optipng-%s" % OPTIPNG_COMMIT,
-        url = "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+        urls = [
+            "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+            "https://distfiles.macports.org/optipng/optipng-%s.tar.gz" % OPTIPNG_COMMIT,
+        ],
+        type = "tar.gz",
         build_file_content = optipng_build_rule,
         sha256 = OPTIPNG_SHA,
     )

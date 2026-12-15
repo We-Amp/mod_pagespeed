@@ -540,6 +540,11 @@ TEST_F(DaemonSeamTest, AnOptimizedSubstrateServeRecordsItsHit) {
       << "the substrate's 200 leg no longer records the serve hit, so in the "
          "module-serves topology the daemon's serve_savings counters stay "
          "permanently zero";
+  // A HEAD is answered on the 200 leg too, without a body.
+  const size_t head_gate = leg.find("request_->header_only == 0 &&");
+  EXPECT_NE(GoogleString::npos, head_gate)
+      << "a HEAD would be recorded as a hit with the full body size";
+  EXPECT_LT(head_gate, record);
 
   // EXACTLY ONE record site in the whole port, for the same reason as the
   // re-notify and the sentinel: a second call would double-count every serve,

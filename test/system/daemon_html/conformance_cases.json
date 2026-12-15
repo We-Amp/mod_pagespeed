@@ -47322,6 +47322,8 @@
               ]
             },
             "expect": {
+              "status": 200,
+              "headers_exact": {"Set-Cookie": {"count": 1, "contains": "session="}},
               "stored": false
             }
           },
