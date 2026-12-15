@@ -59,7 +59,7 @@ try {
 
     Set-Env 'CI_IIS_VM_CRED_FILE' (Join-Path $tmp 'missing.xml')
     $r = Invoke-Helper
-    Check 'missing file: fails'(($null -eq $r.Cred) -and ($r.Err -match 'does not exist'))
+    Check 'missing file: fails' (($null -eq $r.Cred) -and ($r.Err -match 'does not exist'))
 
     $multi = Join-Path $tmp 'multi.xml'
     $multiValue = "line-1`nline-2"
