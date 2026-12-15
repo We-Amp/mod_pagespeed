@@ -120,6 +120,7 @@ export const SAFE_OPTION_NAMES: ReadonlySet<string> = new Set([
   "ImagePreserveURLs",
   "ImageProvenanceCarry",
   "ImageRecompressionQuality",
+  "ImageResizeTargetDensityPercent",
   "ImageResolutionLimitBytes",
   "ImplicitCacheTtlMs",
   "InPlacePreemptiveRewriteCss",

@@ -84,6 +84,7 @@ bool InflatingFetch::HandleWrite(const StringPiece& sp,
   bool status = false;
   if (!inflater_->error()) {
     status = inflater_->SetInput(sp.data(), sp.size());
+    inflater_saw_input_ = inflater_saw_input_ || status;
     if (status && !inflater_->error()) {
       char buf[kStackBufferSize];
       while (inflater_->HasUnconsumedInput()) {
@@ -105,6 +106,13 @@ bool InflatingFetch::HandleWrite(const StringPiece& sp,
           status =
               SharedAsyncFetch::HandleWrite(StringPiece(buf, size), handler);
         }
+      }
+      if (!inflate_failure_ && inflater_->AnotherGzipMemberFollows()) {
+        // Inflating only the first member would silently drop the rest.
+        handler->MessageS(kWarning,
+                          "inflation failure, gzip body has more than one "
+                          "member");
+        inflate_failure_ = true;
       }
     } else {
       handler->MessageS(kWarning, "inflation failure SetInput returning false");
@@ -222,7 +230,18 @@ void InflatingFetch::InitInflater(GzipInflater::InflateType type,
   }
 }
 
+bool InflatingFetch::InflatedBodyIncomplete() const {
+  return inflater_ != nullptr && inflater_saw_input_ && !inflater_->finished();
+}
+
 void InflatingFetch::HandleDone(bool success) {
+  if (success && !inflate_failure_ && InflatedBodyIncomplete()) {
+    // The body ended before the end of the compressed stream, or without its
+    // trailer, so what was inflated may be only part of the resource.
+    LOG(WARNING) << "inflation failure, compressed body ends before the end "
+                    "of its stream";
+    inflate_failure_ = true;
+  }
   SharedAsyncFetch::HandleDone(success && !inflate_failure_);
   delete this;
 }
@@ -235,6 +254,7 @@ void InflatingFetch::Reset() {
   request_checked_for_accept_encoding_ = false;
   compression_desired_ = false;
   inflate_failure_ = false;
+  inflater_saw_input_ = false;
   inflated_bytes_ = 0;
   SharedAsyncFetch::Reset();
 }

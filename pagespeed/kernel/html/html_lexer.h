@@ -119,6 +119,14 @@ class HtmlLexer {
   // markup that this parser did not see.
   bool hidden_end_tag_seen() const { return hidden_end_tag_seen_; }
 
+  // Whether a single token (a comment, a literal element's text, an attribute
+  // or a tag) grew past the token ceiling (kMaxTokenSize in html_lexer.cc),
+  // so that the token and the rest of the document are passed through from
+  // there.  Lets a caller tell this pass-through from the others (the
+  // pass_through_after limit, a hidden end tag, the nesting cap): what it
+  // reads of the page ends inside that token.
+  bool token_limit_reached() const { return token_limit_reached_; }
+
   // Maximum allowed HTML element nesting depth.  Pathologically deep nesting
   // (e.g. tens of thousands of nested <div> tags) would otherwise grow
   // element_stack_ without bound.  Once this depth is reached we stop parsing
@@ -336,8 +344,15 @@ class HtmlLexer {
   // Starts passing the input through from the middle of the token being
   // read, as PassThroughFromHiddenEndTag() does: the bytes of that token,
   // in literal_, go out as text with the rest of the input, and a literal
-  // element being read is closed without an end tag.
-  void PassThroughFromMidToken();
+  // element being read is closed without an end tag.  With
+  // literal_element_as_text, such an element other than a script is taken
+  // back out of the event stream instead, and its start tag goes out as text
+  // before its text, so no filter can remove or move the element apart from
+  // that text.
+  void PassThroughFromMidToken(bool literal_element_as_text = false);
+  // Takes element, the literal element just popped, back out of the event
+  // stream, and puts its start tag before literal_.
+  void TakeBackLiteralElement(HtmlElement* element);
   // Closes the literal element whose end tag had attributes, at the '>' that
   // ends them (or at the end of the input).
   void EmitPendingLiteralClose();
@@ -442,6 +457,8 @@ class HtmlLexer {
   int tag_start_line_;  // line at which we last transitioned to TAG state
   GoogleString id_;
   GoogleString literal_close_;  // specific tag go close, e.g </script>
+  // The start tag of the literal element being read, as it came in.
+  GoogleString literal_start_tag_;
 
   // Tracks HTML comment escape state within <script> elements.
   // See http://wiki.whatwg.org/wiki/CDATA_Escapes
@@ -494,6 +511,8 @@ class HtmlLexer {
   // or when this parser and browsers part at an end tag; the rest of the
   // document is then passed through.
   bool hidden_end_tag_seen_ = false;
+  // Set when a token passed kMaxTokenSize; see token_limit_reached().
+  bool token_limit_reached_ = false;
   // The name of a literal element (style, script, textarea, ...) whose end
   // tag is followed by attributes, which are being read, and that end tag
   // as it came, up to and including the byte after the name.  The element

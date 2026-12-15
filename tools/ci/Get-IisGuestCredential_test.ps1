@@ -39,17 +39,17 @@ try {
 
     Set-Env 'CI_IIS_VM_CRED_FILE' ''; Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' ''
     $r = Invoke-Helper
-    Check 'neither source: returns null, no error' (($null -eq $r.Cred) -and ($r.Err -eq ''))
+    Check 'no file: returns null, no error' (($null -eq $r.Cred) -and ($r.Err -eq ''))
 
     Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' $envValue
     $r = Invoke-Helper
-    Check 'fallback: reads the variable' (($r.Cred -ne $null) -and ($r.Cred.GetNetworkCredential().Password -eq $envValue) -and ($r.Cred.UserName -eq 'Administrator'))
-    Check 'outside Actions: prints nothing' ($r.Out -eq '')
+    Check 'only the legacy variable set: returns null' (($null -eq $r.Cred) -and ($r.Err -eq '') -and ($r.Out -eq ''))
 
     Set-Env 'CI_IIS_VM_CRED_FILE' $credFile
     $r = Invoke-Helper
-    Check 'file: preferred over the variable' (($r.Cred -ne $null) -and ($r.Cred.GetNetworkCredential().Password -eq $fileValue))
+    Check 'file: reads the credential, ignores the legacy variable' (($r.Cred -ne $null) -and ($r.Cred.GetNetworkCredential().Password -eq $fileValue))
     Check 'file: carries its own user name' ($r.Cred.UserName -eq 'GuestAdmin')
+    Check 'outside Actions: prints nothing' ($r.Out -eq '')
 
     Set-Env 'GITHUB_ACTIONS' 'true'
     $r = Invoke-Helper
@@ -59,7 +59,7 @@ try {
 
     Set-Env 'CI_IIS_VM_CRED_FILE' (Join-Path $tmp 'missing.xml')
     $r = Invoke-Helper
-    Check 'missing file: fails, without the fallback' (($null -eq $r.Cred) -and ($r.Err -match 'does not exist'))
+    Check 'missing file: fails' (($null -eq $r.Cred) -and ($r.Err -match 'does not exist'))
 
     $multi = Join-Path $tmp 'multi.xml'
     $multiValue = "line-1`nline-2"
@@ -70,11 +70,13 @@ try {
     $r = Invoke-Helper
     Set-Env 'GITHUB_ACTIONS' ''
     Check 'multi-line value: fails, prints nothing' (($null -eq $r.Cred) -and ($r.Err -match 'single line') -and ($r.Out -eq ''))
-    Set-Env 'CI_IIS_VM_CRED_FILE' ''
-    Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' "cr-value`r"
+    $crFile = Join-Path $tmp 'cr.xml'
+    $crValue = "cr-value`r"
+    New-Object System.Management.Automation.PSCredential('GuestAdmin', (ConvertTo-SecureString $crValue -AsPlainText -Force)) |
+        Export-Clixml -LiteralPath $crFile
+    Set-Env 'CI_IIS_VM_CRED_FILE' $crFile
     $r = Invoke-Helper
     Check 'value with CR: fails' (($null -eq $r.Cred) -and ($r.Err -match 'single line'))
-    Set-Env 'CI_IIS_VM_ADMIN_PASSWORD' $envValue
 
     $notCred = Join-Path $tmp 'notcred.xml'
     'just a string' | Export-Clixml -LiteralPath $notCred

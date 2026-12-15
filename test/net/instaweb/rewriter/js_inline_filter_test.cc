@@ -1092,4 +1092,25 @@ TEST_F(JsInlineTemplateBaseTest, NoscriptBaseLeavesARelativeScriptAlone) {
 
 }  // namespace
 
+// A script whose text passes the 10 MB token limit is closed before that
+// text, which is passed through with its end tag. Its src is not inlined:
+// the file would go before that text, which would then run after it.
+TEST_F(JsInlineFilterTest, DoNotInlineIntoHugeScript) {
+  options()->SoftEnableFilterForTesting(RewriteOptions::kInlineJavascript);
+  rewrite_driver()->AddFilters();
+  ResponseHeaders default_js_header;
+  SetDefaultLongCacheHeaders(&kContentTypeJavascript, &default_js_header);
+  SetFetchResponse("http://www.example.com/script.js", default_js_header,
+                   "function id(x) { return x; }\n");
+  // The <base> keeps the page's base URL known past the passed-through text.
+  GoogleString input =
+      "<head><base href=\"http://www.example.com/\">"
+      "<script src=\"script.js\">var a = \"";
+  input.append(10 * 1024 * 1024 + 2, 'A');
+  input += "\";</script></head><body>Hello, world!</body>";
+  ParseUrl("http://www.example.com/index.html", input);
+  EXPECT_TRUE(AddHtmlBody(input) == output_buffer_)
+      << output_buffer_.substr(0, 200);
+}
+
 }  // namespace net_instaweb

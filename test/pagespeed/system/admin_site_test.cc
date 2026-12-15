@@ -5050,6 +5050,11 @@ class MemoryBreakerControl : public DaemonHtmlBreakerControl {
     breaker_.NoteInvariant(counter);
     breaker_.FlushPending();
   }
+  // Trips this process without writing the record yet: the moment between
+  // a trip and its write.
+  void TripUnwritten(DaemonHtmlInvariant counter) {
+    breaker_.NoteInvariant(counter);
+  }
   DaemonHtmlBreaker breaker_;
   int rearm_calls = 0;
   int purges = 0;
@@ -5161,6 +5166,45 @@ TEST_F(AdminSiteBreakerTest, ShowsTheTripAndReArmsByCompareAndClear) {
   EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"rearmed\""));
   EXPECT_THAT(body, ::testing::HasSubstr("\"after\":{\"generation\":\"1\""));
   EXPECT_EQ(1, control_->purges);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+// A re-arm that reaches a process holding a trip not yet in the record
+// answers with the real outcome, never "not tripped" with success.
+TEST_F(AdminSiteBreakerTest, AReArmInTheWindowBeforeTheTripIsWritten) {
+  Attach();
+  // Armed, no trip: nothing to re-arm, and that is a success.
+  DaemonHtmlTripRecord armed;
+  GoogleString body;
+  auto none =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(armed), RequestHeaders::kPost,
+                     &body, false, "XMLHttpRequest");
+  ASSERT_TRUE(none->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"success\":true"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"not_tripped\""));
+
+  // Tripped, not written yet; the caller still names the armed record.
+  control_->TripUnwritten(DaemonHtmlInvariant::kHitRecorded);
+  ASSERT_TRUE(control_->BreakerStatus().write_pending);
+  body.clear();
+  auto stale =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(armed), RequestHeaders::kPost,
+                     &body, false, "XMLHttpRequest");
+  ASSERT_TRUE(stale->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"success\":false"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"refused\""));
+  EXPECT_EQ(DaemonHtmlBreakerState::kHitPath, control_->breaker_.state());
+
+  // Naming the trip now in the record clears it.
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  ASSERT_EQ(DaemonHtmlBreakerState::kHitPath, shown.state);
+  body.clear();
+  auto ok =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(shown), RequestHeaders::kPost,
+                     &body, false, "XMLHttpRequest");
+  ASSERT_TRUE(ok->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"success\":true"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"rearmed\""));
   EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
 }
 

@@ -19,11 +19,11 @@
 # The define goes in through --per_file_copt, so one Bazel invocation builds
 # every harness, each linked against $LIB_FUZZING_ENGINE. The CSS, JS, URL
 # and inline style text harnesses carry their seed corpus in the source
-# (--dump_corpus on the replay binary); the HTML and pack harnesses read
-# theirs from tools/*-corpus/seeds, and the GIF harness from the GIF test
-# images. The URL harness is built in its invariant mode only: its
-# differential mode reports the known differences between two URL parsers and
-# runs in the nightly fuzz lane instead.
+# (--dump_corpus on the replay binary); the other four read theirs from
+# tools/*-corpus/seeds, and the GIF harness from the GIF test images. The URL
+# harness is built in its invariant mode only: its differential mode reports
+# the known differences between two URL parsers and runs in the nightly fuzz
+# lane instead.
 
 cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.."
 
@@ -42,6 +42,7 @@ readonly HARNESSES=(
   "//pagespeed/kernel/js:js_minify_fuzz|js_minify_fuzzer|pagespeed/kernel/js/js_minify_fuzz[.]cc|JS_MINIFY_LIBFUZZER JS_MINIFY_FUZZ_SANITIZER_ONLY|dump"
   "//pagespeed/kernel/packs:pack_loader_fuzz|pack_loader_fuzzer|pagespeed/kernel/packs/pack_loader_fuzz[.]cc|PACK_LOADER_LIBFUZZER|dir:tools/pack-loader-corpus/seeds"
   "//pagespeed/kernel/packs:rule_pack_filter_fuzz|rule_pack_filter_fuzzer|pagespeed/kernel/packs/rule_pack_filter_fuzz[.]cc|RULE_PACK_FILTER_LIBFUZZER|dir:tools/rule-pack-filter-corpus/seeds"
+  "//pagespeed/system:daemon_html_path_rules_fuzz|daemon_html_path_rules_fuzzer|pagespeed/system/daemon_html_path_rules_fuzz[.]cc|DAEMON_HTML_PATH_RULES_LIBFUZZER|dir:tools/path-rules-corpus/seeds"
   "//third_party/css_parser:parser_fuzz|css_parser_fuzzer|third_party/css_parser/src/webutil/css/parser_fuzz[.]cc|CSS_PARSER_LIBFUZZER|dump"
 )
 

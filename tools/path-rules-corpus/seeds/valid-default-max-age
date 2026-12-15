@@ -1,0 +1,2 @@
+/blog/* default-max-age=600,grace=86400 /docs/* scope=all,default-max-age=0
+/Blog/post

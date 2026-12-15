@@ -11,6 +11,7 @@ exports_files(
     [
         "agent_vectors.txt",
         "conformance_cases.json",
+        "policy_rule_vectors.json",
     ],
     visibility = ["//visibility:public"],
 )

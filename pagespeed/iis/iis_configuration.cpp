@@ -42,6 +42,9 @@ struct ConfigLine {
 	RE2 valuematch;
 	IisRewriteOptions *rewriteoptions;
 	int mode;
+	// The file's own base line (config=base), made by the parser rather
+	// than written by the operator: SiteOptions() may add options to it.
+	bool site_base = false;
 
 	~ConfigLine() {if (rewriteoptions) delete rewriteoptions;}
 };
@@ -83,6 +86,58 @@ class ConfigurationFile:public ReferenceCounter
 
 	vector<string> tokenize(const string &s, int(*fp) (int)) {
 		return iis_config_util::tokenize(s, fp);
+	}
+
+	// The options of the file's own (site or server) level: the base line
+	// the parser made at the front, which every lookup of the site's options
+	// merges (config=base). Made, at the front, when the file has none yet.
+	// A config:base match line the operator wrote is never reused: giving it
+	// options would change how the lines after it chain. Used for a refusal
+	// that must reach the options the site's HTML cache engine is built
+	// from, not only a match block's.
+	IisRewriteOptions* SiteOptions()
+	{
+		if (!matchLines.empty() && matchLines.front()->site_base)
+		{
+			ConfigLine* line = matchLines.front();
+			if (!line->rewriteoptions)
+			{
+				line->rewriteoptions = new IisRewriteOptions(nullptr);
+			}
+			line->mode |= 8;
+			return line->rewriteoptions;
+		}
+		ConfigLine* base = new ConfigLine(std::string("config"), std::string("base"), 3);
+		base->site_base = true;
+		base->rewriteoptions = new IisRewriteOptions(nullptr);
+		base->mode |= 8;
+		matchLines.push_front(base);
+		return base->rewriteoptions;
+	}
+
+	// A line that names DaemonHtmlCachePolicy but was not read as that
+	// directive (indented, a tab after a word, a misspelt form): the rule it
+	// was meant to be is missing, so the site's HTML cache is closed rather
+	// than run without it. An indented comment is not a rule.
+	void RefuseUnreadPolicyLine(const char* startline, const char* end)
+	{
+		const StringPiece line(startline, end - startline);
+		size_t first = 0;
+		while (first < line.size() && (line[first] == ' ' || line[first] == '\t')) ++first;
+		if (first < line.size() && line[first] == '#') return;
+		const StringPiece name(RewriteOptions::kDaemonHtmlCachePolicy);
+		bool names = false;
+		for (size_t i = 0; i + name.size() <= line.size() && !names; ++i)
+		{
+			names = StringCaseEqual(line.substr(i, name.size()), name);
+		}
+		if (!names) return;
+		GoogleString text;
+		TrimWhitespace(line, &text);
+		SiteOptions()->RefuseDaemonHtmlCachePolicy(
+			text,
+			"was not read as a directive: start the line with the directive "
+			"and separate its words with single spaces");
 	}
 
 	// R2: Extracted from LoadFile. Parses config text into matchLines.
@@ -162,6 +217,18 @@ class ConfigurationFile:public ReferenceCounter
 				while(*ptr && *ptr!='\n' && *ptr!='\r') ptr++;
 				if (mode==1)
 				{
+					// "DaemonHtmlCachePolicy:/cart* off" (or with the
+					// ModPagespeed prefix) reads as a match line on a header
+					// of that name: the rule it was meant to be is missing.
+					StringPiece header(startline, endid - startline);
+					StringPiece mod_pagespeed_prefix("ModPagespeed");
+					if (StringCaseStartsWith(header, mod_pagespeed_prefix)) {
+						header.remove_prefix(mod_pagespeed_prefix.size());
+					}
+					if (StringCaseEqual(header, RewriteOptions::kDaemonHtmlCachePolicy))
+					{
+						RefuseUnreadPolicyLine(startline, ptr);
+					}
 					ConfigLine *matchline=new ConfigLine(std::string(startline,endid-startline),std::string(value,ptr-value),mode);
 					if (!matchline->valuematch.ok())
 					{
@@ -177,7 +244,9 @@ class ConfigurationFile:public ReferenceCounter
 						if (!matchLines.size()) // If no config, then we match base config
 						{
 							addedconfig=true;
-							matchLines.push_back(new ConfigLine(std::string("config"),std::string("base"),3) );
+							ConfigLine* base=new ConfigLine(std::string("config"),std::string("base"),3);
+							base->site_base=true;
+							matchLines.push_back(base);
 						}
 
 						ConfigLine *currentLine=matchLines.back();
@@ -291,8 +360,18 @@ class ConfigurationFile:public ReferenceCounter
 									currewriteoptions->GetOptionScope(scope_directive) >
 										RewriteOptions::kDirectoryScope) {
 									mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", svalue.c_str());
-								} else {
-									currewriteoptions->ParseAndSetOptions(tokens, mh, global_config);
+									// A path rule dropped here would leave the path
+									// cacheable: the refusal closes the site's HTML cache.
+									if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+										GoogleString rule_args;
+										for (size_t i = 1; i < tokens.size(); ++i) {
+											StrAppend(&rule_args, i > 1 ? " " : "", tokens[i]);
+										}
+										SiteOptions()->RefuseDaemonHtmlCachePolicy(
+											rule_args, "cannot be set inside a match block");
+									}
+								} else if (currewriteoptions->ParseAndSetOptions(tokens, mh, global_config) != nullptr) {
+									RefuseUnreadPolicyLine(startline, ptr);
 								}
 							}
 						}
@@ -307,6 +386,16 @@ class ConfigurationFile:public ReferenceCounter
 								currewriteoptions->GetOptionScope(scope_directive) >
 									RewriteOptions::kDirectoryScope) {
 								mh->Message(kWarning, "Directive [%s] cannot be set inside a match block; ignoring.", option.c_str());
+								if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+									SiteOptions()->RefuseDaemonHtmlCachePolicy(
+										svalue, "cannot be set inside a match block");
+								}
+							} else if (StringCaseEqual(scope_directive, RewriteOptions::kDaemonHtmlCachePolicy)) {
+								// The bare form, "DaemonHtmlCachePolicy /cart* off": the
+								// same argument dispatch as the pagespeed form.
+								vector<string> args = tokenize(svalue, isspace);
+								args.insert(args.begin(), option);
+								currewriteoptions->ParseAndSetOptions(args, mh, global_config);
 							} else {
 								GoogleString msg;
 								RewriteOptions::OptionSettingResult r =
@@ -316,6 +405,7 @@ class ConfigurationFile:public ReferenceCounter
 									mh->Message(kWarning, "pagespeed %s is deprecated and has no effect; please remove it from your configuration", scope_directive.as_string().c_str());
 								} else if (r != RewriteOptions::kOptionOk) {
 									mh->Message(kWarning, "Failed to set option [%s]: %s", option.c_str(), msg.c_str());
+									RefuseUnreadPolicyLine(startline, ptr);
 								}
 							}
 						}

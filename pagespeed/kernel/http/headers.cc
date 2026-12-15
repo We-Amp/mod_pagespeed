@@ -354,16 +354,31 @@ template <class Proto>
 void Headers<Proto>::Add(const StringPiece& name, const StringPiece& value) {
   // Guard against unbounded growth of the protobuf repeated field from crafted
   // input carrying a pathological number of headers.  Once we hit the cap we
-  // silently drop further headers rather than risk exhausting memory.
+  // drop further headers rather than risk exhausting memory, and mark the
+  // headers as incomplete.  One warning per message, not per dropped line.
   if (proto_->header_size() >= kMaxHeaders) {
-    LOG(WARNING) << "Dropping header '" << name
-                 << "': exceeded maximum header count (" << kMaxHeaders << ")";
+    if (!HeadersOverflowed()) {
+      LOG(WARNING) << "Exceeded maximum header count (" << kMaxHeaders
+                   << "): dropping header '" << name << "' and any that follow";
+      MarkHeadersOverflowed();
+    }
     return;
   }
   NameValue* name_value = proto_->add_header();
   name_value->set_name(name.data(), name.size());
   name_value->set_value(value.data(), value.size());
   AddToMap(name, value);
+  UpdateHook();
+}
+
+template <class Proto>
+bool Headers<Proto>::HeadersOverflowed() const {
+  return proto_->headers_overflowed();
+}
+
+template <class Proto>
+void Headers<Proto>::MarkHeadersOverflowed() {
+  proto_->set_headers_overflowed(true);
   UpdateHook();
 }
 
@@ -652,6 +667,9 @@ void Headers<Proto>::UpdateFrom(const Headers<Proto>& other) {
   // Add new values.
   for (int i = 0, n = other.NumAttributes(); i < n; ++i) {
     Add(other.Name(i), other.Value(i));
+  }
+  if (other.HeadersOverflowed()) {
+    MarkHeadersOverflowed();
   }
 }
 

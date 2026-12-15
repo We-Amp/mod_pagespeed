@@ -97,7 +97,8 @@ run() {
   echo "$HUM" | sed 's/^/    /'
   check "$name: exit code $want" "[[ $rc =~ ^($want)\$ ]]" || \
     echo "$OUT" | jq -r '.checks[] | "    json: \(.id) \(.status) \(.code) \(.message)"' 2>/dev/null
-  check "$name: one valid JSON document" "echo \"\$OUT\" | jq -e '.schema == \"pagespeed-doctor/1\" and (.checks | length) == 6' >/dev/null"
+  # Six checks, plus D13-D18 (skipped when agent serving is not configured).
+  check "$name: one valid JSON document" "echo \"\$OUT\" | jq -e '.schema == \"pagespeed-doctor/1\" and (.checks | length) == 12' >/dev/null"
   check "$name: JSON exit_code matches" "[ \"\$(echo \"\$OUT\" | jq .exit_code)\" = $rc ]"
   check "$name: no secret in JSON" "! echo \"\$OUT\" | grep -q -e '$SECRET1' -e '$SECRET2'"
   check "$name: no secret in text" "! echo \"\$HUM\" | grep -q -e '$SECRET1' -e '$SECRET2'"

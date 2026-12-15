@@ -1,0 +1,104 @@
+{
+  "comment": "DaemonHtmlCachePolicy matching vectors, shared by the module's matcher (test/pagespeed/system/daemon_html_path_rules_test.cc) and pagespeed-doctor's resolver (test/doctor/policy_rule_vectors.sh). Each set lists its rules in configuration order; each case gives a request path (query string included) and the index of the first rule that matches it, or -1, and whether the path is kept out of the cache (off: an off rule, or a path not in canonical form).",
+  "sets": [
+    {
+      "rules": [["/cart*", "off"], ["/account/*", "off"], ["/blog/*/print", "off"], ["*", "off"]],
+      "cases": [
+        {"path": "/cart", "rule": 0, "off": "rule_off"},
+        {"path": "/cart/", "rule": 0, "off": "rule_off"},
+        {"path": "/cartoon", "rule": 0, "off": "rule_off"},
+        {"path": "/CART/items", "rule": 0, "off": "rule_off"},
+        {"path": "/cart?step=2", "rule": 0, "off": "rule_off"},
+        {"path": "/account", "rule": 3, "off": "rule_off"},
+        {"path": "/account/orders", "rule": 1, "off": "rule_off"},
+        {"path": "/Account/Orders/7", "rule": 1, "off": "rule_off"},
+        {"path": "/blog/2026/print", "rule": 2, "off": "rule_off"},
+        {"path": "/blog/a/b/print", "rule": 2, "off": "rule_off"},
+        {"path": "/blog/a/print/x", "rule": 3, "off": "rule_off"},
+        {"path": "/", "rule": 3, "off": "rule_off"},
+        {"path": "/index.html?cart=1", "rule": 3, "off": "rule_off"}
+      ]
+    },
+    {
+      "rules": [["/cart*", "off"], ["/checkout/", "off"]],
+      "cases": [
+        {"path": "/", "rule": -1, "off": null},
+        {"path": "/blog/cart", "rule": -1, "off": null},
+        {"path": "/checkout", "rule": -1, "off": null},
+        {"path": "/checkout/", "rule": 1, "off": "rule_off"},
+        {"path": "/checkout/x", "rule": -1, "off": null},
+        {"path": "/index.php?route=/cart", "rule": -1, "off": null},
+        {"path": "/a//cart", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/./b", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/../cart", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/..", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/cart%2f", "rule": -1, "off": "rule_noncanonical"},
+        {"path": "/a/b/", "rule": -1, "off": null},
+        {"path": "/a.b/c..d", "rule": -1, "off": null}
+      ]
+    },
+    {
+      "rules": [],
+      "cases": [
+        {"path": "/a//b", "rule": -1, "off": null},
+        {"path": "/cart%2f", "rule": -1, "off": null}
+      ]
+    },
+    {
+      "comment": "grace and scope keys, and ; and \\ paths: a matched rule's grace and scope do not apply to such a path (the virtual host's do), while an off rule still matches it. Optional fields read by the doctor's resolver only: vhost (DaemonHtmlCacheServeScope and DaemonHtmlCacheGrace), and per case the resolved scope, grace in seconds, and ignored.",
+      "vhost": {"scope": "agents", "grace": "auto"},
+      "rules": [["/blog/*", "grace=600,scope=all"], ["/cart*", "off"], ["/docs/*", "scope=agents"], ["/news/*", "Grace=0"]],
+      "cases": [
+        {"path": "/blog/a", "rule": 0, "off": null, "scope": "all", "grace": 600, "ignored": false},
+        {"path": "/BLOG/A?x=;", "rule": 0, "off": null, "scope": "all", "grace": 600, "ignored": false},
+        {"path": "/blog/a;jsessionid=1", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/blog/..;/cart", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/blog/a\\b", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true},
+        {"path": "/cart;x", "rule": 1, "off": "rule_off"},
+        {"path": "/cart\\x", "rule": 1, "off": "rule_off"},
+        {"path": "/docs/x", "rule": 2, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/news/x", "rule": 3, "off": null, "scope": "agents", "grace": 0, "ignored": false},
+        {"path": "/other", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/other;x", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false},
+        {"path": "/blog/./a", "rule": -1, "off": "rule_noncanonical"}
+      ]
+    },
+    {
+      "comment": "A virtual host that answers everyone with an explicit grace: rules that narrow scope, keep it, or set their own grace.",
+      "vhost": {"scope": "all", "grace": "120"},
+      "rules": [["/a/*", "scope=agents"], ["/b/*", "scope=all"], ["/c/*", "grace=30"]],
+      "cases": [
+        {"path": "/a/x", "rule": 0, "off": null, "scope": "agents", "grace": 120},
+        {"path": "/b/x", "rule": 1, "off": null, "scope": "all", "grace": 120},
+        {"path": "/c/x", "rule": 2, "off": null, "scope": "all", "grace": 30},
+        {"path": "/d", "rule": -1, "off": null, "scope": "all", "grace": 120}
+      ]
+    },
+    {
+      "comment": "A rule that widens scope to all on an agents virtual host does not inherit the virtual host's explicit grace: auto, which is 0 under all, unless the rule sets its own.",
+      "vhost": {"scope": "agents", "grace": "120"},
+      "rules": [["/b/*", "scope=all"], ["/c/*", "scope=all,grace=90"], ["/d/*", "scope=agents"]],
+      "cases": [
+        {"path": "/b/x", "rule": 0, "off": null, "scope": "all", "grace": 0},
+        {"path": "/c/x", "rule": 1, "off": null, "scope": "all", "grace": 90},
+        {"path": "/d/x", "rule": 2, "off": null, "scope": "agents", "grace": 120},
+        {"path": "/z", "rule": -1, "off": null, "scope": "agents", "grace": 120}
+      ]
+    },
+    {
+      "comment": "default-max-age: fill, the rule's own value (0 included: no default lifetime on the path, the agent default's included), or -1 when the rule has none or does not apply (the agent default then applies under the resolved scope). A ; or \\ path gets none of a rule's default-max-age, grace or scope.",
+      "vhost": {"scope": "agents", "grace": "auto"},
+      "rules": [["/blog/*", "default-max-age=600,grace=86400"], ["/docs/*", "scope=all,DEFAULT-MAX-AGE=300"], ["/news/*", "default-max-age=0"], ["/x/*", "scope=all"], ["/cart*", "off"]],
+      "cases": [
+        {"path": "/blog/a", "rule": 0, "off": null, "scope": "agents", "grace": 86400, "ignored": false, "fill": 600},
+        {"path": "/Blog/A?x=1", "rule": 0, "off": null, "scope": "agents", "grace": 86400, "ignored": false, "fill": 600},
+        {"path": "/blog/a;x=1", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true, "fill": -1},
+        {"path": "/docs/a", "rule": 1, "off": null, "scope": "all", "grace": 0, "ignored": false, "fill": 300},
+        {"path": "/news/a", "rule": 2, "off": null, "scope": "agents", "grace": 3600, "ignored": false, "fill": 0},
+        {"path": "/x/a", "rule": 3, "off": null, "scope": "all", "grace": 0, "ignored": false, "fill": -1},
+        {"path": "/cart/1", "rule": 4, "off": "rule_off"},
+        {"path": "/other", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false, "fill": -1}
+      ]
+    }
+  ]
+}

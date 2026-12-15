@@ -203,26 +203,36 @@ TEST_F(IisRecorderGateSeamTest, TheServeHitIsRecordedWithoutAHost) {
       << path << " does not include the shared rule";
 }
 
-TEST_F(IisRecorderGateSeamTest, TheIisPortDoesNotAskForLostCopies) {
+TEST_F(IisRecorderGateSeamTest, TheIisPortAsksForLostCopies) {
   // Recognising a lost optimized copy is opt-in per port: a reader that is
   // not given the limiter makes no extra read and reports nothing.  The IIS
-  // port has not opted in -- its serve path is unchanged -- and this pins
-  // that it has neither half: an ask without the opt-in could never fire,
-  // and an opt-in without the ask would pay for the look and drop the
-  // answer.  On IIS a lost copy is healed when the stored original expires.
-  // Both files of the port that touch the serve path.
+  // port has opted in, as the Apache and nginx ports have, and this pins that
+  // it has both halves together, never one without the other: an ask without
+  // the opt-in could never fire, and an opt-in without the ask would pay for
+  // the look and drop the answer.  Both halves sit in the serve function of
+  // iis_http_module.cpp; iis_daemon_serve_notify_pin_test.cc pins their order
+  // and gating in detail.  Here: each serve-path file has both or neither,
+  // and the port as a whole has both.
+  int files_with_both = 0;
   for (const char* file : {"pagespeed/iis/iis_http_module.cpp",
                            "pagespeed/iis/iis_daemon_serve.cc"}) {
     const GoogleString path = RunfilePath(file);
     GoogleString source;
     ASSERT_TRUE(file_system_.ReadFile(path.c_str(), &source, &handler_))
         << path;
-    EXPECT_EQ(GoogleString::npos, source.find("set_heal_notify_limiter"))
-        << path << " opts in to the lost-copy look without the ask";
-    EXPECT_EQ(GoogleString::npos, source.find("DaemonServeLostCopyNotify"))
-        << path << " asks for lost copies without the opt-in";
-    EXPECT_EQ(GoogleString::npos, source.find("lost_optimized_copy")) << path;
+    const bool opts_in =
+        source.find("set_heal_notify_limiter(") != GoogleString::npos;
+    const bool asks =
+        source.find("DaemonServeLostCopyNotify(") != GoogleString::npos;
+    EXPECT_EQ(opts_in, asks)
+        << path
+        << (opts_in ? " opts in to the lost-copy look without the ask"
+                    : " asks for lost copies without the opt-in");
+    if (opts_in && asks) ++files_with_both;
   }
+  EXPECT_EQ(1, files_with_both)
+      << "the IIS serve path must opt in to the lost-copy look and ask for "
+         "the copy in one place";
 }
 
 // Sec-CH-DPR feeds the image selection on both arms (ApplySecChDprHint), and

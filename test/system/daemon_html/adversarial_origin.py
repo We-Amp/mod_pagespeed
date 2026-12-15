@@ -281,10 +281,23 @@ SIMPLE = {
              "Extension directives."),
     "/agecheck": ("max-age=30", [("Age", "20")], "Arrives already aged."),
     "/nocache": ("no-cache", [], "Always revalidate."),
+    # A no-cache that names only Set-Cookie: reusable while fresh, never
+    # with the cookie (RFC 9111 5.2.2.4).  The -sets form also sends one.
+    "/nocache-set-cookie": ('no-cache="Set-Cookie", max-age=60', [],
+                            "No-cache names only Set-Cookie."),
+    "/nocache-set-cookie-sets": ('no-cache="Set-Cookie", max-age=60', None,
+                                 "No-cache names Set-Cookie, and sets one."),
+    # A no-cache that names another field: revalidated every time.
+    "/nocache-link": ('no-cache="Link", max-age=60', [],
+                      "No-cache names Link."),
     "/zero": ("max-age=0", [], "Zero lifetime."),
     "/mr": ("max-age=10, must-revalidate", [], "Must revalidate."),
     "/swr": ("max-age=2, stale-while-revalidate=600, stale-if-error=600", [],
              "Stale directives."),
+    # As /swr, with a lifetime that outlasts the runner's checks after a
+    # store, for a row that needs a fresh hit right after one.
+    "/swr5": ("max-age=5, stale-while-revalidate=600, stale-if-error=600", [],
+              "Stale directives."),
     "/ga-page": ("max-age=60", [], "Greets nobody."),
     "/setcookie": ("max-age=60", None, "Sets a cookie."),
     "/vary-cookie": ("max-age=60", [("Vary", "Cookie")], "Varies on Cookie."),
@@ -301,7 +314,7 @@ GET_PATHS = sorted(set(SIMPLE) | {
     "/slow", "/big", "/residual", "/counter-json", "/thin", "/ssi-include",
     "/ssi-include-wait", "/ssi-include-split", "/split", "/ssi-include-set",
     "/ssi-include-empty", "/mirror-target"})
-UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow", "/swr")
+UNSAFE_PATHS = ("/fresh", "/item", "/fail", "/slow", "/swr", "/swr5")
 # A front controller's scripts (AdversarialHandler._front_controller).
 FC_TARGETS = ("/fc/index.php", "/fc/alt.php", "/fc/bot.php", "/fc/local.php",
               "/fc/short.php", "/fc/ssi.php", "/fc/plain.php")
@@ -415,7 +428,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
                               _html("Method not allowed", "", _new_token(),
                                     self._cred()))
         self.state.count("%s %s" % (self.command, path))
-        if path in ("/fresh", "/slow", "/swr"):
+        if path in ("/fresh", "/slow", "/swr", "/swr5"):
             if self.command == "DELETE":
                 return self._send(204, [("Cache-Control", "no-store")], None)
             return self._page(200, "no-store", "Updated",
@@ -504,7 +517,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
 
     def _simple(self, path):
         cc, extra, text = SIMPLE[path]
-        if extra is None:  # /setcookie
+        if extra is None:  # /setcookie, /nocache-set-cookie-sets
             extra = [("Set-Cookie",
                       "session=%s; Path=/; HttpOnly" % secrets.token_hex(8))]
         self._page(200, cc, path[1:], "<p>%s</p>" % html.escape(text),

@@ -832,7 +832,7 @@
   "moduleExtensions": {
     "//bazel:extensions.bzl%non_bcr_deps": {
       "general": {
-        "bzlTransitiveDigest": "DAicGoPqeWdIiJqh5vrY5b0tEd99b8XktjQjzpfybNU=",
+        "bzlTransitiveDigest": "p45Jt+DL6w4JGn7s0LZ6c1l3Lnr7AVl3X9Acmxrts4o=",
         "usagesDigest": "Ba3C/QSRWx/cj/SHNe4MyHopX+FuysaxdGMyG9CHa7E=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools"
@@ -912,18 +912,27 @@
           "giflib": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
-              "strip_prefix": "giflib-5.2.2",
-              "url": "https://sourceforge.net/projects/giflib/files/giflib-5.x/giflib-5.2.2.tar.gz/download",
+              "strip_prefix": "giflib-6.1.3",
+              "urls": [
+                "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-6.1.3.tar.gz/download",
+                "https://downloads.sourceforge.net/project/giflib/giflib-6.x/giflib-6.1.3.tar.gz",
+                "https://deb.debian.org/debian/pool/main/g/giflib/giflib_6.1.3.orig.tar.gz",
+                "https://sources.buildroot.net/giflib/giflib-6.1.3.tar.gz"
+              ],
               "type": "tar.gz",
               "build_file_content": "\ncc_library(\n    name = \"giflib_core\",\n    srcs = [\n        'gifalloc.c',\n        'gif_err.c',\n        'openbsd-reallocarray.c'\n    ],\n    hdrs = [\n        'gif_lib.h',\n        'gif_lib_private.h',\n        'gif_hash.h',\n    ],\n    # Our sources include these headers as \"external/giflib/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/giflib\",\n    visibility = [\"//visibility:public\"],\n)\n\ncc_library(\n    name = \"dgiflib\",\n    srcs = [\n        'dgif_lib.c',\n    ],\n    defines = select({\n        \"@platforms//os:windows\": [\n            '_GBA_NO_FILEIO',\n        ],\n        \"//conditions:default\": [\n            'UINT32=\\\"unsigned int\\\"',\n            '_GBA_NO_FILEIO',\n        ],\n    }),\n    copts = select({\n        \"@platforms//os:windows\": ['/DUINT32=unsigned'],\n        \"//conditions:default\": ['-Wno-pointer-sign'],\n    }),\n    deps = ['@giflib//:giflib_core',],\n    visibility = [\"//visibility:public\"],\n)\n\ncc_library(\n    name = \"egiflib\",\n    srcs = [\n        'egif_lib.c',\n        'gif_hash.c'\n    ],\n    defines = select({\n        \"@platforms//os:windows\": [\n            '_GBA_NO_FILEIO',\n            'HAVE_FCNTL_H',\n        ],\n        \"//conditions:default\": [\n            'UINT32=\\\"unsigned int\\\"',\n            '_GBA_NO_FILEIO',\n            'HAVE_FCNTL_H',\n        ],\n    }),\n    copts = select({\n        \"@platforms//os:windows\": ['/DUINT32=unsigned'],\n        \"//conditions:default\": ['-Wno-pointer-sign'],\n    }),\n    deps = ['@giflib//:giflib_core',],\n    visibility = [\"//visibility:public\"],\n)\n",
-              "sha256": "be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb"
+              "sha256": "b65b66b99f0424b93525f987386f22fc5efb9da2bfc92ad4a532249aaffbab0e"
             }
           },
           "optipng": {
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
             "attributes": {
               "strip_prefix": "optipng-0.7.8",
-              "url": "https://prdownloads.sourceforge.net/optipng/optipng-0.7.8.tar.gz?download",
+              "urls": [
+                "https://prdownloads.sourceforge.net/optipng/optipng-0.7.8.tar.gz?download",
+                "https://distfiles.macports.org/optipng/optipng-0.7.8.tar.gz"
+              ],
+              "type": "tar.gz",
               "build_file_content": "\ncc_library(\n    name = \"opngreduc\",\n    srcs = [\n        \"src/opngreduc/opngreduc.c\",\n    ],\n    hdrs = [\n        \"src/opngreduc/opngreduc.h\"\n    ],\n    # Our sources include these headers as \"external/optipng/...\". Under bzlmod\n    # the repo directory carries a canonical name, so serve the headers at the\n    # old spelling through _virtual_includes.\n    include_prefix = \"external/optipng\",\n    # NOTE:export_dependent_settings not included.\n    deps = [\"@libpng//:libpng\",],\n    visibility = [\"//visibility:public\"],\n)\n",
               "sha256": "25a3bd68481f21502ccaa0f4c13f84dcf6b20338e4c4e8c51f2cefbd8513398c"
             }
@@ -959,7 +968,7 @@
             "repoRuleId": "@@bazel_tools//tools/build_defs/repo:git.bzl%git_repository",
             "attributes": {
               "remote": "https://github.com/We-Amp/cyclone-cache.git",
-              "commit": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+              "commit": "ff8102c16de696d140118d460a05139d11e4bc9a",
               "build_file_content": "\nload(\"@rules_cc//cc:defs.bzl\", \"cc_library\")\n\n# Core Cyclone library (C++23)\n# This library contains the actual cache implementation.\n#\n# IMPORTANT: Cyclone requires C++23. The per_file_copt in pagespeed.bazelrc\n# overrides the default standard for cyclone source files. We also include\n# -std=c++23 in copts as a fallback.\ncc_library(\n    name = \"cyclone\",\n    srcs = glob([\n        \"src/core/*.cpp\",\n        \"src/io/*.cpp\",\n        \"src/ram_cache/*.cpp\",\n        \"src/plugin/*.cpp\",\n        \"src/optimization/*.cpp\",\n    ], exclude = [\n        \"src/**/*_test.cpp\",\n        \"src/**/*_benchmark.cpp\",\n    ]),\n    hdrs = glob([\n        \"include/cyclone/*.hpp\",\n        \"include/cyclone/detail/*.hpp\",\n        \"include/cyclone/plugin/*.hpp\",\n        \"src/core/*.hpp\",\n        \"src/io/*.hpp\",\n        \"src/ram_cache/*.hpp\",\n        \"src/optimization/*.hpp\",\n    ]),\n    includes = [\"include\", \"src\"],\n    copts = select({\n        \"@platforms//os:windows\": [\n            \"/std:c++latest\",\n            \"/FImutex\",\n            \"/FIshared_mutex\",\n            \"/FIexpected\",\n            \"/FIalgorithm\",  # For std::clamp\n        ],\n        \"//conditions:default\": [\n            \"-std=c++23\",\n            \"-Wno-deprecated-declarations\",\n            # Force-include standard library headers that cyclone relies on via\n            # indirect includes. The Bazel build order differs from CMake.\n            \"-include\", \"mutex\",\n            \"-include\", \"shared_mutex\",\n            \"-include\", \"expected\",\n        ],\n    }),\n    local_defines = select({\n        \"@platforms//os:windows\": [\n            \"CYCLONE_PLATFORM_WINDOWS\",\n        ],\n        \"//conditions:default\": [],\n    }),\n    linkopts = select({\n        \"@platforms//os:linux\": [\"-lpthread\"],\n        \"//conditions:default\": [],\n    }),\n    deps = [\n        # BoringSSL provides OpenSSL-compatible API for SHA-256\n        \"@boringssl//:crypto\",\n    ],\n    visibility = [\"//visibility:public\"],\n)\n"
             }
           },
