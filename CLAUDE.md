@@ -143,7 +143,7 @@ must look under `net/instaweb/rewriter/`.
 | `system/` | System abstractions (admin UI, cache backends) |
 | `automatic/` | ProxyFetch - standalone rewriting engine shared by all deployment modes |
 
-The admin console is a Svelte/Vite single-page app under `pagespeed/system/console/`. Its compiled output, `pagespeed/system/console/admin_console.html`, is a **GENERATED single-file Vite bundle — DO NOT EDIT BY HAND.** Edit the SPA source under `pagespeed/system/console/src/` and rebuild via `pagespeed/system/console/build.sh`; the checked-in bundle is guarded by `pagespeed/system/console/check-no-drift.sh` (run in the maintainer CI as the console-drift step group of the `guards` job) against `pagespeed/system/console/admin_console.html.srchash`.
+The admin console is a Svelte/Vite single-page app under `pagespeed/system/console/`. Its compiled output, `pagespeed/system/console/admin_console.html`, is a **GENERATED single-file Vite bundle — DO NOT EDIT BY HAND.** Edit the SPA source under `pagespeed/system/console/src/` and rebuild via `pagespeed/system/console/build.sh`; the checked-in bundle is guarded by `pagespeed/system/console/check-no-drift.sh` (run in the maintainer CI as the console-drift step group of the `guards` job) against `pagespeed/system/console/admin_console.html.srchash`. When a branch conflicts with master on the generated bundle and `.srchash` (two branches that both touch console sources always do), run `tools/console-update.sh`: it merges `origin/master` (never rebases), takes master's copies of the two generated files, rebuilds with `build.sh`, commits, and runs `check-no-drift.sh`; it stops and lists the files if anything else conflicts.
 
 ### Key Abstractions
 

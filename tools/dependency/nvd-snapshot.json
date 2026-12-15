@@ -17981,7 +17981,6 @@
   "427ec40cc8edc545253289232e885708c409e5ea": [],
   "42a2ed4355bc6287da6bb6319f090b499cba4550": [],
   "42b2b24fb8819f1ed3643aa9cf2a62f03868e3aa": [],
-  "44241952659c5db27da3d9db85d910c2b6904216": [],
   "6f9d7c1373262c541324a16a358785b33ef116cf": [
    {
     "id": "OSV-2026-343",
@@ -18015,7 +18014,8 @@
   "d7a4f5be56969ebb5d2f9d093e17eb39dd016693": [],
   "e6c272102e0554e02c1bb317edff927ee56c7d0b": [],
   "e84766b621302deca6061aa5687a24e73bfaabbe": [],
-  "eb1f0c8ebd4f9633c327f595746933da6349dded": []
+  "eb1f0c8ebd4f9633c327f595746933da6349dded": [],
+  "edff4aed17f857442ab0cac31566572ba08f93d3": []
  },
  "osv_feeds": {
   "https://curl.se/docs/vuln.json": [
@@ -24263,9 +24263,9 @@
    "repo": "https://github.com/fmtlib/fmt"
   },
   "giflib": {
-   "commit": "44241952659c5db27da3d9db85d910c2b6904216",
-   "pin": "5.2.2",
-   "ref": "5.2.2",
+   "commit": "edff4aed17f857442ab0cac31566572ba08f93d3",
+   "pin": "6.1.3",
+   "ref": "6.1.3",
    "repo": "https://git.code.sf.net/p/giflib/code"
   },
   "gurl": {

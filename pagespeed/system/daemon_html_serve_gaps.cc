@@ -51,6 +51,12 @@ const DaemonHtmlServeGapRow kDaemonHtmlServeGapTable[static_cast<size_t>(
      "LogDir is not set, so the decision log is off",
      "Set LogDir to a directory the web server user can write, for "
      "the decision log."},
+    {DaemonHtmlServeGap::kPolicyRuleRefused, "policy_rule_refused", kBlocking,
+     true,
+     "a DaemonHtmlCachePolicy line was refused, so the HTML cache stores "
+     "and serves nothing",
+     "Correct or remove the refused DaemonHtmlCachePolicy line named in "
+     "the server's log, then restart the web server."},
     {DaemonHtmlServeGap::kRestartOrder, "restart_order", kAdvisory, false,
      "the web server still uses an optimizer library that was "
      "replaced",
@@ -96,6 +102,9 @@ DaemonHtmlServeState EvaluateDaemonHtmlServe(const DaemonHtmlServeInputs& in) {
   } else if (in.configured_agent_optimize) {
     add(DaemonHtmlServeGap::kModuleReportOnly);
   }
+  // Named whatever else is configured: the cache of this virtual host is
+  // closed until the line is corrected.
+  if (in.policy_rule_refused) add(DaemonHtmlServeGap::kPolicyRuleRefused);
   // Only a configuration that serves needs the stamp: a port that runs a
   // configuration report-only never applies its policy settings.
   state.policy_unstamped = in.serve_mode && in.agent_optimize && in.library &&

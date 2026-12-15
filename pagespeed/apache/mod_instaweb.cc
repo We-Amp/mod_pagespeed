@@ -56,6 +56,7 @@
 #include "pagespeed/system/daemon_abi.h"
 #include "pagespeed/system/daemon_adapter.h"
 #include "pagespeed/system/daemon_adapter_pool.h"
+#include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_engine.h"
 // clang-format on
 #include "pagespeed/kernel/base/basictypes.h"
@@ -2303,6 +2304,26 @@ void* merge_server_config(apr_pool_t* pool, void* base_conf, void* new_conf) {
   ApacheServerContext* vhost_context =
       static_cast<ApacheServerContext*>(new_conf);
 
+  // A virtual host that sets any DaemonHtmlCachePolicy rule replaces the
+  // server-wide rules: said once at startup, a warning when an inherited off
+  // rule no longer applies.
+  {
+    GoogleString note;
+    bool warning = false;
+    const server_rec* vhost = vhost_context->server();
+    if (DaemonHtmlPolicyMergeNote(
+            global_context->global_config()->daemon_html_cache_policy(),
+            vhost_context->global_config()->daemon_html_cache_policy(),
+            vhost_context->global_config()->daemon_html_cache_policy_was_set(),
+            StrCat("virtual host ",
+                   vhost != nullptr && vhost->server_hostname != nullptr
+                       ? vhost->server_hostname
+                       : "?"),
+            "the server configuration", &note, &warning)) {
+      global_context->message_handler()->Message(warning ? kWarning : kInfo,
+                                                 "%s", note.c_str());
+    }
+  }
   std::unique_ptr<ApacheConfig> merged_config(
       global_context->global_config()->Clone());
   merged_config->Merge(*vhost_context->global_config());

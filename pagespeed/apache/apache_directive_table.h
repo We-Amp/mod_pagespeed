@@ -58,6 +58,8 @@ inline constexpr char kModPagespeedForbidFilters[] =
 inline constexpr char kModPagespeedForceCaching[] = "ModPagespeedForceCaching";
 inline constexpr char kModPagespeedExperimentVariable[] =
     "ModPagespeedExperimentVariable";
+inline constexpr char kModPagespeedDaemonHtmlCachePolicy[] =
+    "ModPagespeedDaemonHtmlCachePolicy";
 inline constexpr char kModPagespeedExperimentSpec[] =
     "ModPagespeedExperimentSpec";
 inline constexpr char kModPagespeedGlobalAdminDomains[] =
@@ -360,6 +362,16 @@ inline constexpr char kConditionalNestedError[] =
   /* All two parameter options that can only be specified at the server */     \
   /* level. (Not in <Directory> blocks.) */                                    \
   X(kServer2, kModPagespeedCreateSharedMemoryMetadataCache, "name size_kb")    \
+  X(kServer2, kModPagespeedDaemonHtmlCachePolicy,                              \
+    "<pattern> <key>[,<key>]*: a path rule for DaemonHtmlCache "               \
+    "(experimental). The pattern starts with / (or is *, every path), * "      \
+    "matching any run of characters; it is matched against the path without "  \
+    "its query string, ignoring ASCII case, and the first rule that matches "  \
+    "decides. The key off keeps the path out of the HTML cache: it is "        \
+    "neither looked up nor stored, and a page stored for it earlier is "       \
+    "removed at the next plain request. Repeatable; a virtual host that sets " \
+    "any rule replaces the rules it would inherit. With optimizer C API 1.19 " \
+    "or later the decision log names the rule that matched.")                  \
   X(kServer2, kModPagespeedRulePackTrustKey,                                   \
     "Trust rule packs signed with this key: <key id> "                         \
     "<base64 Ed25519 public key>")                                             \

@@ -89,8 +89,10 @@ using DaemonHtmlLogHeaderLines =
 // Each returns an empty string for a fact the line leaves out.
 
 // The cache-key path as the log may show it: up to a query, a fragment, path
-// parameters or a control byte, so a query string is never written anywhere.
-// Percent-escapes stay, so /caf%C3%A9.html and /caf%C3%A8.html are two paths.
+// parameters, an encoded byte or a control byte, so a query string is never
+// written anywhere. The library's formatter refuses a path holding `%` or
+// `;`, so the path is cut before either: /caf%C3%A9.html is logged as /caf,
+// and its line is written rather than dropped.
 GoogleString DaemonHtmlLogPath(StringPiece path);
 
 // Whether `host` is made of host name characters only (and so may be logged).

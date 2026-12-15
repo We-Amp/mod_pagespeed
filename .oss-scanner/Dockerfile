@@ -75,23 +75,22 @@ RUN arch="$(dpkg --print-architecture)" \
 
 # Build and test dependencies of the modules: Apache httpd headers (mod_pagespeed.so
 # and the Apache system tests), flex/bison (libmemcached), the AV1 stack's build
-# tools (nasm for libaom, meson + ninja for dav1d), gperf, uuid, Java for the
-# Closure compiler, nginx and its configure dependencies, and sudo so the dev
-# user can run the server-based system tests.
+# tools (nasm for libaom, meson + ninja for dav1d), gperf, uuid, nginx and its
+# configure dependencies, and sudo so the dev user can run the server-based
+# system tests.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       apache2 apache2-dev flex bison nasm meson ninja-build redis-tools gperf uuid-dev \
-      python3-pip python3-distutils default-jre-headless \
+      python3-pip python3-distutils \
       nginx libpcre3-dev zlib1g-dev libssl-dev sudo gdb \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js 20 and the Closure compiler, which the JavaScript genrules invoke.
+# Node.js 20.
 RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg \
     && echo "deb [signed-by=/usr/share/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" \
         > /etc/apt/sources.list.d/nodesource.list \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/* \
-    && npm install -g google-closure-compiler@20260317.0.0
+    && rm -rf /var/lib/apt/lists/*
 
 # Python packages the system tests use: what the project's own development
 # image pins (this image's Python predates pytest 9) plus the timeout plugin

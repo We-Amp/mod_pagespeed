@@ -160,5 +160,32 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, AgentOptimizeReadPerLocation) {
   EXPECT_EQ(GoogleString::npos, start.find("facts.agent_optimize="));
 }
 
+// DaemonHtmlCachePolicy: the server block's merge says when its rules
+// replace the http block's, before the options are merged, and the rule
+// that matched reaches the access log as $pagespeed_html_cache_rule.
+TEST(NgxDaemonHtmlFrontControllerPinTest, PolicyMergeNoteAndRuleVariable) {
+  const GoogleString src = ReadStripped();
+  const GoogleString merge =
+      Body(src, "char*ps_merge_srv_conf(ngx_conf_t*cf,void*parent,void*child)");
+  ASSERT_FALSE(merge.empty());
+  const size_t note = merge.find("DaemonHtmlPolicyMergeNote(");
+  const size_t options =
+      merge.find("ps_merge_options(parent_cfg_s->options,&cfg_s->options);");
+  ASSERT_NE(GoogleString::npos, note);
+  ASSERT_NE(GoogleString::npos, options);
+  EXPECT_LT(note, options);
+  EXPECT_NE(GoogleString::npos, merge.find("\"thehttpblock\",&note,&warning)"));
+  EXPECT_NE(GoogleString::npos,
+            merge.find("warning?NGX_LOG_WARN:NGX_LOG_INFO"));
+
+  EXPECT_NE(GoogleString::npos,
+            src.find("ngx_string(\"pagespeed_html_cache_rule\")"));
+  EXPECT_NE(GoogleString::npos, src.find("html_cache_rule_var->get_handler="
+                                         "ps_html_cache_rule_variable;"));
+  EXPECT_NE(GoogleString::npos,
+            Body(src, "voidNoteHtmlCacheRule(constGoogleString&rule)override")
+                .find("slot->html_cache_rule=rule;"));
+}
+
 }  // namespace
 }  // namespace net_instaweb
