@@ -45,6 +45,7 @@ class BeaconCriticalImagesFinder : public CriticalImagesFinder {
   ~BeaconCriticalImagesFinder() override;
 
   Availability Available(RewriteDriver* driver) override;
+  bool DisabledByConfiguration(const RewriteDriver* driver) const override;
 
   int PercentSeenForCritical() const override {
     return kBeaconPercentSeenForCritical;

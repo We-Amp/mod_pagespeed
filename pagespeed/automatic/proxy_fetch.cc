@@ -547,6 +547,8 @@ ProxyFetch::ProxyFetch(
       driver_(driver),
       options_(driver->options()),
       queue_run_job_created_(false),
+      html_worker_held_(false),
+      html_worker_hold_used_(false),
       mutex_(server_context->thread_system()->NewMutex()),
       network_flush_outstanding_(false),
       sequence_(nullptr),
@@ -986,8 +988,40 @@ void ProxyFetch::ScheduleQueueExecutionIfNeeded() {
     return;
   }
 
+  // The server port still reads the response headers; ReleaseHtmlWorker (or
+  // HandleDone) queues the work.
+  if (html_worker_held_) {
+    return;
+  }
+
   queue_run_job_created_ = true;
   sequence_->Add(MakeFunction(this, &ProxyFetch::ExecuteQueued));
+}
+
+void ProxyFetch::HoldHtmlWorker() {
+  ScopedMutex lock(mutex_.get());
+  // Before the first Write: no parse has started and nothing is queued.
+  DCHECK(sequence_ == nullptr);
+  DCHECK(!queue_run_job_created_);
+  DCHECK(!html_worker_hold_used_) << "HoldHtmlWorker is one-shot";
+  if (html_worker_hold_used_) {
+    return;
+  }
+  html_worker_hold_used_ = true;
+  html_worker_held_ = true;
+}
+
+void ProxyFetch::ReleaseHtmlWorker() {
+  ScopedMutex lock(mutex_.get());
+  if (!html_worker_held_) {
+    return;
+  }
+  html_worker_held_ = false;
+  if (sequence_ != nullptr &&
+      (!text_queue_.empty() || network_flush_outstanding_ ||
+       done_outstanding_)) {
+    ScheduleQueueExecutionIfNeeded();
+  }
 }
 
 void ProxyFetch::PropertyCacheComplete(
@@ -1187,6 +1221,8 @@ void ProxyFetch::HandleDone(bool success) {
   VLOG(1) << "Fetch result:" << success << " " << url_;
   if (started_parse_) {
     ScopedMutex lock(mutex_.get());
+    // Done ends any hold: the caller has no more headers to read.
+    html_worker_held_ = false;
     done_outstanding_ = true;
     done_result_ = success;
     ScheduleQueueExecutionIfNeeded();
@@ -1224,6 +1260,7 @@ void ProxyFetch::ExecuteQueued() {
   {
     ScopedMutex lock(mutex_.get());
     DCHECK(!waiting_for_flush_to_finish_);
+    DCHECK(!html_worker_held_) << "HTML worker ran while held";
 
     size_t total = 0;
     size_t force_flush_chunk_count = 0;  // set only if force_flush is true.
