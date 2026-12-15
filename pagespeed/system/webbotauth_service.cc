@@ -176,6 +176,7 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
   // "@authority" for a request that carries none: fail closed.
   if (request.authority.empty()) {
     outcome.verdict = Verdict::kUnknown;
+    outcome.reason = "no-authority";
     return outcome;
   }
 
@@ -243,10 +244,11 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
   outcome.verdict = result.verdict;
   outcome.counter_key = std::move(result.counter_key);
   outcome.bot_name = std::move(result.bot_name);
+  outcome.reason = std::move(result.reason);
   // Matched on the verifier's reason, not on kHuman alone, so a future kHuman
   // path in the verifier cannot miscount (see the classifier.h note).
   outcome.other_signature = result.verdict == Verdict::kHuman &&
-                            result.reason == "no-web-bot-auth-signature";
+                            outcome.reason == "no-web-bot-auth-signature";
   return outcome;
 }
 

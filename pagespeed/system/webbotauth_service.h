@@ -83,6 +83,11 @@ struct WbaOutcome {
   bool other_signature = false;
   // Time spent verifying, in microseconds; zero when nothing was verified.
   uint64_t verify_us = 0;
+  // Why the verdict is what it is: "no-signature" and "no-authority" from
+  // the service, else the verifier's reason ("verified", "key-not-found",
+  // "stale-or-future-signature", ...). Diagnostic only, never a trust
+  // assertion.
+  GoogleString reason = "no-signature";
 };
 
 // A key provider over an operator-local JWKS file that loads the file on
