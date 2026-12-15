@@ -1547,6 +1547,7 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
   // children's user, as it does the cache volumes.
   {
     std::vector<const SystemRewriteOptions*> options;
+    options.reserve(server_contexts.size());
     for (SystemServerContext* context : server_contexts) {
       options.push_back(context->global_system_rewrite_options());
     }
