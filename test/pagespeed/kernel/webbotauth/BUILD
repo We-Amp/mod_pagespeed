@@ -126,10 +126,13 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache:cache",
         "//pagespeed/kernel/http:http",
+        "//pagespeed/kernel/sharedmem",
         "//pagespeed/kernel/util:util",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/thread:thread_test_base",
     ],
 )
 

@@ -8,12 +8,74 @@
 
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/condvar.h"
+#include "pagespeed/kernel/base/function.h"
+#include "pagespeed/kernel/base/md5_hasher.h"
+#include "pagespeed/kernel/base/named_lock_manager.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 
 namespace net_instaweb {
 namespace webbotauth {
+
+// The answer to one attempt to take the lease. Shared with the lock
+// callback, which may run after the warmer stopped waiting for it.
+class KeyDirectoryWarmer::LeaseAttempt
+    : public RefCounted<KeyDirectoryWarmer::LeaseAttempt> {
+ public:
+  explicit LeaseAttempt(ThreadSystem* thread_system)
+      : mutex_(thread_system->NewMutex()), condvar_(mutex_->NewCondvar()) {}
+
+  void Answer(bool granted) {
+    ScopedMutex lock(mutex_.get());
+    answered_ = true;
+    granted_ = granted;
+    condvar_->Broadcast();
+  }
+
+  bool answered() {
+    ScopedMutex lock(mutex_.get());
+    return answered_;
+  }
+
+  // Waits up to `wait_ms` on `timer`'s monotonic clock for the answer.
+  // Returns true only when the lease was granted.
+  bool WaitForGrant(Timer* timer, int64_t wait_ms) {
+    ScopedMutex lock(mutex_.get());
+    const int64_t deadline_ms = timer->NowMonotonicMs() + wait_ms;
+    while (!answered_) {
+      const int64_t remaining_ms = deadline_ms - timer->NowMonotonicMs();
+      if (remaining_ms <= 0) {
+        break;
+      }
+      condvar_->TimedWait(remaining_ms);
+    }
+    return answered_ && granted_;
+  }
+
+ private:
+  friend class RefCounted<LeaseAttempt>;
+  ~LeaseAttempt() = default;
+
+  std::unique_ptr<ThreadSystem::CondvarCapableMutex> mutex_;
+  std::unique_ptr<ThreadSystem::Condvar> condvar_;
+  bool answered_ = false;
+  bool granted_ = false;
+};
+
+// Passes the lock manager's answer to a LeaseAttempt.
+class KeyDirectoryWarmer::LeaseCallback : public Function {
+ public:
+  explicit LeaseCallback(const RefCountedPtr<LeaseAttempt>& attempt)
+      : attempt_(attempt) {}
+
+ protected:
+  void Run() override { attempt_->Answer(true); }
+  void Cancel() override { attempt_->Answer(false); }
+
+ private:
+  RefCountedPtr<LeaseAttempt> attempt_;
+};
 
 KeyDirectoryWarmer::KeyDirectoryWarmer(const Config& config,
                                        KeyDirectoryTransport* transport,
@@ -33,6 +95,8 @@ KeyDirectoryWarmer::KeyDirectoryWarmer(const Config& config,
       condvar_(mutex_->NewCondvar()),
       quit_(false) {}
 
+// Stop() joins the thread first; then lease_ is destroyed, which releases
+// the lease if it is still held.
 KeyDirectoryWarmer::~KeyDirectoryWarmer() { Stop(); }
 
 void KeyDirectoryWarmer::Stop() {
@@ -61,6 +125,61 @@ int64_t KeyDirectoryWarmer::RefreshIntervalMs() const {
   return sec * Timer::kSecondMs;
 }
 
+GoogleString KeyDirectoryWarmer::LeaseName() const {
+  // The realm is a short fixed word; host and URL are hashed so the name
+  // stays short whatever their length.
+  MD5Hasher hasher(22);  // all 128 bits, base64-encoded
+  return StrCat("webbotauth-warm/", config_.realm, "/",
+                hasher.Hash(StrCat(config_.host, "\n", config_.url)));
+}
+
+int64_t KeyDirectoryWarmer::LeaseMs() const {
+  const int64_t refresh_sec = std::max<int64_t>(config_.refresh_sec, 1);
+  return (refresh_sec + kLeaseSlackSec) * Timer::kSecondMs +
+         config_.fetch_timeout_ms;
+}
+
+bool KeyDirectoryWarmer::TakeLease() {
+  RefCountedPtr<LeaseAttempt> attempt(new LeaseAttempt(thread_system_));
+  // A zero wait: one try, taking over a lease older than LeaseMs().
+  lease_->LockTimedWaitStealOld(0, LeaseMs(), new LeaseCallback(attempt));
+  if (attempt->WaitForGrant(timer_, config_.lock_decision_wait_ms)) {
+    return true;
+  }
+  if (!attempt->answered()) {
+    // Remember it: a lock with an attempt in flight must not be asked again
+    // until it answers. If it is granted later, lease_->Held() turns true and
+    // the next cycle renews it.
+    unanswered_attempt_ = attempt;
+  }
+  return false;
+}
+
+int KeyDirectoryWarmer::MaybeRefresh() {
+  if (lock_manager_ == nullptr) {
+    return RefreshOnce();
+  }
+  if (lease_ == nullptr) {
+    lease_.reset(lock_manager_->CreateNamedLock(LeaseName()));
+  }
+  if (unanswered_attempt_.get() != nullptr) {
+    if (!unanswered_attempt_->answered()) {
+      return kRefreshSkipped;
+    }
+    unanswered_attempt_.clear();
+  }
+  // Renew: the lock API has no way to refresh a held lock's age, so release
+  // and take it again at once. Another process may take it in between; that
+  // costs at most one extra fetch.
+  if (lease_->Held()) {
+    lease_->Unlock();
+  }
+  if (!TakeLease()) {
+    return kRefreshSkipped;
+  }
+  return RefreshOnce();
+}
+
 void KeyDirectoryWarmer::Run() {
   // Warm shortly after startup, then once per (jittered) refresh interval. Every
   // wait is interruptible by Stop().
@@ -68,7 +187,7 @@ void KeyDirectoryWarmer::Run() {
     return;
   }
   while (true) {
-    RefreshOnce();
+    MaybeRefresh();
     if (WaitMsOrQuit(RefreshIntervalMs())) {
       return;
     }

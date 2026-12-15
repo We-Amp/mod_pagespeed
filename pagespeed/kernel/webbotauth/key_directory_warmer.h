@@ -21,6 +21,16 @@
 // Transport: the KeyDirectoryTransport must complete fetches on its own I/O
 // thread (the dedicated curl transport does), since the warmer blocks.
 //
+// Several serving processes that share one cache path each run a warmer for
+// the same directory. When given the cache path's NamedLockManager
+// (set_lock_manager), only the process that holds the directory's lease
+// fetches; the others skip the fetch and read what it wrote to the cache. The
+// holder keeps the lease between cycles and renews it every cycle; a lease
+// whose holder stopped renewing (a process that died) can be taken over once
+// it is older than LeaseMs(). Every attempt is a single non-waiting try at the
+// process's own jittered time, so a freed lease is taken by one process, not
+// all at once. Without a lock manager every cycle fetches.
+//
 // Lifetime: construct, then Start(). On shutdown call Stop() (signals quit +
 // Join) BEFORE the transport/cache it borrows are torn down. Owns none of its
 // pointer arguments.
@@ -34,6 +44,7 @@
 
 #include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/base/ref_counted_ptr.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread.h"
@@ -43,6 +54,8 @@
 
 namespace net_instaweb {
 
+class NamedLock;
+class NamedLockManager;
 class Timer;
 
 namespace webbotauth {
@@ -59,7 +72,19 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
     int64_t fetch_timeout_ms = 2000;  // bounded blocking-fetch wait
     size_t max_response_bytes = size_t{256} * 1024;
     int64_t positive_ttl_sec = 3600;  // cache entry lifetime (clamped in core)
+
+    // How long one lease attempt may wait for the lock manager's answer. A
+    // shared-memory lock answers at once; other managers may answer later, and
+    // an attempt with no answer in time counts as not taken.
+    int64_t lock_decision_wait_ms = 1000;
   };
+
+  // MaybeRefresh() returns this when another process holds the lease.
+  static constexpr int kRefreshSkipped = -1;
+  // Added to the refresh interval to get the lease age after which another
+  // process may take the lease over: covers the per-process jitter (under
+  // 30 s) of the holder's next renewal, plus margin.
+  static constexpr int64_t kLeaseSlackSec = 90;
 
   // Does NOT take ownership of any pointer argument. `cache` must be a blocking
   // CacheInterface (Cyclone). `transport` must complete fetches on its own
@@ -73,6 +98,23 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   // Signal the run loop to quit and Join the thread. Idempotent; safe even if
   // Start() was never called.
   void Stop();
+
+  // The lock manager of the cache path the warmer writes into; may be null
+  // (every cycle then fetches). Not owned; must outlive the warmer. Call
+  // before Start().
+  void set_lock_manager(NamedLockManager* lock_manager) {
+    lock_manager_ = lock_manager;
+  }
+
+  // One cycle of the run loop: take or renew the directory's lease, then
+  // RefreshOnce(). Returns kRefreshSkipped, without fetching, when another
+  // process holds the lease.
+  int MaybeRefresh();
+
+  // The lease's lock name: bounded in length whatever the URL.
+  GoogleString LeaseName() const;
+  // The lease age after which another process may take it over.
+  int64_t LeaseMs() const;
 
   // One synchronous refresh cycle: blocking-fetch the JWKS (SSRF-guarded, size-
   // capped) and populate the cache. Returns the number of keys written (0 on any
@@ -92,6 +134,10 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   // Returns true if the warmer should quit.
   bool WaitMsOrQuit(int64_t wait_ms);
 
+  // Takes the lease if it is free or older than LeaseMs(). Never waits for
+  // the lock itself; waits at most lock_decision_wait_ms for the answer.
+  bool TakeLease();
+
   int64_t InitialDelayMs() const;
   int64_t RefreshIntervalMs() const;
 
@@ -107,6 +153,15 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   // key's removal can promptly evict it (rather than waiting out its TTL). Only
   // touched on the warmer thread.
   std::set<GoogleString> last_kids_;
+
+  // The lease, and an attempt to take it that was not answered in time. Only
+  // touched on the warmer thread (or after it was joined). lock_manager_ is
+  // not owned and may be null.
+  class LeaseAttempt;
+  class LeaseCallback;
+  NamedLockManager* lock_manager_ = nullptr;
+  std::unique_ptr<NamedLock> lease_;
+  RefCountedPtr<LeaseAttempt> unanswered_attempt_;
 
   std::unique_ptr<ThreadSystem::CondvarCapableMutex> mutex_;
   std::unique_ptr<ThreadSystem::Condvar> condvar_;
