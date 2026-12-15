@@ -3922,7 +3922,6 @@ jobs:
       # blanked for every later step of this job.
       - name: Withhold the guest password
         run: |
-          "CI_IIS_VM_ADMIN_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "CI_IIS_VM_CRED_FILE=" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       # The first attempt always tests. A retry leg that lands on the runner
