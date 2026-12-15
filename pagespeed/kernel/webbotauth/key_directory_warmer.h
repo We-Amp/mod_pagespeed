@@ -25,8 +25,9 @@
 // the same directory. When given the cache path's NamedLockManager
 // (set_lock_manager), only the process that holds the directory's lease
 // fetches; the others skip the fetch and read what it wrote to the cache. The
-// holder keeps the lease between cycles and renews it every cycle; a lease
-// whose holder stopped renewing (a process that died) can be taken over once
+// holder keeps the lease between cycles and renews it every cycle, and
+// releases it when a refresh fetched nothing, so another process tries at
+// its own next cycle; a lease whose holder stopped renewing (a process that died) can be taken over once
 // it is older than LeaseMs(). Every attempt is a single non-waiting try at the
 // process's own jittered time, so a freed lease is taken by one process, not
 // all at once. Without a lock manager every cycle fetches.
@@ -50,6 +51,7 @@
 #include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_annotations.h"
 #include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 
 namespace net_instaweb {
@@ -86,6 +88,25 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   // process may take the lease over: covers the per-process jitter (under
   // 30 s) of the holder's next renewal, plus margin.
   static constexpr int64_t kLeaseSlackSec = 90;
+
+  // Key-entry lifetime for a refresh interval: two intervals plus this
+  // slack, so keys outlast a holder that died until another process takes
+  // the lease over (at most 2 intervals + kLeaseSlackSec + jitter + fetch).
+  static constexpr int64_t kTtlSlackSec = 300;
+  static constexpr int64_t PositiveTtlSec(int64_t refresh_sec) {
+    return 2 * refresh_sec + kTtlSlackSec;
+  }
+  // The longest refresh interval whose key lifetime the cache does not cap
+  // (kTtlMaxSec): above it, keys could lapse before a takeover.
+  static constexpr int64_t kMaxRefreshSec = (kTtlMaxSec - kTtlSlackSec) / 2;
+  static_assert(kLeaseSlackSec + 30 + 2 * 2 < kTtlSlackSec,
+                "a takeover must fit in the key lifetime's slack");
+
+  // Parses a refresh setting in seconds: empty, invalid or not positive
+  // gives 3600; the result is kept within [60, kMaxRefreshSec].
+  // *above_max (may be null) tells whether the setting was above
+  // kMaxRefreshSec.
+  static int64_t ParseRefreshSec(StringPiece spec, bool* above_max);
 
   // Does NOT take ownership of any pointer argument. `cache` must be a blocking
   // CacheInterface (Cyclone). `transport` must complete fetches on its own

@@ -161,25 +161,44 @@ int KeyDirectoryWarmer::MaybeRefresh() {
   if (lease_ == nullptr) {
     lease_.reset(lock_manager_->CreateNamedLock(LeaseName()));
   }
+  bool granted_late = false;
   if (unanswered_attempt_.get() != nullptr) {
     if (!unanswered_attempt_->answered()) {
       return kRefreshSkipped;
     }
     unanswered_attempt_.clear();
+    granted_late = lease_->Held();  // a late grant is a fresh lease
+  }
+  if (!granted_late) {
+    // Renew: the lock API has no way to refresh a held lock's age, so
+    // release and take it again at once. Another process may take it in
+    // between; that costs at most one extra fetch.
     if (lease_->Held()) {
-      return RefreshOnce();  // granted late, so the lease is fresh
+      lease_->Unlock();
+    }
+    if (!TakeLease()) {
+      return kRefreshSkipped;
     }
   }
-  // Renew: the lock API has no way to refresh a held lock's age, so release
-  // and take it again at once. Another process may take it in between; that
-  // costs at most one extra fetch.
-  if (lease_->Held()) {
+  const int written = RefreshOnce();
+  if (written <= 0) {
+    // Nothing fetched: let another process try at its own next cycle
+    // instead of leaving every process without keys for a whole interval.
     lease_->Unlock();
   }
-  if (!TakeLease()) {
-    return kRefreshSkipped;
+  return written;
+}
+
+int64_t KeyDirectoryWarmer::ParseRefreshSec(StringPiece spec, bool* above_max) {
+  int64_t sec = 0;
+  if (spec.empty() || !StringToInt64(spec, &sec) || sec <= 0) {
+    sec = 3600;
   }
-  return RefreshOnce();
+  const bool high = sec > kMaxRefreshSec;
+  if (above_max != nullptr) {
+    *above_max = high;
+  }
+  return std::min(std::max<int64_t>(sec, 60), kMaxRefreshSec);
 }
 
 void KeyDirectoryWarmer::Run() {

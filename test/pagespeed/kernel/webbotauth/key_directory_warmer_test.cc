@@ -484,6 +484,29 @@ TEST_F(KeyDirectoryWarmerLeaseTest, StaleLeaseIsTakenOver) {
   EXPECT_EQ(1, fetcher_a.calls());
 }
 
+// A holder whose refresh fetched nothing releases the lease, so the next
+// process to reach its own cycle tries; the failed holder does not retry
+// before its next cycle, and then finds the lease taken.
+TEST_F(KeyDirectoryWarmerLeaseTest, FailedRefreshReleasesLease) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  fetcher_a.set_success(false);
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+
+  EXPECT_EQ(0, warmer_a->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+  mock_timer_.AdvanceMs(10 * Timer::kSecondMs);  // B's own jittered cycle
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_b.calls());
+  EXPECT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
+
+  mock_timer_.AdvanceMs(kRefreshSec * Timer::kSecondMs);  // A's next cycle
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_a->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+}
+
 // A warmer that stops (a process that exits cleanly) releases the lease, so
 // another process can take it at once.
 TEST_F(KeyDirectoryWarmerLeaseTest, StoppedWarmerReleasesLease) {
@@ -631,6 +654,40 @@ TEST_F(KeyDirectoryWarmerLeaseTest, LateAnswerCountsAsNotTaken) {
   EXPECT_EQ(3, locks.attempts());
   EXPECT_EQ(1, fetcher.calls());
   locks.Answer(false);  // leave no callback behind
+}
+
+TEST(KeyDirectoryWarmerRefreshSecTest, ParsesAndKeepsWithinBounds) {
+  bool above_max = true;
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("", &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("soon", &above_max));
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("-5", &above_max));
+  EXPECT_EQ(60, KeyDirectoryWarmer::ParseRefreshSec("30", &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(
+      KeyDirectoryWarmer::kMaxRefreshSec,
+      KeyDirectoryWarmer::ParseRefreshSec(
+          Integer64ToString(KeyDirectoryWarmer::kMaxRefreshSec), &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(KeyDirectoryWarmer::kMaxRefreshSec,
+            KeyDirectoryWarmer::ParseRefreshSec("86400", &above_max));
+  EXPECT_TRUE(above_max);
+  EXPECT_EQ(KeyDirectoryWarmer::kMaxRefreshSec,
+            KeyDirectoryWarmer::ParseRefreshSec("86400", nullptr));
+}
+
+// At the longest interval the key lifetime is not capped by the cache, and
+// it outlasts the slowest takeover after a holder died: the lease age plus
+// the next process's interval, jitter and fetch.
+TEST(KeyDirectoryWarmerRefreshSecTest, KeysOutlastTakeoverAtLongestInterval) {
+  const int64_t r = KeyDirectoryWarmer::kMaxRefreshSec;
+  const int64_t ttl = KeyDirectoryWarmer::PositiveTtlSec(r);
+  EXPECT_LE(ttl, kTtlMaxSec);
+  const int64_t fetch_sec = 2;
+  const int64_t takeover_sec =
+      (r + KeyDirectoryWarmer::kLeaseSlackSec + fetch_sec) + (r + 30) +
+      fetch_sec;
+  EXPECT_LT(takeover_sec, ttl);
 }
 
 }  // namespace
