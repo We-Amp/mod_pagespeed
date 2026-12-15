@@ -18,7 +18,6 @@
 
 #include "gtest/gtest.h"
 #include "net/instaweb/http/public/async_fetch.h"
-#include "net/instaweb/http/public/url_async_fetcher.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/condvar.h"
@@ -51,17 +50,28 @@ GoogleString TwoKeyDoc() {
                 kX2, "\"}]}");
 }
 
+// Answers every lookup with one public address.
+class PublicResolver : public KeyDirectoryResolver {
+ public:
+  bool Resolve(const GoogleString& host,
+               std::vector<GoogleString>* addresses) override {
+    addresses->push_back("93.184.215.14");
+    return true;
+  }
+};
+
 // Completes the AsyncFetch inline (synchronously, inside Fetch). Parameterizable
-// status/success so the post-fetch failure branches of FetchJwksBody are
+// status/success so the post-fetch failure branches of FetchKeyDirectory are
 // reachable. Records call count.
-class FakeFetcher : public UrlAsyncFetcher {
+class FakeFetcher : public KeyDirectoryTransport {
  public:
   explicit FakeFetcher(GoogleString body) : body_(std::move(body)) {}
   void set_status(int status) { status_ = status; }
   void set_success(bool success) { success_ = success; }
   void set_body(GoogleString body) { body_ = std::move(body); }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     ++calls_;
     fetch->response_headers()->SetStatusAndReason(
         static_cast<HttpStatus::Code>(status_));
@@ -81,7 +91,7 @@ class FakeFetcher : public UrlAsyncFetcher {
 // warmer genuinely blocks in SyncFetcherAdapterCallback::TimedWait and is woken
 // by the cross-thread Done(). The generous fetch_timeout_ms in the test keeps
 // the result deterministic regardless of scheduling.
-class DeferredFetcher : public UrlAsyncFetcher {
+class DeferredFetcher : public KeyDirectoryTransport {
  public:
   DeferredFetcher(ThreadSystem* thread_system, GoogleString body)
       : thread_system_(thread_system), body_(std::move(body)) {}
@@ -91,8 +101,9 @@ class DeferredFetcher : public UrlAsyncFetcher {
       delete completer;
     }
   }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     ++calls_;
     Completer* c = new Completer(thread_system_, fetch, handler, body_);
     completers_.push_back(c);
@@ -140,15 +151,16 @@ class DeferredFetcher : public UrlAsyncFetcher {
 
 // Accepts the fetch and never completes it until destruction, so the warmer's
 // bounded wait has to expire on its own.
-class HungFetcher : public UrlAsyncFetcher {
+class HungFetcher : public KeyDirectoryTransport {
  public:
   ~HungFetcher() override {
     for (AsyncFetch* fetch : pending_) {
       fetch->Done(false);
     }
   }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     pending_.push_back(fetch);
   }
 
@@ -198,12 +210,13 @@ class KeyDirectoryWarmerTest : public ::testing::Test {
   std::unique_ptr<ThreadSystem> thread_system_;
   PosixTimer timer_;
   NullMessageHandler handler_;
+  PublicResolver resolver_;
   LRUCache cache_;
 };
 
 TEST_F(KeyDirectoryWarmerTest, FetchPopulatesCacheAndRequestPathResolves) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(2, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());
@@ -216,7 +229,7 @@ TEST_F(KeyDirectoryWarmerTest, FetchPopulatesCacheAndRequestPathResolves) {
 // the warmer is parked in TimedWait. Result must still be the warmed keys.
 TEST_F(KeyDirectoryWarmerTest, DeferredCrossThreadCompletionResolves) {
   DeferredFetcher fetcher(thread_system_.get(), TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(2, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());
@@ -227,7 +240,7 @@ TEST_F(KeyDirectoryWarmerTest, DeferredCrossThreadCompletionResolves) {
 // warmed keys intact (they lapse only on their own TTL).
 TEST_F(KeyDirectoryWarmerTest, FailedRefreshDoesNotClobberWarmedKeys) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   ASSERT_EQ(2, warmer.RefreshOnce());  // warm
   ASSERT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
@@ -242,7 +255,7 @@ TEST_F(KeyDirectoryWarmerTest, FailedRefreshDoesNotClobberWarmedKeys) {
 TEST_F(KeyDirectoryWarmerTest, Non200ResponseWritesNothing) {
   FakeFetcher fetcher(TwoKeyDoc());
   fetcher.set_status(HttpStatus::kNotFound);  // 404
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());  // it did fetch, but the result was rejected
@@ -252,7 +265,7 @@ TEST_F(KeyDirectoryWarmerTest, Non200ResponseWritesNothing) {
 TEST_F(KeyDirectoryWarmerTest, UnsuccessfulFetchWritesNothing) {
   FakeFetcher fetcher(TwoKeyDoc());
   fetcher.set_success(false);
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(KeyLookupResult::kNotFound, ReadCacheOnly("k1").status);
@@ -262,8 +275,8 @@ TEST_F(KeyDirectoryWarmerTest, OversizedBodyIsRejected) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.max_response_bytes = 16;  // smaller than the JWKS body
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(KeyLookupResult::kNotFound, ReadCacheOnly("k1").status);
 }
@@ -272,7 +285,7 @@ TEST_F(KeyDirectoryWarmerTest, OversizedBodyIsRejected) {
 // promptly (revocation), while keys still present remain.
 TEST_F(KeyDirectoryWarmerTest, RefreshPrunesVanishedKid) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   ASSERT_EQ(2, warmer.RefreshOnce());
   ASSERT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
@@ -295,8 +308,8 @@ TEST_F(KeyDirectoryWarmerTest, FetchTimeoutIgnoresBackwardWallClock) {
   BackwardWallClockTimer stepping_timer;
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.fetch_timeout_ms = 100;
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &stepping_timer, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &stepping_timer, &handler_);
   const int64 start_ms = timer_.NowMonotonicMs();
   EXPECT_EQ(0, warmer.RefreshOnce());
   const int64 elapsed_ms = timer_.NowMonotonicMs() - start_ms;
@@ -309,8 +322,8 @@ TEST_F(KeyDirectoryWarmerTest, EmptyAllowlistDoesNotFetch) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.allowlist.clear();  // disabled => fail closed, no network
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(0, fetcher.calls());
 }
@@ -319,8 +332,25 @@ TEST_F(KeyDirectoryWarmerTest, OffAllowlistUrlDoesNotFetch) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.url = "https://evil.example.com/jwks";  // not in the allowlist
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
+  EXPECT_EQ(0, warmer.RefreshOnce());
+  EXPECT_EQ(0, fetcher.calls());
+}
+
+// A directory whose name resolves to a non-public address is not fetched.
+TEST_F(KeyDirectoryWarmerTest, NonPublicAnswerDoesNotFetch) {
+  class LoopbackResolver : public KeyDirectoryResolver {
+   public:
+    bool Resolve(const GoogleString& host,
+                 std::vector<GoogleString>* addresses) override {
+      addresses->push_back("127.0.0.1");
+      return true;
+    }
+  } loopback;
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &loopback, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(0, fetcher.calls());
 }

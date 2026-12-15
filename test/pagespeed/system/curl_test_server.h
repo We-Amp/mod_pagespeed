@@ -115,6 +115,9 @@ class CurlTestServer : public ThreadSystem::Thread {
   // kHttpProxy: the number of CONNECT tunnels opened so far.
   int tunnels() const { return tunnels_; }
 
+  // The number of connections accepted so far.
+  int connections() const { return connections_; }
+
  private:
   // Per-connection worker thread (defined in the .cc).
   class ConnectionThread;
@@ -141,6 +144,7 @@ class CurlTestServer : public ThreadSystem::Thread {
   int listen_port_;
   std::atomic<bool> terminating_;
   std::atomic<int> tunnels_{0};
+  std::atomic<int> connections_{0};
   bool ipv6_ = false;
   bool listen_failed_ = false;
   bool started_;

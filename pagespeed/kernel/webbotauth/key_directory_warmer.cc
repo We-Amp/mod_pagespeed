@@ -6,30 +6,25 @@
 #include <algorithm>
 #include <cstdint>
 
-#include "net/instaweb/http/public/async_fetch.h"
-#include "net/instaweb/http/public/sync_fetcher_adapter_callback.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/condvar.h"
-#include "pagespeed/kernel/base/string_writer.h"
 #include "pagespeed/kernel/base/timer.h"
-#include "pagespeed/kernel/http/http_names.h"
-#include "pagespeed/kernel/http/http_options.h"
-#include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
-#include "pagespeed/opt/http/request_context.h"
 
 namespace net_instaweb {
 namespace webbotauth {
 
 KeyDirectoryWarmer::KeyDirectoryWarmer(const Config& config,
-                                       UrlAsyncFetcher* fetcher,
+                                       KeyDirectoryTransport* transport,
+                                       KeyDirectoryResolver* resolver,
                                        CacheInterface* cache,
                                        ThreadSystem* thread_system,
                                        Timer* timer, MessageHandler* handler)
     : Thread(thread_system, "webbotauth_key_warmer", ThreadSystem::kJoinable),
       config_(config),
-      fetcher_(fetcher),
+      transport_(transport),
+      resolver_(resolver),
       cache_(cache),
       thread_system_(thread_system),
       timer_(timer),
@@ -135,55 +130,15 @@ int KeyDirectoryWarmer::RefreshOnce() {
 }
 
 bool KeyDirectoryWarmer::FetchJwksBody(GoogleString* body) {
-  if (fetcher_ == nullptr) {
-    return false;
-  }
-  // SSRF guard: an empty allowlist disables the feature (fail-closed); otherwise
-  // https-only + the operator origin allowlist (reused from NetFetchKeyDirectory).
-  if (config_.allowlist.empty()) {
-    return false;
-  }
-  if (!IsAllowlistedHttpsUrl(config_.url, config_.allowlist)) {
-    return false;
-  }
-
-  HttpOptions http_options;
-  http_options.respect_vary = false;
-  RequestContextPtr request_ctx(
-      new RequestContext(http_options, thread_system_->NewMutex(), timer_));
-
-  GoogleString out;
-  StringWriter writer(&out);
-  // Released after the blocking wait; the callback owns the writer until then so
-  // a late Done() (after timeout) cannot write to freed memory.
-  SyncFetcherAdapterCallback* cb =
-      new SyncFetcherAdapterCallback(thread_system_, &writer, request_ctx);
-  fetcher_->Fetch(config_.url, handler_, cb);
-
-  bool done = false;
-  int status_code = 0;
-  if (cb->LockIfNotReleased()) {
-    int64_t now_ms = timer_->NowMonotonicMs();
-    for (int64_t end_ms = now_ms + config_.fetch_timeout_ms;
-         !cb->IsDoneLockHeld() && now_ms < end_ms;
-         now_ms = timer_->NowMonotonicMs()) {
-      cb->TimedWait(std::max(static_cast<int64_t>(0), end_ms - now_ms));
-    }
-    done = cb->IsDoneLockHeld();
-    if (done) {
-      status_code = cb->response_headers()->status_code();
-    }
-    cb->Unlock();
-  }
-
-  bool ok = false;
-  if (done && cb->success() && status_code == HttpStatus::kOK &&
-      out.size() <= config_.max_response_bytes) {
-    *body = out;
-    ok = true;
-  }
-  cb->Release();
-  return ok;
+  KeyDirectoryFetchContext context;
+  context.transport = transport_;
+  context.resolver = resolver_;
+  context.thread_system = thread_system_;
+  context.timer = timer_;
+  context.handler = handler_;
+  return FetchKeyDirectory(config_.url, config_.allowlist,
+                           config_.fetch_timeout_ms, config_.max_response_bytes,
+                           context, body);
 }
 
 }  // namespace webbotauth

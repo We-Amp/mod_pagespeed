@@ -112,6 +112,26 @@ pagespeed_cc_test_library(
 # ephemeral ports, so it passes with the public internet unreachable. No
 # "external"/"requires-network" tags -- it is part of the default test run and
 # the release gate.
+# Key-directory fetches on the server side: the startup check of the fetch
+# settings and the dedicated curl transport, against the local test server.
+pagespeed_cc_test(
+    name = "key_directory_fetch_test",
+    srcs = ["key_directory_fetch_test.cc"],
+    shard_count = 1,
+    size = "medium",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//net/instaweb/http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
+        "//pagespeed/system:key_directory_fetch",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/system:curl_test_server",
+    ],
+)
+
 pagespeed_cc_test(
     name = "curl_url_async_fetcher_test",
     srcs = [
