@@ -71,7 +71,8 @@ try {
     Set-Env 'GITHUB_ACTIONS' ''
     Check 'multi-line value: fails, prints nothing' (($null -eq $r.Cred) -and ($r.Err -match 'single line') -and ($r.Out -eq ''))
     $crFile = Join-Path $tmp 'cr.xml'
-    New-Object System.Management.Automation.PSCredential('GuestAdmin', (ConvertTo-SecureString "cr-value`r" -AsPlainText -Force)) |
+    $crValue = "cr-value`r"
+    New-Object System.Management.Automation.PSCredential('GuestAdmin', (ConvertTo-SecureString $crValue -AsPlainText -Force)) |
         Export-Clixml -LiteralPath $crFile
     Set-Env 'CI_IIS_VM_CRED_FILE' $crFile
     $r = Invoke-Helper
