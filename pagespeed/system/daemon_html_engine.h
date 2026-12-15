@@ -325,16 +325,16 @@ uint64 DaemonHtmlStampOtherThanBoth(uint64 derived, uint64 stamp, uint64 other);
 // them, even an empty or unparseable one, is not a response with no caching
 // header at all (the no_lifetime_absent refusal, which
 // DaemonHtmlCacheAgentDefaultMaxAge lifts).
+bool DaemonHtmlIsCachingLine(StringPiece name);
+bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
+
 // The origin Cache-Control flags a stored page keeps from its two views (the
 // store view and the final view): the more restrictive reading.  A widening
 // bit (public, immutable, s-maxage) is kept only when both views carry it,
 // every restricting bit when either does.  kPsCcOriginNoCacheVerified, which
 // lets a Set-Cookie-only no-cache be reused while fresh, is kept only when
-// every view with a field-qualified no-cache verified it.
+// every view with any no-cache carries a verified field-qualified one.
 uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b);
-
-bool DaemonHtmlIsCachingLine(StringPiece name);
-bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
 
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
