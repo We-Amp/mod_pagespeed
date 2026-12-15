@@ -34,8 +34,10 @@
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name. The remote directory is therefore an HTTPS stub
 # on STUB_ADDR (default 1.2.3.4), which this script puts on the loopback
-# interface (needs CAP_NET_ADMIN: run the container with
-# --cap-add=NET_ADMIN as root, or have passwordless sudo). Its certificate is
+# interface of its own network namespace only (a container, or a runner that
+# sets WBA_SMOKE_ISOLATED_NETNS=1; needs CAP_NET_ADMIN: run the container with
+# --cap-add=NET_ADMIN as root). Without one, the scenarios that need the stub
+# are skipped. Its certificate is
 # issued by a test CA made here, with an IP SAN for STUB_ADDR, and nginx
 # trusts that CA through SslCertFile; FetchHttps is plain "enable".
 # Signatures + JWKS come from //pagespeed/kernel/webbotauth:webbotauth_sign_tool
@@ -75,16 +77,24 @@ command -v python3 >/dev/null || { echo "MISSING: python3"; exit 2; }
 command -v openssl >/dev/null || { echo "MISSING: openssl"; exit 2; }
 command -v ip >/dev/null || { echo "MISSING: ip"; exit 2; }
 
-# Put STUB_ADDR on the loopback interface for the stub to listen on.
+# Put STUB_ADDR on the loopback interface for the stub to listen on, but
+# only inside a network namespace of the test's own: never on a host's
+# loopback. A Docker container (/.dockerenv) counts as one, as does a runner
+# that says so with WBA_SMOKE_ISOLATED_NETNS=1. Elsewhere the scenarios that
+# need the stub are skipped, unless STUB_ADDR is already configured.
+STUB_OK=""
 ADDED_ADDR=""
-as_admin() { "$@" 2>/dev/null || sudo -n "$@" 2>/dev/null; }
-if ! ip -o addr show | grep -q " $STUB_ADDR/"; then
-  as_admin ip addr add "$STUB_ADDR/32" dev lo || {
-    echo "MISSING: cannot add $STUB_ADDR to lo (needs CAP_NET_ADMIN:"
-    echo "         docker run --cap-add=NET_ADMIN as root, or passwordless sudo)"
+if ip -o addr show | grep -q " $STUB_ADDR/"; then
+  STUB_OK=1
+elif [ -f /.dockerenv ] || [ "${WBA_SMOKE_ISOLATED_NETNS:-}" = "1" ]; then
+  if ip addr add "$STUB_ADDR/32" dev lo 2>/dev/null; then
+    STUB_OK=1
+    ADDED_ADDR=1
+  else
+    echo "MISSING: cannot add $STUB_ADDR to lo in this namespace (needs"
+    echo "         CAP_NET_ADMIN: docker run --cap-add=NET_ADMIN as root)"
     exit 2
-  }
-  ADDED_ADDR=1
+  fi
 fi
 
 rm -rf "$BASE"
@@ -169,7 +179,7 @@ NGINX_RUNNING=""
 cleanup() {
   [ -n "$NGINX_RUNNING" ] && "$NGINX" -c "$BASE/nginx.conf" -p "$BASE" -s stop 2>/dev/null || true
   [ -n "$STUB_PID" ] && kill "$STUB_PID" 2>/dev/null || true
-  [ -n "$ADDED_ADDR" ] && as_admin ip addr del "$STUB_ADDR/32" dev lo || true
+  [ -n "$ADDED_ADDR" ] && ip addr del "$STUB_ADDR/32" dev lo 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -338,24 +348,28 @@ expect_source_warnings() {  # $1 = label, $2 = wanted number of load warnings
 fail=0
 
 echo "=== Scenario 1: WARM PATH (stub up, allowlist correct) ==="
-start_stub
-render_conf "$STUB_ORIGIN"
-start_nginx
-got=""
-for _ in $(seq 1 "$WARM_TIMEOUT_S"); do
-  got="$(verdict || true)"
-  [ "$got" = "$BOT, ed25519-verified" ] && break
-  sleep 1
-done
-if [ "$got" = "$BOT, ed25519-verified" ]; then
-  echo "PASS  warm-fetch resolved -> '$got'"
+if [ -n "$STUB_OK" ]; then
+  start_stub
+  render_conf "$STUB_ORIGIN"
+  start_nginx
+  got=""
+  for _ in $(seq 1 "$WARM_TIMEOUT_S"); do
+    got="$(verdict || true)"
+    [ "$got" = "$BOT, ed25519-verified" ] && break
+    sleep 1
+  done
+  if [ "$got" = "$BOT, ed25519-verified" ]; then
+    echo "PASS  warm-fetch resolved -> '$got'"
+  else
+    echo "FAIL  warm-fetch never resolved (last='$got', want '$BOT, ed25519-verified')"
+    echo "----- error.log tail -----"; tail -n 30 "$BASE/logs/error.log" 2>/dev/null || true
+    fail=1
+  fi
+  expect_stat "fetches on" web_bot_auth_key_directory_fetch_disabled 0
+  stop_nginx
 else
-  echo "FAIL  warm-fetch never resolved (last='$got', want '$BOT, ed25519-verified')"
-  echo "----- error.log tail -----"; tail -n 30 "$BASE/logs/error.log" 2>/dev/null || true
-  fail=1
+  echo "SKIP  scenario 1 skipped: needs an isolated network namespace"
 fi
-expect_stat "fetches on" web_bot_auth_key_directory_fetch_disabled 0
-stop_nginx
 
 echo "=== Scenario 2: FAIL CLOSED (directory URL off the allowlist) ==="
 # allowlist points at a DIFFERENT origin -> warmer short-circuits, cache empty.
@@ -388,49 +402,53 @@ expect_log_entries() {  # $1 = label, $2 = message text, $3 = wanted number of d
 }
 
 echo "=== Scenario 3: TWO KEY SOURCES (local file + fetched directory) ==="
-# The directory now publishes the second key under the file's kid and under
-# its own kid; the local file holds the first key under that same kid.
-cp "$BASE/dir_two.json" "$BASE/dir.json"
+if [ -n "$STUB_OK" ]; then
+  # The directory now publishes the second key under the file's kid and under
+  # its own kid; the local file holds the first key under that same kid.
+  cp "$BASE/dir_two.json" "$BASE/dir.json"
 
-echo "--- 3a: kid-only entries, and one thumbprint entry ---"
-render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID=$BOT,$DIR_KID=$DIR_BOT,$TP2=$TP_BOT"
-start_nginx
-if wait_dir_warm; then
-  expect_verdict "file key, kid-only entry stays signed-agent" valid "signed-agent"
-  expect_verdict "directory key under its own kid, kid-only entry stays signed-agent" own_kid "signed-agent"
-  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
-  expect_verdict "thumbprint entry is applied" thumbprint "$TP_BOT, ed25519-verified"
-  expect_source_warnings "3a" 2
-else
-  fail=1
-fi
-stop_nginx
+  echo "--- 3a: kid-only entries, and one thumbprint entry ---"
+  render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID=$BOT,$DIR_KID=$DIR_BOT,$TP2=$TP_BOT"
+  start_nginx
+  if wait_dir_warm; then
+    expect_verdict "file key, kid-only entry stays signed-agent" valid "signed-agent"
+    expect_verdict "directory key under its own kid, kid-only entry stays signed-agent" own_kid "signed-agent"
+    expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+    expect_verdict "thumbprint entry is applied" thumbprint "$TP_BOT, ed25519-verified"
+    expect_source_warnings "3a" 2
+  else
+    fail=1
+  fi
+  stop_nginx
 
-echo "--- 3b: entries that name their key source ---"
-render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@file=$BOT,$DIR_KID@$DIR_HOST=$DIR_BOT"
-start_nginx
-if wait_dir_warm; then
-  expect_verdict "file key, entry names the file" valid "$BOT, ed25519-verified"
-  expect_verdict "directory key, entry names the directory host" own_kid "$DIR_BOT, ed25519-verified"
-  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
-  expect_source_warnings "3b" 0
-  expect_log_entries "3b" "is read as a key id and the key source" 2
-else
-  fail=1
-fi
-stop_nginx
+  echo "--- 3b: entries that name their key source ---"
+  render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@file=$BOT,$DIR_KID@$DIR_HOST=$DIR_BOT"
+  start_nginx
+  if wait_dir_warm; then
+    expect_verdict "file key, entry names the file" valid "$BOT, ed25519-verified"
+    expect_verdict "directory key, entry names the directory host" own_kid "$DIR_BOT, ed25519-verified"
+    expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+    expect_source_warnings "3b" 0
+    expect_log_entries "3b" "is read as a key id and the key source" 2
+  else
+    fail=1
+  fi
+  stop_nginx
 
-echo "--- 3c: entries that name the other source ---"
-render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@$DIR_HOST=$BOT,$DIR_KID@file=$DIR_BOT"
-start_nginx
-if wait_dir_warm; then
-  expect_verdict "file key, entry names the directory" valid "signed-agent"
-  expect_verdict "directory key, entry names the file" own_kid "signed-agent"
-  expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+  echo "--- 3c: entries that name the other source ---"
+  render_conf "$STUB_ORIGIN" "$BASE/jwks.json" "$KID@$DIR_HOST=$BOT,$DIR_KID@file=$DIR_BOT"
+  start_nginx
+  if wait_dir_warm; then
+    expect_verdict "file key, entry names the directory" valid "signed-agent"
+    expect_verdict "directory key, entry names the file" own_kid "signed-agent"
+    expect_verdict "a kid the file names is checked against the file's key" same_kid "unknown"
+  else
+    fail=1
+  fi
+  stop_nginx
 else
-  fail=1
+  echo "SKIP  scenario 3 skipped: needs an isolated network namespace"
 fi
-stop_nginx
 
 echo "=== Scenario 4: OFF (FetchHttps carries an allow_* token) ==="
 cp "$BASE/jwks.json" "$BASE/dir.json"
@@ -440,12 +458,16 @@ start_nginx
 # No warmer starts; give one the time it would have needed to fetch.
 sleep "${OFF_WAIT_S:-35}"
 expect_verdict "no key fetch, signed request stays unknown" valid "unknown"
-n=$(grep -c "jwks.json" "$BASE/stub_requests.log" || true)
-if [ "$n" = "0" ]; then
-  echo "PASS  the directory was not fetched"
+if [ -n "$STUB_OK" ]; then
+  n=$(grep -c "jwks.json" "$BASE/stub_requests.log" || true)
+  if [ "$n" = "0" ]; then
+    echo "PASS  the directory was not fetched"
+  else
+    echo "FAIL  the directory was fetched $n time(s)"
+    fail=1
+  fi
 else
-  echo "FAIL  the directory was fetched $n time(s)"
-  fail=1
+  echo "SKIP  stub request count skipped: needs an isolated network namespace"
 fi
 if grep -q "key-directory fetches are disabled for this server because FetchHttps has \"allow_self_signed\"" \
      "$BASE/logs/error.log"; then
