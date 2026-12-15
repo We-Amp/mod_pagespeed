@@ -1265,12 +1265,20 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       if (unavailable != nullptr) unavailable->Add(1);
     }
 
-    if (is_html && is_success && !end_stream) {
+    // A response to HEAD has no body to rewrite, even when its headers do
+    // not end the stream.
+    if (is_html && is_success && !end_stream &&
+        client_method_ != net_instaweb::RequestHeaders::kHead) {
       // This is an HTML response - set up HTML rewriting via ProxyFetch.
-      // Cancel any IPRO recording that may have been started, since we're
-      // going to rewrite the HTML instead.
+      // Finish any IPRO recording that may have been started, since we're
+      // going to rewrite the HTML instead.  The recorder judges the headers
+      // (an HTML type is a content-type drop, not a recording failure) and
+      // deletes itself, returning its concurrent-recordings slot.
       if (recorder_ != nullptr) {
-        recorder_->Fail();
+        recorder_->ConsiderResponseHeaders(
+            net_instaweb::InPlaceResourceRecorder::kPreliminaryHeaders,
+            ps_response_headers.get());
+        recorder_->DoneAndSetHeaders(ps_response_headers.get(), false);
         recorder_ = nullptr;
       }
 
@@ -1439,6 +1447,12 @@ FilterTrailersStatus HttpPageSpeedDecoderFilter::encodeTrailers(
     proxy_fetch_ = nullptr;  // ProxyFetch deletes itself after Done
     buffering_html_ = false;
     return FilterTrailersStatus::StopIteration;
+  }
+  if (recorder_ != nullptr) {
+    // The body is complete: the response ended with trailers instead of a
+    // last data frame, so encodeData never saw end_stream.
+    recorder_->DoneAndSetHeaders(response_headers_.get(), true);
+    recorder_ = nullptr;
   }
   return FilterTrailersStatus::Continue;
 }
