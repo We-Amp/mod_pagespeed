@@ -199,6 +199,13 @@ echo "==> Fetching dependencies into repository cache..."
 # Taken after the seeding above and before the first fetch (see USE_MARKER).
 USE_MARKER="$(mktemp "${TMPDIR:-/tmp}/vendor-deps-marker.XXXXXX")"
 
+# Every fetch runs through retry_on_resolve_failure.sh: a fetch that failed
+# only because a host name did not resolve (a resolver miss on a busy runner,
+# which Bazel does not retry itself) is run again, up to 3 attempts; any other
+# failure fails at once.
+FETCH=(bash "$SCRIPT_DIR/ci/retry_on_resolve_failure.sh"
+    bazel --output_base="$VENDOR_OUTPUT_BASE" fetch)
+
 OVERRIDE_FLAGS=(
     --override_repository=+non_bcr_deps+cyclone="$CYCLONE_DIR"
     --override_repository=+non_bcr_deps+aom_src="$AOM_DIR"
@@ -209,7 +216,7 @@ OVERRIDE_FLAGS=(
 # --repo_contents_cache= : the repository cache is inside the source tree, and
 # Bazel 9 would otherwise put its repo contents cache under it (it refuses a
 # contents cache inside the main repo). A no-op on 8.8.1.
-bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+"${FETCH[@]}" \
     --repository_cache="$REPO_CACHE" \
     --repo_contents_cache= \
     "${OVERRIDE_FLAGS[@]}" \
@@ -219,7 +226,7 @@ bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
 # module, so the Apache fetch above never reaches it; without this fetch an
 # offline nginx build fails on @ed25519. Not tolerated to fail: unlike the IIS
 # target, the nginx module is a normal Linux target.
-bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+"${FETCH[@]}" \
     --repository_cache="$REPO_CACHE" \
     --repo_contents_cache= \
     "${OVERRIDE_FLAGS[@]}" \
@@ -228,7 +235,7 @@ bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
 # ada (WHATWG URL parser). No shipped target depends on it yet, so the fetches
 # above never reach it; fetch the repo itself so an offline build of anything
 # that uses it finds the archive in the repository cache.
-bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+"${FETCH[@]}" \
     --repository_cache="$REPO_CACHE" \
     --repo_contents_cache= \
     "${OVERRIDE_FLAGS[@]}" \
@@ -236,7 +243,7 @@ bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
 
 # Fetch IIS module deps (may fail analysis on non-Windows due to target_compatible_with,
 # but all external repos are still cached during loading).
-bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+"${FETCH[@]}" \
     --repository_cache="$REPO_CACHE" \
     --repo_contents_cache= \
     "${OVERRIDE_FLAGS[@]}" \
@@ -259,7 +266,7 @@ PROTOC_FETCH=()
 for r in "${PROTOC_REPOS[@]}"; do
     PROTOC_FETCH+=(--repo="@@protobuf++protoc+$r")
 done
-bazel --output_base="$VENDOR_OUTPUT_BASE" fetch \
+"${FETCH[@]}" \
     --repository_cache="$REPO_CACHE" \
     --repo_contents_cache= \
     "${OVERRIDE_FLAGS[@]}" \

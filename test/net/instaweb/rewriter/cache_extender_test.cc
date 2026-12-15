@@ -1068,16 +1068,22 @@ TEST_F(CacheExtenderTest, ModuleScriptNotRelocatedByShardDomain) {
       << "Number of cache extended resources is wrong";
 }
 
-TEST_F(CacheExtenderTest, ModuleScriptExtendedOnSameHost) {
-  // Control: with no domain mapping or sharding, cache extension keeps the
-  // module on its origin host and in its source directory, so relative
-  // imports keep resolving and the rewrite is safe.
+TEST_F(CacheExtenderTest, ModuleScriptNotRenamedOnSameHost) {
+  // Browsers key modules by URL, and lazy chunks import the entry by its
+  // original name. A renamed entry would be fetched and evaluated a second
+  // time, so even on the origin host a module keeps its src.
   InitTest(kShortTtlSec);
-  const char kModuleScript[] = "<script type=\"module\" src=\"c.js\"></script>";
+  ValidateNoChanges("module_same_host",
+                    "<script type=\"module\" src=\"c.js\"></script>"
+                    "<script type=\"module\" async src=\"c.js\"></script>");
+  EXPECT_EQ(0, num_cache_extended_->Get())
+      << "Number of cache extended resources is wrong";
+
+  // Control: a classic script with the same src is still extended.
   ValidateExpected(
-      "module_extended_same_host", kModuleScript,
-      StrCat("<script type=\"module\" src=\"",
-             Encode("", kFilterId, "0", "c.js", "js"), "\"></script>"));
+      "classic_same_host", "<script src=\"c.js\"></script>",
+      StrCat("<script src=\"", Encode("", kFilterId, "0", "c.js", "js"),
+             "\"></script>"));
   EXPECT_EQ(1, num_cache_extended_->Get())
       << "Number of cache extended resources is wrong";
 }

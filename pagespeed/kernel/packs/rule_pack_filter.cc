@@ -406,6 +406,13 @@ void RulePackFilter::FinishTextElement() {
   if (f.text_mode == TextMode::kDecoded) {
     f.value = SafeDecodeHtmlEntities(text_raw_);
   }
+  // A text element whose text is in the passed-through rest of the page,
+  // such as a JSON-LD block past the token limit, cannot be read here; it is
+  // left alone, as a block too large to scan is.
+  if (parser_->IsPassedThroughElement(text_element_)) {
+    f.unreadable = true;
+    f.value.clear();
+  }
   text_element_ = nullptr;
   text_kind_ = nullptr;
   text_raw_.clear();

@@ -128,6 +128,7 @@ VALUE_ALLOWLIST="on off standby unplugged FileCachePath FileCacheSizeKb DaemonSo
 # worker_agent_optimize_off|blocking|the optimizer runs with agent optimization off|Start the optimizer with --agent-optimize (Docker: PAGESPEED_AGENT_OPTIMIZE=true) and restart it.
 # worker_html_mode|blocking|the optimizer does not derive Markdown copies of stored pages|Upgrade pagespeed-optimizer (C API 1.17 derives them in html_mode full), or set html_mode to markdown-static on the optimizer.
 # logdir_unset|advisory|LogDir is not set, so the decision log is off|Set LogDir to a directory the web server user can write, for the decision log.
+# policy_rule_refused|blocking|a DaemonHtmlCachePolicy line was refused, so the HTML cache stores and serves nothing|Correct or remove the refused DaemonHtmlCachePolicy line named in the server's log, then restart the web server.
 # restart_order|advisory|the web server still uses an optimizer library that was replaced|Restart pagespeed-optimizer, then restart (not reload) the web server.
 # END SERVE GAP TABLE
 SERVE_GAPS=$(sed -n '/^# BEGIN SERVE GAP TABLE$/,/^# END SERVE GAP TABLE$/p' "$0" 2>/dev/null | sed -n 's/^# \([a-z_0-9]*|.*\)$/\1/p') || SERVE_GAPS=""
@@ -145,6 +146,7 @@ OPT_CONFIGTEST=1
 OPT_ALLOW_WRITES=0
 OPT_CONFIG=""
 OPT_VERBOSE=0
+OPT_POLICY_PATH=""
 
 # --json is honoured even for errors found while parsing the other options.
 for _a in "$@"; do [ "$_a" = --json ] && OPT_JSON=1; done
@@ -183,6 +185,10 @@ usage: pagespeed-doctor [options]
                       from the cache directories (it may then leave
                       root-owned cache files; D11 reports them)
   --verbose           print redacted evidence for passing checks too
+  --html-cache-path PATH
+                      print, for each virtual host, the DaemonHtmlCachePolicy
+                      rule that a request path matches and the HTML cache
+                      settings it resolves to, then exit (no other check runs)
   -h, --help          this help
 
 Exit codes: 0 all pass, 1 warnings, 2 failures, 3 the doctor could not run.
@@ -213,6 +219,8 @@ while [ $# -gt 0 ]; do
     --config) [ $# -ge 2 ] || die_usage "--config needs a value"; OPT_CONFIG="$2"; shift ;;
     --config=*) OPT_CONFIG="${1#*=}" ;;
     --verbose|-v) OPT_VERBOSE=1 ;;
+    --html-cache-path) [ $# -ge 2 ] || die_usage "--html-cache-path needs a value"; OPT_POLICY_PATH="$2"; shift ;;
+    --html-cache-path=*) OPT_POLICY_PATH="${1#*=}"; [ -n "$OPT_POLICY_PATH" ] || die_usage "--html-cache-path needs a value" ;;
     -h|--help) usage; exit 0 ;;
     *) die_usage "unknown option: $1" ;;
   esac
@@ -223,6 +231,11 @@ case "$OPT_SERVER" in ""|nginx|apache) ;; *) die_usage "--server must be nginx o
 case "$OPT_PORT" in ""|*[!0-9]*) [ -z "$OPT_PORT" ] || die_usage "--port must be a number" ;; esac
 case "$OPT_PATH" in /*) ;; *) die_usage "--path must start with /" ;; esac
 case "$OPT_HOST" in *[!A-Za-z0-9.:_-]*) die_usage "--host must be a host name" ;; esac
+case "$OPT_POLICY_PATH" in
+  ""|/*) ;;
+  *) die_usage "--html-cache-path must start with /" ;;
+esac
+case "$OPT_POLICY_PATH" in *"$NL"*) die_usage "--html-cache-path must be one line" ;; esac
 case "$OPT_URL" in ""|http://*|https://*) ;; *) die_usage "--url must start with http:// or https://" ;; esac
 if [ -n "$OPT_CONFIG" ]; then
   case "$OPT_CONFIG" in /*) ;; *) OPT_CONFIG="$(pwd)/$OPT_CONFIG" ;; esac
@@ -282,11 +295,19 @@ in_list() { # word list (case-insensitive)
   printf '%s\n' $2 | awk -v w="$1" 'tolower($0) == tolower(w) { f = 1 } END { exit !f }'
 }
 
-# add_check ID TITLE STATUS CODE SIGNATURE MESSAGE HINT COMMAND MUTATES DOC DEPENDS EVIDENCE_JSON EVIDENCE_TEXT DURATION
+# add_check ID TITLE STATUS CODE SIGNATURE MESSAGE HINT COMMAND MUTATES DOC DEPENDS EVIDENCE_JSON EVIDENCE_TEXT DURATION [DETAILS]
+# DETAILS: lines printed under the message in the human output, separated
+# by RS (\036), the one control byte kept, and only in that field.
 add_check() {
   _rec=""
+  _i=0
   for _f in "$@"; do
-    _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\037\177')$US"
+    _i=$((_i + 1))
+    if [ "$_i" -eq 15 ]; then
+      _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\035\037\177')$US"
+    else
+      _rec="$_rec$(printf '%s' "$_f" | tr '\t\n\r' '   ' | tr -d '\000-\037\177')$US"
+    fi
   done
   printf '%s\n' "$_rec" >> "$CHECKS"
 }
@@ -294,6 +315,186 @@ add_check() {
 status_of() {
   awk -F "$US" -v id="$1" '$1 == id { s = $3 } END { print s }' "$CHECKS"
 }
+
+# ---------------------------------------------------------------------------
+# DaemonHtmlCachePolicy: the module's parser, matcher and resolver for the
+# HTML cache's per-path rules (pagespeed/system/daemon_html_path_rules.cc and
+# the engine's page policy), as awk functions shared by D16, by
+# --html-cache-path and by the test hook below. The shared vectors in
+# test/system/daemon_html/policy_rule_vectors.json keep this copy and the
+# module's in step (test/doctor/policy_rule_vectors.sh).
+#
+# pr_parse(pattern, keys) -> 1, or 0 with P_ERR (the module's refusal) and
+# P_NOTE (default_max_age_zero, max_age). On success: P_CANON (canonical
+# keys: off, default-max-age, grace, scope), P_OFF, P_FILL (default-max-age,
+# -1 absent), P_GRACE (-1 absent) and P_SCOPE ("" absent).
+# pr_resolve(path, vhost_scope, vhost_grace) over R_N rules in R_PAT[0..],
+# R_OFF[], R_FILL[], R_GRACE[], R_SCOPE[] (patterns lowercased) -> X_RULE
+# (-1 none), X_OFF ("", rule_off, rule_noncanonical), X_IGN (a matched
+# rule's default-max-age, grace and scope ignored for a ; or \ path),
+# X_SCOPE, X_GRACE (seconds), X_AUTO, X_FILL (the rule's default-max-age in
+# force for the path, -1 none: the agent default applies) and X_FALL (a page
+# stored with it is answered to all: the rule itself says scope=all).
+# shellcheck disable=SC2016 # awk program, not shell
+POLICY_LIB_AWK='
+function pr_pattern_error(p,    n, i, c, o, stars) {
+  if (p == "") return "the pattern is empty"
+  if (length(p) > 512) return "the pattern is longer than 512 bytes"
+  if (p != "*" && substr(p, 1, 1) != "/") return "the pattern must start with / or be *"
+  if (!PR_ORD_READY) { for (i = 1; i < 256; i++) PR_ORD[sprintf("%c", i)] = i; PR_ORD_READY = 1 }
+  n = length(p); stars = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(p, i, 1); o = PR_ORD[c]
+    if (o <= 32 || o == 127) return "the pattern holds a space or a control character"
+    if (o >= 128) return "the pattern holds a byte that is not ASCII; no such path is ever looked up in the HTML cache"
+    if (c == "?") return "the pattern holds ?: rules match the path without its query string"
+    if (c == "%") return "the pattern holds %: write the path decoded"
+    if (c == "#") return "the pattern holds #"
+    if (c == "*") stars++
+  }
+  if (stars > 8) return "the pattern has more than 8 *"
+  return ""
+}
+function pr_keyname(name) {
+  # A key name is printed only when it looks like one.
+  return (name ~ /^[a-z][a-z0-9-]*$/ && length(name) <= 24) ? name : "(not shown)"
+}
+function pr_parse(p, keys,    parts, np, i, k, eq, name, val, seen, nseen) {
+  P_ERR = ""; P_NOTE = ""; P_CANON = ""; P_OFF = 0; P_FILL = -1; P_GRACE = -1; P_SCOPE = ""
+  P_ERR = pr_pattern_error(p)
+  if (P_ERR != "") return 0
+  if (keys ~ /[ \t\r\n\f\v]/) { P_ERR = "separate keys with commas and no spaces, for example default-max-age=600,grace=86400"; return 0 }
+  if (keys == "") { P_ERR = "the key list is empty"; return 0 }
+  np = split(keys, parts, ","); nseen = 0
+  for (i = 1; i <= np; i++) {
+    k = tolower(parts[i])
+    if (k == "") { P_ERR = "the key list has an empty key"; return 0 }
+    eq = index(k, "=")
+    name = eq ? substr(k, 1, eq - 1) : k
+    val = eq ? substr(k, eq + 1) : ""
+    if (name in seen) { P_ERR = "the key " pr_keyname(name) " is given twice"; return 0 }
+    seen[name] = 1; nseen++
+    if (name == "off") {
+      if (eq) { P_ERR = "the key off takes no value"; return 0 }
+      P_OFF = 1
+    } else if (name == "grace") {
+      if (!eq || val !~ /^[0-9]+$/ || length(val) > 6 || val + 0 > 86400) {
+        P_ERR = "the key grace takes a whole number of seconds from 0 to 86400, for example grace=600"; return 0
+      }
+      P_GRACE = val + 0
+    } else if (name == "scope") {
+      if (!eq || (val != "agents" && val != "all")) { P_ERR = "the key scope takes agents or all, for example scope=all"; return 0 }
+      P_SCOPE = val
+    } else if (name == "default-max-age") {
+      if (!eq || val !~ /^[0-9]+$/ || length(val) > 6 || val + 0 > 86400) {
+        P_ERR = "the key default-max-age takes a whole number of seconds from 0 to 86400, for example default-max-age=600"; return 0
+      }
+      P_FILL = val + 0
+      if (P_FILL == 0) P_NOTE = "default_max_age_zero"
+    } else if (name == "stale-if-error" || name == "override-origin") {
+      P_ERR = "the key " name " is not available in this release"; return 0
+    } else if (name == "max-age") {
+      P_ERR = "unknown key max-age; use default-max-age=N (a lifetime used only when the origin sends no caching header)"
+      P_NOTE = "max_age"; return 0
+    } else {
+      P_ERR = "unknown key " pr_keyname(name); return 0
+    }
+  }
+  if (P_OFF && nseen > 1) { P_ERR = "the key off takes no other key"; return 0 }
+  if (P_OFF) P_CANON = "off"
+  else {
+    if (P_FILL >= 0) P_CANON = "default-max-age=" P_FILL
+    if (P_GRACE >= 0) P_CANON = P_CANON (P_CANON == "" ? "" : ",") "grace=" P_GRACE
+    if (P_SCOPE != "") P_CANON = P_CANON (P_CANON == "" ? "" : ",") "scope=" P_SCOPE
+  }
+  return 1
+}
+# Anchored match where * (the only metacharacter) matches any run of bytes.
+function pr_glob(pat, s,    n, parts, i, pos, lim, k, l1, ln) {
+  n = split(pat, parts, "[*]")
+  if (n <= 1) return s == pat
+  l1 = length(parts[1]); ln = length(parts[n])
+  if (length(s) < l1 + ln) return 0
+  if (substr(s, 1, l1) != parts[1]) return 0
+  if (ln > 0 && substr(s, length(s) - ln + 1) != parts[n]) return 0
+  pos = l1 + 1; lim = length(s) - ln
+  for (i = 2; i < n; i++) {
+    if (parts[i] == "") continue
+    k = index(substr(s, pos, lim - pos + 1), parts[i])
+    if (k == 0) return 0
+    pos += k - 1 + length(parts[i])
+  }
+  return 1
+}
+function pr_canonical(p,    n, seg, i) {
+  if (p == "" || substr(p, 1, 1) != "/") return 0
+  if (index(p, "%")) return 0
+  n = split(substr(p, 2), seg, "/")
+  for (i = 1; i <= n; i++) {
+    if (seg[i] == "." || seg[i] == "..") return 0
+    if (seg[i] == "" && i < n) return 0
+  }
+  return 1
+}
+function pr_resolve(path, vscope, vgrace,    q, lp, i, rg, rs) {
+  q = index(path, "?")
+  if (q) path = substr(path, 1, q - 1)
+  X_RULE = -1; X_OFF = ""; X_IGN = 0; X_SCOPE = (vscope == "all") ? "all" : "agents"; X_GRACE = ""; X_AUTO = 0; X_FILL = -1; X_FALL = 0
+  if (R_N > 0) {
+    if (!pr_canonical(path)) { X_OFF = "rule_noncanonical"; return }
+    lp = tolower(path)
+    for (i = 0; i < R_N; i++) if (pr_glob(R_PAT[i], lp)) { X_RULE = i; break }
+    if (X_RULE >= 0 && R_OFF[X_RULE]) { X_OFF = "rule_off"; return }
+  }
+  rg = -1; rs = ""
+  if (X_RULE >= 0) {
+    if (index(path, ";") || index(path, "\\")) X_IGN = 1
+    else { rg = R_GRACE[X_RULE]; rs = R_SCOPE[X_RULE]; X_FILL = R_FILL[X_RULE]; X_FALL = (rs == "all") }
+  }
+  if (rs != "") X_SCOPE = rs
+  if (rg >= 0) X_GRACE = rg
+  else if (rs == "all" && vscope != "all") X_AUTO = 1
+  else if (vgrace ~ /^[0-9]+$/) X_GRACE = vgrace + 0
+  else X_AUTO = 1
+  if (X_AUTO) X_GRACE = (X_SCOPE == "agents") ? 3600 : 0
+}
+'
+
+# Test hook (test/doctor/policy_rule_vectors.sh): with
+# PAGESPEED_DOCTOR_POLICY_TEST=FILE (one "pattern keys" rule per line, in
+# order), resolve each request path read from stdin and print
+# "rule<TAB>off<TAB>ignored<TAB>scope<TAB>grace<TAB>auto<TAB>fill" per path,
+# or
+# "refused<TAB>index<TAB>reason" and exit 2 for the first refused rule.
+# PAGESPEED_DOCTOR_POLICY_TEST_SCOPE / _GRACE stand for the virtual host's
+# DaemonHtmlCacheServeScope and DaemonHtmlCacheGrace. Nothing else runs.
+# The hook is harmless: it reads only the rules file it is given and the
+# paths on stdin, runs no other check, reads no server configuration and
+# writes nothing but its result lines to stdout. Its values reach awk
+# through the environment, never awk -v, which would apply escape processing
+# to a backslash.
+if [ -n "${PAGESPEED_DOCTOR_POLICY_TEST:-}" ]; then
+  # shellcheck disable=SC2016 # awk program, not shell
+  PS_DOCTOR_RULES="$PAGESPEED_DOCTOR_POLICY_TEST" \
+  PS_DOCTOR_VSCOPE="${PAGESPEED_DOCTOR_POLICY_TEST_SCOPE:-agents}" \
+  PS_DOCTOR_VGRACE="${PAGESPEED_DOCTOR_POLICY_TEST_GRACE:-auto}" \
+  awk "$POLICY_LIB_AWK"'
+    BEGIN {
+      rules = ENVIRON["PS_DOCTOR_RULES"]
+      vscope = ENVIRON["PS_DOCTOR_VSCOPE"]
+      vgrace = ENVIRON["PS_DOCTOR_VGRACE"]
+      R_N = 0
+      while ((getline l < rules) > 0) {
+        if (l ~ /^[ \t]*$/) continue
+        n = split(l, w, /[ \t]+/)
+        if (!pr_parse(w[1], w[2])) { printf "refused\t%d\t%s\n", R_N, P_ERR; bad = 1; exit 2 }
+        R_PAT[R_N] = tolower(w[1]); R_OFF[R_N] = P_OFF; R_FILL[R_N] = P_FILL; R_GRACE[R_N] = P_GRACE; R_SCOPE[R_N] = P_SCOPE; R_N++
+      }
+    }
+    { pr_resolve($0, vscope, vgrace); printf "%d\t%s\t%d\t%s\t%s\t%d\t%d\n", X_RULE, (X_OFF == "" ? "-" : X_OFF), X_IGN, X_SCOPE, X_GRACE, X_AUTO, X_FILL }
+    END { if (bad) exit 2 }'
+  exit $?
+fi
 
 # ---------------------------------------------------------------------------
 # Server detection.
@@ -396,8 +597,10 @@ CORPUS="$TMP/corpus"
 # Joins a directive that spans lines before it is parsed: nginx statements
 # end at ; { or } (so "pagespeed FileCachePath" and its path may sit on
 # different lines), Apache lines end with a backslash to continue. The
-# program using it defines stmt_out(statement, first_line) and calls
-# feed(line, number) per line and flush() at the end of each file.
+# program using it defines stmt_out(statement, first_line) and
+# blk(brace, header, first_line) (nginx: called at each { with the block's
+# header, and at each }), and calls feed(line, number) per line and flush()
+# at the end of each file.
 # shellcheck disable=SC2016 # awk program, not shell
 JOIN_AWK='
 function feed(line, ln,    pos, c, i, n, prev) {
@@ -426,6 +629,7 @@ function feed(line, ln,    pos, c, i, n, prev) {
         break
       } else if (c == ";" || c == "{" || c == "}") {
         if (c == ";") stmt_out(pend, pendln)
+        else blk(c, pend, pendln)
         pend = ""; pendln = ln
       } else {
         pend = pend c
@@ -489,6 +693,7 @@ function handle(stmt, file, line,    n, t, name, args, i) {
   }
 }
 function stmt_out(stmt, ln) { handle(stmt, file, ln) }
+function blk(c, h, ln) { }
 BEGIN {
   n = split(allowlist, a, / /); for (i = 1; i <= n; i++) allow[tolower(a[i])] = 1
   file = ""; ln = 0
@@ -530,6 +735,7 @@ include_patterns() { # FILE
         if (n >= 2 && w[1] == "include") arg(w[2])
       } else if (n >= 2 && (tolower(w[1]) == "include" || tolower(w[1]) == "includeoptional")) arg(w[2])
     }
+    function blk(c, h, ln) { }
     { feed($0, FNR) }
     END { flush() }' "$1" 2>/dev/null
 }
@@ -1660,6 +1866,563 @@ check_d12() {
 }
 
 # ---------------------------------------------------------------------------
+# DaemonHtmlCachePolicy, read from the configuration files with the block
+# each line sits in. Rule patterns name paths an operator may consider
+# sensitive, so they stay in $TMP and never reach the corpus or the output:
+# a rule is named by its position in the virtual host's list (from 0), the
+# id the module's logs use (<index>:<id8>, when sha256sum, shasum or openssl
+# is there), file:line and its canonical keys.
+
+PR_REC="$TMP/policy_rec"
+PR_IDS="$TMP/policy_ids"
+PR_FIND="$TMP/policy_find"
+PR_SCANNED=0
+
+# The directory relative include paths resolve against (as config_files).
+config_base() {
+  if [ "$SERVER" = nginx ]; then
+    printf '%s\n' "$NGINX_CONFDIR"
+  else
+    _sr=$(awk '/^[ \t]*#/ { next } tolower($1) == "serverroot" && NF >= 2 { v = $2; gsub(/^"|"$/, "", v); print v; exit }' "$APACHE_CONF" 2>/dev/null)
+    printf '%s\n' "${_sr:-$APACHE_ROOT}"
+  fi
+}
+
+# Every include of every configuration file, resolved as config_files
+# resolves it: "INCLUDING_FILE US PATTERN US FILE" lines, in the order the
+# server reads the files.
+policy_include_map() {
+  _pb=$(config_base)
+  config_files | while IFS= read -r _pf; do
+    include_patterns "$_pf" | while IFS= read -r _pp; do
+      _pq="$_pp"
+      if [ "$SERVER" = apache ]; then
+        _pq=$(resolve_vars "$_pp") || continue
+      fi
+      case "$_pq" in /*) ;; *) _pq="$_pb/$_pq" ;; esac
+      expand_include "$_pq" | while IFS= read -r _pg; do
+        printf '%s%s%s%s%s\n' "$_pf" "$US" "$_pp" "$US" "$_pg"
+      done
+    done
+  done
+}
+
+# Reads the main configuration file with every include inlined where it
+# stands, tracking nginx http/server/location blocks and Apache sections.
+# Records (US-separated):
+#   V scope kind file line     a scope: 0 the server level, then one per
+#                              virtual host (nginx server, <VirtualHost>)
+#   N scope name               the virtual host's first server_name/ServerName
+#   O scope option value       DaemonHtmlCache, DaemonHtmlCacheServeScope,
+#                              DaemonHtmlCacheGrace, DaemonHtmlCacheMaxAge
+#   R scope file line pattern keys error note
+#                              a rule line; scope -1 when it sits elsewhere;
+#                              pattern (lowercased) and canonical keys only
+#                              for an accepted line, error when refused
+#   M what file line           a rule line or a <VirtualHost> (what: rule or
+#                              vhost) inside an Apache <Macro>, not read
+# shellcheck disable=SC2016 # awk program, not shell
+POLICY_SCAN_AWK="$JOIN_AWK$POLICY_LIB_AWK"'
+function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+function unq(v) { gsub(/^["\047]|["\047]$/, "", v); return v }
+# Split as the server does: a quoted word keeps its spaces, without quotes.
+function qsplit(str, out,    n, i, c, q, cur, inw) {
+  n = 0; q = ""; cur = ""; inw = 0
+  for (i = 1; i <= length(str); i++) {
+    c = substr(str, i, 1)
+    if (q != "") { if (c == q) q = ""; else cur = cur c; continue }
+    if (c == " " || c == "\t") { if (inw) { out[++n] = cur; cur = ""; inw = 0 }; continue }
+    inw = 1
+    if (c == "\"" || c == "\047") q = c; else cur = cur c
+  }
+  if (inw) out[++n] = cur
+  return n
+}
+# The scope a directive here belongs to, or -1 (CTXBAD names the block), or
+# -2 inside an Apache <Macro>, at any depth: httpd reads the lines of a
+# macro only where a Use expands them, so where they land is not known here.
+function in_macro(    i) {
+  if (syntax == "nginx") return 0
+  for (i = DEPTH; i >= 1; i--) if (STK[i] == "macro") return 1
+  return 0
+}
+function ctx(    i) {
+  CTXBAD = ""
+  if (in_macro()) return -2
+  for (i = DEPTH; i >= 1; i--) {
+    if (syntax == "nginx") {
+      if (STK[i] == "server") return STKID[i]
+      if (STK[i] == "http") return 0
+      CTXBAD = "a " STK[i] " block"; return -1
+    }
+    if (STK[i] ~ /^if(module|define|version|file|directive|section)$/) continue
+    if (STK[i] == "virtualhost") return STKID[i]
+    CTXBAD = "<" STK[i] ">"; return -1
+  }
+  return 0
+}
+function open_scope(name, ln) {
+  # A <VirtualHost> inside a <Macro> is a template, not a virtual host.
+  if (syntax != "nginx" && name == "virtualhost" && in_macro()) {
+    print "M" US "vhost" US FILE US ln
+    DEPTH++; STK[DEPTH] = name; STKID[DEPTH] = -1
+    return
+  }
+  DEPTH++; STK[DEPTH] = name; STKID[DEPTH] = -1
+  if ((syntax == "nginx" && name == "server") || (syntax != "nginx" && name == "virtualhost")) {
+    NS++; STKID[DEPTH] = NS
+    print "V" US NS US "vhost" US FILE US ln
+  }
+}
+function blk(c, h, ln,    w) {
+  if (syntax != "nginx") return
+  if (c == "{") { split(trim(h), w, /[ \t]+/); open_scope(w[1], ln) }
+  else if (DEPTH > 0) DEPTH--
+}
+function process(f,    line, ln, saved) {
+  if (LVL >= 16 || (f in OPEN)) return
+  OPEN[f] = 1; LVL++
+  # The include statement that got here is still pending in the caller.
+  pend = ""; q = ""
+  saved = FILE; FILE = f; ln = 0
+  while ((getline line < f) > 0) { ln++; feed(line, ln) }
+  flush()
+  close(f); delete OPEN[f]; LVL--
+  FILE = saved
+}
+function rule(a1, a2, nargs, ln,    s, err, note, pat, canon) {
+  s = ctx(); err = ""; note = ""; pat = ""; canon = ""
+  # Inside a <Macro>: the module accepts the line wherever a Use puts it at
+  # server or virtual host level; it is only counted, as not read.
+  if (s == -2) { print "M" US "rule" US FILE US ln; return }
+  if (s < 0) err = "DaemonHtmlCachePolicy is accepted at server level or in a virtual host only, not in " CTXBAD
+  else if (nargs < 2) err = "DaemonHtmlCachePolicy takes a path pattern and a key list"
+  else if (nargs > 2) err = "separate keys with commas and no spaces, for example default-max-age=600,grace=86400"
+  else if (!pr_parse(a1, a2)) { err = P_ERR; note = P_NOTE }
+  else if (CNT[s] >= 64) err = "more than 64 rules"
+  else { CNT[s]++; pat = tolower(a1); canon = P_CANON }
+  print "R" US s US FILE US ln US pat US canon US err US note
+}
+function stmt_out(stmt, ln,    n, t, i, inc, w, key, g, ng, name, first, s, qt) {
+  stmt = trim(stmt)
+  if (stmt == "") return
+  # Includes, read exactly as include_patterns reads them.
+  inc = stmt
+  if (syntax != "nginx") sub(/[ \t]#.*$/, "", inc)
+  n = split(inc, w, /[ \t]+/)
+  if (n >= 2 && ((syntax == "nginx" && w[1] == "include") || \
+      (syntax != "nginx" && (tolower(w[1]) == "include" || tolower(w[1]) == "includeoptional")))) {
+    key = FILE SUBSEP unq(w[2])
+    if (key in INC) { ng = split(INC[key], g, US); for (i = 1; i <= ng; i++) process(g[i]) }
+    return
+  }
+  n = split(stmt, t, /[ \t]+/)
+  for (i = 1; i <= n; i++) t[i] = unq(t[i])
+  name = ""; first = 0
+  if (syntax == "nginx") {
+    if (t[1] == "server_name" && n >= 2) { s = ctx(); if (s > 0 && !(s in NAMED)) { NAMED[s] = 1; print "N" US s US t[2] } ; return }
+    if (t[1] == "pagespeed" && n >= 2) { name = tolower(t[2]); first = 3 }
+  } else {
+    if (substr(t[1], 1, 2) == "</") {
+      name = tolower(t[1]); gsub(/[<\/>]/, "", name)
+      while (DEPTH > 0) { i = STK[DEPTH]; DEPTH--; if (i == name) break }
+      return
+    }
+    if (substr(t[1], 1, 1) == "<") {
+      name = tolower(substr(t[1], 2)); sub(/>.*$/, "", name)
+      open_scope(name, ln); return
+    }
+    if (tolower(t[1]) == "servername" && n >= 2) { s = ctx(); if (s > 0 && !(s in NAMED)) { NAMED[s] = 1; print "N" US s US t[2] } ; return }
+    if (tolower(t[1]) ~ /^modpagespeed./) { name = tolower(t[1]); first = 2 }
+  }
+  if (name == "") return
+  if (name ~ /^modpagespeed./) name = substr(name, 13)
+  if (name == "daemonhtmlcachepolicy") {
+    # A quoted pattern or key list is one argument, spaces included, so a
+    # space in it gets the refusal the module gives.
+    if (syntax == "nginx") sub(/;[ \t]*$/, "", stmt)
+    n = qsplit(stmt, qt)
+    rule(qt[first], qt[first + 1], n - first + 1, ln); return
+  }
+  if (name in OPTS && n >= first) {
+    s = ctx()
+    if (s >= 0) print "O" US s US name US tolower(t[first])
+  }
+}
+BEGIN {
+  OPTS["daemonhtmlcache"] = 1; OPTS["daemonhtmlcacheservescope"] = 1
+  OPTS["daemonhtmlcachegrace"] = 1; OPTS["daemonhtmlcachemaxage"] = 1
+  while ((getline l < incmap) > 0) {
+    split(l, f, US); key = f[1] SUBSEP f[2]
+    INC[key] = (key in INC) ? INC[key] US f[3] : f[3]
+  }
+  close(incmap)
+  print "V" US 0 US "global" US root US 0
+  DEPTH = 0; NS = 0; LVL = 0
+  process(root)
+  exit
+}'
+
+# What the rules mean per virtual host. Without `path`: findings,
+#   severity US code US vhost US rule US id8 US file US line US keys US text
+# (severity fail, warn or info; fails first). With `path`: one X record per
+# virtual host with the rule that path matches and what it resolves to.
+# shellcheck disable=SC2016 # awk program, not shell
+POLICY_ANALYZE_AWK="$POLICY_LIB_AWK"'
+BEGIN { path = ENVIRON["PS_DOCTOR_PATH"] }
+function label(s) {
+  if (s == 0) return "the server level"
+  return (s in SN) ? SN[s] : SF[s] ":" SL[s]
+}
+function optv(v, name, dflt) {
+  if ((v, name) in OPT) return OPT[v, name]
+  if ((0, name) in OPT) return OPT[0, name]
+  return dflt
+}
+function rid(s, k) { return k (LI[s, k] != "" ? ":" LI[s, k] : "") }
+function rname(s, k) { return "rule " rid(s, k) " [" LC[s, k] "] at " LF[s, k] ":" LL[s, k] }
+function stars(p,    t) { t = p; return gsub(/[*]/, "", t) }
+function add(sev, code, v, s, k, text,    line) {
+  line = sev US code US label(v) US (k >= 0 ? k : "") US (k >= 0 ? LI[s, k] : "") US \
+    (k >= 0 ? LF[s, k] : "") US (k >= 0 ? LL[s, k] : "") US (k >= 0 ? LC[s, k] : "") US text
+  if (line in SEEN) return
+  SEEN[line] = 1
+  OUTN[sev]++; OUT[sev, OUTN[sev]] = line
+}
+function addraw(sev, code, vlabel, file, ln, text,    line) {
+  line = sev US code US vlabel US "" US "" US file US ln US "" US text
+  if (line in SEEN) return
+  SEEN[line] = 1
+  OUTN[sev]++; OUT[sev, OUTN[sev]] = line
+}
+function load(s,    k) {
+  R_N = LN[s] + 0
+  for (k = 0; k < R_N; k++) {
+    pr_parse(LP[s, k], LC[s, k])
+    R_PAT[k] = LP[s, k]; R_OFF[k] = P_OFF; R_FILL[k] = P_FILL; R_GRACE[k] = P_GRACE; R_SCOPE[k] = P_SCOPE
+  }
+}
+function same_list(a, b,    k) {
+  if (LN[a] != LN[b]) return 0
+  for (k = 0; k < LN[a]; k++) if (LP[a, k] != LP[b, k] || LC[a, k] != LC[b, k]) return 0
+  return 1
+}
+BEGIN {
+  FS = US; nid = 0
+  while ((getline l < ids) > 0) ID[++nid] = l
+  close(ids)
+}
+$1 == "V" { SF[$2] = $4; SL[$2] = $5; if ($3 == "vhost") VH[++NV] = $2 }
+$1 == "N" { if (!($2 in SN)) SN[$2] = $3 }
+$1 == "O" { OPT[$2, $3] = $4 }
+$1 == "M" { if ($2 == "rule") MR++; else MV++; if (MAT == "") MAT = $3 ":" $4; next }
+$1 == "R" {
+  nr++
+  if ($7 != "") {
+    REF[$2]++
+    text = $7
+    if ($8 == "default_max_age_zero") text = text "; and default-max-age=0 would not turn caching off: use off"
+    NRF++; RFS[NRF] = $2; RFF[NRF] = $3; RFL[NRF] = $4; RFT[NRF] = text
+    next
+  }
+  k = LN[$2]++
+  LP[$2, k] = $5; LC[$2, k] = $6; LF[$2, k] = $3; LL[$2, k] = $4; LI[$2, k] = ID[nr]
+}
+END {
+  if (NV == 0) { NV = 1; VH[1] = 0 }
+  if (path != "" && MR + MV > 0) print "M" US MR + 0 US MV + 0 US MAT
+  if (path == "" && MR + MV > 0) {
+    add("info", "policy_macro_skipped", 0, 0, -1, (MR + 0) " DaemonHtmlCachePolicy line(s) and " (MV + 0) \
+      " <VirtualHost> block(s) inside an Apache <Macro> (the first at " MAT ") were not read: pagespeed-doctor does not expand Use, " \
+      "so the rules and virtual hosts checked here leave them out")
+  }
+  if (path == "") {
+    for (i = 1; i <= NRF; i++) {
+      addraw("fail", "policy_rule_refused", (RFS[i] >= 0 ? label(RFS[i]) : ""), RFF[i], RFL[i], \
+        "the line at " RFF[i] ":" RFL[i] (RFS[i] > 0 ? " (" label(RFS[i]) ")" : "") " is refused: " RFT[i])
+    }
+    # The lines of each list, once: unreachable rules, X* without a slash.
+    for (s = 0; s <= NSMAX(); s++) {
+      for (k = 0; k < LN[s]; k++) {
+        p = LP[s, k]
+        for (j = 0; j < k; j++) {
+          q = LP[s, j]
+          if (q == p) { add("warn", "policy_rule_unreachable", s, s, k, rname(s, k) " can never match: rule " rid(s, j) " at " LF[s, j] ":" LL[s, j] " has the same pattern and comes first"); break }
+          if (stars(q) == 1 && q ~ /[*]$/ && substr(p, 1, length(q) - 1) == substr(q, 1, length(q) - 1)) {
+            add("warn", "policy_rule_unreachable", s, s, k, rname(s, k) " can never match: rule " rid(s, j) " at " LF[s, j] ":" LL[s, j] " comes first and matches every path it matches"); break
+          }
+        }
+        if (LC[s, k] ~ /(^|,)default-max-age=0(,|$)/) {
+          add("info", "policy_fill_zero", s, s, k, rname(s, k) " sets default-max-age=0: pages of these paths get no default lifetime (DaemonHtmlCacheAgentDefaultMaxAge included), but default-max-age=0 does not turn caching off: use off for that")
+        }
+        if (p != "*" && stars(p) == 1 && p ~ /[*]$/ && p !~ /\/[*]$/) {
+          add("info", "policy_prefix_without_slash", s, s, k, rname(s, k) " ends in * right after a name, not after /, so it also matches longer names (a rule /cart* matches /cartography too); write the rule with /* and add one for the bare path if that is not meant")
+        }
+      }
+    }
+  }
+  for (vi = 1; vi <= NV; vi++) {
+    v = VH[vi]
+    own = (v != 0 && LN[v] > 0)
+    s = own ? v : 0
+    mode = optv(v, "daemonhtmlcache", "off")
+    vscope = optv(v, "daemonhtmlcacheservescope", "agents"); if (vscope != "all") vscope = "agents"
+    vgrace = optv(v, "daemonhtmlcachegrace", "auto")
+    maxage = optv(v, "daemonhtmlcachemaxage", "3600")
+    if (path != "") {
+      load(s)
+      pr_resolve(path, vscope, vgrace)
+      print "X" US label(v) US SF[v] US SL[v] US mode US X_RULE US (X_RULE >= 0 ? LI[s, X_RULE] : "") US \
+        (X_RULE >= 0 ? LF[s, X_RULE] : "") US (X_RULE >= 0 ? LL[s, X_RULE] : "") US (X_RULE >= 0 ? LC[s, X_RULE] : "") US \
+        X_OFF US X_IGN US X_SCOPE US X_GRACE US X_AUTO US maxage US (REF[v] + (own ? 0 : REF[0])) US LN[s] + 0 US X_FILL US X_FALL
+      continue
+    }
+    # A virtual host list replaces the inherited one whole.
+    if (own && LN[0] > 0 && !same_list(v, 0)) {
+      dropped = ""
+      for (j = 0; j < LN[0]; j++) {
+        if (LC[0, j] != "off") continue
+        kept = 0
+        for (k = 0; k < LN[v]; k++) if (LP[v, k] == LP[0, j] && LC[v, k] == "off") kept = 1
+        if (!kept) dropped = dropped (dropped == "" ? "" : ", ") "rule " rid(0, j) " at " LF[0, j] ":" LL[0, j]
+      }
+      t = label(v) " replaces the " LN[0] " rules inherited from the server level with its own " LN[v]
+      if (dropped != "") add("warn", "policy_inherited_off_dropped", v, 0, -1, t "; these inherited off rules no longer apply there: " dropped)
+      else add("info", "policy_inherited_replaced", v, 0, -1, t)
+    }
+    if (LN[s] == 0) continue
+    positive = 0
+    for (k = 0; k < LN[s]; k++) if (LC[s, k] != "off") positive = 1
+    if (mode !~ /^(report-only|serve-variants|serve-cached-html)$/) {
+      add((own || v == 0) ? "warn" : "info", "policy_rules_no_effect", v, s, -1, \
+        "DaemonHtmlCache is off for " label(v) ", so its " LN[s] " DaemonHtmlCachePolicy rules have no effect")
+      continue
+    }
+    if (mode == "report-only") {
+      if (positive) add("warn", "policy_rules_no_effect", v, s, -1, "DaemonHtmlCache is report-only for " label(v) \
+        ": only its off rules act there, and only on the report; default-max-age=, grace= and scope= have no effect")
+      else add("info", "policy_rules_no_effect", v, s, -1, "DaemonHtmlCache is report-only for " label(v) \
+        ": its off rules shape the report only")
+      continue
+    }
+    for (k = 0; k < LN[s]; k++) {
+      pr_parse(LP[s, k], LC[s, k])
+      if (P_GRACE >= 0 && mode != "serve-cached-html") {
+        add("warn", "policy_grace_no_effect", v, s, k, rname(s, k) " in " label(v) " sets grace=" P_GRACE \
+          ", which has no effect under DaemonHtmlCache " mode ": grace applies only under serve-cached-html on Apache and nginx")
+      } else if (P_GRACE >= 0 && api >= 0 && api < 18) {
+        add("warn", "policy_grace_needs_1_18", v, s, k, rname(s, k) " in " label(v) " sets grace=" P_GRACE \
+          ", but the optimizer library has C API 1." api "; grace needs C API 1.18, so these pages are answered only while fresh")
+      }
+      if (P_FILL > 0 && maxage ~ /^[0-9]+$/ && maxage + 0 > 0 && P_FILL > maxage + 0) {
+        add("warn", "policy_fill_capped", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ", above DaemonHtmlCacheMaxAge " (maxage + 0) ": such pages are stored for " (maxage + 0) " s")
+      }
+      if (P_FILL > 0 && api >= 0 && api < 15) {
+        add("warn", "policy_fill_needs_1_15", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ", but the optimizer library has C API 1." api "; a default lifetime needs C API 1.15, so nothing is stored with it")
+      }
+      if (P_FILL > 0 && P_SCOPE == "all") {
+        add("warn", "policy_fill_to_all", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          " with scope=all: pages the origin sent no caching header for are stored and answered to every visitor without a blocking cookie. " \
+          "That is safe only when such pages are the same for every anonymous visitor")
+      } else if (P_FILL > 0 && P_SCOPE == "" && vscope == "all") {
+        add("info", "policy_fill_agents_only", v, s, k, rname(s, k) " in " label(v) " sets default-max-age=" P_FILL \
+          ": the virtual host answers every visitor (DaemonHtmlCacheServeScope all), but a page stored with a rule\047s default-max-age " \
+          "is answered to agents only unless the rule itself says scope=all")
+      }
+      if (P_SCOPE == "all" && vscope == "agents") {
+        add("warn", "policy_scope_widens", v, s, k, rname(s, k) " in " label(v) " widens who stored pages are answered to: " \
+          "the virtual host answers agents only (DaemonHtmlCacheServeScope agents), this rule every visitor without a blocking cookie; " \
+          (P_GRACE >= 0 ? "its grace=" P_GRACE " applies" : "the virtual host\047s DaemonHtmlCacheGrace does not carry over, so these pages get no grace") \
+          ". A page is safe to answer to everyone only when it is the same for every anonymous visitor")
+      }
+    }
+  }
+  for (i = 1; i <= OUTN["fail"]; i++) print OUT["fail", i]
+  for (i = 1; i <= OUTN["warn"]; i++) print OUT["warn", i]
+  for (i = 1; i <= OUTN["info"]; i++) print OUT["info", i]
+}
+function NSMAX(    m, i) { m = 0; for (i = 1; i <= NV; i++) if (VH[i] > m) m = VH[i]; return m }
+'
+
+# Reads the rules once: $PR_REC, $PR_IDS.
+policy_scan() {
+  [ "$PR_SCANNED" = 1 ] && return 0
+  PR_SCANNED=1
+  policy_include_map > "$TMP/policy_inc"
+  if [ "$SERVER" = nginx ]; then _root="$NGINX_CONF"; else _root="$APACHE_CONF"; fi
+  awk -v US="$US" -v syntax="$SERVER" -v root="$_root" -v incmap="$TMP/policy_inc" \
+    "$POLICY_SCAN_AWK" > "$PR_REC" 2>/dev/null || : > "$PR_REC"
+  _hc=""
+  if command -v sha256sum >/dev/null 2>&1; then _hc="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then _hc="shasum -a 256"
+  elif command -v openssl >/dev/null 2>&1; then _hc="openssl dgst -sha256"; fi
+  awk -F "$US" '$1 == "R" { if ($7 == "") print $5 " " $6; else print "" }' "$PR_REC" |
+    while IFS= read -r _l; do
+      _h=""
+      if [ -n "$_l" ] && [ -n "$_hc" ]; then
+        # shellcheck disable=SC2086 # the command and its flags
+        _h=$(printf '%s' "$_l" | $_hc 2>/dev/null | sed -n 's/.*\([0-9a-f]\{64\}\).*/\1/p' | cut -c1-8)
+      fi
+      printf '%s\n' "$_h"
+    done > "$PR_IDS"
+}
+
+policy_has_rules() { policy_scan; grep -q "^[RM]$US" "$PR_REC"; }
+
+# Folds the rule findings into D16: reads and updates _st _cd _ms _hn _dc
+# _ev, and sets _det (the human-readable lines).
+policy_fold() {
+  _det=""
+  policy_has_rules || return 0
+  PS_DOCTOR_PATH="" awk -v US="$US" -v ids="$PR_IDS" -v api="${AG_API_MINOR:--1}" \
+    "$POLICY_ANALYZE_AWK" "$PR_REC" > "$PR_FIND" 2>/dev/null || : > "$PR_FIND"
+  _nl=$(grep -c "^R$US" "$PR_REC")
+  _nf=$(grep -c "^fail$US" "$PR_FIND"); _nw=$(grep -c "^warn$US" "$PR_FIND"); _ni=$(grep -c "^info$US" "$PR_FIND")
+  _sum="DaemonHtmlCachePolicy: $_nl rule line(s)"
+  [ "$_nf" -gt 0 ] && _sum="$_sum, $_nf refused"
+  [ "$_nw" -gt 0 ] && _sum="$_sum, $_nw warning(s)"
+  [ "$_ni" -gt 0 ] && _sum="$_sum, $_ni note(s)"
+  [ "$_nf$_nw$_ni" = 000 ] && _sum="$_sum, nothing to note"
+  _ms="$_ms; $_sum"
+  _evp=""
+  _rs=$(printf '\036')
+  while IFS="$US" read -r f_sev f_code f_vh f_rule f_id f_file f_line f_keys f_text; do
+    case "$f_sev" in fail) _tag="error" ;; warn) _tag="warning" ;; *) _tag="note" ;; esac
+    _det="$_det$_tag: $f_text$_rs"
+    _evp="$_evp,{\"policy\":$(json_str "$f_code"),\"severity\":$(json_str "$f_sev"),\"vhost\":$(json_str "$f_vh")"
+    _evp="$_evp,\"rule\":${f_rule:-null},\"rule_id\":$([ -n "$f_id" ] && json_str "$f_id" || echo null)"
+    _evp="$_evp,\"file\":$([ -n "$f_file" ] && json_str "$f_file" || echo null),\"line\":${f_line:-null}"
+    _evp="$_evp,\"keys\":$([ -n "$f_keys" ] && json_str "$f_keys" || echo null),\"message\":$(json_str "$f_text")}"
+  done < "$PR_FIND"
+  if [ -n "$_evp" ]; then
+    if [ "$_ev" = "[]" ]; then _ev="[${_evp#,}]"; else _ev="${_ev%]}$_evp]"; fi
+  fi
+  _first_warn=$(awk -F "$US" '$1 == "warn" { print $2; exit }' "$PR_FIND")
+  if [ "$_nf" -gt 0 ]; then
+    if [ "$_st" != fail ]; then
+      _st=fail; _cd=policy_rule_refused; _dc="$DOCS/html-cache/"
+      _hn="$(gap_text policy_rule_refused fix) The refused lines are listed above."
+    fi
+  elif [ "$_nw" -gt 0 ] && [ "$_st" = pass ]; then
+    _st=warn; _cd="$_first_warn"; _dc="$DOCS/html-cache/"
+    _hn="Review the DaemonHtmlCachePolicy rules listed above (named by position in the virtual host's list, id and file:line)."
+  fi
+}
+
+# --html-cache-path: per virtual host, the rule a path matches and what it
+# resolves to. Prints and exits 0; no other check runs.
+policy_path_report() {
+  policy_scan
+  # The path through the environment: awk -v would apply escape processing
+  # and turn a backslash in it into something else.
+  PS_DOCTOR_PATH="$OPT_POLICY_PATH" awk -v US="$US" -v ids="$PR_IDS" -v api=-1 \
+    "$POLICY_ANALYZE_AWK" "$PR_REC" > "$TMP/policy_path_all" 2>/dev/null || : > "$TMP/policy_path_all"
+  grep "^X$US" "$TMP/policy_path_all" > "$TMP/policy_path" || :
+  # Rules and virtual hosts inside an Apache <Macro>, not read: their counts
+  # and the first one's file:line; _pmr empty when there are none.
+  _pmr=""; _pmv=""; _pmf=""
+  IFS="$US" read -r _pmx _pmr _pmv _pmf <<EOF || :
+$(grep "^M$US" "$TMP/policy_path_all")
+EOF
+  : "$_pmx"
+  if [ "$OPT_JSON" = 1 ]; then
+    printf '{"schema":%s,"doctor_version":%s,"generated_at":%s,' \
+      "$(json_str "$SCHEMA")" "$(json_str "$DOCTOR_VERSION")" "$(json_str "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"
+    printf '"host":{"server":%s,"server_version":%s},' "$(json_str "$SERVER")" "$(json_str "$SERVER_VERSION")"
+    printf '"html_cache_path":{"path":%s,"vhosts":[' "$(json_str "$OPT_POLICY_PATH")"
+    _s=""
+    while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n x_fill x_fall; do
+      printf '%s{"vhost":%s,"file":%s,"line":%s,"mode":%s,"rules":%s,"refused_lines":%s,' "$_s" "$(json_str "$x_vh")" \
+        "$(json_str "$x_file")" "${x_line:-0}" "$(json_str "$x_mode")" "${x_n:-0}" "${x_ref:-0}"
+      if [ "$x_rule" -ge 0 ] 2>/dev/null; then
+        printf '"rule":{"index":%s,"id":%s,"keys":%s,"file":%s,"line":%s},' "$x_rule" \
+          "$([ -n "$x_id" ] && json_str "$x_id" || echo null)" "$(json_str "$x_keys")" "$(json_str "$x_rfile")" "$x_rline"
+      else
+        printf '"rule":null,'
+      fi
+      if [ -n "$x_off" ]; then
+        printf '"off":%s,"positive_ignored":false,"scope":null,"grace_s":null,"grace_auto":null,"default_max_age_s":null,"default_max_age_scope":null,' "$(json_str "$x_off")"
+      else
+        _xf=null
+        case "$x_fill" in ''|*[!0-9]*) ;; *) _xf=$x_fill ;; esac
+        _xa=null
+        [ "$_xf" != null ] && [ "$_xf" != 0 ] && { if [ "$x_fall" = 1 ]; then _xa='"all"'; else _xa='"agents"'; fi; }
+        printf '"off":null,"positive_ignored":%s,"scope":%s,"grace_s":%s,"grace_auto":%s,"default_max_age_s":%s,"default_max_age_scope":%s,' \
+          "$([ "$x_ign" = 1 ] && echo true || echo false)" "$(json_str "$x_scope")" "$x_grace" "$([ "$x_auto" = 1 ] && echo true || echo false)" "$_xf" "$_xa"
+      fi
+      _xm=null
+      case "$x_max" in ''|*[!0-9]*) ;; *) _xm=$x_max ;; esac
+      printf '"max_age_s":%s}' "$_xm"
+      _s=","
+      : "$_x"
+    done < "$TMP/policy_path"
+    printf ']'
+    if [ -n "$_pmr" ]; then
+      printf ',"macro_skipped":{"rules":%s,"vhosts":%s,"first":%s}' "$_pmr" "$_pmv" "$(json_str "$_pmf")"
+    else
+      printf ',"macro_skipped":null'
+    fi
+    printf '},"exit_code":0}\n'
+    exit 0
+  fi
+  printf 'pagespeed-doctor %s -- %s %s: DaemonHtmlCachePolicy for %s\n\n' "$DOCTOR_VERSION" "$SERVER" \
+    "${SERVER_VERSION:-?}" "$(printf '%s' "$OPT_POLICY_PATH" | tr -d '\000-\037\177')"
+  while IFS="$US" read -r _x x_vh x_file x_line x_mode x_rule x_id x_rfile x_rline x_keys x_off x_ign x_scope x_grace x_auto x_max x_ref x_n x_fill x_fall; do
+    # Names and keys from the configuration files reach a terminal: no
+    # control characters.
+    x_vh=$(printf '%s' "$x_vh" | tr -d '\000-\037\177')
+    x_file=$(printf '%s' "$x_file" | tr -d '\000-\037\177')
+    x_rfile=$(printf '%s' "$x_rfile" | tr -d '\000-\037\177')
+    x_keys=$(printf '%s' "$x_keys" | tr -d '\000-\037\177')
+    if [ "$x_vh" = "the server level" ]; then printf '  %s (%s)\n' "$x_vh" "$x_file"
+    else printf '  %s (%s:%s)\n' "$x_vh" "$x_file" "$x_line"; fi
+    if [ "$x_rule" -ge 0 ] 2>/dev/null; then
+      printf '    rule %s%s [%s] at %s:%s\n' "$x_rule" "$([ -n "$x_id" ] && printf ':%s' "$x_id")" "$x_keys" "$x_rfile" "$x_rline"
+    elif [ "${x_n:-0}" -gt 0 ]; then
+      printf '    no rule (of %s) matches\n' "$x_n"
+    else
+      printf '    no rule (no DaemonHtmlCachePolicy rules here)\n'
+    fi
+    case "$x_off" in
+      rule_off) printf '    resolved: off (rule_off): not looked up in, stored into or kept in the HTML cache\n' ;;
+      rule_noncanonical) printf '    resolved: off (rule_noncanonical): the path is not in canonical form (%%, a . or .. segment, or //), so it is kept out of the HTML cache\n' ;;
+      *)
+        if [ "$x_auto" = 1 ]; then _g="grace $x_grace s (auto)"; else _g="grace $x_grace s"; fi
+        printf '    resolved: scope %s, %s' "$x_scope" "$_g"
+        case "$x_max" in 0) ;; ''|*[!0-9]*) ;; *) printf ', never served past DaemonHtmlCacheMaxAge %s s' "$x_max" ;; esac
+        printf '\n'
+        case "$x_fill" in
+          0) printf '    default-max-age=0: no default lifetime for pages the origin sent no caching header for (DaemonHtmlCacheAgentDefaultMaxAge included)\n' ;;
+          ''|*[!0-9]*) ;;
+          *)
+            _fa="agents only"; [ "$x_fall" = 1 ] && _fa="every visitor"
+            printf '    default-max-age=%s: pages the origin sent no caching header for are stored with this lifetime' "$x_fill"
+            case "$x_max" in 0) ;; ''|*[!0-9]*) ;; *) [ "$x_fill" -gt "$x_max" ] && printf ' (capped at %s s)' "$x_max" ;; esac
+            printf ' and answered to %s\n' "$_fa"
+            ;;
+        esac
+        [ "$x_ign" = 1 ] && printf '    the path holds ; or \\, so the rule'"'"'s default-max-age=, grace= and scope= are ignored and the virtual host'"'"'s values apply\n'
+        ;;
+    esac
+    case "$x_mode" in
+      serve-cached-html) ;;
+      serve-variants) [ -z "$x_off" ] && printf '    (DaemonHtmlCache serve-variants: grace applies only under serve-cached-html)\n' ;;
+      report-only) printf '    (DaemonHtmlCache report-only: nothing is served; an off rule shapes the report only)\n' ;;
+      *) printf '    (DaemonHtmlCache is off here: the rules have no effect)\n' ;;
+    esac
+    [ "${x_ref:-0}" -gt 0 ] && printf '    %s DaemonHtmlCachePolicy line(s) for this virtual host are refused; run pagespeed-doctor without --html-cache-path\n' "$x_ref"
+    : "$_x" "$x_ign"
+  done < "$TMP/policy_path"
+  if [ -n "$_pmr" ]; then
+    printf '\n  note: %s DaemonHtmlCachePolicy line(s) and %s <VirtualHost> block(s) inside an Apache <Macro> (the first at %s) were not read: pagespeed-doctor does not expand Use, so this list leaves them out\n' \
+      "$_pmr" "$_pmv" "$(printf '%s' "$_pmf" | tr -d '\000-\037\177')"
+  fi
+  exit 0
+}
+
+# ---------------------------------------------------------------------------
 # D13-D18: the agent-serving chain. Serving Markdown copies to agents needs
 # every link below; each check names its own, with the fix from the shared
 # gap table (SERVE_GAPS). All six are skipped unless the configuration sets
@@ -1732,12 +2495,20 @@ agent_skip() { # ID TITLE CODE MESSAGE
 }
 
 check_agent_chain() {
-  AG_OPT_ON=0; AG_SERVE=0
+  AG_OPT_ON=0; AG_SERVE=0; AG_API_MINOR=-1
   corpus_values AgentOptimize | grep -qix on && AG_OPT_ON=1
   AG_MODE=$(corpus_values DaemonHtmlCache | tr '[:upper:]' '[:lower:]' | grep -E '^(report-only|serve-)' | tail -n 1)
   case "$AG_MODE" in serve-*) AG_SERVE=1 ;; esac
   if [ "$AG_OPT_ON" = 0 ] && [ "$AG_SERVE" = 0 ]; then
     for _t in D13:Optimizer_library D14:Worker_agents D15:Worker_markdown D16:Module_directives D17:Decision_log D18:Restart_order; do
+      if [ "${_t%%:*}" = D16 ] && policy_has_rules; then
+        # DaemonHtmlCachePolicy lines are still read and checked.
+        _t0=$(now_ms); _st=pass; _cd=""; _hn=""; _dc=""; _ev="[]"
+        _ms="agent serving is not configured (no AgentOptimize on and no DaemonHtmlCache serve mode)"
+        policy_fold
+        add_check D16 "Module directives" "$_st" "$_cd" S16 "$_ms" "$_hn" "" false "$_dc" "" "$_ev" "" $(( $(now_ms) - _t0 )) "$_det"
+        continue
+      fi
       agent_skip "${_t%%:*}" "$(echo "${_t#*:}" | tr '_' ' ')" agent_serving_not_configured \
         "agent serving is not configured (no AgentOptimize on and no DaemonHtmlCache serve mode)"
     done
@@ -1758,6 +2529,7 @@ check_agent_chain() {
     _title="Optimizer library"
     if agent_stat_has daemon_optimizer_api_minor; then
       _m=$(stat_value "$AG_STATS_FILE" daemon_optimizer_api_minor)
+      AG_API_MINOR=$_m
       _ev="[{\"stat\":\"daemon_optimizer_api_minor\",\"value\":$_m}]"
       if [ "$_m" -eq 0 ]; then
         add_check D13 "$_title" fail library_missing S13 "$(gap_text library_missing what)" "$(gap_text library_missing fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
@@ -1856,12 +2628,19 @@ check_agent_chain() {
   if [ "$AG_SERVE" = 1 ] && [ "$AG_OPT_ON" = 1 ] && [ -n "$AG_STATS_FILE" ] && \
      gap_stat_current "$AG_STATS_FILE" daemon_html_serve_gap_module_agent_optimize_off; then _split=1; fi
   if [ "$AG_SERVE" = 1 ] && { [ "$AG_OPT_ON" = 0 ] || [ "$_split" = 1 ]; }; then
-    add_check D16 "$_title" fail module_agent_optimize_off S16 "DaemonHtmlCache is $(sanitize "$AG_MODE"), but $(gap_text module_agent_optimize_off what)" "$(gap_text module_agent_optimize_off fix)" "" false "$_doc" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+    _st=fail; _cd=module_agent_optimize_off; _dc="$_doc"
+    _ms="DaemonHtmlCache is $(sanitize "$AG_MODE"), but $(gap_text module_agent_optimize_off what)"
+    _hn="$(gap_text module_agent_optimize_off fix)"
   elif [ "$AG_SERVE" = 0 ]; then
-    add_check D16 "$_title" pass "" S16 "AgentOptimize on; $(gap_text module_report_only what) or off, so nothing is served (module_report_only). $(gap_text module_report_only fix)" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+    _st=pass; _cd=""; _hn=""; _dc=""
+    _ms="AgentOptimize on; $(gap_text module_report_only what) or off, so nothing is served (module_report_only). $(gap_text module_report_only fix)"
   else
-    add_check D16 "$_title" pass "" S16 "AgentOptimize on and DaemonHtmlCache $(sanitize "$AG_MODE")" "" "" false "" "" "$_ev" "" $(( $(now_ms) - _t0 ))
+    _st=pass; _cd=""; _hn=""; _dc=""
+    _ms="AgentOptimize on and DaemonHtmlCache $(sanitize "$AG_MODE")"
   fi
+  # The DaemonHtmlCachePolicy rules, per virtual host.
+  policy_fold
+  add_check D16 "$_title" "$_st" "$_cd" S16 "$_ms" "$_hn" "" false "$_dc" "" "$_ev" "" $(( $(now_ms) - _t0 )) "$_det"
 
   if [ "$AG_SERVE" = 0 ]; then
     agent_skip D17 "Decision log" serve_mode_off "$_off"
@@ -1943,6 +2722,9 @@ check_agent_chain() {
 # ---------------------------------------------------------------------------
 # Run.
 
+# --html-cache-path answers from the configuration files alone.
+[ -n "$OPT_POLICY_PATH" ] && policy_path_report
+
 # Read the configuration files first (nothing is run): the config test is
 # shielded from the cache directories found here.
 progress "reading the configuration"
@@ -2015,7 +2797,7 @@ if [ "$OPT_JSON" = 1 ]; then
       "$([ -n "$SKIP_NOTE" ] && json_str "$SKIP_NOTE")"
     printf '"checks":['
     _first=1
-    while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_mut c_doc c_dep c_evj c_evt c_dur _rest; do
+    while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_mut c_doc c_dep c_evj c_evt c_dur c_det _rest; do
       [ "$_first" = 1 ] || printf ','
       _first=0
       printf '{"id":%s,"title":%s,"status":%s,"signature":%s,' "$(json_str "$c_id")" "$(json_str "$c_title")" \
@@ -2038,7 +2820,7 @@ if [ "$OPT_JSON" = 1 ]; then
         printf '"reason":%s,' "$(json_str "$(printf '%s' "$c_msg" | sed 's/^skipped: //')")"
       fi
       printf '"duration_ms":%s}' "${c_dur:-0}"
-      : "$c_evt" "$_rest"
+      : "$c_evt" "$c_det" "$_rest"
     done < "$CHECKS"
     printf ']}\n'
   }
@@ -2057,7 +2839,7 @@ _pk=""
 [ -n "$PKG_MODULE" ] && _pk=", $([ "$SERVER" = nginx ] && echo nginx-module-pagespeed || echo mod-pagespeed) $PKG_MODULE"
 [ -n "$PKG_OPTIMIZER" ] && _pk="$_pk, pagespeed-optimizer $PKG_OPTIMIZER"
 printf 'pagespeed-doctor %s -- %s %s (%s)%s\n\n' "$DOCTOR_VERSION" "$SERVER" "${SERVER_VERSION:-?}" "$OS_ID" "$_pk"
-while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_mut c_doc c_dep c_evj c_evt c_dur _rest; do
+while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_mut c_doc c_dep c_evj c_evt c_dur c_det _rest; do
   case "$c_status" in
     pass) _c=$C_PASS; _s="PASS" ;; warn) _c=$C_WARN; _s="WARN" ;;
     fail) _c=$C_FAIL; _s="FAIL" ;; *) _c=$C_SKIP; _s="SKIP" ;;
@@ -2065,6 +2847,11 @@ while IFS="$US" read -r c_id c_title c_status c_code c_sig c_msg c_hint c_cmd c_
   # D13-D18 apply only to agent serving: say nothing when it is not configured.
   [ "$c_code" = agent_serving_not_configured ] && continue
   printf '  %s%s%s  %s %-17s %s\n' "$_c" "$_s" "$C_OFF" "$c_id" "$c_title" "$c_msg"
+  if [ -n "$c_det" ]; then
+    printf '%s\n' "$c_det" | tr '\036' '\n' | while IFS= read -r _d; do
+      [ -n "$_d" ] && printf '        - %s\n' "$_d"
+    done
+  fi
   if [ "$c_status" = warn ] || [ "$c_status" = fail ]; then
     [ -n "$c_hint" ] && printf '        fix: %s\n' "$c_hint"
     if [ -n "$c_cmd" ]; then
@@ -2112,10 +2899,10 @@ exit "$EXIT"
 #: CustomFetchHeader CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
 #: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
-#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
-#: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
-#: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
-#: DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
+#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCachePolicy
+#: DaemonHtmlCachePolicyRefused DaemonHtmlCacheServeScope DaemonHtmlMaxBytes
+#: DaemonServeHonorRequestFreshness DaemonServeStoredEncodings DaemonSocketPath
+#: DaemonVolumePath DebugOutputMaxBytes DefaultCacheHtml DetectHydratedPages
 #: DisableBackgroundFetchesForBots DisableFilters DisableRewriteOnNoTransform
 #: Disallow DocumentImageInlineMaxBytes Domain DomainRewriteCookies
 #: DomainRewriteHyperlinks DomainShardCount DownstreamCachePurgeLocationPrefix
@@ -2139,7 +2926,8 @@ exit "$EXIT"
 #: ImageJpegNumProgressiveScansForSmallScreens ImageLimitOptimizedPercent
 #: ImageLimitRenderedAreaPercent ImageLimitResizeAreaPercent
 #: ImageMaxAnimatedFrames ImageMaxRewritesAtOnce ImagePreserveURLs
-#: ImageProvenanceCarry ImageRecompressionQuality ImageResolutionLimitBytes
+#: ImageProvenanceCarry ImageRecompressionQuality
+#: ImageResizeTargetDensityPercent ImageResolutionLimitBytes
 #: ImageWebpRecompressionQuality ImageWebpRecompressionQualityForSmallScreens
 #: ImgInlineMaxBytes ImgMaxRewritesAtOnce ImplicitCacheTtlMs
 #: IncreaseSpeedTracking InlineOnlyCriticalImages
@@ -2213,8 +3001,10 @@ exit "$EXIT"
 # END doctor-removed-options
 # BEGIN doctor-deprecated-options
 #: AllowVaryOn AnalyticsID ContentExperimentID ContentExperimentVariantID
-#: ExperimentVariable IncreaseSpeedTracking LogMobilizationSamples
-#: PrivateNotVaryForIE UseAnalyticsJs UseExperimentalJsMinifier
+#: DomainShardCount ExperimentSlot ExperimentVariable
+#: FinderPropertiesCacheRefreshTimeMs IncreaseSpeedTracking
+#: LogMobilizationSamples NonCacheablesForCachePartialHtml PrivateNotVaryForIE
+#: UseAnalyticsJs UseExperimentalJsMinifier
 # END doctor-deprecated-options
 # BEGIN doctor-process-scope-options
 #: AvifTimeoutMs CreateSharedMemoryMetadataCache DetectHydratedPages
@@ -2233,17 +3023,17 @@ exit "$EXIT"
 #: ConsolePath CycloneRamCacheKb CycloneZeroCopy CycloneZeroCopyServe
 #: DaemonApiSocketPath DaemonHtmlCache DaemonHtmlCacheAgentDefaultMaxAge
 #: DaemonHtmlCacheCredentialed DaemonHtmlCacheGrace DaemonHtmlCacheIgnoreCookie
-#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCacheServeScope
-#: DaemonHtmlMaxBytes DaemonServeHonorRequestFreshness
-#: DaemonServeStoredEncodings DaemonSocketPath DaemonVolumePath
-#: FetcherTimeoutMs FetchHttps FetchProxy FileCachePath FileCacheSizeKb
-#: FileCacheSmallTierPercent FlushHtml ForceCaching GeneratedFilePrefix
-#: HonorCsp HttpCacheCompressionLevel ImgMaxRewritesAtOnce InheritVHostConfig
-#: InPlaceSMaxAgeSec LoadFromFile LoadFromFileMatch LoadFromFileRule
-#: LoadFromFileRuleMatch LogBackgroundRewrite LogDir LRUCacheByteLimit
-#: LRUCacheKbPerProcess MaxCacheableContentLength MemcachedServers
-#: MemcachedThreads MemcachedTimeoutUs MessageBufferSize MessagesPath
-#: NegativeDeadlineFetchWaitMs ProactiveResourceFreshening
+#: DaemonHtmlCacheIgnoreCookies DaemonHtmlCacheMaxAge DaemonHtmlCachePolicy
+#: DaemonHtmlCachePolicyRefused DaemonHtmlCacheServeScope DaemonHtmlMaxBytes
+#: DaemonServeHonorRequestFreshness DaemonServeStoredEncodings DaemonSocketPath
+#: DaemonVolumePath FetcherTimeoutMs FetchHttps FetchProxy FileCachePath
+#: FileCacheSizeKb FileCacheSmallTierPercent FlushHtml ForceCaching
+#: GeneratedFilePrefix HonorCsp HttpCacheCompressionLevel ImgMaxRewritesAtOnce
+#: InheritVHostConfig InPlaceSMaxAgeSec LoadFromFile LoadFromFileMatch
+#: LoadFromFileRule LoadFromFileRuleMatch LogBackgroundRewrite LogDir
+#: LRUCacheByteLimit LRUCacheKbPerProcess MaxCacheableContentLength
+#: MemcachedServers MemcachedThreads MemcachedTimeoutUs MessageBufferSize
+#: MessagesPath NegativeDeadlineFetchWaitMs ProactiveResourceFreshening
 #: RateLimitBackgroundFetches RedisDatabaseIndex RedisPassword
 #: RedisReconnectionDelayMs RedisServer RedisTimeoutUs RedisTTLSec RedisUser
 #: RemoteConfigurationTimeoutMs RewriteUncacheableResources RslCapDirectoryHost
@@ -2262,8 +3052,8 @@ exit "$EXIT"
 #: WebBotAuthVerifiedBots
 # END doctor-server-scope-options
 # BEGIN doctor-deprecated-filters
-#: defer_iframe div_structure explicit_close_tags flush_subresources
-#: in_place_optimize_for_browser insert_ga local_storage_cache
-#: make_google_analytics_async mobilize mobilize_precompute split_html
-#: split_html_helper
+#: defer_iframe div_structure experiment_http2 explicit_close_tags
+#: flush_subresources in_place_optimize_for_browser insert_ga
+#: local_storage_cache make_google_analytics_async mobilize mobilize_precompute
+#: split_html split_html_helper
 # END doctor-deprecated-filters

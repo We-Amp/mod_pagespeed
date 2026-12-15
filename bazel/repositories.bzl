@@ -104,8 +104,8 @@ LIBPSL_SHA = "1dcc9ceae8b128f3c0b3f654decd0e1e891afc6ff81098f227ef260449dae208"
 # (//third_party:ada.BUILD, the same file and pin as pagespeed-optimizer's).
 ADA_VERSION = "4.1.1"
 ADA_SHA = "ed818cfe260ec063e1f1d93fdafca4d158162ba515369bef085adc366a03a41c"
-GIFLIB_COMMIT = "5.2.2"  # Updated Jan 2026
-GIFLIB_SHA = "be7ffbd057cadebe2aa144542fd90c6838c6a083b5e8a9048b8ee3b66b29d5fb"
+GIFLIB_COMMIT = "6.1.3"  # Updated Dec 2026
+GIFLIB_SHA = "b65b66b99f0424b93525f987386f22fc5efb9da2bfc92ad4a532249aaffbab0e"
 OPTIPNG_COMMIT = "0.7.8"  # Updated Jan 2026 - security fix for GIF decoder buffer overflow (CVE)
 OPTIPNG_SHA = "25a3bd68481f21502ccaa0f4c13f84dcf6b20338e4c4e8c51f2cefbd8513398c"
 # Upstream libjpeg-turbo tag — May 2026 bump from Chromium-fork v3.1.0 to upstream v3.1.4.1.
@@ -594,7 +594,16 @@ APRUTIL_SHA = "804b8b276b346a69ca91bc704198de9ff4956a9a60a2f1212f350c230ee3dd03"
 # 2 MiB around them.  No on-disk format change, no new source file, define
 # or link flag; //bazel:cyclone.bzl needs no change.  The other 5 commits
 # are tests and documentation only.
-CYCLONE_COMMIT = "bd2a0d9ed676183212e3d998800fa1429ea4921c"
+# Bumped to cyclone ff8102c (7 commits past bd2a0d9).  Copying a cached
+# document into the RAM tier no longer races the in-place header updates
+# (hit count, last access, alternate link): those three fields are now read
+# atomically.  An unsized volume open (size 0) no longer creates a 0-byte
+# volume file; with no file to attach to it fails as before.  Directory
+# lookups carry ThreadSanitizer annotations, which compile to nothing in
+# this build.  No on-disk format change, no new source file, define or link
+# flag; //bazel:cyclone.bzl needs no change.  The other 5 commits are
+# documentation and CI only.
+CYCLONE_COMMIT = "ff8102c16de696d140118d460a05139d11e4bc9a"
 
 # Libevent - cross-platform event notification library
 # Used by LibeventDispatcher for standalone event loop (Apache deployments)
@@ -760,7 +769,12 @@ filegroup(
     http_archive(
         name = "giflib",
         strip_prefix = "giflib-%s" % GIFLIB_COMMIT,
-        url = "https://sourceforge.net/projects/giflib/files/giflib-5.x/giflib-%s.tar.gz/download" % GIFLIB_COMMIT,
+        urls = [
+            "https://sourceforge.net/projects/giflib/files/giflib-6.x/giflib-%s.tar.gz/download" % GIFLIB_COMMIT,
+            "https://downloads.sourceforge.net/project/giflib/giflib-6.x/giflib-%s.tar.gz" % GIFLIB_COMMIT,
+            "https://deb.debian.org/debian/pool/main/g/giflib/giflib_%s.orig.tar.gz" % GIFLIB_COMMIT,
+            "https://sources.buildroot.net/giflib/giflib-%s.tar.gz" % GIFLIB_COMMIT,
+        ],
         type = "tar.gz",
         build_file_content = giflib_build_rule,
         sha256 = GIFLIB_SHA,
@@ -769,7 +783,11 @@ filegroup(
     http_archive(
         name = "optipng",
         strip_prefix = "optipng-%s" % OPTIPNG_COMMIT,
-        url = "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+        urls = [
+            "https://prdownloads.sourceforge.net/optipng/optipng-%s.tar.gz?download" % OPTIPNG_COMMIT,
+            "https://distfiles.macports.org/optipng/optipng-%s.tar.gz" % OPTIPNG_COMMIT,
+        ],
+        type = "tar.gz",
         build_file_content = optipng_build_rule,
         sha256 = OPTIPNG_SHA,
     )

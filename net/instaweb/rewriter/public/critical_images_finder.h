@@ -90,6 +90,14 @@ class CriticalImagesFinder {
   // and supply default behaviors when Available != kAvailable.
   virtual Availability Available(RewriteDriver* driver);
 
+  // True when the configuration alone makes Available() answer kDisabled for
+  // this driver, whatever the property cache holds. Reads no property-cache
+  // state, so it is safe before the lookup has completed (Available() is
+  // not: it fixes the driver's critical-image data on first use).
+  virtual bool DisabledByConfiguration(const RewriteDriver* driver) const {
+    return false;
+  }
+
   // In order to handle varying critical image sets returned by the beacon, we
   // store a history of the last N critical images, and only declare an image
   // critical if it appears critical in the last M out of N sets reported. This

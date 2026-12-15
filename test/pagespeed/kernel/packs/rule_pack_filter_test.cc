@@ -1072,6 +1072,20 @@ TEST_F(RulePackFilterTest, JsonLdBlockInTheLastWindowIsRewrittenInPlace) {
   EXPECT_EQ(again.decisions.at(0).reason, Reason::kEqual);
 }
 
+// A JSON-LD block whose text passes the 10 MB token limit is closed before
+// that text, which is passed through with its end tag: it cannot be read,
+// and is left alone rather than given new text ahead of the old.
+TEST_F(RulePackFilterTest, JsonLdBlockPassedThroughAtTheTokenLimitIsLeftAlone) {
+  std::string html =
+      R"(<html><head></head><body><script type="application/ld+json">)"
+      R"({"@type":"Organization","name":")";
+  html.append(10 * 1024 * 1024 + 2, 'A');
+  html += R"("}</script></body></html>)";
+  FilterRun r = Run(MakePack(JsonRule("replace")), "https://t.test/x", html);
+  EXPECT_FALSE(r.modified);
+  EXPECT_TRUE(r.html == html) << r.html.substr(0, 200);
+}
+
 TEST_F(RulePackFilterTest, TheHeadPlanDroppedDoesNotStopTheDocumentPlan) {
   // The title edit needs an element already sent, so the head plan drops; the
   // JSON-LD append only needs the body, so it goes ahead -- quoting the

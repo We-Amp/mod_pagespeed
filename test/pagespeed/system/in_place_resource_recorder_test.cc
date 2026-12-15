@@ -35,6 +35,7 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/content_type.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -113,7 +114,7 @@ class InPlaceResourceRecorderTest : public RewriteTestBase {
         InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
 
     StringPiece gzipped(reinterpret_cast<const char*>(&kGzippedData[0]),
-                        STATIC_STRLEN(kGzippedData));
+                        sizeof(kGzippedData));
     recorder->Write(gzipped, message_handler());
     recorder.release()->DoneAndSetHeaders(&final_headers,
                                           true /* complete response */);
@@ -720,6 +721,118 @@ TEST_F(InPlaceResourceRecorderTest, WriteInflateFailureCountsFailed) {
   EXPECT_THAT(MessageDump(), ::testing::HasSubstr("write/inflate error"));
 }
 
+TEST_F(InPlaceResourceRecorderTest, TruncatedGzipBodyIsNotRecorded) {
+  // The response arrives whole, but its gzip body stops before the end of the
+  // compressed stream (here: no trailer). What inflated is only part of the
+  // resource, so it is not recorded; it counts as failed, like a truncation.
+  DisableGzip();
+  ResponseHeaders prelim_headers;
+  prelim_headers.set_status_code(HttpStatus::kOK);
+  prelim_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+
+  ResponseHeaders final_headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+  final_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+  final_headers.ComputeCaching();
+
+  std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+  recorder->ConsiderResponseHeaders(
+      InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
+  const size_t kGzipTrailerSize = 8;
+  StringPiece truncated(reinterpret_cast<const char*>(&kGzippedData[0]),
+                        sizeof(kGzippedData) - kGzipTrailerSize);
+  EXPECT_TRUE(recorder->Write(truncated, message_handler()));
+  recorder.release()->DoneAndSetHeaders(&final_headers, true /* complete */);
+
+  HTTPValue value_out;
+  ResponseHeaders headers_out;
+  // Nothing is stored; the failure is remembered instead.
+  EXPECT_EQ(
+      HTTPCache::FindResult(HTTPCache::kRecentFailure, kFetchStatusOtherError),
+      HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+  EXPECT_EQ(1, IproVar("ipro_recorder_failed"));
+  EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  ExpectTerminalInvariant();
+  EXPECT_THAT(MessageDump(),
+              ::testing::HasSubstr("ends before the end of its stream"));
+}
+
+// A compressed body that cannot be inflated whole is remembered as a failure:
+// within the remember window the in-place lookup no longer asks the server to
+// record the URL, so it is neither inflated nor warned about again. Once the
+// window passes, the URL is recorded again.
+TEST_F(InPlaceResourceRecorderTest, InflateFailureIsNotRetriedForAWhile) {
+  const char kCssUrl[] = "http://www.example.com/styles.css";
+  options()->EnableFilter(RewriteOptions::kRewriteCss);
+  options()->set_in_place_rewriting_enabled(true);
+  rewrite_driver()->AddFilters();
+
+  // Looks kCssUrl up in place, as a server module does before deciding to
+  // record it; returns the status the lookup answers with.
+  auto lookup_status = [this, kCssUrl]() {
+    WorkerTestBase::SyncPoint sync(server_context()->thread_system());
+    ResponseHeaders response;
+    NotifyingFetch fetch(RequestContext::NewTestRequestContext(
+                             server_context()->thread_system()),
+                         options(), kCssUrl, &sync, &response);
+    rewrite_driver()->SetRequestHeaders(*fetch.request_headers());
+    rewrite_driver()->FetchInPlaceResource(GoogleUrl(kCssUrl), false, &fetch);
+    sync.Wait();
+    rewrite_driver()->WaitForShutDown();
+    mock_scheduler()->AwaitQuiescence();
+    ClearRewriteDriver();
+    return response.status_code();
+  };
+
+  const size_t kGzipTrailerSize = 8;
+  const GoogleString gzipped(reinterpret_cast<const char*>(&kGzippedData[0]),
+                             sizeof(kGzippedData));
+  const struct {
+    const char* name;
+    GoogleString body;
+  } cases[] = {
+      {"truncated", gzipped.substr(0, gzipped.size() - kGzipTrailerSize)},
+      {"corrupt", "this is definitely not valid gzip data, no magic bytes"},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.name);
+    // Starts with a cache that knows nothing of the URL.
+    lru_cache()->Clear();
+    ClearStats();
+
+    // A miss asks the server to record the URL.
+    ASSERT_EQ(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+
+    ResponseHeaders prelim_headers;
+    prelim_headers.set_status_code(HttpStatus::kOK);
+    prelim_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+    ResponseHeaders final_headers;
+    SetDefaultLongCacheHeaders(&kContentTypeCss, &final_headers);
+    final_headers.Add(HttpAttributes::kContentEncoding, HttpAttributes::kGzip);
+    final_headers.ComputeCaching();
+    std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kCssUrl));
+    recorder->ConsiderResponseHeaders(
+        InPlaceResourceRecorder::kPreliminaryHeaders, &prelim_headers);
+    recorder->Write(c.body, message_handler());
+    recorder.release()->DoneAndSetHeaders(&final_headers, true /* complete */);
+    EXPECT_EQ(1, IproVar("ipro_recorder_failed"));
+
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    EXPECT_EQ(
+        HTTPCache::FindResult(HTTPCache::kRecentFailure,
+                              kFetchStatusOtherError),
+        HttpBlockingFind(kCssUrl, http_cache(), &value_out, &headers_out));
+
+    // Within the window the lookup no longer asks for a recording.
+    EXPECT_NE(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+
+    // After it, the URL is recorded again.
+    AdvanceTimeMs(301 * Timer::kSecondMs);
+    EXPECT_EQ(CacheUrlAsyncFetcher::kNotInCacheStatus, lookup_status());
+  }
+}
+
 // The seam hands the recorder the caching headers as the origin sent them;
 // the final headers carry the server's.  Storing needs both to allow it, for
 // the shorter of the two lifetimes.
@@ -1305,6 +1418,102 @@ TEST_F(InPlaceResourceRecorderCookieTest, AResponseThatSetsACookieIsNotStored) {
       EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
     }
   }
+}
+
+// A request with more header lines than RequestHeaders keeps is not fully
+// known: its response is not stored, whatever its own caching headers allow.
+// The same response to the same request without the excess lines is, when
+// the origin marks it public.
+TEST_F(InPlaceResourceRecorderCookieTest,
+       RequestWithTooManyHeadersIsNotStored) {
+  for (const char* cache_control : {"max-age=600", "public, max-age=600"}) {
+    for (bool overflow : {false, true}) {
+      SCOPED_TRACE(StrCat(cache_control, overflow ? " / overflowed" : ""));
+      lru_cache()->Clear();
+      ClearStats();
+      RequestHeaders request;
+      if (overflow) {
+        for (int i = 0; i < RequestHeaders::kMaxHeaders; ++i) {
+          request.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+        }
+      }
+      request.Add(HttpAttributes::kAuthorization, "Bearer token");
+      ASSERT_EQ(overflow, request.HeadersOverflowed());
+      const bool expect_stored =
+          !overflow && StringPiece(cache_control).starts_with("public");
+      EXPECT_EQ(expect_stored,
+                Record(request, "text/css", cache_control) == kFoundResult);
+      EXPECT_EQ(expect_stored ? 1 : 0,
+                IproVar("ipro_recorder_inserted_into_cache"));
+    }
+  }
+}
+
+// The origin's own header lines (SetOriginCachingHeaders) did not all fit:
+// the response is not stored, though the final headers are whole and allow
+// it.  With the origin's lines whole, it is.
+TEST_F(InPlaceResourceRecorderTest, OriginWithTooManyHeadersIsNotStored) {
+  for (bool overflow : {false, true}) {
+    SCOPED_TRACE(overflow ? "origin overflowed" : "origin whole");
+    lru_cache()->Clear();
+    ClearStats();
+    ResponseHeaders origin;
+    origin.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+    if (overflow) {
+      for (int i = origin.NumAttributes(); i <= ResponseHeaders::kMaxHeaders;
+           ++i) {
+        origin.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+      }
+    }
+    ASSERT_EQ(overflow, origin.HeadersOverflowed());
+
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.SetDate(timer()->NowMs());
+    headers.Add(HttpAttributes::kContentType, "text/css");
+    headers.Add(HttpAttributes::kCacheControl, "public, max-age=600");
+    headers.ComputeCaching();
+    ASSERT_FALSE(headers.HeadersOverflowed());
+
+    std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+    recorder->SetOriginCachingHeaders(origin);
+    recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                      &headers);
+    recorder->Write(kHello, message_handler());
+    recorder.release()->DoneAndSetHeaders(&headers,
+                                          true /* complete response */);
+    HTTPValue value_out;
+    ResponseHeaders headers_out;
+    EXPECT_EQ(!overflow,
+              kFoundResult == HttpBlockingFind(kTestUrl, http_cache(),
+                                               &value_out, &headers_out));
+    EXPECT_EQ(overflow ? 0 : 1, IproVar("ipro_recorder_inserted_into_cache"));
+  }
+}
+
+// A response with more header lines than ResponseHeaders keeps is not
+// stored either: a lost line may have been one that limits its caching.
+TEST_F(InPlaceResourceRecorderTest, ResponseWithTooManyHeadersIsNotStored) {
+  ResponseHeaders headers;
+  SetDefaultLongCacheHeaders(&kContentTypeCss, &headers);
+  for (int i = headers.NumAttributes(); i <= ResponseHeaders::kMaxHeaders;
+       ++i) {
+    headers.Add(StrCat("X-Filler-", IntegerToString(i)), "v");
+  }
+  ASSERT_TRUE(headers.HeadersOverflowed());
+  headers.ComputeCaching();
+
+  std::unique_ptr<InPlaceResourceRecorder> recorder(MakeRecorder(kTestUrl));
+  recorder->ConsiderResponseHeaders(InPlaceResourceRecorder::kFullHeaders,
+                                    &headers);
+  recorder->Write(kHello, message_handler());
+  recorder.release()->DoneAndSetHeaders(&headers, true /* complete response */);
+  HTTPValue value_out;
+  ResponseHeaders headers_out;
+  EXPECT_NE(kFoundResult,
+            HttpBlockingFind(kTestUrl, http_cache(), &value_out, &headers_out));
+  EXPECT_EQ(0, IproVar("ipro_recorder_inserted_into_cache"));
+  EXPECT_EQ(1, IproVar("ipro_recorder_not_cacheable"));
 }
 
 }  // namespace

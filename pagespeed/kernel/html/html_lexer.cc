@@ -1252,6 +1252,9 @@ void HtmlLexer::EmitTagOpen(bool allow_implicit_close) {
     return;
   }
 
+  if (IsLiteralTag(element_->keyword())) {
+    literal_start_tag_.swap(literal_);
+  }
   literal_.clear();
   html_parse_->AddElement(element_, tag_start_line_);
   if (size_limit_exceeded_) {
@@ -1377,6 +1380,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   attr_name_.clear();
   attr_value_.clear();
   literal_.clear();
+  literal_start_tag_.clear();
   size_limit_exceeded_ = false;
   skip_parsing_ = false;
   num_bytes_parsed_ = 0;
@@ -1396,6 +1400,7 @@ void HtmlLexer::StartParse(const StringPiece& id,
   end_tag_matched_[0] = end_tag_matched_[1] = end_tag_matched_[2] = 0;
   text_elements_before_end_tag_.clear();
   hidden_end_tag_seen_ = false;
+  token_limit_reached_ = false;
   pending_literal_text_.clear();
   pending_literal_close_.clear();
   pending_literal_close_bytes_.clear();
@@ -1437,16 +1442,21 @@ void HtmlLexer::FinishParse() {
   // were open where that text began, not at the end of the input: their end
   // tags, if any, are in that text, and what is open at its end is not known.
   // They close with UNCLOSED, so no end tag is written for them, whatever a
-  // filter adds after the text.
+  // filter adds after the text. That holds when the size limit was exceeded
+  // too: closing the element that the passed-through text began in set
+  // skip_parsing_, but the text still holds the rest of the input. A switch
+  // that was only asked for (pass_through_after_token_) when the size limit
+  // stopped the parse passed nothing through: the rest of the input was
+  // dropped, as on any size-limit stop, so the elements get end tags.
   while (static_cast<int>(element_stack_.size()) > kStartStack) {
     // Chosen for each element: once the size limit is exceeded,
     // CloseElement() sets skip_parsing_, and the elements after that close
     // with EXPLICIT_CLOSE.
     HtmlElement::Style style = HtmlElement::UNCLOSED_AT_EOF;
-    if (skip_parsing_) {
-      style = HtmlElement::EXPLICIT_CLOSE;
-    } else if (passing_through_ || pass_through_after_token_) {
+    if (passing_through_ || (!skip_parsing_ && pass_through_after_token_)) {
       style = HtmlElement::UNCLOSED;
+    } else if (skip_parsing_) {
+      style = HtmlElement::EXPLICIT_CLOSE;
     }
     HtmlElement* element = PopElement();
     element->set_end_line_number(line_);
@@ -1757,7 +1767,8 @@ void HtmlLexer::Parse(const char* text, int size) {
                            "HTML from a token over %zu bytes is served "
                            "unoptimized",
                            kMaxTokenSize);
-      PassThroughFromMidToken();
+      token_limit_reached_ = true;
+      PassThroughFromMidToken(/*literal_element_as_text=*/true);
       PassThrough(text + i, size - i);
       return;
     }
@@ -2273,8 +2284,9 @@ void HtmlLexer::PassThroughFromHiddenEndTag() {
                     "noframes end tag inside other markup");
 }
 
-void HtmlLexer::PassThroughFromMidToken() {
+void HtmlLexer::PassThroughFromMidToken(bool literal_element_as_text) {
   passing_through_ = true;
+  HtmlElement* literal_element = nullptr;
   if (!pending_literal_close_.empty()) {
     // In the attributes of a literal element's end tag: that end tag goes
     // out as text too, and the element is closed without one.
@@ -2283,17 +2295,23 @@ void HtmlLexer::PassThroughFromMidToken() {
     pending_literal_text_.clear();
     pending_literal_close_.clear();
     pending_literal_close_bytes_.clear();
-    HtmlElement* element = PopElement();
-    if (element != nullptr) {
-      CloseElement(element, HtmlElement::UNCLOSED);
-    }
+    literal_element = PopElement();
   } else if (state_ == LITERAL_TAG || state_ == SCRIPT_TAG) {
     // The element's text so far is in literal_, and goes out after it.
-    HtmlElement* element = PopElement();
-    if (element != nullptr) {
-      CloseElement(element, HtmlElement::UNCLOSED);
+    literal_element = PopElement();
+  }
+  if (literal_element != nullptr) {
+    CloseElement(literal_element, HtmlElement::UNCLOSED);
+    // A script stays an element: browsers read its start tag, its text and
+    // its end tag as one script, so a filter that changes only the start
+    // tag, as defer_javascript does, keeps it in page order with the scripts
+    // before it.
+    if (literal_element_as_text &&
+        literal_element->keyword() != HtmlName::kScript) {
+      TakeBackLiteralElement(literal_element);
     }
   }
+  literal_start_tag_.clear();
   // A start tag being read is never added to the event stream.
   element_ = nullptr;
   token_.clear();
@@ -2305,6 +2323,15 @@ void HtmlLexer::PassThroughFromMidToken() {
   discard_until_start_state_for_error_recovery_ = false;
   script_escape_state_ = HtmlCommentEscapeState::kNone;
   state_ = START;
+}
+
+void HtmlLexer::TakeBackLiteralElement(HtmlElement* element) {
+  // Its text is not in the event stream yet, and the start event of a
+  // literal element is held back from a flush until the element is closed,
+  // so the element is still whole in the event window.
+  if (html_parse_->RemoveLiteralElement(element)) {
+    literal_.insert(0, literal_start_tag_);
+  }
 }
 
 bool HtmlLexer::FormStartTagIgnored() const {

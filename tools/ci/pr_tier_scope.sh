@@ -67,6 +67,10 @@ reason="event ${event:-none}"
 
 # pipeline_change: the pushed commit touches the PR tier's own definition,
 # or it has no parent to compare with.
+#
+# The vendor cache key's inputs count as the pipeline too: a push that changes
+# one re-vendors and seeds the default branch's actions/cache entry, which
+# hosted jobs of later pull requests restore.
 pipeline_change() {
   local changed
   git rev-parse -q --verify "HEAD^{commit}" >/dev/null 2>&1 || return 0
@@ -80,7 +84,7 @@ pipeline_change() {
   fi
   # A here-string, not a pipe: grep -q exits at the first match, and under
   # pipefail a writer killed by SIGPIPE would turn a match into a miss.
-  grep -qE '^(\.github/workflows/(pipeline-pr|ci)\.yml$|\.github/actions/|tools/ci/)' <<< "${changed}"
+  grep -qE '^(\.github/workflows/(pipeline-pr|ci)\.yml$|\.github/actions/|tools/ci/|MODULE\.bazel(\.lock)?$|\.bazelversion$|bazel/|third_party/|tools/vendor-deps\.sh$)' <<< "${changed}"
 }
 
 # range_commits: prints the commits of the push (BEFORE_SHA..HEAD), newest

@@ -85,7 +85,7 @@ KNOBS = frozenset([
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
-    "redirect", "merge_slashes",
+    "redirect", "merge_slashes", "policy_rules",
 ])
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
@@ -757,6 +757,8 @@ class ApacheProvider(conf.Provider):
     def _serve_knob_lines(self, knobs: dict) -> List[str]:
         """The serving-cached-HTML knobs as directives of the row's host."""
         out: List[str] = []
+        for line in knobs.get("policy_rules", []):
+            out.append(f"ModPagespeedDaemonHtmlCachePolicy {line}")
         if "serve_scope" in knobs:
             out.append(f"ModPagespeedDaemonHtmlCacheServeScope {knobs['serve_scope']}")
         if "max_age_s" in knobs:
@@ -1422,22 +1424,24 @@ class ApacheProvider(conf.Provider):
         return json.loads(r.body)
 
     def rearm_breaker(self) -> None:
-        # The server shows the trip once its process has read the record
-        # (at most one breaker tick); then it is re-armed by name.
+        # The trip is re-armed by name once the record holds it: the process
+        # that tripped runs tripped at once but writes the record later, and
+        # the others read it at their next breaker tick (conf.
+        # breaker_rearm_target). The answer must say it re-armed.
         deadline = time.monotonic() + 10
         while True:
             status = self._breaker()
-            if status.get("state") != "armed":
+            rearm = conf.breaker_rearm_target(status)
+            if rearm is not None:
                 break
             if time.monotonic() > deadline:
-                raise AssertionError(f"the breaker never showed a trip: {status!r}")
+                raise AssertionError(f"the breaker record never showed a trip: {status!r}")
             time.sleep(0.2)
-        record = status["record"]
-        rearm = f"{record['generation']}:{record['trip_time_s']}"
         r = self._send("POST", "/pagespeed_admin/html_cache_breaker?rearm=" + rearm, HOST,
                        ADMIN_HEADERS)
-        if r.status != 200:
-            raise AssertionError(f"re-arm {rearm} answered {r.status}: {r.body[:200]!r}")
+        failure = conf.rearm_answer_failure(rearm, r.status, r.body)
+        if failure is not None:
+            raise AssertionError(failure)
 
     def write_hit_path_trip(self) -> None:
         path = f"{self.volume}.html-trip.{self._site_id()}"
@@ -1463,6 +1467,13 @@ class ApacheProvider(conf.Provider):
                              capture_output=True, text=True, timeout=30)
         if out.returncode != 0:
             raise AssertionError(f"the trip record was not written: {out.stderr.strip()[-400:]}")
+
+    def decision_lines(self) -> List[str]:
+        # The server's user owns the log directory.
+        out = subprocess.run(
+            ["sudo", "-n", "sh", "-c", 'cat "$1"/*.jsonl 2>/dev/null; true', "sh",
+             f"{self.state_dir}/log/daemon-html"], capture_output=True)
+        return out.stdout.decode("utf-8", "replace").splitlines()
 
     def log_lines(self) -> List[str]:
         out = subprocess.run(["sudo", "cat", self.error_log], capture_output=True)

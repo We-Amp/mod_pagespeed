@@ -139,8 +139,11 @@ void MakeShowAdsAsyncFilter::EndElementImpl(HtmlElement* element) {
         } else if (num_pending_show_ads_api_call_replacements_ > 0) {
           const char* src_attribute =
               element->EscapedAttributeValue(HtmlName::kSrc);
+          // One whose text is in the passed-through rest of the page is
+          // kept, so that text is not served as page content.
           if (src_attribute != nullptr &&
-              ads_util::IsShowAdsApiCallJsSrc(src_attribute)) {
+              ads_util::IsShowAdsApiCallJsSrc(src_attribute) &&
+              !driver()->IsPassedThroughElement(element)) {
             ReplaceShowAdsApiCallWithAdsByGoogleApiCall(element);
             --num_pending_show_ads_api_call_replacements_;
           }

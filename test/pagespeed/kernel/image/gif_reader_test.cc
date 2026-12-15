@@ -1936,4 +1936,142 @@ TEST(InvalidPixels, TestOutOfRangePixelValueInGlobalPalette) {
   CheckImageForOutOfBoundsPixel(kInvalidPixelGlobalPaletteGif, 3);
 }
 
+// =============================================================================
+// Decode budget for the declared GIF screen
+// =============================================================================
+
+// A GIF89a with a logical screen of |width| x |height| and |frames| frames,
+// each a single pixel: the header declares the area, the bytes stay tiny.
+GoogleString TinyFrameGif(int width, int height, int frames) {
+  GoogleString out("GIF89a");
+  auto append16 = [&out](int v) {
+    out.push_back(static_cast<char>(v & 0xff));
+    out.push_back(static_cast<char>((v >> 8) & 0xff));
+  };
+  append16(width);
+  append16(height);
+  out.push_back(static_cast<char>(0x80));  // Global color table, 2 entries.
+  out.push_back(0);                        // Background color index.
+  out.push_back(0);                        // Pixel aspect ratio.
+  out.append("\x00\x00\x00\xff\xff\xff", 6);
+  if (frames > 1) {
+    out.append("\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00", 19);
+  }
+  for (int i = 0; i < frames; ++i) {
+    if (frames > 1) {
+      out.append("\x21\xf9\x04\x00\x01\x00\x00\x00", 8);  // 10 ms delay.
+    }
+    out.push_back(0x2c);  // Image descriptor: 1x1 at (i % width, 0).
+    append16(i % width);
+    append16(0);
+    append16(1);
+    append16(1);
+    out.push_back(0);
+    out.append("\x02\x02\x44\x01\x00", 5);  // LZW: clear, 0, end.
+  }
+  out.push_back(0x3b);  // Trailer.
+  return out;
+}
+
+// Screens whose area at 4 bytes per pixel is just over the 50 MiB decode
+// budget, and well over it while within the per-side and pixel caps.
+const int kJustOverBudgetSide = 3621;   // 3621^2 * 4 > 50 MiB.
+const int kJustUnderBudgetSide = 3620;  // 3620^2 * 4 <= 50 MiB.
+const int kWellOverBudgetSide = 8192;
+
+const int kPngTransforms[] = {PNG_TRANSFORM_IDENTITY, PNG_TRANSFORM_EXPAND,
+                              PNG_TRANSFORM_EXPAND | PNG_TRANSFORM_STRIP_ALPHA};
+
+const pagespeed::image_compression::QuirksMode kQuirksModes[] = {
+    QUIRKS_NONE, QUIRKS_CHROME, QUIRKS_FIREFOX};
+
+class GifScreenBudgetTest : public testing::Test {
+ protected:
+  GifScreenBudgetTest() : message_handler_(new NullMutex) {}
+
+  void SetUp() override {
+    message_handler_.AddPatternToSkipPrinting(kMessagePatternLibpngError);
+    message_handler_.AddPatternToSkipPrinting(kMessagePatternLibpngWarning);
+    message_handler_.AddPatternToSkipPrinting("*too big*");
+    message_handler_.AddPatternToSkipPrinting("*exceed the supported*");
+  }
+
+  bool ReadAsPng(const GoogleString& gif, int transforms) {
+    GifReader reader(&message_handler_);
+    ScopedPngStruct read(ScopedPngStruct::READ, &message_handler_);
+    return reader.ReadPng(gif, read.png_ptr(), read.info_ptr(), transforms,
+                          false /* require_opaque */);
+  }
+
+  // Reads every frame of |gif|; true when it all succeeds.
+  bool ReadFrames(const GoogleString& gif,
+                  pagespeed::image_compression::QuirksMode quirks,
+                  ImageSpec* spec) {
+    TestGifFrameReader gif_reader(&message_handler_);
+    MultipleFrameReader& reader = gif_reader;
+    ScanlineStatus status;
+    if (!reader.set_quirks_mode(quirks, &status) ||
+        !reader.Initialize(gif.data(), gif.size(), &status) ||
+        !reader.GetImageSpec(spec, &status)) {
+      return false;
+    }
+    // Firefox quirks mode empties a first frame that does not cover the
+    // screen, which the reader then refuses whatever the screen size; the
+    // budget applies when the reader is opened, so stop there for it.
+    if (quirks == QUIRKS_FIREFOX) return true;
+    while (reader.HasMoreFrames()) {
+      if (!reader.PrepareNextFrame(&status)) return false;
+      while (reader.HasMoreScanlines()) {
+        const void* scanline = nullptr;
+        if (!reader.ReadNextScanline(&scanline, &status)) return false;
+      }
+    }
+    return true;
+  }
+
+  MockMessageHandler message_handler_;
+};
+
+TEST_F(GifScreenBudgetTest, ScreenOverTheBudgetIsRefusedByTheWholeImageRead) {
+  for (const int side : {kJustOverBudgetSide, kWellOverBudgetSide}) {
+    const GoogleString gif = TinyFrameGif(side, side, 1);
+    for (const int transforms : kPngTransforms) {
+      SCOPED_TRACE(testing::Message() << side << " transforms=" << transforms);
+      EXPECT_FALSE(ReadAsPng(gif, transforms));
+    }
+  }
+}
+
+TEST_F(GifScreenBudgetTest, ScreenOverTheBudgetIsRefusedByTheFrameReader) {
+  for (const int side : {kJustOverBudgetSide, kWellOverBudgetSide}) {
+    const GoogleString gif = TinyFrameGif(side, side, 2);
+    for (const auto quirks : kQuirksModes) {
+      SCOPED_TRACE(testing::Message()
+                   << side << " quirks=" << static_cast<int>(quirks));
+      ImageSpec spec;
+      EXPECT_FALSE(ReadFrames(gif, quirks, &spec));
+    }
+  }
+}
+
+// The control for both tests above: the same construction with a screen
+// just within the budget decodes on every path.
+TEST_F(GifScreenBudgetTest, ScreenJustWithinTheBudgetDecodes) {
+  const GoogleString single =
+      TinyFrameGif(kJustUnderBudgetSide, kJustUnderBudgetSide, 1);
+  for (const int transforms : kPngTransforms) {
+    SCOPED_TRACE(transforms);
+    EXPECT_TRUE(ReadAsPng(single, transforms));
+  }
+  const GoogleString animated =
+      TinyFrameGif(kJustUnderBudgetSide, kJustUnderBudgetSide, 2);
+  for (const auto quirks : kQuirksModes) {
+    SCOPED_TRACE(static_cast<int>(quirks));
+    ImageSpec spec;
+    EXPECT_TRUE(ReadFrames(animated, quirks, &spec));
+    EXPECT_EQ(kJustUnderBudgetSide, static_cast<int>(spec.width));
+    EXPECT_EQ(kJustUnderBudgetSide, static_cast<int>(spec.height));
+  }
+}
+
 }  // namespace

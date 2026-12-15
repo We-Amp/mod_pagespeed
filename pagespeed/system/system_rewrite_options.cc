@@ -216,7 +216,7 @@ void SystemRewriteOptions::AddProperties() {
                     RewriteOptions::kCacheFlushFilename,
                     "Name of file to check for timestamp updates used to flush "
                     "cache. This file will be relative to the "
-                    "ModPagespeedFileCachePath if it does not begin with a "
+                    "FileCachePath if it does not begin with a "
                     "slash.",
                     false);
   AddSystemProperty(kDefaultCacheFlushIntervalSec,

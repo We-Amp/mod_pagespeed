@@ -1733,6 +1733,10 @@ TEST_F(NgxDaemonSeamTest, TheServeLegReportsWhatWasSentForTheSizes) {
   EXPECT_NE(GoogleString::npos,
             cc.find("sent.body_sent=sent.get_request&&!decision.not_modified;"))
       << "a 304 or a HEAD would be counted as a body sent";
+  // The serve hit, too, is recorded only when the body goes out.
+  EXPECT_NE(GoogleString::npos,
+            cc.find("if(serve_stats!=nullptr&&sent.body_sent&&"))
+      << "a HEAD would be recorded as a hit with the full body size";
   EXPECT_NE(GoogleString::npos, cc.find("sent.body_size=body_size;"));
   EXPECT_NE(GoogleString::npos,
             cc.find("sent.range_request=r->headers_in.range!=nullptr;"))
