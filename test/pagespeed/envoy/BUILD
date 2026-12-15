@@ -1,5 +1,6 @@
 load(
     "//bazel:pagespeed_test.bzl",
+    "pagespeed_cc_test",
     "pagespeed_cc_test_library",
 )
 load(
@@ -86,5 +87,21 @@ envoy_cc_test(
         "//pagespeed/envoy:http_filter_lib",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "@envoy//source/common/stats:isolated_store_lib",
+    ],
+)
+
+# The WebBotAuth* options stay inert on Envoy: no filter source reads them or
+# uses the Web Bot Auth service. The source pin of
+# //test/pagespeed/system:webbotauth_options_inert_pin_test, built for the
+# Envoy sources, which only the Envoy filter build can load. Text only.
+pagespeed_cc_test(
+    name = "webbotauth_options_inert_pin_test",
+    srcs = ["//test/pagespeed/system:webbotauth_options_inert_pin_test.cc"],
+    copts = ["-DWEBBOTAUTH_INERT_PIN_ENVOY"],
+    data = ["//pagespeed/envoy:envoy_port_sources"],
+    shard_count = 1,
+    tags = ["manual"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
     ],
 )

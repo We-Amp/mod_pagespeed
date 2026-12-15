@@ -17,6 +17,13 @@ exports_files(
     ],
 )
 
+# Built again with the Envoy sources (test/pagespeed/envoy), which only the
+# Envoy filter build can load.
+exports_files(
+    ["webbotauth_options_inert_pin_test.cc"],
+    visibility = ["//test/pagespeed/envoy:__pkg__"],
+)
+
 # The live runner's tests compare its key sets with this schema check's.
 exports_files(
     ["daemon_html_conformance_cases_test.cc"],
@@ -1385,8 +1392,10 @@ pagespeed_cc_test(
 )
 
 # The WebBotAuth* options are parsed on every port but only nginx acts on
-# them: a source pin that Apache and IIS do not read them and that nginx
-# reports support. Text only; links nothing from the ports.
+# them: a source pin that Apache and IIS do not read them, that the shared
+# code builds the Web Bot Auth service only for a server type that supports
+# it, and that nginx reports support. Text only; links nothing from the
+# ports. The Envoy build of the same source is in test/pagespeed/envoy.
 pagespeed_cc_test(
     name = "webbotauth_options_inert_pin_test",
     srcs = ["webbotauth_options_inert_pin_test.cc"],
@@ -1394,6 +1403,7 @@ pagespeed_cc_test(
         "//pagespeed/apache:apache_port_sources",
         "//pagespeed/iis:iis_module_srcs",
         "//pagespeed/nginx:nginx_sources",
+        "//pagespeed/system:system_sources",
     ],
     shard_count = 1,
     deps = [
