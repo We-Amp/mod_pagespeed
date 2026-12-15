@@ -2,7 +2,8 @@
 // Copyright (c) 2026 We-Amp B.V.
 //
 // The nginx request's header lines (r->headers_in.headers) as the Web Bot
-// Auth service's HeaderView (pagespeed/system/webbotauth_service.h).
+// Auth service's HeaderView (pagespeed/system/webbotauth_service.h), and the
+// authority the request named.
 //
 // A template over the list, part and element types, so it can be unit-tested
 // without nginx (//test/pagespeed/nginx:ngx_webbotauth_conformance_test);
@@ -67,6 +68,39 @@ class NgxWebBotAuthHeaderView : public webbotauth::HeaderView {
 
   const List* const list_;
 };
+
+// The authority an nginx request named, exactly as received (see
+// webbotauth::WbaRequest::authority), for the service to normalise:
+//   - for an absolute-form request target, the request line's host and port,
+//     which win over Host (RFC 9112 section 3.2.2): `host_start` and
+//     `host_end` are r->host_start and r->host_end. The port is read from
+//     the bytes after host_end, not from r->port_end, which nginx does not
+//     move when it copies a long request line into a larger buffer;
+//   - else the Host header, `host` being r->headers_in.host. HTTP/2 and
+//     HTTP/3 turn ":authority" into that header.
+// Empty when the request named no authority. r->headers_in.server is not
+// used: nginx has removed the port and a trailing dot from it.
+template <typename Elt>
+StringPiece NgxWebBotAuthRawAuthority(const unsigned char* host_start,
+                                      const unsigned char* host_end,
+                                      const Elt* host) {
+  if (host_start != nullptr && host_end != nullptr) {
+    const unsigned char* end = host_end;
+    if (*end == ':') {
+      // nginx accepted the request line, so the port's digits are followed
+      // by '/', '?' or ' ' inside the same buffer.
+      for (++end; *end >= '0' && *end <= '9'; ++end) {
+      }
+    }
+    return StringPiece(reinterpret_cast<const char*>(host_start),
+                       end - host_start);
+  }
+  if (host == nullptr || host->value.data == nullptr) {
+    return StringPiece();
+  }
+  return StringPiece(reinterpret_cast<const char*>(host->value.data),
+                     host->value.len);
+}
 
 }  // namespace net_instaweb
 

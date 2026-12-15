@@ -394,18 +394,19 @@ void ParseVerifiedBots(const NgxRewriteOptions* options,
 }
 
 // Classify the current request through the server's Web Bot Auth service.
-// The nginx side is only the request view: the method, the validated host
-// nginx already parsed (r->headers_in.server), the raw request target and
-// the header list. Unsigned requests return before any allocation.
+// The nginx side is only the request view: the method, the authority as
+// the client sent it, the raw request target and the header list. Unsigned requests return before any allocation.
 webbotauth::WbaOutcome ClassifyRequest(ngx_http_request_t* r,
                                        const WebBotAuthService& service) {
   NgxHeaderView headers(&r->headers_in.headers);
   webbotauth::WbaRequest request;
   request.method = str_to_string_piece(r->method_name);
-  // No validated Host header (e.g. a bare HTTP/1.0 request line) leaves the
-  // authority empty, which fails a signed request closed. (ps_determine_host
-  // would fall back to the local address there.)
-  request.authority = str_to_string_piece(r->headers_in.server);
+  // The authority as received, port included; the service normalises it.
+  // No authority at all (e.g. a bare HTTP/1.0 request line) leaves it
+  // empty, which fails a signed request closed. (ps_determine_host would
+  // fall back to the local address there.)
+  request.authority =
+      NgxWebBotAuthRawAuthority(r->host_start, r->host_end, r->headers_in.host);
   // The raw (unparsed) request target, not nginx's decoded and merged
   // r->uri: a signer covering "@path" signs the bytes it sent.
   request.wire_path = str_to_string_piece(r->unparsed_uri);
