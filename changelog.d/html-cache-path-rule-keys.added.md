@@ -12,6 +12,7 @@
   `<ModPagespeedIf>` is refused, and on IIS a line that names the directive
   but is not read as it, such as an indented one, is refused; either keeps the
   configuration report-only, as any refused rule does. `pagespeed-doctor`
-  checks the rules of each virtual host (check D16), and
+  checks the rules of each virtual host in its "Module directives" check
+  (D16), and
   `pagespeed-doctor --html-cache-path <path>` shows which rule decides a path
   and the scope and grace it gets. See `docs/html-cache-serve-variants.md`.
