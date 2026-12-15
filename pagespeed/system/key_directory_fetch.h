@@ -32,6 +32,7 @@ namespace net_instaweb {
 class AsyncFetch;
 class CurlUrlAsyncFetcher;
 class MessageHandler;
+class Statistics;
 class ThreadSystem;
 class Timer;
 
@@ -85,6 +86,19 @@ KeyDirectoryFetchCheck CheckKeyDirectoryFetch(StringPiece fetch_https,
                                               StringPiece fetcher_proxy,
                                               StringPiece ssl_cert_file,
                                               StringPiece ssl_cert_dir);
+
+// The statistic that is 1 while key-directory fetches are off for at least
+// one server because of the check above, and 0 otherwise.
+extern const char kKeyDirectoryFetchDisabled[];
+
+// Registers kKeyDirectoryFetchDisabled with `statistics`.
+void InitKeyDirectoryFetchStats(Statistics* statistics);
+
+// Sets kKeyDirectoryFetchDisabled to 1 in `statistics` (when not null) if
+// `check` turns key-directory fetches off; leaves it alone otherwise, so one
+// server with fetches off keeps it at 1.
+void RecordKeyDirectoryFetchCheck(const KeyDirectoryFetchCheck& check,
+                                  Statistics* statistics);
 
 }  // namespace net_instaweb
 

@@ -519,6 +519,9 @@ TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersUseTheirOwnCheckedTransport) {
   const GoogleString body = cc.substr(fn, fn_end - fn);
   EXPECT_NE(GoogleString::npos, body.find("CheckKeyDirectoryFetch("));
   EXPECT_NE(GoogleString::npos, body.find(".allowed()"));
+  EXPECT_NE(GoogleString::npos,
+            body.find("RecordKeyDirectoryFetchCheck(fetch_check,"
+                      "server_context->statistics());"));
   EXPECT_NE(GoogleString::npos, body.find("newCurlKeyDirectoryTransport("));
   EXPECT_EQ(GoogleString::npos, body.find("DefaultSystemFetcher("))
       << "key-directory fetches must not use the origin fetcher";

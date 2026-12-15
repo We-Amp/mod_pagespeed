@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/curl_url_async_fetcher.h"
 
@@ -50,6 +51,25 @@ bool HasEnvironmentProxy() {
 }
 
 }  // namespace
+
+const char kKeyDirectoryFetchDisabled[] =
+    "web_bot_auth_key_directory_fetch_disabled";
+
+void InitKeyDirectoryFetchStats(Statistics* statistics) {
+  statistics->AddUpDownCounter(kKeyDirectoryFetchDisabled);
+}
+
+void RecordKeyDirectoryFetchCheck(const KeyDirectoryFetchCheck& check,
+                                  Statistics* statistics) {
+  if (check.allowed() || statistics == nullptr) {
+    return;
+  }
+  UpDownCounter* disabled =
+      statistics->GetUpDownCounter(kKeyDirectoryFetchDisabled);
+  if (disabled != nullptr) {
+    disabled->Set(1);
+  }
+}
 
 CurlKeyDirectoryTransport::CurlKeyDirectoryTransport(
     ThreadSystem* thread_system, Timer* timer, MessageHandler* handler,

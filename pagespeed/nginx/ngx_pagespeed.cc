@@ -8329,10 +8329,15 @@ void MaybeStartKeyDirectoryWarmer(
   }
   MessageHandler* handler = factory->message_handler();
   NgxRewriteOptions* opt = server_context->config();
-  if (opt == nullptr ||
-      !CheckKeyDirectoryFetch(opt->https_options(), opt->fetcher_proxy(),
-                              opt->ssl_cert_file(), opt->ssl_cert_directory())
-           .allowed()) {
+  if (opt == nullptr) {
+    return;
+  }
+  const KeyDirectoryFetchCheck fetch_check =
+      CheckKeyDirectoryFetch(opt->https_options(), opt->fetcher_proxy(),
+                             opt->ssl_cert_file(), opt->ssl_cert_directory());
+  if (!fetch_check.allowed()) {
+    // Off for this server; the statistic shows it beyond the startup line.
+    RecordKeyDirectoryFetchCheck(fetch_check, server_context->statistics());
     return;
   }
   CacheInterface* cache = server_context->metadata_cache();

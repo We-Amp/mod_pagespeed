@@ -24,6 +24,7 @@
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
 #include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/system/curl_test_certs.h"
@@ -193,6 +194,41 @@ TEST(CheckKeyDirectoryFetchTest, OneLinePerFinding) {
   ASSERT_EQ(1u, lines.size());
   EXPECT_NE(GoogleString::npos,
             lines[0].find("key-directory fetches are disabled"));
+}
+
+// The statistic is 1 once a relaxing token turned fetches off, and stays 0
+// for every other setting.
+TEST(CheckKeyDirectoryFetchTest, DisabledStatistic) {
+  NoEnvironmentProxy no_proxy;
+  std::unique_ptr<ThreadSystem> thread_system(Platform::CreateThreadSystem());
+  SimpleStats stats(thread_system.get());
+  InitKeyDirectoryFetchStats(&stats);
+  UpDownCounter* disabled = stats.GetUpDownCounter(kKeyDirectoryFetchDisabled);
+  ASSERT_NE(nullptr, disabled);
+  EXPECT_EQ(0, disabled->Get());
+  for (const char* setting :
+       {"", "enable", "disable", "enable,disallow_self_signed_x"}) {
+    RecordKeyDirectoryFetchCheck(
+        CheckKeyDirectoryFetch(setting, "proxy.example:3128", "", ""), &stats);
+    EXPECT_EQ(0, disabled->Get()) << setting;
+  }
+  for (const char* setting : {"enable,allow_self_signed",
+                              "enable,allow_unknown_certificate_authority",
+                              "enable,allow_certificate_not_yet_valid"}) {
+    SimpleStats fresh(thread_system.get());
+    InitKeyDirectoryFetchStats(&fresh);
+    RecordKeyDirectoryFetchCheck(CheckKeyDirectoryFetch(setting, "", "", ""),
+                                 &fresh);
+    EXPECT_EQ(1, fresh.GetUpDownCounter(kKeyDirectoryFetchDisabled)->Get())
+        << setting;
+    // A later allowed server does not clear it.
+    RecordKeyDirectoryFetchCheck(CheckKeyDirectoryFetch("enable", "", "", ""),
+                                 &fresh);
+    EXPECT_EQ(1, fresh.GetUpDownCounter(kKeyDirectoryFetchDisabled)->Get());
+  }
+  // A null statistics object is ignored.
+  RecordKeyDirectoryFetchCheck(
+      CheckKeyDirectoryFetch("allow_self_signed", "", "", ""), nullptr);
 }
 
 // Collects a fetch's result; done() may be read from another thread.

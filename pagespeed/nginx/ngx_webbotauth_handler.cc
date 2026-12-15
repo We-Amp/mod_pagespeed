@@ -70,6 +70,7 @@ const char kWebBotAuthOtherSignatureRequests[] =
 void ps_webbotauth_init_stats(Statistics* statistics) {
   statistics->AddVariable(kWebBotAuthVerifiedSignedRequests);
   statistics->AddVariable(kWebBotAuthOtherSignatureRequests);
+  InitKeyDirectoryFetchStats(statistics);
 }
 
 namespace {
