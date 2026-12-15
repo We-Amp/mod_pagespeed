@@ -510,6 +510,10 @@ class HtmlParse {
   // comment or a textarea; set as soon as it is read, and the rest of the
   // document is then passed through.  See HtmlLexer.
   bool hidden_end_tag_seen() const;
+  // Whether a single token grew past the lexer's 10 MB token ceiling, so
+  // that it and the rest of the document are passed through from there;
+  // passing_through() is then set too.  See HtmlLexer.
+  bool token_limit_reached() const;
 
   // For debugging purposes. If this vector is supplied, DetermineEnabledFilters
   // will populate it with the list of Filters that were disabled, plus the
