@@ -30,6 +30,10 @@
 #      key-directory fetch at all (the stub sees no request), the verdict stays
 #      "unknown", one line says so at startup, and the statistic
 #      web_bot_auth_key_directory_fetch_disabled is 1 (0 in scenario 1).
+#   5. ONE FETCH PER CACHE PATH: with several workers on one FileCachePath and
+#      shared-memory locks on, one worker fetches the directory per refresh;
+#      the others read the keys it cached (the stub sees one fetch, not one
+#      per worker).
 #
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name. The remote directory is therefore an HTTPS stub
@@ -199,7 +203,10 @@ start_stub() {
 # the fail-closed/off-allowlist path). $2 = optional local key file; without
 # it warm-fetch is the ONLY key source. $3 = optional WebBotAuthVerifiedBots
 # value (default "$KID=$BOT"). $4 = optional FetchHttps value (default
-# "enable").
+# "enable"). CONF_WORKERS (default 1) is worker_processes; CONF_EXTRA is
+# added to the http block.
+CONF_WORKERS=1
+CONF_EXTRA=""
 render_conf() {
   local allowlist="$1"
   local keyfile="${2:-}"
@@ -213,7 +220,7 @@ render_conf() {
   mkdir -p "$BASE"/{cache,logs,client_body_temp,proxy_temp,fastcgi_temp,uwsgi_temp,scgi_temp}
   cat > "$BASE/nginx.conf" <<CONF
 load_module $MOD;
-worker_processes 1;
+worker_processes $CONF_WORKERS;
 pid $BASE/nginx.pid;
 error_log $BASE/logs/error.log info;
 events { worker_connections 64; }
@@ -243,6 +250,7 @@ http {
   pagespeed WebBotAuthKeyDirectoryUrl $STUB_URL;
   pagespeed WebBotAuthKeyDirectoryAllowlist $allowlist;
   pagespeed WebBotAuthKeyDirectoryRefreshSec 60;
+  $CONF_EXTRA
 
   server {
     listen 127.0.0.1:$PORT;
@@ -478,5 +486,32 @@ else
 fi
 expect_stat "fetches off" web_bot_auth_key_directory_fetch_disabled 1
 stop_nginx
+
+echo "=== Scenario 5: ONE FETCH PER CACHE PATH (several workers) ==="
+if [ -n "$STUB_OK" ]; then
+  WORKERS="${WORKERS:-4}"
+  CONF_WORKERS="$WORKERS"
+  CONF_EXTRA="pagespeed SharedMemoryLocks on;"
+  : > "$BASE/stub_requests.log"
+  render_conf "$STUB_ORIGIN"
+  start_nginx
+  # Every worker's first attempt comes (1 + pid%30)s after it starts, all
+  # well inside the 60 s refresh, so by now each worker has tried once.
+  sleep "${SHARED_WAIT_S:-40}"
+  expect_verdict "keys are warm on every worker" valid "$BOT, ed25519-verified"
+  n=$(grep -c "jwks.json" "$BASE/stub_requests.log" || true)
+  if [ "$n" = "1" ]; then
+    echo "PASS  $WORKERS workers on one cache path fetched the directory once"
+  else
+    echo "FAIL  $WORKERS workers on one cache path fetched the directory $n time(s) (want 1)"
+    echo "----- error.log tail -----"; tail -n 30 "$BASE/logs/error.log" 2>/dev/null || true
+    fail=1
+  fi
+  stop_nginx
+  CONF_WORKERS=1
+  CONF_EXTRA=""
+else
+  echo "SKIP  scenario 5 skipped: needs an isolated network namespace"
+fi
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH WARM-FETCH SMOKE: PASS" || { echo "WEBBOTAUTH WARM-FETCH SMOKE: FAIL"; exit 1; }
