@@ -2106,6 +2106,64 @@ int ps_vary_varies_accept(const char* vary) {
 }
 #endif  // PS_STUB_OMIT_VARIES_ACCEPT
 
+namespace {
+
+// RFC 9110 tchar, as the peer's list scanner reads it.
+bool IsStubTchar(char c) {
+  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9')) {
+    return true;
+  }
+  return c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != nullptr;
+}
+
+// Whether one comma-split element has the peer's list-element shape,
+// `token [OWS "=" OWS (token / quoted-string)]` with optional whitespace
+// around it.  The peer's strict scan refuses to verify a `no-cache` on a line
+// with any element outside that grammar (`max-age=600 x`, say), so the model
+// refuses too.
+bool StubElementWellFormed(const char* p, size_t n) {
+  size_t i = 0;
+  auto skip_ows = [&] {
+    while (i < n && (p[i] == ' ' || p[i] == '\t')) ++i;
+  };
+  skip_ows();
+  const size_t name = i;
+  while (i < n && IsStubTchar(p[i])) ++i;
+  if (i == name) return false;
+  skip_ows();
+  if (i < n && p[i] == '=') {
+    ++i;
+    skip_ows();
+    if (i < n && p[i] == '"') {
+      ++i;
+      bool closed = false;
+      while (i < n) {
+        if (p[i] == '"') {
+          ++i;
+          closed = true;
+          break;
+        }
+        if (p[i] == '\\') {
+          if (i + 1 >= n) return false;
+          i += 2;
+          continue;
+        }
+        ++i;
+      }
+      if (!closed) return false;
+    } else {
+      const size_t token = i;
+      while (i < n && IsStubTchar(p[i])) ++i;
+      if (i == token) return false;
+    }
+    skip_ows();
+  }
+  return i == n;
+}
+
+}  // namespace
+
 int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
   if (header_value == nullptr || out == nullptr) {
     return kErrInvalidArg;
@@ -2129,14 +2187,16 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
   // bit instead, so the entry stays blanket.  This splitter is not
   // quote-aware, so the model is the conservative subset of the peer's
   // strict scan: an occurrence is safe only when its argument is ONE such
-  // name (quoted or not), and a line on which any element carries an odd
-  // number of quotes -- a quoted-string the comma split cut in two -- is
-  // never Verified.  It can under-verify (a quoted multi-name list), never
+  // name (quoted or not), and a line is never Verified when any element
+  // carries an odd number of quotes -- a quoted-string the comma split cut
+  // in two -- or otherwise falls outside the peer's list-element grammar
+  // (`max-age=600 x`).  It can under-verify (a quoted multi-name list), never
   // over-verify.
   size_t no_cache_seen = 0;
   size_t no_cache_qualified_seen = 0;
   size_t no_cache_safe = 0;
   bool quote_split = false;
+  bool malformed = false;
 
   const size_t len = strlen(header_value);
   size_t pos = 0;
@@ -2154,7 +2214,11 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
       for (size_t i = start; i < end; ++i) {
         if (header_value[i] == '"') ++quotes;
       }
-      if ((quotes % 2) != 0) quote_split = true;
+      if ((quotes % 2) != 0) {
+        quote_split = true;
+      } else if (!StubElementWellFormed(header_value + start, end - start)) {
+        malformed = true;
+      }
       size_t eq = start;
       while (eq < end && header_value[eq] != '=') ++eq;
       const bool has_argument = eq < end;
@@ -2253,7 +2317,7 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
   }
 
   if (no_cache_seen > 0) {
-    if (!quote_split && no_cache_safe == no_cache_seen) {
+    if (!quote_split && !malformed && no_cache_safe == no_cache_seen) {
       full.cc_flags |= 0x8000u;  // no-cache verified: Set-Cookie only
     } else if (no_cache_qualified_seen > 0) {
       full.cc_flags |= 0x2000u;  // any other qualified no-cache is blanket
@@ -2698,9 +2762,38 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
       out->struct_size == 0) {
     return kErrInvalidArg;
   }
-  const uint32_t age = input->now_seconds > input->cache_inserted_at
-                           ? input->now_seconds - input->cache_inserted_at
-                           : 0;
+  // THE PEER'S AGE CLAMP (ClampAge): an insert time more than 60 s in the
+  // future is a corrupted stamp and fails toward stale -- the maximum age --
+  // while a smaller skew reads as age 0.
+  uint32_t age = 0;
+  if (input->cache_inserted_at > input->now_seconds + 60u) {
+    age = 0xFFFFFFFFu;
+  } else if (input->now_seconds > input->cache_inserted_at) {
+    age = input->now_seconds - input->cache_inserted_at;
+  }
+  // A TEST HOOK, not a model of the peer: force the verdict the arm sees, so
+  // a suite can pin what the arm does with a verdict this model never
+  // returns (the retired value, or one from a newer peer).
+  const long forced_verdict = EnvOr("PS_STUB_FRESHNESS_VERDICT", -1);
+  // THE PEER'S STEP 2: an entry carrying `no-store`, or `private` in a
+  // shared cache, should never have been stored; the peer answers
+  // SERVE_NO_CACHE with no lifetime, stale, and not an age expiry -- before
+  // it looks at the lifetime or at a client reload.  Any scope other than
+  // private (1) is shared, as on the peer.
+  const uint16_t cc = input->origin_cc_flags;
+  if ((cc & (0x0004u | 0x0008u)) != 0 &&
+      (input->cache_scope != 1 || (cc & 0x0004u) != 0)) {
+    out->verdict = 2;  // SERVE_NO_CACHE
+    out->age_seconds = age;
+    out->effective_max_age = 0;
+    out->remaining_ttl = 0;
+    out->is_stale = 1;
+    out->expired_by_age = 0;
+    if (forced_verdict >= 0) {
+      out->verdict = static_cast<int>(forced_verdict);
+    }
+    return kOk;
+  }
   uint32_t effective = input->origin_max_age;
   if ((input->origin_cc_flags & 0x0040u) != 0) {  // s-maxage present
     effective = input->origin_s_maxage;           // shared cache prefers it
@@ -2741,7 +2834,6 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
   // so such an entry is judged on its lifetime like any other.  Flags written
   // before 1.18 never carry the verified bit and so stay blanket.  The peer's
   // NoCacheIsBlanket, bit for bit.
-  const uint16_t cc = input->origin_cc_flags;
   const bool no_cache_blanket =
       (cc & 0x0001u) != 0 &&
       !((cc & 0x1000u) != 0 && (cc & 0x8000u) != 0 && (cc & 0x2000u) == 0);
@@ -2761,10 +2853,6 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
   } else {
     out->verdict = 0;  // FRESH
   }
-  // A TEST HOOK, not a model of the peer: force the verdict the arm sees, so
-  // a suite can pin what the arm does with a verdict this model never
-  // returns (SERVE_NO_CACHE, the retired value, or one from a newer peer).
-  const long forced_verdict = EnvOr("PS_STUB_FRESHNESS_VERDICT", -1);
   if (forced_verdict >= 0) {
     out->verdict = static_cast<int>(forced_verdict);
   }

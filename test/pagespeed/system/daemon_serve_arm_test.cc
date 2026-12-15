@@ -1831,6 +1831,57 @@ TEST_F(DaemonServeArmTest, OnlyAFreshVerdictServesTheStoredCopy) {
     // The entry is not age-expired, so no verdict marks it for a refresh.
     EXPECT_FALSE(decision.stale_variant_expired_by_age) << verdict;
   }
+
+  // AGED OUT, the marker is still earned only by the revalidate verdict: a
+  // verdict that is not one, known or not, never marks the variant set for
+  // the origin-refresh purge, however old the entry is.
+  setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
+  for (const char* verdict : {"2", "99"}) {
+    setenv("PS_STUB_FRESHNESS_VERDICT", verdict, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << verdict;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << verdict;
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << verdict;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AStoredNoStoreOrSharedPrivateEntryIsNotServed) {
+  // The peer's own answer for an entry that should never have been stored
+  // in a shared cache -- `no-store`, or `private` -- is SERVE_NO_CACHE, and
+  // this arm does not serve on it.  No forced verdict here: the stored flags
+  // alone take the entry to the origin, young as it is, and it is not an
+  // age expiry.
+  //   0x0208 = header present + private
+  //   0x0204 = header present + no-store
+  SetAlternates("09:00:1,0c:00:0");
+  for (const char* flags : {"520", "516"}) {
+    setenv("PS_STUB_ORIGIN_CCFLAGS", flags, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << flags;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << flags;
+    EXPECT_TRUE(decision.body.empty()) << flags;
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << flags;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AFarFutureInsertTimeIsTreatedAsExpired) {
+  // The peer's age clamp: an insert stamp more than 60 s ahead of the clock
+  // is corrupt and reads as the maximum age -- stale, and an age expiry --
+  // while one within 60 s is clock skew and reads as age 0.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_INSERTED_AT", "1160", 1);  // now is 1100: 60 s ahead
+  const DaemonServeDecision skewed = Serve(Request("image/webp"));
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, skewed.verdict);
+  EXPECT_EQ(0u, skewed.age_seconds);
+
+  setenv("PS_STUB_INSERTED_AT", "1161", 1);  // 61 s ahead
+  const DaemonServeDecision corrupt = Serve(Request("image/webp"));
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, corrupt.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, corrupt.reason);
+  EXPECT_TRUE(corrupt.body.empty());
+  EXPECT_TRUE(corrupt.stale_variant_expired_by_age);
 }
 
 TEST_F(DaemonServeArmTest, AnOriginNoCacheEntryIsNeverServedWhileFresh) {

@@ -749,6 +749,9 @@ TEST_F(DaemonRecordArmTest, OnlyASetCookieOnlyNoCacheIsStoredAsVerified) {
        kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
       {"no-cache=\"Set-Cookie, X-Foo\", max-age=600",
        kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
+      // A line outside the list grammar is never trusted with Verified.
+      {"max-age=600 x, no-cache=set-cookie",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
   };
   for (const auto& c : kCases) {
     DaemonRecordInput input = EligibleInput();
