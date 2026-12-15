@@ -314,6 +314,8 @@ class ApacheDaemonHtmlPort : public DaemonHtmlPort {
   // The note pagespeed-html-cache, on the client request and on this one,
   // for %{pagespeed-html-cache}n in a LogFormat.
   void NoteHtmlCacheAnswer(const char* answer) override;
+  // The note pagespeed-html-cache-rule, on the client request and this one.
+  void NoteHtmlCacheRule(const GoogleString& rule) override;
 
  private:
   void UndoNoCompress();

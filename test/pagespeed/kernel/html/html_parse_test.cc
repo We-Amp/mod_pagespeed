@@ -724,6 +724,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughUnclosedComment) {
   Parse("huge_unclosed_comment", huge_comment);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_FALSE(html_parse_.size_limit_exceeded());
   EXPECT_EQ(huge_comment, output_buffer_);
 }
@@ -737,6 +738,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitKeepsRemainingInput) {
   Parse("huge_closed_comment", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   // Nothing is dropped, and no end tag is added for the open elements.
   EXPECT_EQ(input, output_buffer_);
 }
@@ -749,7 +751,163 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
   Parse("huge_inline_script", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_EQ(input, output_buffer_);
+}
+
+// token_limit_reached() belongs to one document: the next document starts
+// without it, and a document with no token past the ceiling never sets it.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenLimitReachedIsResetForTheNextDocument) {
+  GoogleString huge = "<p><!--";
+  huge.append(kTestMaxTokenSize + 2, 'A');
+  Parse("huge_comment_first", huge);
+  EXPECT_TRUE(html_parse_.token_limit_reached());
+
+  output_buffer_.clear();
+  Parse("small_page_next", "<p>small</p>");
+  EXPECT_FALSE(html_parse_.passing_through());
+  EXPECT_FALSE(html_parse_.token_limit_reached());
+  EXPECT_EQ("<p>small</p>", output_buffer_);
+}
+
+// Removes script and style elements when they end, as a strip filter does.
+class RemoveScriptsAndStylesFilter : public EmptyHtmlFilter {
+ public:
+  explicit RemoveScriptsAndStylesFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void EndElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kScript ||
+        element->keyword() == HtmlName::kStyle) {
+      html_parse_->DeleteNode(element);
+    }
+  }
+  const char* Name() const override { return "RemoveScriptsAndStyles"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// Changes the type of each script it sees, as defer_javascript does.
+class RetypeScriptsFilter : public EmptyHtmlFilter {
+ public:
+  explicit RetypeScriptsFilter(HtmlParse* html_parse)
+      : html_parse_(html_parse) {}
+
+  void StartElement(HtmlElement* element) override {
+    if (element->keyword() == HtmlName::kScript) {
+      html_parse_->AddAttribute(element, HtmlName::kType, "text/psajs");
+    }
+  }
+  const char* Name() const override { return "RetypeScripts"; }
+
+ private:
+  HtmlParse* html_parse_;
+};
+
+// A script whose text passes the token ceiling stays an element, closed
+// before its text, so a filter can still change its start tag as it does for
+// the scripts before it; its text and end tag go out as they came in.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeScriptStaysAnElement) {
+  RetypeScriptsFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  GoogleString rest = "var a = \"";
+  rest.append(kTestMaxTokenSize + 2, 'A');
+  rest += "\";</script><script>b()</script></body></html>";
+
+  Parse("huge_inline_script_filtered",
+        StrCat("<html><body><script>a()</script><script>", rest));
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat("<html><body><script type=\"text/psajs\">a()</script>"
+                   "<script type=\"text/psajs\">",
+                   rest),
+            output_buffer_);
+}
+
+// A style whose text passes the token ceiling goes out as text, start tag
+// included, so a filter cannot remove or move the element apart from its
+// text.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitHugeStyleIsNotAnElement) {
+  RemoveScriptsAndStylesFilter filter(&html_parse_);
+  html_parse_.AddFilter(&filter);
+  const GoogleString head = "<html><head><style>p{}</style></head><body>";
+  GoogleString rest = "<style media=\"all\">a{b:\"";
+  rest.append(kTestMaxTokenSize + 2, 'A');
+  rest += "\"}</style><p>x</p></body></html>";
+
+  Parse("huge_inline_style_filtered", StrCat(head, rest));
+
+  EXPECT_TRUE(html_parse_.passing_through());
+  // The first style, complete, is removed; the huge one is kept whole.
+  EXPECT_EQ(StrCat("<html><head></head><body>", rest), output_buffer_);
+}
+
+// A parse-size limit that the input has passed when the rest is passed
+// through changes nothing: the passed-through text holds the end tags of the
+// elements that were open where it began, so none are added after it.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><script>var a = \"";
+  GoogleString rest(kTestMaxTokenSize + 2, 'A');
+  rest += "\";</script><div id=\"marker\">visible</div></body></html>";
+  // Exceeded with the second piece, inside the script.
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/huge_script_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
+// The same for an end tag that browsers read as the end of a noscript
+// element, met in a literal element after the size limit was exceeded.
+TEST_F(HtmlParseTestNoBodyNoHtml, HiddenEndTagPassesThroughPastTheSizeLimit) {
+  const GoogleString head = "<html><body><noscript><style>";
+  const GoogleString rest =
+      "a</noscript><img id=M></style></noscript></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/hidden_end_tag_size_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_EQ(StrCat(head, rest), output_buffer_);
+}
+
+// A switch to pass-through that was asked for after a start tag, when that
+// start tag is the one at which the size limit stops the parse, passes
+// nothing through: the rest is dropped as on any size-limit stop, and the open
+// elements get their end tags.
+TEST_F(HtmlParseTestNoBodyNoHtml, PassThroughAskedForAtTheSizeLimitStop) {
+  // A <textarea> with a <select> open in SVG content asks for pass-through
+  // after its start tag; as a literal element it does not return to the
+  // start state, where the switch would happen.
+  const GoogleString head = "<html><body><svg><foreignObject><select>";
+  const GoogleString rest =
+      "<textarea>x</textarea></select></foreignObject></svg></body></html>";
+  html_parse_.set_size_limit(head.size() + 1);
+  SetupWriter();
+  html_parse_.StartParse("http://test.com/pass_through_asked_at_limit.html");
+  html_parse_.ParseText(head);
+  html_parse_.ParseText(rest);
+  html_parse_.FinishParse();
+
+  EXPECT_TRUE(html_parse_.size_limit_exceeded());
+  EXPECT_FALSE(html_parse_.passing_through());
+  // The page up to the <textarea> start tag, then the end tags of the six
+  // elements open there (a <textarea> does not close a <select> in this
+  // parser); the textarea's text and the rest are dropped.
+  EXPECT_EQ(StrCat(head,
+                   "<textarea></textarea></select></foreignObject>"
+                   "</svg></body></html>"),
+            output_buffer_);
 }
 
 TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
@@ -761,6 +919,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeAttribute) {
   Parse("huge_data_uri", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_EQ(input, output_buffer_);
 }
 
@@ -2076,6 +2235,7 @@ TEST_F(HtmlHiddenEndTagTest, TheSwitchIsAtTheTokenThatHoldsTheEndTag) {
       "</textarea>' -noscript(u)",
       annotation());
   EXPECT_TRUE(html_parse_.hidden_end_tag_seen());
+  EXPECT_FALSE(html_parse_.token_limit_reached());
   ResetAnnotation();
   ValidateNoChanges(
       "hidden_end_tag_in_attribute",
@@ -6046,6 +6206,8 @@ TEST_F(HtmlEndTagAtEofTest, PassedThroughTailGetsNoEndTags) {
       }
       html_parse_.FinishParse();
       EXPECT_TRUE(html_parse_.passing_through());
+      // This pass-through is the byte limit's, not the token ceiling's.
+      EXPECT_FALSE(html_parse_.token_limit_reached());
       EXPECT_EQ(append ? StrCat(input, "<script>s</script>") : input,
                 output_buffer_)
           << "append " << append << " piece " << piece;
@@ -6071,6 +6233,8 @@ TEST_F(HtmlEndTagAtEofTest, PassedThroughPastNestingCapGetsNoEndTags) {
   html_parse_.set_pass_through_after(-1);
   ValidateExpected("nesting_cap", input, StrCat(input, "<script>s</script>"));
   EXPECT_TRUE(html_parse_.passing_through());
+  // This pass-through is the nesting cap's, not the token ceiling's.
+  EXPECT_FALSE(html_parse_.token_limit_reached());
   html_parse_.set_pass_through_after(kHtmlPageLimitBytes);
 }
 

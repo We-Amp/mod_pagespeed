@@ -58,6 +58,8 @@ inline constexpr char kModPagespeedForbidFilters[] =
 inline constexpr char kModPagespeedForceCaching[] = "ModPagespeedForceCaching";
 inline constexpr char kModPagespeedExperimentVariable[] =
     "ModPagespeedExperimentVariable";
+inline constexpr char kModPagespeedDaemonHtmlCachePolicy[] =
+    "ModPagespeedDaemonHtmlCachePolicy";
 inline constexpr char kModPagespeedExperimentSpec[] =
     "ModPagespeedExperimentSpec";
 inline constexpr char kModPagespeedGlobalAdminDomains[] =
@@ -258,6 +260,15 @@ inline constexpr char kConditionalOnlyOurDirectivesError[] =
     "Only mod_pagespeed directives should be inside <ModPagespeedIf blocks";
 inline constexpr char kConditionalNestedError[] =
     "Can't nest <ModPagespeedIf> blocks";
+// The refusal of a directive written inside a <ModPagespeedIf> block that
+// must not be there, or nullptr (ProcessParsedScope).  A
+// DaemonHtmlCachePolicy rule in such a block would replace the virtual
+// host's rules without the startup note that names the dropped ones (or,
+// under spdy, be ignored), so the configuration is refused.
+const char* ConditionalDirectiveRefusal(StringPiece directive);
+inline constexpr char kConditionalPolicyError[] =
+    "ModPagespeedDaemonHtmlCachePolicy cannot be used inside "
+    "<ModPagespeedIf>; write it at the server or virtual host level";
 
 }  // namespace apache_directive
 }  // namespace net_instaweb
@@ -360,6 +371,29 @@ inline constexpr char kConditionalNestedError[] =
   /* All two parameter options that can only be specified at the server */     \
   /* level. (Not in <Directory> blocks.) */                                    \
   X(kServer2, kModPagespeedCreateSharedMemoryMetadataCache, "name size_kb")    \
+  X(kServer2, kModPagespeedDaemonHtmlCachePolicy,                              \
+    "<pattern> <key>[,<key>]*: a path rule for DaemonHtmlCache "               \
+    "(experimental). The pattern starts with / (or is *, every path), * "      \
+    "matching any run of characters; it is matched against the path without "  \
+    "its query string, ignoring ASCII case, and the first rule that matches "  \
+    "decides. Keys, comma-separated: off keeps the path out of the HTML "      \
+    "cache (neither looked up nor stored, and a page stored for it earlier "   \
+    "is removed at the next plain request); default-max-age=N stores the "     \
+    "path's pages with that lifetime in seconds when the origin sent no "      \
+    "caching header, capped by DaemonHtmlCacheMaxAge (0: no default "          \
+    "lifetime here, DaemonHtmlCacheAgentDefaultMaxAge's included; it does "    \
+    "not turn caching off), and such a page is answered to every visitor "     \
+    "only when the same rule says scope=all; a lifetime a rule fills is safe " \
+    "only when such pages are the same for every anonymous visitor; "          \
+    "grace=N sets the path's grace "                                           \
+    "window in seconds in place of DaemonHtmlCacheGrace, within its limits; "  \
+    "scope=agents|all sets who the path's stored page is answered to in "      \
+    "place of DaemonHtmlCacheServeScope (a rule that opens a path of an "      \
+    "agents virtual host to all does not take that host's grace: its own "     \
+    "grace=, else none). Repeatable; a virtual host that sets any rule "       \
+    "replaces the rules it would inherit. "                                    \
+    "With optimizer C API 1.19 or later the decision log names the rule that " \
+    "matched.")                                                                \
   X(kServer2, kModPagespeedRulePackTrustKey,                                   \
     "Trust rule packs signed with this key: <key id> "                         \
     "<base64 Ed25519 public key>")                                             \

@@ -371,6 +371,9 @@ cc_library(
         "//pagespeed/kernel/cache",
         "//pagespeed/kernel/http:url_spellings",
         "//pagespeed/kernel/packs:signature_format",
+        # rewrite_options.cc checks each DaemonHtmlCachePolicy line as it
+        # reads it (a pure parser, no engine).
+        "//pagespeed/system:daemon_html_path_rules",
         "//third_party/css_parser",
         # option_context.cc signs the canonical option-context payload with
         # SHA-256.  Unconditional by design: the SHA1Signature path compiles

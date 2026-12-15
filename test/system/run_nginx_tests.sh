@@ -1305,6 +1305,31 @@ $(daemon_directives)
         }
     }
 
+    # Lane fixture daemon_arm, stored encodings
+    # (nginx/test_nginx_daemon_stored_encodings.py): the stored gzip and
+    # brotli copies are served, and the files the test writes under
+    # /daemon_encodings/ are fresh for a few seconds only, so a changed file
+    # is fetched again soon. nginx compresses nothing itself here, so a coded
+    # response is a stored copy.
+    server {
+        listen $NGINX_PORT;
+        server_name daemon-encodings.example.com;
+        root $DOC_ROOT;
+
+        pagespeed on;
+        pagespeed RewriteLevel PassThrough;
+        pagespeed InPlaceResourceOptimization on;
+$(daemon_directives)
+        pagespeed DaemonServeStoredEncodings on;
+        gzip off;
+
+        location ^~ /daemon_encodings/ {
+            expires 10s;
+        }
+        location ~ "^/pagespeed_admin" { }
+        location /pagespeed_statistics { }
+    }
+
     # Lane fixture daemon_arm, origin caching headers: an application origin
     # (each image with its own Cache-Control) proxied by a server that sets
     # its own caching headers for browsers

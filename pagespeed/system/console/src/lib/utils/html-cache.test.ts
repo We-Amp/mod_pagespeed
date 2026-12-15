@@ -250,7 +250,7 @@ describe("serve-variants", () => {
     expect(htmlCacheMode({ config: "Options\n  DaemonHtmlCache (dhc)   serve-cached-html-v9\n" })).toBeNull();
   });
 
-  it("shows exactly the fifteen warning counters, only when they moved and the cache is on", () => {
+  it("shows exactly the seventeen warning counters, only when they moved and the cache is on", () => {
     expect(HTML_CACHE_WARNINGS.map(([n]) => n)).toEqual([
       "daemon_html_sidecar_unpaired_stale",
       "daemon_html_epoch_read_failed",
@@ -266,6 +266,8 @@ describe("serve-variants", () => {
       "daemon_html_serve_cached_html_unavailable",
       "daemon_html_breaker_file_unreadable",
       "daemon_html_trip_write_failed",
+      "daemon_html_fallthrough_mode",
+      "daemon_html_fallthrough_other",
       "daemon_markdown_transport_conflict",
     ]);
     const stats = { daemon_html_epoch_write_failed: 2, daemon_markdown_transport_conflict: 1 };
@@ -297,6 +299,8 @@ describe("serve-variants", () => {
       "internal_refused", "internal_stored", "internal_served_html", "restored_stamp_mismatch",
       "fallthrough_legacy_entry", "fallthrough_policy_mismatch", "fallthrough_credentialed", "fallthrough_scope",
       "fallthrough_capped", "fallthrough_conditional", "fallthrough_path",
+      "fallthrough_rule_off", "fallthrough_rule_noncanonical", "refused_rule_off", "refused_rule_noncanonical",
+      "removed_rule_off", "rule_positive_ignored",
       ...wouldFallthroughReasons().map((r) => `would_fallthrough_${r}`),
     ].map((n) => `daemon_html_${n}`);
     const markdown = [
@@ -692,6 +696,12 @@ describe("htmlCacheGaps", () => {
     const gaps = htmlCacheGaps(gauges({ module_report_only: NOW_S, logdir_unset: NOW_S }), NOW_MS);
     expect(gaps.blocking).toEqual([]);
     expect(gaps.notes.map((g) => g.code)).toEqual(["module_report_only", "logdir_unset"]);
+  });
+
+  it("names a refused DaemonHtmlCachePolicy line as blocking", () => {
+    const gaps = htmlCacheGaps(gauges({ policy_rule_refused: NOW_S }), NOW_MS);
+    expect(gaps.blocking.map((g) => g.code)).toEqual(["policy_rule_refused"]);
+    expect(gaps.blocking[0]!.fix).toContain("DaemonHtmlCachePolicy");
   });
 
   it("reads a malformed gauge as not set", () => {

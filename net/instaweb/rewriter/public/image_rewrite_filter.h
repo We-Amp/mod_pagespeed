@@ -306,6 +306,13 @@ class ImageRewriteFilter : public RewriteFilter {
                      const HtmlElement::Attribute* src,
                      bool* is_resized_using_rendered_dimensions);
 
+  // The pixel density, in percent of the displayed size, that the resize of
+  // this element's image targets: ImageResizeTargetDensityPercent, or 100
+  // where a larger image could change the layout or where the page already
+  // serves other densities. 0 means: do not resize this element's src.
+  int TargetDensityPercent(HtmlElement* element,
+                           bool is_resized_using_rendered_dimensions);
+
   // Returns true if there is either a width or height attribute specified,
   // even if they're not parsable.
   bool HasAnyDimensions(HtmlElement* element);

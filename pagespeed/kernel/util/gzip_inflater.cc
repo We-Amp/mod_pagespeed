@@ -58,6 +58,14 @@ bool IsValidZlibStreamHeaderByte(uint8 first_byte) {
   return (compression_method == 8 && compression_info <= 7);
 }
 
+// Whether the bytes left over after the end of a gzip member could be the start
+// of another member (RFC 1952 allows a body of several, concatenated). A lone
+// leftover 0x1f counts, as the rest of the signature may not have arrived.
+bool StartsAnotherGzipMember(const Bytef* next_in, uInt avail_in) {
+  return avail_in >= 1 && next_in[0] == 0x1f &&
+         (avail_in == 1 || next_in[1] == 0x8b);
+}
+
 }  // namespace
 
 namespace net_instaweb {
@@ -314,6 +322,11 @@ int GzipInflater::InflateBytes(char* buf, size_t buf_size) {
   return static_cast<int>(inflated_bytes);
 }
 
+bool GzipInflater::AnotherGzipMemberFollows() const {
+  return finished_ && zlib_ != nullptr && format_ == FORMAT_GZIP &&
+         StartsAnotherGzipMember(zlib_->next_in, zlib_->avail_in);
+}
+
 void GzipInflater::ShutDown() { Free(); }
 
 // One-shot contiguous-buffer inflate/deflate code adapted from
@@ -403,7 +416,9 @@ bool GzipInflater::Inflate(StringPiece in, InflateType format, Writer* writer) {
   strm.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
   strm.avail_in = in.size();
 
-  // run inflate() on input until output buffer not full
+  // run inflate() on input until the end of the stream, or until the output
+  // buffer is not full, which means the input ran out first.
+  bool stream_end = false;
   do {
     strm.avail_out = kOutSize;
     strm.next_out = reinterpret_cast<Bytef*>(out);
@@ -417,7 +432,8 @@ bool GzipInflater::Inflate(StringPiece in, InflateType format, Writer* writer) {
       case Z_MEM_ERROR:
         inflateEnd(&strm);
         return false;
-      case Z_STREAM_END:  // NOLINT(bugprone-branch-clone)
+      case Z_STREAM_END:
+        stream_end = true;
         break;
       default:
         break;
@@ -427,11 +443,19 @@ bool GzipInflater::Inflate(StringPiece in, InflateType format, Writer* writer) {
       inflateEnd(&strm);
       return false;
     }
-  } while (strm.avail_out == 0);
+  } while (!stream_end && strm.avail_out == 0);
+
+  // Only a stream that reached its end, whose trailer zlib has checked, is
+  // complete. A body that stops early is not. Neither is one with a further
+  // gzip member, which this does not inflate: rather than drop that member,
+  // fail.
+  const bool complete =
+      stream_end && (format != kGzip ||
+                     !StartsAnotherGzipMember(strm.next_in, strm.avail_in));
 
   // clean up and return
   inflateEnd(&strm);
-  return true;
+  return complete;
 }
 
 // All gzip files start with a ten-byte header beginning with 0x1f8b.

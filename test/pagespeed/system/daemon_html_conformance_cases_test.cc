@@ -185,7 +185,8 @@ const StringSet kVhostKnobsM2 = {"max_age_s",
                                  "post_action",
                                  "proxy_unbuffered",
                                  "mirror",
-                                 "auth_request_allow"};
+                                 "auth_request_allow",
+                                 "policy_rules"};
 const StringSet kLiveOpsM2 = {"protect", "fill_read_queue",
                               "plant_forbidden_line", "rearm_breaker",
                               "write_hit_path_trip"};
@@ -202,7 +203,8 @@ const StringSet kLiveExpectKeysM2 = {"hit",
                                      "client_aborted",
                                      "hit_stops_within_s",
                                      "body_cred_identity",
-                                     "log_count"};
+                                     "log_count",
+                                     "decision_lines"};
 const StringSet kOriginAppKinds = {"static", "cgi", "proxy"};
 
 // The set a row may use: the base set, plus the additions on a pending row.
