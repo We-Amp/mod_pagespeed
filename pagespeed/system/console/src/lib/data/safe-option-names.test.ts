@@ -60,6 +60,11 @@ describe("SAFE_OPTION_NAMES", () => {
       expect(SAFE_OPTION_NAMES.has(n), n).toBe(false);
     }
   });
+  it("leaves out the HTML cache path rules and their refusal, which name site paths", () => {
+    for (const n of ["DaemonHtmlCachePolicy", "DaemonHtmlCachePolicyRefused"]) {
+      expect(SAFE_OPTION_NAMES.has(n), n).toBe(false);
+    }
+  });
   it("keeps the options an ordinary configuration sets", () => {
     for (const n of ["EnableRewriting", "FileCachePath", "InPlaceResourceOptimization", "LogDir", "ImageMaxRewritesAtOnce"]) {
       expect(SAFE_OPTION_NAMES.has(n), n).toBe(true);

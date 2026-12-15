@@ -1850,10 +1850,14 @@ class RewriteDriver : public HtmlParse {
   // The comment text saying debug output was truncated at the limit.
   GoogleString DebugTruncatedMessage() const;
 
-  // Inserts a comment holding `escaped` after `node` when the document's
+  // Inserts a comment holding `escaped` after `node` (see
+  // InsertDebugCommentNode()) when the document's
   // debug budget allows, and returns it; otherwise returns nullptr, and the
   // first refusal inserts the one comment saying the output was truncated.
   HtmlNode* InsertBoundedDebugComment(StringPiece escaped, HtmlNode* node);
+  // Puts comment right after node, or before it if node is an element whose
+  // text is in the passed-through rest of the page.
+  void InsertDebugCommentNode(HtmlNode* node, HtmlNode* comment);
 
   bool xhtml_mimetype_computed_;
   XhtmlStatus xhtml_status_ : 8;

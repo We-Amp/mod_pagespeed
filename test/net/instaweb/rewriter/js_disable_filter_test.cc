@@ -584,4 +584,27 @@ TEST_F(JsDisableFilterTest, TemplateContentNotDisabledAcrossFlush) {
       output_buffer_);
 }
 
+// A script whose text passes the 10 MB token limit is passed through with
+// the rest of the page, but its start tag is still an element: it is
+// deferred like the scripts before it, also across a flush, and so runs
+// after them, in page order.
+TEST_F(JsDisableFilterTest, HugeScriptIsDeferredAfterEarlierScripts) {
+  GoogleString rest = "var a = \"";
+  rest.append(10 * 1024 * 1024 + 2, 'A');
+  rest += "\";</script><script>b()</script></body>";
+  SetDriverRequestHeaders();
+  SetupWriter();
+  rewrite_driver()->StartParse("http://example.com/");
+  rewrite_driver()->ParseText("<body><script src=\"lib.js\"></script>");
+  rewrite_driver()->Flush();
+  rewrite_driver()->ParseText(StrCat("<script>", rest));
+  rewrite_driver()->FinishParse();
+  const GoogleString expected = StrCat(
+      "<body><script src=\"lib.js\" type=\"text/psajs\""
+      " data-pagespeed-orig-index=\"0\"></script>"
+      "<script type=\"text/psajs\" data-pagespeed-orig-index=\"1\">",
+      rest);
+  EXPECT_TRUE(expected == output_buffer_) << output_buffer_.substr(0, 200);
+}
+
 }  // namespace net_instaweb

@@ -9,18 +9,21 @@
 #
 # Jobs by class:
 #   fleet-heavy   nightly-vendor (the vendored tree for every Linux job),
-#                 linux-offline-build, apache-asan-stress, apache-daemon-lane,
+#                 linux-offline-build, apache-daemon-lane,
 #                 nginx-daemon-lane,
 #                 shared-cache-vary, hydration-browser,
-#                 nginx-asan-stress,
 #                 nginx-protocol-matrix, full-tree-lint (3 shards), fuzz-css, fuzz-html,
 #                 fuzz-packs, fuzz-url, fuzz-js
+#   fleet-heavy-fast  apache-asan-stress, nginx-asan-stress (the long sanitizer
+#                 jobs, on a subset of the heavy runners)
 #   fleet-iis     iis-asan-systest, iis-appverif-matrix (a Windows host with
 #                 IIS; no hosted twin, so they are skipped without the fleet)
 #   hosted arm64  fuzz-url-arm64
 #   hosted        nvd-scan, dep-scan-nightly (the home of the grype database
 #                 pin staleness check and of the image scan mode),
-#                 url-corpus-check (regenerates the shared URL corpus)
+#                 url-corpus-check (regenerates the shared URL corpus),
+#                 msi-build-ps51 (builds the IIS installer under Windows
+#                 PowerShell 5.1 on windows-2022)
 #
 # The ASP.NET Core sidecar's native pair is not here: the scheduled nightly
 # also calls the full tier (nightly.yml, job `full`), which builds the pair
@@ -482,7 +485,7 @@ jobs:
     name: Apache ASan graceful-restart stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
@@ -1385,7 +1388,7 @@ jobs:
     name: nginx ASan reload stress
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 90
     env:
@@ -2485,7 +2488,7 @@ jobs:
   fuzz-packs:
     permissions:
       contents: read
-    name: Pack loader + filter fuzz (libFuzzer)
+    name: Pack loader + filter + path rules fuzz (libFuzzer)
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
@@ -2586,10 +2589,12 @@ jobs:
           set -euo pipefail
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           mkdir -p "${RUNNER_TEMP}/pack-fuzz-bin"
           cp bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_replay"
           cp bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay"
+          cp bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay"
           EOS
 
       - name: Build the libFuzzer binaries
@@ -2597,16 +2602,20 @@ jobs:
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           # Each harness reads only its own define, so one invocation builds
-          # both; the defines rewrite the same output paths as the replay build.
+          # all three; the defines rewrite the same output paths as the
+          # replay build.
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             --copt=-DPACK_LOADER_LIBFUZZER \
             --copt=-DRULE_PACK_FILTER_LIBFUZZER \
+            --copt=-DDAEMON_HTML_PATH_RULES_LIBFUZZER \
             --copt=-fsanitize=fuzzer-no-link \
             --linkopt=-fsanitize=fuzzer \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           cp -f bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf"
           cp -f bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf"
+          cp -f bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf"
           EOS
 
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
@@ -2629,15 +2638,24 @@ jobs:
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
           restore-keys: pack-filter-fuzz-corpus-v1-
 
+      - name: Restore the persisted corpus (path-rules-fuzz-corpus)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
+          restore-keys: path-rules-fuzz-corpus-v1-
+
       - name: Seed the corpora from the checked-in seeds
         run: |
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus" \
+            "${RUNNER_TEMP}/path-rules-fuzz-corpus"
           # Plain files. -n: never overwrite what the persisted cache grew.
           cp -n tools/pack-loader-corpus/seeds/* "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n tools/rule-pack-filter-corpus/seeds/* "${RUNNER_TEMP}/pack-filter-fuzz-corpus"/
+          cp -n tools/path-rules-corpus/seeds/* "${RUNNER_TEMP}/path-rules-fuzz-corpus"/
           EOS
 
       - name: Run the seed replay (ASan regression floor)
@@ -2651,15 +2669,18 @@ jobs:
           LOADER_RC=$?
           "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" tools/path-rules-corpus/seeds/*
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "REPLAY_RC=$?" >> "$GITHUB_ENV"
 
-      - name: Run libFuzzer (bounded budget, loader then filter)
+      - name: Run libFuzzer (bounded budget, loader, filter, then path rules)
         run: |
           set +e
           docker exec -i -e FUZZ_SECONDS "${CTR}" bash -s <<'EOS'
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
+            "${RUNNER_TEMP}/path-rules-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
           bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf" "${RUNNER_TEMP}/pack-fuzz-corpus" \
@@ -2676,7 +2697,14 @@ jobs:
             -artifact_prefix="${RUNNER_TEMP}/pack-filter-fuzz-crashes/" \
             -print_final_stats=1
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf" "${RUNNER_TEMP}/path-rules-fuzz-corpus" \
+            -max_total_time="${FUZZ_SECONDS}" \
+            -max_len=8192 \
+            -rss_limit_mb=4096 \
+            -artifact_prefix="${RUNNER_TEMP}/path-rules-fuzz-crashes/" \
+            -print_final_stats=1
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
 
@@ -2707,10 +2735,17 @@ jobs:
           chmod +x "$W"
           bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/pack-filter-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
             "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" || rc=1
+          W="${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay"
+          S="$(find /workspace/tools/path-rules-corpus/seeds -type f | sort | head -1)"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" "$S" > "$W"
+          chmod +x "$W"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/path-rules-fuzz-corpus" "${RUNNER_TEMP}/path-rules-fuzz-crashes" \
+            "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" || rc=1
           exit "$rc"
           EOS
           echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
-          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" \
+            "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" 2>/dev/null | grep -c '^corpus-fail ')"
           echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
@@ -2735,8 +2770,9 @@ jobs:
               echo
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:pack_loader_fuzz -- <crash-file>'
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:rule_pack_filter_fuzz -- <crash-file>'
+              echo '    bazel run --config=clang-asan -c opt //pagespeed/system:daemon_html_path_rules_fuzz -- <crash-file>'
               echo
-              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/.)'
+              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/, path rule crashes under path-rules-fuzz-crashes/.)'
             } >> "$F"
           fi
           if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
@@ -2764,7 +2800,7 @@ jobs:
         run: |
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/packs-fuzz-evidence/nightly-packs-fuzz-evidence.tar.age" \
-            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes pack-fuzz-logs
+            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes path-rules-fuzz-crashes pack-fuzz-logs
 
       # A refused upload (artifact storage full) must not add a failure of
       # its own.
@@ -2794,6 +2830,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/pack-filter-fuzz-corpus
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
+
+      - name: Persist the corpus (path-rules-fuzz-corpus)
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
 
       - name: Remove the build container
         if: always()
@@ -4471,7 +4514,147 @@ jobs:
           echo "REPO_CACHE_DIR=${CACHE_ROOT}" >> "$GITHUB_ENV"
 
       - name: Build the Envoy filter and run its tests
+        env:
+          # The C/C++ targets the filter links, for the report below.
+          ENVOY_FILTER_DEPS_OUT: /workspace/.envoy-filter-deps.txt
         run: bash tools/ci/envoy-filter-build.sh
+
+      # Report only: the OSV.dev records of the external repositories the
+      # filter links (tools/dependency/envoy_filter_deps.py), on the job
+      # summary. Envoy's module graph is not in the SBOM or the pull-request
+      # CVE gate; this lists what it would find. Never fails the job.
+      - name: Envoy filter dependency advisories (report only)
+        if: always()
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/dependency/envoy_filter_deps.py \
+            --labels "${GITHUB_WORKSPACE}/.envoy-filter-deps.txt" \
+            --markdown "${RUNNER_TEMP}/envoy-filter-deps.md"
+          cat "${RUNNER_TEMP}/envoy-filter-deps.md" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------
+  # IIS installer build under Windows PowerShell 5.1. The release lane builds
+  # the installer (install/iis/build-msi.ps1) with `shell: powershell` and
+  # nowhere else, so a script change that only breaks under 5.1 would first
+  # show at a release rehearsal. This job runs the same script the same way,
+  # against a stub module DLL (the package takes the module as an opaque file),
+  # on a hosted runner, and needs no payload and no secrets. The script does
+  # not sign. The job also builds the older installer variant the upgrade gate
+  # uses.
+  # ---------------------------------------------------------------------
+  msi-build-ps51:
+    permissions:
+      contents: read
+    name: IIS installer builds under Windows PowerShell 5.1
+    needs: event-guard
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: powershell
+    env:
+      PAGESPEED_MSI_REVISION: ${{ github.run_number }}
+    steps:
+      # The sparse checkout mirrors the release installer job
+      # (pipeline-release-module.yml, msi-build), so a script that starts
+      # reading a file that list does not carry breaks here too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /install/iis/
+            /LICENSE
+            /NOTICE
+            /THIRD-PARTY-NOTICES
+            /net/instaweb/public/VERSION
+            /pagespeed/tools/cli/pagespeed-lint.schema.json
+            /tools/ci/release_version.sh
+            /test/system/iis/test_msi_iisspeed_config_detection.ps1
+          sparse-checkout-cone-mode: false
+
+      # A synthetic release candidate tag, so the installer's pre-release
+      # DisplayVersion branch runs as it does in a release candidate build.
+      - name: Stamp the module version
+        shell: bash
+        env:
+          RELEASE_TAG: module-v9.9.9-rc.1
+        run: |
+          set -euo pipefail
+          bash tools/ci/release_version.sh stamp "$RELEASE_TAG" net/instaweb/public/VERSION
+          cat net/instaweb/public/VERSION
+
+      - name: Install WiX
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::the WiX install failed"; exit 1 }
+          (Join-Path $env:USERPROFILE '.dotnet\tools') | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      # Product.wxs reads $(var.BinDir)\pagespeed_iis.dll and, when an optimizer
+      # directory is given, factory_worker.exe, pagespeed.dll, LICENSE, NOTICE
+      # and THIRD-PARTY-NOTICES from it, as the release payload carries them.
+      - name: Stub module and optimizer payload
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'payload\iis', 'payload\optimizer' -Force | Out-Null
+          $mz = [byte[]](0x4D, 0x5A, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\iis\pagespeed_iis.dll'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\factory_worker.exe'), $mz)
+          [System.IO.File]::WriteAllBytes((Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer\pagespeed.dll'), $mz)
+          foreach ($f in 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES') {
+            Set-Content -Path (Join-Path $env:GITHUB_WORKSPACE "payload\optimizer\$f") -Value "stub $f" -Encoding ASCII
+          }
+
+      # The older installer (version 1.0.99, module only), as the release lane
+      # builds it.
+      - name: Build the older installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          $versionFile = Join-Path $env:GITHUB_WORKSPACE 'net\instaweb\public\VERSION'
+          $backup = "$versionFile.real"
+          Copy-Item $versionFile $backup -Force
+          try {
+            $patched = Get-Content $versionFile | ForEach-Object {
+              if ($_ -match '^MAJOR=') { 'MAJOR=1' }
+              elseif ($_ -match '^MINOR=') { 'MINOR=0' }
+              elseif ($_ -match '^BUILD=') { 'BUILD=99' }
+              elseif ($_ -match '^PRERELEASE=') { 'PRERELEASE=' }
+              else { $_ }
+            }
+            Set-Content -Path $versionFile -Value $patched -Encoding ASCII
+            New-Item -ItemType Directory -Path 'msi-old' -Force | Out-Null
+            .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-old') `
+              -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE
+            if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally {
+            Move-Item -Path $backup -Destination $versionFile -Force
+          }
+          if (@(Get-ChildItem msi-old -Filter *.msi).Count -ne 1) { Write-Host "::error::expected one older installer"; exit 1 }
+
+      - name: Build the installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSVersionTable.PSVersion
+          New-Item -ItemType Directory -Path 'msi-out' -Force | Out-Null
+          # Hashtable splat: an array splat binds its elements positionally.
+          $optimizer = @{}
+          $workerDir = Join-Path $env:GITHUB_WORKSPACE 'payload\optimizer'
+          if (Test-Path -LiteralPath (Join-Path $workerDir 'factory_worker.exe')) { $optimizer = @{ OptimizerDir = $workerDir } }
+          else { Write-Host "::error::the stub payload has no optimizer worker"; exit 1 }
+          .\install\iis\build-msi.ps1 -OutputDir (Join-Path $env:GITHUB_WORKSPACE 'msi-out') `
+            -BinDir (Join-Path $env:GITHUB_WORKSPACE 'payload\iis') -SrcDir $env:GITHUB_WORKSPACE @optimizer
+          if ($LASTEXITCODE -ne 0 -and $null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+          $want = 'pagespeed-iis-9.9.9-rc.1-win-x64.msi'
+          $found = @(Get-ChildItem msi-out -Filter *.msi)
+          if ($found.Count -ne 1 -or $found[0].Name -ne $want) {
+            Write-Host "::error::expected exactly $want, found: $($found.Name -join ', ')"
+            exit 1
+          }
+          Get-ChildItem msi-out | Format-Table Name, Length
 
   # Kill switch notice. While the repository variable FLEET_ENABLED is 'false'
   # every build runner job here runs on its hosted twin, and the jobs that

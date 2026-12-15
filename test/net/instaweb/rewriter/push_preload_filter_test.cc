@@ -180,13 +180,13 @@ TEST_F(PushPreloadFilterTest, ModuleHintsInterleaveByOrderKey) {
   EXPECT_STREQ("</b.js>; rel=preload; as=script; nopush", *links[2]);
 }
 
-TEST_F(PushPreloadFilterTest, ModuleHintUsesRewrittenUrl) {
-  // As for every other dependency, the hint points at the most rewritten URL.
+TEST_F(PushPreloadFilterTest, ModuleHintUsesOriginalUrl) {
+  // rewrite_javascript leaves a module's src alone (browsers key modules by
+  // URL), so the hint points at the URL the page loads: the original one.
   options()->EnableFilter(RewriteOptions::kRewriteJavascriptExternal);
   rewrite_driver()->AddFilters();
 
-  ValidateExpected("module_rewritten", "<script type=module src=b.js></script>",
-                   "<script type=module src=b.js.pagespeed.jm.0.js></script>");
+  ValidateNoChanges("module_kept", "<script type=module src=b.js></script>");
 
   ResetDriver();
   rewrite_driver()->StartParse(kTestDomain);
@@ -199,8 +199,7 @@ TEST_F(PushPreloadFilterTest, ModuleHintUsesRewrittenUrl) {
   rewrite_driver()->FinishParse();
 
   ASSERT_EQ(1, links.size());
-  EXPECT_STREQ("</b.js.pagespeed.jm.0.js>; rel=modulepreload; nopush",
-               *links[0]);
+  EXPECT_STREQ("</b.js>; rel=modulepreload; nopush", *links[0]);
 }
 
 TEST_F(PushPreloadFilterTest, ModulesDoNotConsumeTheFontCap) {

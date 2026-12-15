@@ -54,6 +54,18 @@ in `bazel_module`.
 Modules that come in only through other modules (Envoy's graph) are outside
 this check; see the README.
 
+Nothing else may change where sources come from without the same review:
+
+  * an override with a source argument (urls, strip_prefix, commit, ...) must
+    be in OVERRIDE_SOURCES and fetch that listed dependency's pin from its
+    GitHub repository; a local_path_override must stay inside the tree;
+  * a repository-rule download(), download_and_extract(), extract() or
+    execute() in a scanned .bzl file must be in CTX_ACKNOWLEDGED;
+  * a --registry, --override_repository, --override_module, --vendor_dir or
+    --distdir flag in a tracked .bazelrc must be in BAZELRC_ACKNOWLEDGED.
+
+An acknowledgement that matches nothing is an error (stale).
+
 It also checks the version-scoped parts of the scan inputs:
 
   * a cpe-map.yaml `osv_feed` must be an https:// URL;
@@ -100,6 +112,8 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOLS_DIR = os.path.join(REPO_ROOT, "tools")
 CPE_MAP_PATH = os.path.join(TOOLS_DIR, "dependency", "cpe-map.yaml")
+REMOVALS_PATH = os.path.join(TOOLS_DIR, "dependency",
+                             "nvd-snapshot-removals.json")
 
 sys.path.insert(0, TOOLS_DIR)
 sys.path.insert(0, os.path.join(TOOLS_DIR, "dependency"))
@@ -112,6 +126,7 @@ _spec = importlib.util.spec_from_file_location(
 _gen = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_gen)
 
+import check_snapshot_refresh  # noqa: E402  (removals file reader)
 from cve_scan import (  # noqa: E402  (shared parsers + matcher)
     SNAPSHOT_PATH,
     _strip,
@@ -363,16 +378,107 @@ MODULE_ACKNOWLEDGED = {
     "archive_override envoy_api": "the API protos from the same Envoy archive",
 }
 # Repositories named after a listed dependency whose call carries no pin, with
-# the reason. Every other such repository must use the dependency's pin.
+# the reason, keyed by (name, rule, file): only that one call is exempt, so
+# the same name declared by another rule or in another file still needs the
+# pin. Every other such repository must use the dependency's pin.
 NAMED_WITHOUT_PIN = {
-    "nginx": "a local source tree (NGINX_PATH or the third_party/nginx "
-             "submodule), not fetched; the version the SBOM lists is "
-             "NGINX_VERSION in bazel/nginx.bzl",
+    ("nginx", "nginx_repository", "bazel/nginx.bzl"):
+        "a local source tree (NGINX_PATH or the third_party/nginx "
+        "submodule), not fetched; the version the SBOM lists is "
+        "NGINX_VERSION in bazel/nginx.bzl",
 }
+# The repository-rule arguments a literal pin must appear in. Anywhere else
+# in the call (a comment, a patch name, a build file) does not pin the
+# source.
+PIN_KWARGS = ("urls", "url", "strip_prefix", "tag", "version")
+
+
+def string_values(text):
+    """The contents of the string literals in `text`, comments skipped."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "#":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c in "\"'":
+            q = text[i:i + 3] if text[i:i + 3] in ('"' * 3, "'" * 3) else c
+            j, buf = i + len(q), []
+            while j < n and not text.startswith(q, j):
+                if text[j] == "\\":
+                    buf.append(text[j:j + 2])
+                    j += 2
+                    continue
+                buf.append(text[j])
+                j += 1
+            out.append("".join(buf))
+            i = j + len(q)
+            continue
+        i += 1
+    return out
+
+
+def carries_literal(body, literal):
+    """True when `literal` is a whole token of a string in one of the
+    PIN_KWARGS arguments of the call whose argument text is `body`."""
+    kwargs = top_level_kwargs(body, mask(body), 0, len(body))
+    # A whole token: 1.2 matches "x-1.2.tar.gz" and "v1.2", not "11.2",
+    # "1.23" or "1.2.1".
+    token = re.compile(r"(?:(?<![0-9A-Za-z.])|(?<=(?<![0-9A-Za-z])v))"
+                       + re.escape(literal) + r"(?![0-9A-Za-z]|\.[0-9])")
+    return any(token.search(v) for k in PIN_KWARGS if k in kwargs
+               for v in string_values(kwargs[k]))
 # Top-level MODULE.bazel calls that declare nothing by themselves.
 MODULE_PLAIN_CALLS = {"module", "bazel_dep", "use_repo", "override_repo",
                       "register_toolchains", "register_execution_platforms"}
 OVERRIDE_RE = re.compile(r"\w+_override")
+
+# A MODULE.bazel override that fetches its module from somewhere else must
+# fetch the source of a listed dependency: "<kind>_override <module>" ->
+# the CPP_DEPS entry. Every URL must be on that entry's GitHub repository and
+# carry its pin, a strip_prefix must carry the pin, and a commit must be the
+# pin, so pointing an acknowledged override at another commit or another
+# repository fails here instead of silently changing what the SBOM describes.
+OVERRIDE_SOURCES = {
+    "archive_override envoy": "envoy",
+    "archive_override envoy_api": "envoy",
+    "archive_override googleurl": "gurl",
+}
+# Override arguments that change where a module's source comes from.
+OVERRIDE_SOURCE_KWARGS = ("url", "urls", "remote", "commit", "tag", "branch",
+                          "registry", "strip_prefix")
+
+# Repository-rule context calls that fetch or run something, in a scanned .bzl
+# file. Each must be acknowledged here with the reason: "<path> <method>
+# <first word>" (the first word is the first string of the command list for
+# execute, else empty). There is no download() or download_and_extract()
+# today; a new one would bring in code this check does not see.
+CTX_FETCH_RE = re.compile(
+    r"\.(download|download_and_extract|execute|extract)\s*\(")
+CTX_ACKNOWLEDGED = {
+    "bazel/nginx.bzl execute test":
+        "test -d probes of the local nginx source tree; fetches nothing",
+}
+
+# Bazel flags in a tracked .bazelrc that change where sources come from.
+# Each "<command[:config]> --<flag>=<value>" must be acknowledged here with
+# the reason, so a new registry, override or vendor directory fails this
+# check until someone looks at what it brings in.
+BAZELRC_SOURCE_FLAGS = ("registry", "override_repository", "override_module",
+                        "vendor_dir", "distdir")
+BAZELRC_ACKNOWLEDGED = {
+    "common --registry=https://bcr.bazel.build":
+        "the Bazel Central Registry",
+    "common --registry=https://raw.githubusercontent.com/envoyproxy/"
+    "bazel-registry/8ef390e133ec41491e397681c91c30e9cda1395a":
+        "Envoy's registry, pinned to the commit Envoy's own .bazelrc names",
+    "common:vendored --override_repository=+non_bcr_deps+cyclone="
+    "vendor/cyclone":
+        "the vendored copy of the listed cyclone git_repository",
+    "common:vendored --override_repository=+non_bcr_deps+aom_src=vendor/aom":
+        "the vendored copy of the listed aom git_repository",
+}
 
 
 def _literal_args(text, masked, span):
@@ -559,7 +665,8 @@ def declarations(texts):
             decls.append({
                 "kind": "bazel_dep" if func == "bazel_dep" else "repository",
                 "name": value, "where": line_of(m.start()),
-                "body": text[span[0]:span[1]]})
+                "rule": first.group(1) if func == "maybe" else func,
+                "path": path, "body": text[span[0]:span[1]]})
         # Every rule token must be one of the occurrences read above.
         for m in token_re.finditer(m_text):
             if re.match(r"\s*=(?!=)", m_text[m.end():]) and \
@@ -634,6 +741,200 @@ def declarations(texts):
     return decls, errors
 
 
+def _string_list(value):
+    """The strings of a literal string or a literal list of strings, or None
+    when the value is anything else (a variable, a concatenation, ...)."""
+    single = string_literal(value)
+    if single is not None:
+        return [single]
+    m = re.fullmatch(r"\[\s*(.*?)\s*,?\s*\]", value, re.S)
+    if not m:
+        return None
+    items = [string_literal(x.strip()) for x in m.group(1).split(",")
+             if x.strip()]
+    return None if None in items else items
+
+
+def check_override_sources(text, cpp_deps, pins):
+    """Errors for MODULE.bazel overrides that change where a module comes from.
+
+    An override with a source argument (OVERRIDE_SOURCE_KWARGS) must be in
+    OVERRIDE_SOURCES and fetch that dependency's pin from its repository; a
+    local_path_override must point inside the source tree. `text` is the
+    MODULE.bazel text, `pins` {dep: resolved version}.
+    """
+    errors = []
+    masked = mask(text)
+    deps = {d["name"]: d for d in cpp_deps}
+    for m in re.finditer(r"(?m)^(\w+_override)\s*\(", masked):
+        func = m.group(1)
+        line = f"MODULE.bazel:{text.count(chr(10), 0, m.start()) + 1}"
+        span = call_span(masked, m.end() - 1)
+        if span is None:
+            continue  # reported by declarations()
+        kwargs = top_level_kwargs(text, masked, *span)
+        module = string_literal(kwargs.get("module_name", ""))
+        key = f"{func} {module}"
+        if func == "local_path_override":
+            path = string_literal(kwargs.get("path", ""))
+            if path is None or os.path.isabs(path) or \
+                    ".." in path.replace("\\", "/").split("/"):
+                errors.append(f"{line}: {key} path must be a literal path "
+                              f"inside the source tree")
+            continue
+        sources = sorted(k for k in OVERRIDE_SOURCE_KWARGS if k in kwargs)
+        if not sources:
+            continue
+        dep_name = OVERRIDE_SOURCES.get(key)
+        if dep_name is None:
+            errors.append(
+                f"{line}: '{key}' changes where the module comes from "
+                f"({', '.join(sources)}), but is not in OVERRIDE_SOURCES in "
+                f"validate-deps.py, so the check cannot tell which listed "
+                f"dependency it fetches. Review it, then add it there.")
+            continue
+        dep, pin = deps.get(dep_name), pins.get(dep_name)
+        if dep is None or not pin:
+            errors.append(f"{line}: '{key}' names the CPP_DEPS dependency "
+                          f"'{dep_name}', which has no pin")
+            continue
+        prefix = f"https://github.com/{dep.get('repo')}/".lower()
+        bad = []
+        for kw in ("url", "urls"):
+            if kw not in kwargs:
+                continue
+            urls = _string_list(kwargs[kw])
+            if not urls:
+                bad.append(f"{kw} is not a literal string list")
+                continue
+            for url in urls:
+                if not url.lower().startswith(prefix) or pin not in url:
+                    bad.append(f"{kw} {url!r} is not {prefix}... at {pin}")
+        for kw in ("strip_prefix", "commit"):
+            if kw not in kwargs:
+                continue
+            value = string_literal(kwargs[kw])
+            if value is None or pin not in value or \
+                    (kw == "commit" and value != pin):
+                bad.append(f"{kw} {kwargs[kw]} does not carry the pin {pin}")
+        for kw in ("remote", "tag", "branch", "registry"):
+            if kw in kwargs:
+                bad.append(f"{kw} is not allowed (fetch the pinned archive)")
+        for b in bad:
+            errors.append(
+                f"{line}: '{key}' must fetch the pinned source of the "
+                f"CPP_DEPS dependency '{dep_name}': {b}. Move the pin and the "
+                f"override together.")
+    return errors
+
+
+def check_ctx_fetches(texts):
+    """Errors for repository-rule context calls that fetch or run something
+    (download, download_and_extract, execute, extract) in any scanned .bzl
+    file, unless CTX_ACKNOWLEDGED gives the reason. Also flags stale
+    acknowledgements."""
+    errors, seen = [], set()
+    for path, text in sorted(texts.items()):
+        masked = mask(text)
+        for m in CTX_FETCH_RE.finditer(masked):
+            method = m.group(1)
+            span = call_span(masked, m.end() - 1)
+            line = f"{path}:{text.count(chr(10), 0, m.start()) + 1}"
+            if span is None:
+                errors.append(f"{line}: unbalanced .{method}(")
+                continue
+            word = ""
+            if method == "execute":
+                first = re.match(r"\s*\[\s*(\"[^\"]*\"|'[^']*')",
+                                 text[span[0]:span[1]])
+                if not first:
+                    errors.append(
+                        f"{line}: .execute() whose command is not a list "
+                        f"starting with a string literal; the check cannot "
+                        f"tell what it runs")
+                    continue
+                word = string_literal(first.group(1))
+            key = f"{path} {method} {word}".rstrip()
+            seen.add(key)
+            if key not in CTX_ACKNOWLEDGED:
+                errors.append(
+                    f"{line}: '{key}' is not acknowledged: a repository rule "
+                    f"that downloads, extracts or runs something can bring in "
+                    f"code this check does not see. Review it, then add it to "
+                    f"CTX_ACKNOWLEDGED in validate-deps.py with the reason.")
+    for key in sorted(set(CTX_ACKNOWLEDGED) - seen):
+        errors.append(f"CTX_ACKNOWLEDGED entry '{key}' matches nothing in "
+                      f"the scanned .bzl files (stale). Prune it.")
+    return errors
+
+
+def load_bazelrc_texts(root=REPO_ROOT):
+    """{path: text} of every tracked .bazelrc file."""
+    try:
+        files = subprocess.run(
+            ["git", "-C", root, "ls-files", ".bazelrc", "*.bazelrc"],
+            capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        files = [f for f in os.listdir(root) if f.endswith(".bazelrc")]
+    texts = {}
+    for rel in sorted(set(files)):
+        with open(os.path.join(root, rel)) as f:
+            texts[rel] = f.read()
+    return texts
+
+
+def check_bazelrc(texts):
+    """Errors for .bazelrc flags that change where sources come from
+    (BAZELRC_SOURCE_FLAGS) and are not in BAZELRC_ACKNOWLEDGED; also flags
+    stale acknowledgements. `texts` is {path: text}."""
+    errors, seen = [], set()
+    flag_re = re.compile(r"^--(?:experimental_)?(" +
+                         "|".join(BAZELRC_SOURCE_FLAGS) + r")(?:=(.*))?$")
+    for path, text in sorted(texts.items()):
+        # A backslash continues a line; join it so a flag cannot hide on
+        # the next line (reported at the line the statement starts on).
+        logical, start, buf = [], 1, ""
+        for n, raw in enumerate(text.splitlines(), 1):
+            if not buf:
+                start = n
+            if raw.rstrip().endswith("\\"):
+                buf += raw.rstrip()[:-1] + " "
+                continue
+            logical.append((start, buf + raw))
+            buf = ""
+        if buf:
+            logical.append((start, buf))
+        for n, raw in logical:
+            line = raw.split("#", 1)[0].strip()
+            if not line:
+                continue
+            words = line.split()
+            command = words[0]
+            i = 1
+            while i < len(words):
+                m = flag_re.match(words[i])
+                if m:
+                    value = m.group(2)
+                    if value is None and i + 1 < len(words) and \
+                            not words[i + 1].startswith("--"):
+                        value = words[i + 1]
+                        i += 1
+                    key = f"{command} --{m.group(1)}={value or ''}"
+                    seen.add(key)
+                    if key not in BAZELRC_ACKNOWLEDGED:
+                        errors.append(
+                            f"{path}:{n}: '{key}' is not acknowledged: a "
+                            f"registry, repository override or vendor "
+                            f"directory changes where sources come from. "
+                            f"Review it, then add it to BAZELRC_ACKNOWLEDGED "
+                            f"in validate-deps.py with the reason.")
+                i += 1
+    for key in sorted(set(BAZELRC_ACKNOWLEDGED) - seen):
+        errors.append(f"BAZELRC_ACKNOWLEDGED entry '{key}' matches nothing in "
+                      f"the tracked .bazelrc files (stale). Prune it.")
+    return errors
+
+
 def load_not_bundled(path=CPE_MAP_PATH):
     """cpe-map.yaml `not_bundled:` -> {name: reason}."""
     out, inside = {}, False
@@ -659,7 +960,10 @@ def check_declared(decls, cpp_deps, not_bundled):
     constant as an identifier (never a bare version string, which another
     archive could contain); each entry may be claimed by one repository only.
     A repository named after an entry must also use that entry's pin (its
-    version constant or literal), unless NAMED_WITHOUT_PIN gives the reason.
+    version constant, or its literal inside a url, urls, strip_prefix, tag or
+    version argument), unless NAMED_WITHOUT_PIN gives the reason for that
+    name, rule and file. An entry marked "bazel": False may not be declared
+    as a repository at all.
     A bazel_dep is covered when the entry is named after it, resolves its
     version from it, or names it in `bazel_module`. A use_repo name must be a
     repository a scanned file declares, or be listed in not_bundled. Returns
@@ -675,6 +979,7 @@ def check_declared(decls, cpp_deps, not_bundled):
             if m:
                 module_names.setdefault(m, dep["name"])
     declared_repos = {d["name"] for d in decls if d["kind"] == "repository"}
+    exempted = set()
     claimed = {}
     seen = set()
     for d in decls:
@@ -698,16 +1003,27 @@ def check_declared(decls, cpp_deps, not_bundled):
                     f"which dependency it is.")
                 ok = False
                 continue
+        exempt = (name, d.get("rule"), d.get("path")) in NAMED_WITHOUT_PIN
+        if exempt:
+            exempted.add((name, d.get("rule"), d.get("path")))
+        dep = next((dep for dep in cpp_deps if dep["name"] == hit), {})
+        if kind != "use_repo" and hit and dep.get("bazel") is False:
+            err(f"{d['where']}: {kind} '{name}' declares the CPP_DEPS "
+                f"dependency '{hit}', which Bazel never fetches (it is built "
+                f"outside Bazel, from its own pin); the SBOM would describe "
+                f"a different source. Rename it and list it, or drop "
+                f"'bazel': False from the entry if Bazel now builds it.")
+            ok = False
+            continue
         if kind == "repository" and hit and hit == module_names.get(name) \
-                and name not in NAMED_WITHOUT_PIN:
+                and not exempt:
             # Named after a listed dependency: it must also carry that
             # dependency's pin, or any archive could take the name.
-            spec = next(dep["version"] for dep in cpp_deps
-                        if dep["name"] == hit)
+            spec = dep["version"]
             if "key" in spec:
                 carries = re.search(dict(keys)[hit], mask(d["body"]))
             elif "literal" in spec:
-                carries = spec["literal"] in d["body"]
+                carries = carries_literal(d["body"], spec["literal"])
             else:
                 carries = False  # a bazel_dep module, not a repository
             if not carries:
@@ -751,6 +1067,10 @@ def check_declared(decls, cpp_deps, not_bundled):
         elif not reason.strip():
             err(f"cpe-map.yaml not_bundled entry '{name}' has no reason.")
             ok = False
+    for key in sorted(set(NAMED_WITHOUT_PIN) - exempted):
+        err(f"NAMED_WITHOUT_PIN entry {key} matches no repository call "
+            f"(stale). Prune it.")
+        ok = False
     names = {d["name"] for d in decls}
     for name in sorted(set(not_bundled) - names):
         err(f"cpe-map.yaml not_bundled entry '{name}' matches no repository "
@@ -778,6 +1098,19 @@ def check_cpe_versions(cpp_deps, cpe_map, pins):
             err(f"cpe-map.yaml: {e}")
             ok = False
     return ok
+
+
+def check_removals_file(path=REMOVALS_PATH):
+    """The reviewed snapshot-removals file reads and every row is well-formed
+    (the same reader the pull-request snapshot check uses). Returns True if
+    it passes."""
+    try:
+        _, errors = check_snapshot_refresh.load_removals(path)
+    except (OSError, ValueError) as e:
+        errors = [f"{path}: {e}"]
+    for e in errors:
+        err(e)
+    return not errors
 
 
 def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
@@ -833,6 +1166,36 @@ def check_osv_ignores(osv_ignores, pins, cpe_map, snapshot_path):
                 f"{dep}'s pinned commit, NVD lists it under one of its "
                 f"aliases (so cve-ignore.yaml governs it), it is below the "
                 f"severity floor, or the upstream feed retires it. Prune it.")
+            ok = False
+    return ok
+
+
+def check_cpe_aliases(name, meta):
+    """cpe_aliases, when present, lists further well-formed CPE names of a dep
+    with a real cpe: each one is queried by cve_scan.py, kept in the snapshot
+    and carried in the SBOM. Returns True if it passes."""
+    raw = meta.get("cpe_aliases")
+    if raw is None:
+        return True
+    cpe = meta.get("cpe")
+    aliases = [a for a in re.split(r"[,\s]+", raw) if a]
+    if not aliases:
+        err(f"dependency '{name}' has an empty cpe_aliases; drop it or list "
+            f"the further `cpe:2.3:a:vendor:product` names.")
+        return False
+    if not cpe or cpe == "N/A":
+        err(f"dependency '{name}' has cpe_aliases without a real cpe; put the "
+            f"main name in cpe.")
+        return False
+    ok = True
+    for alias in aliases:
+        if not CPE_RE.match(alias):
+            err(f"dependency '{name}' has malformed cpe_aliases entry "
+                f"{alias!r} — expected `cpe:2.3:a:vendor:product`.")
+            ok = False
+        elif alias == cpe or aliases.count(alias) > 1:
+            err(f"dependency '{name}' lists {alias} twice in cpe and "
+                f"cpe_aliases.")
             ok = False
     return ok
 
@@ -920,6 +1283,8 @@ def main():
             err(f"dependency '{name}' has malformed cpe {cpe!r} — expected "
                 f"`cpe:2.3:a:vendor:product` (no version part) or \"N/A\".")
             ok = False
+        if not check_cpe_aliases(name, meta):
+            ok = False
 
         osv_git = meta.get("osv_git")
         osv_none = meta.get("osv_none")
@@ -980,6 +1345,17 @@ def main():
     if not check_declared(decls, _gen.CPP_DEPS, not_bundled):
         ok = False
 
+    # 1e. Nothing else changes where sources come from: an override fetches
+    #     a listed dependency's pin, a repository rule downloads or runs
+    #     nothing unacknowledged, and every .bazelrc registry, repository
+    #     override and vendor directory is acknowledged.
+    rc_texts = load_bazelrc_texts()
+    for e in (check_override_sources(texts.get("MODULE.bazel", ""),
+                                     _gen.CPP_DEPS, pins)
+              + check_ctx_fetches(texts) + check_bazelrc(rc_texts)):
+        err(f"dependency source: {e}")
+        ok = False
+
     # 2. No stale cpe-map entries for deps no longer declared.
     extra = set(cpe_map) - set(cpp_deps)
     if extra:
@@ -996,6 +1372,10 @@ def main():
     # 4. The same for osv-ignore.yaml (pin-exact, and not stale).
     osv_ignores = load_osv_ignores()
     if not check_osv_ignores(osv_ignores, pins, cpe_map, args.snapshot):
+        ok = False
+
+    # 5. The reviewed snapshot-removals file is well-formed.
+    if not check_removals_file():
         ok = False
 
     if ok:

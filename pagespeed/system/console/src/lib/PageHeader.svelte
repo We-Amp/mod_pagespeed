@@ -30,9 +30,14 @@
     updatedAt?: number | null;
     refresh?: RefreshControls;
     toolbar?: Snippet;
+    /**
+     * Keep the header, and so its toolbar, in view while a long page scrolls.
+     * Opt-in, and only on a desktop width: on a phone it would cover too much.
+     */
+    sticky?: boolean;
   }
 
-  let { title, subtitle, updatedAt = null, refresh, toolbar }: Props = $props();
+  let { title, subtitle, updatedAt = null, refresh, toolbar, sticky = false }: Props = $props();
 
   let busy = $state(false);
   // What the last refresh the viewer asked for came to; never a timer's.
@@ -73,7 +78,7 @@
   });
 </script>
 
-<header class="page-header">
+<header class="page-header" class:sticky>
   <div class="page-title">
     <h1>{title}</h1>
     {#if subtitle}<p class="page-subtitle">{subtitle}</p>{/if}
@@ -178,6 +183,18 @@
     .page-toolbar {
       margin-left: auto;
       justify-content: flex-end;
+    }
+    /* A sticky header sits under the top bar, over the page's content. */
+    .page-header.sticky {
+      position: sticky;
+      top: var(--ps-topbar-height);
+      z-index: 5;
+      background: var(--ps-bg);
+      padding-bottom: var(--ps-space-sm);
+    }
+    /* Keyboard focus and in-page jumps stop below the sticky header. */
+    :global(html:has(.page-header.sticky)) {
+      scroll-padding-top: calc(var(--ps-topbar-height) + 8rem);
     }
   }
 </style>

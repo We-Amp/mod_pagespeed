@@ -180,7 +180,12 @@ expect_bad bad-queue-guard-dispatch-step-extra-command 'queue-guard-reads-defaul
 expect_bad bad-queue-guard-steps-misordered 'queue-guard-reads-default-branch'
 # queue-route: fork pull requests in a merge group run on hosted runners.
 expect_good good-queue-route
+expect_good good-queue-route-merge-group
+expect_bad bad-queue-route-merge-group-bare 'neither a hosted label'
 expect_bad bad-queue-route-old-switch 'queue routing expression'
+# The long-job runner subset is not a pull request tier class.
+expect_bad bad-queue-route-fast-class 'pipeline-pr.yml may not use'
+expect_bad bad-queue-route-fast-class-fleet-only 'pipeline-pr.yml may not use'
 expect_bad bad-queue-route-no-needs 'does not list changes in its needs'
 expect_bad bad-queue-route-iis-old-route 'queue routing expression'
 expect_bad bad-queue-route-needs-prefix 'does not list changes in its needs'

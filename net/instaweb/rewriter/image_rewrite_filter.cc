@@ -28,10 +28,12 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -178,6 +180,69 @@ void SetDesiredDimensionsIfRequired(ImageDim* desired_dim,
   }
 }
 
+// True if a srcset value names any candidate by width ("480w").
+bool SrcSetHasWidthDescriptor(StringPiece srcset) {
+  std::vector<SrcSetSlotCollection::ImageCandidate> candidates;
+  SrcSetSlotCollection::ParseSrcSet(srcset, &candidates);
+  for (const auto& candidate : candidates) {
+    StringPieceVector tokens;
+    SplitStringPieceToVector(candidate.descriptor, " \t\n\r\f", &tokens,
+                             true /* omit_empty_strings */);
+    for (StringPiece token : tokens) {
+      if (token.size() > 1 && (token.back() == 'w' || token.back() == 'W')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Scales one displayed (CSS-pixel) dimension by density_percent, or returns
+// false if the result does not fit an int32.
+bool ScaleCssDimension(int32 css, int density_percent, int32* out) {
+  const int64 scaled = (static_cast<int64>(css) * density_percent + 50) / 100;
+  if (scaled <= 0 || scaled > std::numeric_limits<int32>::max()) {
+    return false;
+  }
+  *out = static_cast<int32>(scaled);
+  return true;
+}
+
+// Computes the size a high-density resize targets, from the displayed (CSS)
+// size css_dim (one axis may be unset), the target density in percent and the
+// original image size. The effective multiplier is
+//   max(1, min(density, image_width / css_width, image_height / css_height))
+// over the axes css_dim sets, so the target never asks for more pixels than
+// the original has on either axis. When the original is smaller than the
+// displayed size on some axis the multiplier is 1 and the target is css_dim
+// itself, exactly what is used without the density option (an aspect-ratio
+// mismatch between box and image is then handled as it always was).
+ImageDim DensityTargetDims(const ImageDim& css_dim, int density_percent,
+                           const ImageDim& image_dim) {
+  double scale = density_percent / 100.0;
+  if (css_dim.has_width() && css_dim.width() > 0) {
+    scale = std::min(scale,
+                     static_cast<double>(image_dim.width()) / css_dim.width());
+  }
+  if (css_dim.has_height() && css_dim.height() > 0) {
+    scale = std::min(
+        scale, static_cast<double>(image_dim.height()) / css_dim.height());
+  }
+  if (scale <= 1.0) {
+    return css_dim;
+  }
+  ImageDim target;
+  if (css_dim.has_width()) {
+    target.set_width(static_cast<int32>(std::min<int64>(
+        std::llround(css_dim.width() * scale), image_dim.width())));
+  }
+  if (css_dim.has_height()) {
+    target.set_height(static_cast<int32>(std::min<int64>(
+        std::llround(css_dim.height() * scale), image_dim.height())));
+  }
+  return target;
+}
+
 // Returns true if the low-res image can be inline-previewed.
 bool ShouldInlinePreview(const int64 low_res_size, const int64 full_res_size,
                          const RewriteOptions* options) {
@@ -203,6 +268,7 @@ const char* const kRelatedOptions[] = {
     RewriteOptions::kImageLimitResizeAreaPercent,
     RewriteOptions::kImagePreserveURLs,
     RewriteOptions::kImageRecompressionQuality,
+    RewriteOptions::kImageResizeTargetDensityPercent,
     RewriteOptions::kImageWebpRecompressionQuality,
     RewriteOptions::kImageWebpRecompressionQualityForSmallScreens,
     RewriteOptions::kImageWebpAnimatedRecompressionQuality,
@@ -499,6 +565,17 @@ class ImageRewriteFilter::Context : public SingleRewriteContext {
   // Implements FetchOutputVariesByRequest of RewriteContext.
   bool FetchOutputVariesByRequest() const override;
 
+  // An element sized for a higher density keys its result apart from one at
+  // the displayed size with the same URL size: the two can differ when the
+  // original is smaller than the URL asks for. Empty at 100, so keys are
+  // unchanged by default.
+  GoogleString CacheKeySuffix() const override {
+    if (density_percent_ > 100) {
+      return StrCat("d", density_percent_);
+    }
+    return SingleRewriteContext::CacheKeySuffix();
+  }
+
   void FixFetchFallbackHeaders(const CachedResult& cached_result,
                                ResponseHeaders* headers) override {
     AddLinkRelCanonicalForFallbackHeaders(headers);
@@ -521,6 +598,13 @@ class ImageRewriteFilter::Context : public SingleRewriteContext {
   const int html_index_;
   bool in_noscript_element_;
   bool is_resized_using_rendered_dimensions_;
+  // Set only for an image rewritten from an HTML attribute whose URL asks for
+  // a high-density size (density_percent_ > 100): the displayed size the
+  // multiplier was applied to. The rewrite then lowers the URL's size to what
+  // the original can supply (DensityTargetDims). A fetch of a .pagespeed. URL
+  // never sets it and uses the URL's size as it is.
+  int density_percent_ = 100;
+  ImageDim css_dims_;
 
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
@@ -1461,6 +1545,27 @@ RewriteResult ImageRewriteFilter::RewriteLoadedResourceImpl(
   Timer* timer = server_context()->timer();
   int64 rewrite_time_start_ms = GetCurrentCpuTimeMs(timer);
   CachedResult* cached = result->EnsureCachedResultCreated();
+
+  // A high-density target chosen from the HTML never upscales: lower it to
+  // what the original can supply, and name the output by the size it really
+  // has, so that a later fetch of that URL makes the same bytes.
+  if (rewrite_context->density_percent_ > 100 &&
+      resource_context.has_desired_image_dims()) {
+    const ImageDim target =
+        DensityTargetDims(rewrite_context->css_dims_,
+                          rewrite_context->density_percent_, image_dim);
+    const ImageDim& url_dims = resource_context.desired_image_dims();
+    if (target.has_width() != url_dims.has_width() ||
+        target.has_height() != url_dims.has_height() ||
+        target.width() != url_dims.width() ||
+        target.height() != url_dims.height()) {
+      *resource_context.mutable_desired_image_dims() = target;
+      GoogleString name;
+      encoder_.Encode(urls, &resource_context, &name);
+      result->mutable_full_name()->set_name(name);
+    }
+  }
+
   is_resized = ResizeImageIfNecessary(rewrite_context, input_resource->url(),
                                       &resource_context, image.get(), cached);
 
@@ -1826,6 +1931,8 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
       std::make_unique<ResourceContext>();
   const RewriteOptions* options = driver()->options();
   bool is_resized_using_rendered_dimensions = false;
+  int density_percent = 100;
+  ImageDim css_dims;
 
   // In case of RewriteOptions::image_preserve_urls() we do not want to use
   // image dimension information from HTML/CSS.
@@ -1840,6 +1947,30 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
       // This is either a beacon image, or an attempt to prefetch.  Drop the
       // desired dimensions so that the image is not resized.
       resource_context->clear_desired_image_dims();
+    } else {
+      density_percent =
+          TargetDensityPercent(element, is_resized_using_rendered_dimensions);
+      if (density_percent == 0) {
+        // The author's srcset already serves each screen density; keep the
+        // fallback src at its own size and only recompress it.
+        resource_context->clear_desired_image_dims();
+      } else if (density_percent > 100) {
+        css_dims = *desired_dim;
+        int32 scaled;
+        bool fits = true;
+        if (css_dims.has_width()) {
+          fits = ScaleCssDimension(css_dims.width(), density_percent, &scaled);
+          if (fits) desired_dim->set_width(scaled);
+        }
+        if (fits && css_dims.has_height()) {
+          fits = ScaleCssDimension(css_dims.height(), density_percent, &scaled);
+          if (fits) desired_dim->set_height(scaled);
+        }
+        if (!fits) {
+          *desired_dim = css_dims;
+          density_percent = 100;
+        }
+      }
     }
   }
   StringPiece url(src->DecodedValueOrNull());
@@ -1858,6 +1989,10 @@ void ImageRewriteFilter::BeginRewriteImageUrl(HtmlElement* element,
                   Context::Place::kHtmlAttr, image_counter_++,
                   IsInsideSometimesLiteralElement(element),
                   is_resized_using_rendered_dimensions);
+  if (density_percent > 100) {
+    context->density_percent_ = density_percent;
+    context->css_dims_ = css_dims;
+  }
   ResourceSlotPtr slot(driver()->GetSlot(input_resource, element, src));
   context->AddSlot(slot);
 
@@ -2277,6 +2412,47 @@ bool ImageRewriteFilter::ParseDimensionAttribute(const char* position,
   // 14) return result as length.
   *value = static_cast<int>(result);
   return true;
+}
+
+int ImageRewriteFilter::TargetDensityPercent(
+    HtmlElement* element, bool is_resized_using_rendered_dimensions) {
+  // Configuration rejects values outside [100,300].
+  const int configured =
+      driver()->options()->image_resize_target_density_percent();
+  if (configured <= 100) {
+    // Sizing to the displayed size, exactly as without this option.
+    return 100;
+  }
+  // Images that responsive_images gives a srcset of densities (the original
+  // and its virtual copies, all marked) are sized per density already.
+  if (element->FindAttribute(HtmlName::kDataPagespeedResponsiveTemp) !=
+      nullptr) {
+    return 100;
+  }
+  // A size measured in the browser for an element without any size of its
+  // own: the image's resized size may be written back into the element by
+  // insert_image_dimensions, so it must stay the displayed size.
+  if (is_resized_using_rendered_dimensions && !HasAnyDimensions(element)) {
+    return 100;
+  }
+  const HtmlElement::Attribute* srcset =
+      element->FindAttribute(HtmlName::kSrcset);
+  if (srcset == nullptr) {
+    srcset = element->FindAttribute(HtmlName::kDataSrcset);
+  }
+  const char* srcset_value =
+      srcset == nullptr ? nullptr : srcset->DecodedValueOrNull();
+  // With width candidates (or sizes), the browser picks from the srcset and
+  // src is only a fallback: do not resize it at all.
+  if (element->FindAttribute("sizes") != nullptr ||
+      (srcset_value != nullptr && SrcSetHasWidthDescriptor(srcset_value))) {
+    return 0;
+  }
+  // With density candidates, src is the 1x candidate.
+  if (srcset != nullptr) {
+    return 100;
+  }
+  return configured;
 }
 
 void ImageRewriteFilter::GetDimensions(

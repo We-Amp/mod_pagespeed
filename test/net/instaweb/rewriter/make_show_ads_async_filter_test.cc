@@ -586,5 +586,23 @@ TEST_F(MakeShowAdsAsyncFilterTest, ShowAdsNoParent) {
   CheckStatForShowAds(1);
 }
 
+// A show_ads.js script whose text passes the 10 MB token limit is closed
+// before that text, which is passed through with its end tag. It is not
+// replaced, which would leave that text as page content.
+TEST_F(MakeShowAdsAsyncFilterTest, HugeShowAdsApiCallIsNotReplaced) {
+  GoogleString api_call =
+      "<script type=\"text/javascript\" "
+      "src=\"http://pagead2.googlesyndication.com/pagead/show_ads.js\">"
+      "var a = \"";
+  api_call.append(10 * 1024 * 1024 + 2, 'A');
+  api_call += "\";</script>";
+  Parse(
+      test_info_->name(),
+      GetPage(StrCat(GetShowAdsDataSnippetWithContent(GetShowAdsDataContent1()),
+                     api_call)));
+  EXPECT_NE(GoogleString::npos, output_buffer_.find(api_call));
+  EXPECT_EQ(0, GetStatShowAdsapiReplaced());
+}
+
 }  // namespace
 }  // namespace net_instaweb
