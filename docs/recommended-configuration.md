@@ -14,13 +14,65 @@ for module installation on each platform.
 
 - **`PurgeMethod`.** On Apache and nginx, when `EnableCachePurge` is on and
   `PurgeMethod` names a request method (for example `PURGE`), the module
-  answers every request that uses that method as a cache purge, ahead of the
-  admin access options (`StrictAdminAccess`, the per-handler access
-  settings). On IIS the purge verb follows `InfoUrlsLocalOnly`, and a purge
-  it refuses is answered `403` instead of being passed on to the site; Envoy
-  has no `PurgeMethod`. A URL ending in `*` purges the whole cache. Restrict the verb
-  at the web server, for example with `<LimitExcept>` or `Require` in Apache,
-  or `limit_except` in nginx, so only the hosts that should purge can send it.
+  answers every request that uses that method as a cache purge. The purge
+  method is not covered by the admin access settings (`StrictAdminAccess`
+  and the `AdminDomains`, `GlobalAdminDomains`, `StatisticsDomains`,
+  `GlobalStatisticsDomains`, `MessagesDomains` and `ConsoleDomains`
+  options), so restrict it with web server rules, as in the examples below.
+  A URL ending in `*` purges the whole cache, which the virtual hosts that
+  share it all use. On IIS the purge verb follows `InfoUrlsLocalOnly`, and a
+  purge it refuses is answered `403` instead of being passed on to the site;
+  Envoy has no `PurgeMethod`.
+
+  Apache: refuse the purge method from every address except the ones that
+  should send it. Use the method name you set with `PurgeMethod`. The
+  `<If>` section applies only to that method, so the access rules for every
+  other request stay as they are.
+
+  ```apache
+  ModPagespeedEnableCachePurge on
+  ModPagespeedPurgeMethod PURGE
+
+  <If "%{REQUEST_METHOD} == 'PURGE' && ! -R '127.0.0.1' && ! -R '::1'">
+      Require all denied
+  </If>
+  ```
+
+  Add the address ranges of your own purge clients to the `-R` tests, for
+  example `&& ! -R '10.0.0.0/8'`. The `<If>` section can go in the server
+  or virtual host configuration.
+
+  nginx: put the check at server level, so that it applies whichever
+  `location` a purge request lands in (a `limit_except` block would have to
+  be repeated in every location). The module answers a purge after nginx's
+  access phase (nginx 1.13.4 or later). Use the method name you set with
+  `PurgeMethod`.
+
+  ```nginx
+  pagespeed EnableCachePurge on;
+  pagespeed PurgeMethod PURGE;
+
+  # In the http block: the addresses allowed to purge.
+  geo $purge_client {
+      default 0;
+      127.0.0.1 1;
+      ::1 1;
+      10.0.0.0/8 1;
+  }
+  map "$request_method:$purge_client" $purge_refused {
+      default 0;
+      "PURGE:0" 1;
+  }
+
+  # In the server block:
+  if ($purge_refused) {
+      return 403;
+  }
+  ```
+
+  The `geo` and `map` blocks go in the `http` block and the `if` in the
+  `server` block. Requests with other methods are not affected.
+
 - **Expensive console reads.** The graphs and console JSON, the configuration
   dump, the plain message history, cache lookups and the whole-server cache
   listing run one at a time per kind per virtual host in each server process.

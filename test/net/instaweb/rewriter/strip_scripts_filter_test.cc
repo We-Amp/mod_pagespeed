@@ -68,4 +68,18 @@ TEST_F(StripScriptsFilterTest, KeepScriptInsideSometimesLiteralElement) {
   }
 }
 
+// A script whose text passes the 10 MB token limit is closed before that
+// text, which is passed through with its end tag; the script is kept, so its
+// text is not served as page content.
+TEST_F(StripScriptsFilterTest, KeepHugeScriptWithItsText) {
+  GoogleString rest = "<script>var a = \"";
+  rest.append(10 * 1024 * 1024 + 2, 'A');
+  rest += "\";</script><script>y</script></body>";
+  // The test base wraps the input in <html>, so the output starts with it.
+  Parse("huge_script", StrCat("<head><script>x</script></head><body>", rest));
+  const GoogleString expected =
+      StrCat("<html>\n<head></head><body>", rest, "</html>");
+  EXPECT_TRUE(expected == output_buffer_) << output_buffer_.substr(0, 200);
+}
+
 }  // namespace net_instaweb

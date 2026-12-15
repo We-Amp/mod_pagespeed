@@ -665,6 +665,20 @@ pagespeed_cc_test(
     ],
 )
 
+# The worker notifications the in-place serve sends: the origin-refreshed
+# sentinel on an age-expired fall-through, before the re-record, and the
+# fallback re-notify after a served fallback hit, on no other outcome. Reads
+# the port source as data, so it builds and runs on every platform.
+pagespeed_cc_test(
+    name = "iis_daemon_serve_notify_pin_test",
+    srcs = ["iis_daemon_serve_notify_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The experiment arm a request is assigned to is handed to every later options
 # clone of the same request. Windows-only: depends on iis_module.
 pagespeed_cc_test(

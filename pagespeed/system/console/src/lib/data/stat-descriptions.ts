@@ -82,6 +82,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Refused before any read (C API 1.15): the request carried Authorization, Proxy-Authorization or a signed-in user. Counted at the store and at each lookup the cache makes (Markdown requests; with serve-cached-html, HTML ones too).",
   daemon_html_refused_path:
     "Refused (C API 1.15): the request path has a form the cache does not key, such as a parameter, an encoded slash or a dot segment.",
+  daemon_html_refused_rule_off:
+    "Stores refused because a DaemonHtmlCachePolicy off rule covers the path. Counted in every mode, report-only included.",
+  daemon_html_refused_rule_noncanonical:
+    "Stores refused because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form (an encoded byte, a dot segment or an empty segment), so no rule could be trusted to match it.",
   daemon_html_refused_cookie_echo:
     "Refusals (C API 1.15): the page repeats the value of an ignore-listed cookie. Counted in every mode, report-only included.",
   daemon_html_refused_set_cookie:
@@ -139,6 +143,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Removal calls that succeeded: purges, lost purge races and refusal removals together.",
   daemon_html_removed_on_refusal:
     "Stored copies removed because the origin now answers with a response the policy refuses. Counted as removed too, unless the copy was already gone.",
+  daemon_html_removed_rule_off:
+    "Stored copies removed because a DaemonHtmlCachePolicy off rule now covers their path, at the first plain request for each. Counted as removed too.",
+  daemon_html_rule_positive_ignored:
+    "Responses whose path a DaemonHtmlCachePolicy rule with grace= or scope= matched, but which hold a semicolon or a backslash, so the virtual host's grace and scope applied instead. An off rule still applies to such paths.",
   daemon_html_restore_skipped:
     "Stores skipped because the entry already held the same body with the same freshness.",
   daemon_html_epoch_read_failed:
@@ -254,6 +262,10 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Requests whose stored page could have been answered but went to the origin, because the module's HTML rewriter is not in the request's filter chain under its own name (Apache).",
   daemon_html_fallthrough_path:
     "Requests that fell through to the origin page because of the request path's form, or the stored page's.",
+  daemon_html_fallthrough_rule_off:
+    "Requests not looked up because a DaemonHtmlCachePolicy off rule covers the path (Markdown and HTML requests).",
+  daemon_html_fallthrough_rule_noncanonical:
+    "Requests not looked up because, with DaemonHtmlCachePolicy rules configured, the path is not in canonical form.",
   daemon_html_would_fallthrough_fresh:
     "Shadow sample: sampled requests that would have fallen through to the origin page for the reason fresh, had the scope admitted them. Nothing was served because of it.",
   daemon_html_would_fallthrough_mode:

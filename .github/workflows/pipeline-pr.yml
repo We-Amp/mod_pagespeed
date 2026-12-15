@@ -366,6 +366,13 @@ jobs:
           bash tools/ci/release_sha256sums.sh --self-test
           bash tools/ci/release_highlights.sh --self-test
 
+      - name: Lint scope - self-tests
+        if: ${{ !cancelled() }}
+        run: |
+          bash tools/ci/test_lint_scope_expand.sh
+          bash tools/ci/test_lint_select_scope.sh
+          bash tools/ci/test_lint_format_select.sh
+
       - name: Optimizer pin pair guard - self-test
         if: ${{ !cancelled() }}
         run: python3 tools/ci/check_optimizer_pin_pair.py --self-test
@@ -735,6 +742,7 @@ jobs:
           if [ -n "${VEX_PATH}" ]; then
             vex_args=(--vex "${VEX_PATH}")
           fi
+          python3 tools/ci/apply-vex.py --self-test
           python3 tools/ci/apply-vex.py --grype grype-results.json \
             "${vex_args[@]}" --fail-on medium
 
@@ -1077,6 +1085,7 @@ jobs:
   cpp-cve-snapshot-scan:
     permissions:
       contents: read
+      pull-requests: read
     name: CVE scan vs committed snapshot (per-PR, offline)
     needs: changes
     if: ${{ needs.changes.outputs.cve == 'true' }}
@@ -1084,7 +1093,56 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # fetch-depth: 2 so a pull request's merge commit has its base parent.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      # A pull request that changes the committed snapshot may not drop an
+      # entry its base has: check_snapshot_refresh.py --pr applies the daily
+      # refresh's no-loss rules (every CPE, CVE id, OSV feed entry and OSV
+      # pin record) without the age limit on the stamp. A reviewed removal
+      # (NVD moved a CVE off a CPE) passes only when every dropped item is
+      # listed in tools/dependency/nvd-snapshot-removals.json for the new
+      # snapshot's date (exit 3) AND the pull request carries the label
+      # nvd-snapshot-removal-reviewed. Neither waives an unlisted drop or a
+      # malformed, oversized or otherwise rejected snapshot (exit 1).
+      - name: Snapshot change drops no entry
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          snap=tools/dependency/nvd-snapshot.json
+          if ! git rev-parse -q --verify 'HEAD^2' > /dev/null; then
+            echo "::error::expected the pull request's merge commit at HEAD"
+            exit 1
+          fi
+          if git diff --quiet 'HEAD^1' HEAD -- "${snap}"; then
+            echo "This pull request does not change ${snap}."
+            exit 0
+          fi
+          git show "HEAD^1:${snap}" > "${RUNNER_TEMP}/base-snapshot.json"
+          rc=0
+          python3 -I tools/dependency/check_snapshot_refresh.py --pr \
+            --max-bytes 1500000 \
+            --removals tools/dependency/nvd-snapshot-removals.json \
+            "${snap}" "${RUNNER_TEMP}/base-snapshot.json" || rc=$?
+          if [ "${rc}" -eq 0 ]; then
+            exit 0
+          fi
+          if [ "${rc}" -ne 3 ]; then
+            echo "::error::${snap} is rejected (listed above). A drop passes only when every dropped item is listed in tools/dependency/nvd-snapshot-removals.json for this snapshot's date and the pull request carries the nvd-snapshot-removal-reviewed label; nothing else can be waived."
+            exit 1
+          fi
+          labels="$(gh api "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name')"
+          if grep -qx 'nvd-snapshot-removal-reviewed' <<< "${labels}"; then
+            echo "::warning::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json; passing on the nvd-snapshot-removal-reviewed label"
+            exit 0
+          fi
+          echo "::error::${snap} drops entries its base has (listed above), each listed in tools/dependency/nvd-snapshot-removals.json. A reviewer adds the label nvd-snapshot-removal-reviewed after checking them; then re-run this job."
+          exit 1
       - name: Scan vendored C/C++ deps against the committed snapshot
         env:
           FAIL_ON: medium
@@ -1227,6 +1285,29 @@ jobs:
           fi
           bazel --version
           bash tools/ci/check-bazel-version.sh
+      # Keep the module archives between runs so a transient download error
+      # does not fail the check. Every archive is verified against the
+      # integrity hash in the lock or the registry, so a stale or poisoned
+      # entry fails closed; a pull request's cache cannot write to the default
+      # branch's scope.
+      - name: Restore the Bazel repository cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/bazel-repo-lockcheck
+          key: bzlmod-repo-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock') }}
+          restore-keys: |
+            bzlmod-repo-${{ runner.os }}-
+      # The home bazelrc is read after the workspace one, so every bazel
+      # command in this job uses the cached directory. Bazel 9 turns the repo
+      # contents cache on by default, under --repository_cache; keep it off so
+      # the cached directory holds only hash-verified archives (a no-op on
+      # 8.8.1, where it is off by default).
+      - name: Point Bazel at the repository cache
+        run: |
+          {
+            echo "common --repository_cache=${HOME}/.cache/bazel-repo-lockcheck"
+            echo "common --repo_contents_cache="
+          } >> "${HOME}/.bazelrc"
       # Resolve the module graph in update mode, then fail if that changed the
       # committed lock. The regenerated lock is uploaded so it can be committed
       # without a local Bazel.
@@ -1320,7 +1401,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.fleet == 'true' }}
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 45
     outputs:
       short_sha: ${{ steps.stamp.outputs.short_sha }}
@@ -1361,14 +1442,18 @@ jobs:
           bazel --version
           bash tools/ci/check-bazel-version.sh
 
-      # Cache channel (hosted, or a fleet runner without hub configuration):
-      # vendor/ rides actions/cache between jobs, keyed on the dependency
-      # manifest so a dependency bump re-vendors exactly once.
-      - name: Restore vendored dependencies (cache channel)
-        if: steps.renv.outputs.channel == 'cache'
+      # Every channel saves vendor/ to actions/cache when the key is missing, so a
+      # job on a hosted runner can restore it even when the hub channel carries
+      # the tree to the build runners. The hub channel only looks the key up
+      # (nothing is downloaded) and always vendors fresh.
+      # vendor/ is keyed on the dependency manifest, so a dependency bump re-vendors exactly once.
+      - name: Vendored-tree cache (restore; look up only on the hub channel)
         id: vendor-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # On the hub channel nothing is downloaded: the tree is vendored
+          # fresh and the post step saves it only when the key is missing.
+          lookup-only: ${{ steps.renv.outputs.channel == 'hub' }}
           path: vendor
           key: mps-vendor-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelversion', 'bazel/**', 'third_party/**', 'tools/vendor-deps.sh') }}
           restore-keys: |
@@ -1379,7 +1464,7 @@ jobs:
       # below (scoped to this step through the environment) sends it over
       # https and no credential of any kind is needed.
       - name: Vendor all dependencies
-        if: steps.vendor-cache.outputs.cache-hit != 'true'
+        if: steps.vendor-cache.outputs.cache-hit != 'true' || steps.renv.outputs.channel == 'hub'
         env:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://github.com/.insteadOf
@@ -1512,7 +1597,7 @@ jobs:
     name: Linux Build
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -1717,7 +1802,7 @@ jobs:
     # the build instead of after it. Both read the same remote cache.
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -1945,7 +2030,7 @@ jobs:
     # Like linux-unit-tests, it builds its own test tree beside the build.
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2167,7 +2252,7 @@ jobs:
     name: Lint (clang-tidy + clang-format)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2181,8 +2266,49 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Decide WHAT this run lints (tools/ci/lint-select-scope.sh; self-tested
+      # by tools/ci/test_lint_select_scope.sh). This runs first so that a pull
+      # request with no C/C++ change skips the vendor extract, the image, the
+      # Bazel cache and both containers and still reports success.
+      #   clang-tidy:
+      #   * push to the default branch         -> none   (the whole-tree sweep belongs to the nightly tier;
+      #                                                   clang-format still runs)
+      #   * workflow_dispatch                  -> full   (manual escape hatch)
+      #   * PR or merge group touching the lint config, or a diff that
+      #     cannot be computed                 -> full   (see LINT_TRIGGER_PATHS in the script)
+      #   * PR or merge group touching .cc and/or a header -> scoped (the changed .cc files plus every
+      #                                          .cc that directly includes a changed header;
+      #                                          tools/ci/lint-scope-expand.sh)
+      #   * touching neither .cc nor a header  -> none
+      #   clang-format: the changed C/C++ files on a pull request or merge group; the whole tree on a
+      #   push, a dispatch, a .clang-format change or an uncomputable diff.
+      # A merge group diffs against the group's base commit, so it lints the
+      # same files the pull request did; the whole-tree lint runs in the nightly.
+      - name: Compute lint scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          CHANGED="${RUNNER_TEMP}/lint-changed.txt"
+          : > "${CHANGED}"
+          DIFF_RC=0
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
+            if [ -z "${BASE}" ]; then
+              # An empty base would diff to nothing and read as "nothing to
+              # lint": fail closed to the whole tree instead.
+              DIFF_RC=1
+            else
+              set +e
+              git diff --no-renames --name-status "${BASE}...HEAD" > "${CHANGED}"
+              DIFF_RC=$?
+              set -e
+            fi
+          fi
+          bash tools/ci/lint-select-scope.sh "${GITHUB_EVENT_NAME}" "${CHANGED}" "${DIFF_RC}" \
+            "${GITHUB_WORKSPACE}/.lint-files.txt" "${GITHUB_WORKSPACE}/.lint-headers.txt" \
+            "${GITHUB_WORKSPACE}/.lint-format-files.txt" "${BASE}" >> "${GITHUB_ENV}"
+
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' && env.LINT_MODE != 'none'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2194,7 +2320,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && env.LINT_MODE != 'none'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2203,7 +2329,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && env.LINT_MODE != 'none'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2212,6 +2338,7 @@ jobs:
           }
 
       - name: Ensure the dev image
+        if: env.LINT_NOTHING != 'true'
         run: |
           # Content-hashed tag and a per-host flock around the build
           # (tools/ci/ensure-dev-image.sh). On a hosted runner this builds
@@ -2224,6 +2351,7 @@ jobs:
       # one. The name is suffixed per runner instance (two instances can
       # share one host's home) and is never logged.
       - name: Prepare the per-runner Bazel cache directory
+        if: env.LINT_MODE != 'none'
         run: |
           RUNNER_TAG="${RUNNER_NAME//[^A-Za-z0-9_.-]/_}"
           CACHE_ROOT="${HOME}/.cache/mps-bazel${RUNNER_TAG:+-${RUNNER_TAG}}"
@@ -2233,52 +2361,8 @@ jobs:
           bash "${GITHUB_WORKSPACE}/tools/ci/prune-bazel-disk-cache.sh" "${CACHE_ROOT}/disk" 7d 12G || true
           echo "BAZEL_CACHE_DIR=${CACHE_ROOT}" >> "$GITHUB_ENV"
 
-      # Decide WHICH translation units clang-tidy lints this run:
-      #   * workflow_dispatch                  -> full   (manual escape hatch)
-      #   * PR touching .cc and/or a header    -> scoped (changed .cc + every TU
-      #                                                   that transitively includes
-      #                                                   a changed header)
-      #   * PR touching the lint config itself -> full   (.clang-tidy, lint-scope-expand.sh,
-      #                                                   gen_compilation_database.py; the image recipes
-      #                                                   no longer force it, see the grep below)
-      #   * PR touching neither .cc nor a hdr  -> none   (clang-tidy skipped; clang-format still runs)
-      #   * push to the default branch         -> none   (the whole-tree sweep belongs to the nightly tier)
-      # tools/ci/lint-scope-expand.sh resolves the include graph for the
-      # scoped mode.
-      - name: Compute lint scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-        run: |
-          MODE=none
-          CC_LIST="${GITHUB_WORKSPACE}/.lint-files.txt"
-          HDR_LIST="${GITHUB_WORKSPACE}/.lint-headers.txt"
-          : > "$CC_LIST"
-          : > "$HDR_LIST"
-          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            MODE=full
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME}" = "merge_group" ]; then
-            CHANGED="${RUNNER_TEMP}/lint-changed.txt"
-            # Deleted files are not lintable.
-            git diff --name-only --diff-filter=d "${BASE}...HEAD" > "${CHANGED}"
-            grep -E '^(base|pagespeed|net)/.*\.cc$' "${CHANGED}" > "$CC_LIST" || true
-            grep -E '^(base|pagespeed|net)/.*\.(h|hpp)$' "${CHANGED}" > "$HDR_LIST" || true
-            # A change to the lint's own configuration can move findings in
-            # every translation unit, so the run lints the whole tree, not
-            # only the diff's translation units. The dev image recipes are
-            # deliberately not on the list: a full lint runs for well over
-            # an hour, which a hosted dependency-update pull request for the
-            # images cannot afford inside the job timeout, and the nightly
-            # full-tree lint is the backstop for image changes.
-            if grep -qxF -e '.clang-tidy' \
-               -e 'tools/ci/lint-scope-expand.sh' -e 'tools/gen_compilation_database.py' \
-               "${CHANGED}"; then
-              MODE=full
-            elif [ -s "$CC_LIST" ] || [ -s "$HDR_LIST" ]; then MODE=scoped; fi
-          fi
-          echo "LINT_MODE=${MODE}" >> "$GITHUB_ENV"
-          echo "lint scope: mode=${MODE}, changed .cc=$(wc -l < "$CC_LIST" | tr -d ' '), changed headers=$(wc -l < "$HDR_LIST" | tr -d ' ')"
-
       - name: clang-tidy (compdb + lint in one container)
+        if: env.LINT_NOTHING != 'true' && env.LINT_MODE != 'none'
         run: |
           # compdb generation and clang-tidy MUST run in the same container:
           # compile_commands.json contains absolute paths to the Bazel
@@ -2383,6 +2467,7 @@ jobs:
             '
 
       - name: clang-format check
+        if: env.LINT_NOTHING != 'true'
         run: |
           docker run --rm --init \
             --user "$(id -u):$(id -g)" \
@@ -2390,17 +2475,17 @@ jobs:
             -e PATH=/opt/llvm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
             -v "${GITHUB_WORKSPACE}:/workspace" \
             -w /workspace \
+            -e FORMAT_MODE="${FORMAT_MODE:-full}" \
             "${DOCKER_IMAGE}" \
             bash -c '
               set -o pipefail
-              # Skip generated files: they carry a GENERATED banner and follow
-              # the canonical source style. net/instaweb/rewriter/generated/
-              # is data2c output, regenerated wholesale, never hand-formatted.
-              find pagespeed net -type f \
-                \( -name "*.cc" -o -name "*.cpp" -o -name "*.h" -o -name "*.hpp" \) \
-                -not -path "pagespeed/iis/*" \
-                -not -path "net/instaweb/rewriter/generated/*" \
-                | xargs -r sh -c "grep -L \"DO NOT EDIT BY HAND\" \"\$@\" || [ \$? -eq 1 ]" sh \
+              # The file selection (exclusions, generated-file skip, and on a
+              # pull request the narrowing to .lint-format-files.txt from the
+              # "Compute lint scope" step) lives in tools/ci/lint-format-select.sh,
+              # which is tested without Docker (test_lint_format_select.sh).
+              # An empty list selects nothing; xargs -r then runs no
+              # clang-format. A missing list fails the step.
+              bash tools/ci/lint-format-select.sh \
                 | xargs -r clang-format-20 --dry-run --Werror
             '
 
@@ -2420,7 +2505,7 @@ jobs:
     name: JS Minify Corpus
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2433,7 +2518,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2445,7 +2530,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2454,7 +2539,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2595,7 +2680,7 @@ jobs:
     name: HTML Parse Corpus Goldens
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2608,7 +2693,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Restore vendored dependencies (cache channel)
-        if: needs.vendor.outputs.channel == 'cache'
+        if: needs.vendor.outputs.channel == 'cache' || runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: vendor
@@ -2620,7 +2705,7 @@ jobs:
       # verified below). Integrity-checked with a hub fallback
       # (tools/ci/extract-vendor-tarball.sh).
       - name: Extract the vendored workspace (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           args=(--sha "${{ needs.vendor.outputs.short_sha }}" --dest "${GITHUB_WORKSPACE}" --prefix mod_pagespeed)
           if [ -n "${CI_VENDOR_DIR:-}" ]; then
@@ -2629,7 +2714,7 @@ jobs:
           bash tools/ci/extract-vendor-tarball.sh "${args[@]}"
 
       - name: Verify GIT_COMMIT stamp (hub channel)
-        if: needs.vendor.outputs.channel == 'hub'
+        if: needs.vendor.outputs.channel == 'hub' && runner.environment != 'github-hosted'
         run: |
           STAMPED="$(tr -d '[:space:]' < "${GITHUB_WORKSPACE}/GIT_COMMIT" 2>/dev/null || true)"
           [ "${STAMPED}" = "${GITHUB_SHA}" ] || {
@@ -2713,7 +2798,7 @@ jobs:
     name: pagespeed lint (release build)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 45
     env:
       DEV_IMAGE: pagespeed1.1-dev:ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
@@ -2854,7 +2939,7 @@ jobs:
     name: Fuzz smoke (deterministic replay plus 60s libFuzzer)
     needs: [changes, vendor]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
-    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || 'fleet-heavy' }}
+    runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     if: ${{ needs.changes.outputs.fuzz == 'true' }}
     timeout-minutes: 90
     env:
@@ -2961,6 +3046,7 @@ jobs:
                 //pagespeed/kernel/html:html_fuzz \
                 //pagespeed/kernel/packs:pack_loader_fuzz \
                 //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+                //pagespeed/system:daemon_html_path_rules_fuzz \
                 //pagespeed/kernel/js:js_minify_fuzz
               B=/workspace/.fuzz-bin
               mkdir -p "$B"
@@ -2968,6 +3054,7 @@ jobs:
               cp -L bazel-bin/pagespeed/kernel/html/html_fuzz "$B/html_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "$B/pack_loader_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "$B/rule_pack_filter_fuzz_replay"
+              cp -L bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "$B/path_rules_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/js/js_minify_fuzz "$B/js_fuzz_replay"
               # The deterministic corpus test: the ASan regression floor.
               bazel --output_user_root=/tmp/bazel-out test ${BAZEL_CONFIG} --config=clang-asan -c opt \
@@ -3018,6 +3105,7 @@ jobs:
               "$B/pack_loader_fuzz_replay" tools/pack-loader-corpus/seeds/* \
                 test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json
               "$B/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
+              "$B/path_rules_fuzz_replay" tools/path-rules-corpus/seeds/*
               python3 tools/js-minify-corpus/generate_synthetic.py \
                 --seed 20260721 --dest "$T/js-synthetic" --shapes 128 --execs 128
               "$B/js_fuzz_replay" --dump_corpus="$T/js-seed"
@@ -3899,6 +3987,36 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ steps.role.outputs.role == 'test' }}
+
+      # This workflow is read from master, but the tree is the pull
+      # request's merge commit as of its last base update. A script that
+      # master's pipeline calls and a stale base does not have would
+      # otherwise end in an opaque PowerShell error. The check is inline
+      # because a helper script would be missing from a stale base too. It
+      # fails the job; it never skips. List every script this job calls
+      # from the checkout.
+      - name: Pipeline scripts present in this checkout
+        if: ${{ steps.role.outputs.role == 'test' }}
+        run: |
+          $missing = $false
+          foreach ($f in @(
+            'tools\ci\Get-IisGuestCredential_test.ps1',
+            'tools\ci\Set-WerLocalDumps.ps1',
+            'tools\ci\Build-OptimizerPin_test.ps1',
+            'tools\ci\OptimizerWorkerOwner_test.ps1',
+            'tools\ci\Build-OptimizerPin.ps1',
+            'tools\ci\Start-OptimizerWorker.ps1',
+            'tools\ci\Collect-CrashDumps.ps1',
+            'tools\ci\iis_failure_class.py',
+            'test\system\run_iis_tests.ps1',
+            'test\system\setup_iis_full.ps1'
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $f))) {
+              Write-Host "::error::this pull request's base predates $($f.Replace('\', '/')); update the branch (merge master) and re-run"
+              $missing = $true
+            }
+          }
+          if ($missing) { exit 1 }
 
       # Hermetic self-test of the guest credential helper the release gate
       # uses (made-up values only), so a change to it is tested on pull

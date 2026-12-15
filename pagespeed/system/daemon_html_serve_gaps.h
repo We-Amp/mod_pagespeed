@@ -37,6 +37,9 @@ enum class DaemonHtmlServeGap {
   kWorkerAgentOptimizeOff,
   kWorkerHtmlMode,
   kLogDirUnset,
+  // A DaemonHtmlCachePolicy line of this virtual host was refused (IIS logs
+  // and skips such a line), so the HTML cache stores and serves nothing.
+  kPolicyRuleRefused,
   // Found only by pagespeed-doctor, which can see process start times; the
   // module never sets it and has no statistic for it.
   kRestartOrder,
@@ -109,6 +112,9 @@ struct DaemonHtmlServeInputs {
   int worker_entitled = -1;
   bool worker_config_present = false;
   bool log_dir_set = false;
+  // A DaemonHtmlCachePolicy line of this configuration was refused: the
+  // engine runs report-only whatever was configured.
+  bool policy_rule_refused = false;
 };
 
 // Whether the worker's published state is read at all: only for a

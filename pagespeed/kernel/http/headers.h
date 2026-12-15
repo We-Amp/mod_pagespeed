@@ -49,9 +49,21 @@ class Headers {
   // Maximum number of headers we will store.  A response carrying tens of
   // thousands of small headers would otherwise exhaust memory via unbounded
   // growth of the protobuf repeated field (a DoS via crafted upstream
-  // content).  Add() silently drops headers beyond this cap.  This is far
-  // above what any legitimate HTTP message needs.
-  static const int kMaxHeaders = 1000;
+  // content).  Add() drops headers beyond this cap and records that it did
+  // (HeadersOverflowed).  This is far above what any legitimate HTTP message
+  // needs.
+  static constexpr int kMaxHeaders = 1000;
+
+  // Whether Add() dropped a header because of kMaxHeaders, or the headers
+  // were copied from ones that did.  The headers no longer describe the
+  // whole message: a dropped line may have been one that limits caching, so
+  // RequestHeaders::GetProperties and ResponseHeaders::ComputeCaching treat
+  // such headers as uncacheable.  Sticky: carried by copies of the proto,
+  // reset only by clearing the headers.
+  bool HeadersOverflowed() const;
+  // Marks these headers as overflowed: for code that rebuilds headers from
+  // overflowed ones one line at a time, where the copy would not overflow.
+  void MarkHeadersOverflowed();
 
   Headers();
   virtual ~Headers();

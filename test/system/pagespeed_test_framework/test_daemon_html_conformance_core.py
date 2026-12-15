@@ -17,6 +17,8 @@ import copy
 import ctypes
 import gzip
 import hashlib
+import json
+import re
 import threading
 from typing import Dict, List, Optional
 
@@ -527,6 +529,50 @@ class TestTheFile:
         plain = dict(next(iter(by_source.values())))
         plain.pop("mode_audit")
         assert conf.validate_row(plain, BODIES) == []
+
+    def test_the_mode_audit_sets_grace_0_on_stale_parent_copies_only(self):
+        # The audit claims parity with serve-variants at grace 0 only where
+        # the grace window could answer: a Markdown copy of a parent past its
+        # lifetime. Those copies, and no other, run with DaemonHtmlCacheGrace
+        # 0; every other copy keeps its row's own virtual host.
+        audit = conf.mode_audit_rows(list(ROWS.values()))
+        by_source = {r["mode_audit"]: r for r in audit}
+        assert conf.MODE_AUDIT_STALE_PARENT <= set(by_source)
+        for rid, copy_row in by_source.items():
+            vhost = dict(ROWS[rid]["live"].get("vhost", {}))
+            if rid in conf.MODE_AUDIT_STALE_PARENT:
+                assert "grace_s" not in vhost, rid
+                vhost["grace_s"] = 0
+            assert copy_row["live"].get("vhost", {}) == vhost, rid
+
+        # Every audited row whose origin sends max-age=N and that asks for a
+        # Markdown copy more than N seconds after its last request without a
+        # Markdown preference (which fetches and stores the page again) has
+        # a stale parent, so the pin cannot miss one. A backstop only: the
+        # pin is the source of truth, and this reads max-age alone.
+        def stale_parent(live):
+            ages = [int(m) for name, value in live.get("origin", {}).get("headers", [])
+                    if name.lower() == "cache-control"
+                    for m in re.findall(r"(?:^|[ ,])max-age=(\d+)", value)]
+            if not ages:
+                return False
+            since = 0.0
+            for step in live["steps"]:
+                since += sum(op["sleep_s"]["s"] for op in step.get("pre") or []
+                             if "sleep_s" in op)
+                if "text/markdown" not in json.dumps(step["request"].get("headers", [])):
+                    since = 0.0
+                elif since > ages[0]:
+                    return True
+            return False
+
+        found = {rid for rid in by_source if stale_parent(ROWS[rid]["live"])}
+        assert found <= conf.MODE_AUDIT_STALE_PARENT, sorted(found)
+        assert found == conf.MODE_AUDIT_STALE_PARENT - {"live-expires-not-lifetime-nginx"}
+        # The one pinned row without a max-age stores its page with no
+        # lifetime, so its parent is past its lifetime when the copy is asked.
+        steps = ROWS["live-expires-not-lifetime-nginx"]["live"]["steps"]
+        assert steps[0]["expect"]["stored_lifetime_s"] == 0
 
     def test_every_live_row_uses_only_keys_the_runner_acts_on(self):
         errors = []

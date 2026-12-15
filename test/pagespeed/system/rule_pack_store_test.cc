@@ -583,6 +583,40 @@ TEST_F(RulePackStoreTest, ASignedPackLogsTheSignedLine) {
   EXPECT_EQ(1, handler_.MessagesOfType(kInfo));
 }
 
+TEST_F(RulePackStoreTest, StatusCarriesTheKeyOfAVerifiedPack) {
+  TestKey key, other;
+  WritePack(SignedPackJson("0.1.0", "A"));
+  WriteSidecar(key);
+  SignatureEvent sig;
+  ASSERT_NE(nullptr, GetWith(Trust(false, key), &sig).pack);
+  EXPECT_EQ(SignatureEvent::kVerified, sig);
+  RulePackStatus status = store_.Status(path_);
+  ASSERT_NE(nullptr, status.loaded.pack);
+  EXPECT_EQ("example-publisher", status.loaded.key_id);
+
+  // A sidecar that no longer verifies: the status drops the key.
+  WriteSidecar(other);
+  PassRecheckInterval();
+  ASSERT_NE(nullptr, GetWith(Trust(false, key), &sig).pack);
+  status = store_.Status(path_);
+  ASSERT_NE(nullptr, status.loaded.pack);
+  EXPECT_EQ("", status.loaded.key_id);
+
+  // A new, unsigned version: no key either.
+  WriteSidecar(key);
+  PassRecheckInterval();
+  ASSERT_NE(nullptr, GetWith(Trust(false, key), &sig).pack);
+  EXPECT_EQ("example-publisher", store_.Status(path_).loaded.key_id);
+  fs::remove(path_ + ".sig");
+  WritePack(SignedPackJson("0.2.0", "B"));
+  PassRecheckInterval();
+  ASSERT_NE(nullptr, GetWith(Trust(false, key), &sig).pack);
+  status = store_.Status(path_);
+  ASSERT_NE(nullptr, status.loaded.pack);
+  EXPECT_EQ("0.2.0", status.loaded.pack->info.version);
+  EXPECT_EQ("", status.loaded.key_id);
+}
+
 TEST_F(RulePackStoreTest, EachRefusalReasonRefusesWhenRequired) {
   TestKey key, other;
   struct Case {

@@ -328,17 +328,34 @@ TEST_F(DaemonHtmlReportTest, QueryStringNeverReachesTheLog) {
   EXPECT_NE(std::string::npos, lines[0].find("path=/a.html"));
 }
 
-TEST_F(DaemonHtmlReportTest, PercentEscapedPathsAreLoggedWhole) {
+// The library's formatter refuses a path with `%` or `;`, so the path is cut
+// before either and the line is still written (never dropped).
+TEST_F(DaemonHtmlReportTest, PathIsCutAtAnEncodedByteOrParameters) {
   std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
   Run(engine.get(), "/caf%C3%A9.html");
-  Run(engine.get(), "/caf%C3%A8.html");
   Run(engine.get(), "/b.html;jsessionid=secret");
+  Run(engine.get(), "/c%3Btoken=secret/d.html");
   const std::vector<std::string> lines = LogLines();
   ASSERT_EQ(3u, lines.size());
-  EXPECT_NE(std::string::npos, lines[0].find("path=/caf%C3%A9.html "));
-  EXPECT_NE(std::string::npos, lines[1].find("path=/caf%C3%A8.html "));
-  EXPECT_NE(std::string::npos, lines[2].find("path=/b.html "));
-  EXPECT_EQ(std::string::npos, lines[2].find("secret"));
+  EXPECT_NE(std::string::npos, lines[0].find("path=/caf "));
+  EXPECT_NE(std::string::npos, lines[1].find("path=/b.html "));
+  EXPECT_NE(std::string::npos, lines[2].find("path=/c "));
+  for (const std::string& line : lines) {
+    EXPECT_EQ(std::string::npos, line.find('%')) << line;
+    EXPECT_EQ(std::string::npos, line.find("secret")) << line;
+  }
+  EXPECT_EQ(0, Count("daemon_html_log_dropped"));
+}
+
+TEST(DaemonHtmlLogPathTest, Cuts) {
+  EXPECT_EQ("/a/b.html", DaemonHtmlLogPath("/a/b.html"));
+  EXPECT_EQ("/a", DaemonHtmlLogPath("/a?x=1"));
+  EXPECT_EQ("/a", DaemonHtmlLogPath("/a#f"));
+  EXPECT_EQ("/a", DaemonHtmlLogPath("/a;p=1"));
+  EXPECT_EQ("/caf", DaemonHtmlLogPath("/caf%C3%A9.html"));
+  EXPECT_EQ("/", DaemonHtmlLogPath("/%2e%2e/x"));
+  EXPECT_EQ("/a", DaemonHtmlLogPath("/a\x01b"));
+  EXPECT_EQ(300u, DaemonHtmlLogPath(GoogleString(400, 'a')).size());
 }
 
 TEST_F(DaemonHtmlReportTest, EnginesOfOneLogDirShareTheLog) {
