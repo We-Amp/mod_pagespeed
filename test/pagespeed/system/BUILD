@@ -1351,6 +1351,39 @@ pagespeed_cc_test(
     ],
 )
 
+# The Web Bot Auth conformance suite: the vectors every port's adapter test
+# runs through its own request view, and the service they expect.
+pagespeed_cc_test_library(
+    name = "webbotauth_conformance",
+    srcs = ["webbotauth_conformance.cc"],
+    hdrs = ["webbotauth_conformance.h"],
+    data = ["//test/pagespeed/kernel/webbotauth:testdata/wba_conformance.json"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/system:webbotauth_service",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/base:pagespeed_gtest",
+        "@jsoncpp",
+    ],
+)
+
+# The Web Bot Auth service through a plain header view: the conformance
+# vectors, the one counter writer, the label and the agent-class mapping.
+pagespeed_cc_test(
+    name = "webbotauth_service_test",
+    srcs = ["webbotauth_service_test.cc"],
+    shard_count = 1,
+    deps = [
+        ":webbotauth_conformance",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:webbotauth_counter",
+        "//pagespeed/system:webbotauth_service",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The WebBotAuth* options are parsed on every port but only nginx acts on
 # them: a source pin that Apache and IIS do not read them and that nginx
 # reports support. Text only; links nothing from the ports.
