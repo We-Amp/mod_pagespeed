@@ -776,6 +776,111 @@ TEST_F(HttpFilterTest, AgentClassCountsHtmlPagesByDefault) {
   EXPECT_EQ(0, c3->Get() - c3_before);
 }
 
+// Envoy does not verify Web Bot Auth signatures yet. With every WebBotAuth*
+// option on, a signed request goes through the filter exactly as it does
+// with them off: the same filter status, its request and response headers
+// left as they are, classed by its User-Agent alone (never as a signed
+// agent, no signature counter moved), and no counter endpoint served.
+TEST_F(HttpFilterTest, WebBotAuthOptionsAreInert) {
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  Statistics* stats = server_context_->statistics();
+  const char* const kCounters[] = {
+      kDaemonHtmlAgentClassC1, kDaemonHtmlAgentClassC3, kDaemonHtmlAgentClassC4,
+      kDaemonHtmlAgentClassC1NotReady, kDaemonHtmlAgentClassSignatureFailed};
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  options->set_in_place_rewriting_enabled(false);
+  server_context_->ComputeSignature(options);
+
+  struct Outcome {
+    FilterHeadersStatus decode;
+    FilterHeadersStatus encode;
+    Envoy::Http::TestRequestHeaderMapImpl request;
+    Envoy::Http::TestResponseHeaderMapImpl response;
+    std::vector<int64> counted;
+  };
+  auto run = [&](const char* path) {
+    auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+        config_, server_context_, nullptr /* proxy_fetch_factory */);
+    filter->setDecoderFilterCallbacks(decoder_callbacks_);
+    Outcome out;
+    out.request = Envoy::Http::TestRequestHeaderMapImpl{
+        {":method", "GET"},
+        {":path", path},
+        {":authority", "example.com"},
+        {"user-agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0"},
+        {"signature-agent", "\"https://agent.example.com\""},
+        {"signature-input",
+         "sig1=(\"@authority\" \"signature-agent\");created=1700000000;"
+         "expires=4102444800;keyid=\"k1\";tag=\"web-bot-auth\""},
+        {"signature", "sig1=:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=:"}};
+    out.response = Envoy::Http::TestResponseHeaderMapImpl{
+        {":status", "200"}, {"content-type", "text/html"}};
+    std::vector<int64> before;
+    for (const char* name : kCounters) {
+      before.push_back(stats->GetVariable(name)->Get());
+    }
+    out.decode = filter->decodeHeaders(out.request, true);
+    out.encode = filter->encodeHeaders(out.response, true);
+    for (size_t i = 0; i < before.size(); ++i) {
+      out.counted.push_back(stats->GetVariable(kCounters[i])->Get() -
+                            before[i]);
+    }
+    return out;
+  };
+
+  const char* const kPaths[] = {"/page.html",
+                                "/.well-known/webbotauth-counter"};
+  std::vector<Outcome> off;
+  for (const char* path : kPaths) {
+    off.push_back(run(path));
+  }
+
+  const char* const kWebBotAuthOptions[][2] = {
+      {"WebBotAuth", "on"},
+      {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthPublicCounter", "public"},
+      {"WebBotAuthDirectoryHost", "agent.example.com"},
+      {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
+      {"WebBotAuthKeyDirectoryFile", "/etc/pagespeed/keys.json"},
+      {"WebBotAuthKeyDirectoryUrl", "https://agent.example.com/jwks"},
+      {"WebBotAuthKeyDirectoryAllowlist", "https://agent.example.com"},
+      {"WebBotAuthKeyDirectoryRefreshSec", "600"},
+  };
+  options->ClearSignatureForTesting();
+  for (const auto& option : kWebBotAuthOptions) {
+    GoogleString msg;
+    NullMessageHandler handler;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              options->ParseAndSetOptionFromName1(option[0], option[1], &msg,
+                                                  &handler))
+        << option[0] << ": " << msg;
+  }
+  server_context_->ComputeSignature(options);
+
+  for (size_t i = 0; i < off.size(); ++i) {
+    const Outcome on = run(kPaths[i]);
+    EXPECT_EQ(off[i].decode, on.decode) << kPaths[i];
+    EXPECT_EQ(off[i].encode, on.encode) << kPaths[i];
+    EXPECT_EQ(off[i].request, on.request) << kPaths[i];
+    EXPECT_EQ(off[i].response, on.response) << kPaths[i];
+    EXPECT_EQ(off[i].counted, on.counted) << kPaths[i];
+    // Classed by the User-Agent alone: an HTML page from a browser is c4.
+    EXPECT_EQ((std::vector<int64>{0, 0, 1, 0, 0}), on.counted) << kPaths[i];
+  }
+}
+
 // AgentClassCounters off: no counter set, nothing counted.
 TEST_F(HttpFilterTest, AgentClassCountersOffCountsNothing) {
   server_context_->global_options()->set_agent_class_counters(false);
