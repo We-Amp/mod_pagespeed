@@ -71,7 +71,9 @@
 # Needs gh.
 set -uo pipefail
 
-# Every fleet job of the PR tier (pipeline-pr.yml) and every job of the full
+# Every fleet job of the PR tier (pipeline-pr.yml), plus the hosted-runner
+# PR-tier jobs named in HOSTED_REQUIRED_PR_IDS in tools/ci/test_ci_release_gate.sh,
+# and every job of the full
 # tier (pipeline-full.yml) but its bookkeeping jobs (event guard, path filter,
 # fleet-off notice), under their caller prefixes. tools/ci/test_ci_release_gate.sh
 # compares this list with the two workflows. The path-gated PR-tier jobs (the

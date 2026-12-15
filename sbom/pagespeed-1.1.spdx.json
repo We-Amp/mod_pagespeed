@@ -3,9 +3,9 @@
   "dataLicense": "CC0-1.0",
   "SPDXID": "SPDXRef-DOCUMENT",
   "name": "pagespeed-1.1",
-  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-13T11:56:52Z",
+  "documentNamespace": "https://spdx.org/spdxdocs/pagespeed-1.1-2026-12-15T07:46:10Z",
   "creationInfo": {
-    "created": "2026-12-13T11:56:52Z",
+    "created": "2026-12-15T07:46:10Z",
     "creators": [
       "Tool: generate-sbom.py-1.0",
       "Organization: We-Amp B.V."
@@ -481,7 +481,7 @@
     {
       "SPDXID": "SPDXRef-Package-giflib",
       "name": "giflib",
-      "versionInfo": "5.2.2",
+      "versionInfo": "6.1.3",
       "supplier": "Organization: Eric S. Raymond",
       "downloadLocation": "https://sourceforge.net/projects/giflib/",
       "filesAnalyzed": false,
@@ -490,9 +490,14 @@
       "copyrightText": "Copyright Eric S. Raymond",
       "externalRefs": [
         {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/giflib@6.1.3"
+        },
+        {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",
-          "referenceLocator": "cpe:2.3:a:giflib_project:giflib:5.2.2:*:*:*:*:*:*:*"
+          "referenceLocator": "cpe:2.3:a:giflib_project:giflib:6.1.3:*:*:*:*:*:*:*"
         }
       ]
     },
@@ -507,6 +512,11 @@
       "licenseDeclared": "Zlib",
       "copyrightText": "Copyright Cosmin Truta",
       "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/optipng@0.7.8"
+        },
         {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",
@@ -650,7 +660,7 @@
     {
       "SPDXID": "SPDXRef-Package-cyclone",
       "name": "cyclone",
-      "versionInfo": "bd2a0d9ed676183212e3d998800fa1429ea4921c",
+      "versionInfo": "ff8102c16de696d140118d460a05139d11e4bc9a",
       "supplier": "Organization: We-Amp B.V.",
       "downloadLocation": "https://github.com/We-Amp/cyclone-cache",
       "filesAnalyzed": false,
@@ -661,7 +671,7 @@
         {
           "referenceCategory": "PACKAGE-MANAGER",
           "referenceType": "purl",
-          "referenceLocator": "pkg:github/We-Amp/cyclone-cache@bd2a0d9ed676183212e3d998800fa1429ea4921c"
+          "referenceLocator": "pkg:github/We-Amp/cyclone-cache@ff8102c16de696d140118d460a05139d11e4bc9a"
         }
       ]
     },
@@ -676,6 +686,11 @@
       "licenseDeclared": "BSD-2-Clause",
       "copyrightText": "Copyright Nginx, Inc. / F5",
       "externalRefs": [
+        {
+          "referenceCategory": "PACKAGE-MANAGER",
+          "referenceType": "purl",
+          "referenceLocator": "pkg:generic/nginx@1.30.9"
+        },
         {
           "referenceCategory": "SECURITY",
           "referenceType": "cpe23Type",

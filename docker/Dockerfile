@@ -100,8 +100,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # Python 3 for libpsl psl-make-dafsa (PSL table generator) and system tests
     python3-pip \
     python3-distutils \
-    # Java for closure compiler
-    default-jre-headless \
     # nginx server and configure dependencies (for system tests and auto config headers)
     nginx \
     libpcre3-dev \
@@ -121,7 +119,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     selinux-policy-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Node.js 20 LTS (required for npx google-closure-compiler)
+# Install Node.js 20 LTS
 # Manual APT source setup instead of pipe-to-shell (supply chain hardening)
 RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /usr/share/keyrings/nodesource.gpg \
@@ -129,23 +127,6 @@ RUN curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         > /etc/apt/sources.list.d/nodesource.list \
     && apt-get update && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
-
-# Pre-install google-closure-compiler globally to avoid npx race conditions
-# when multiple bazel genrules try to install it in parallel
-RUN npm install -g google-closure-compiler@20260317.0.0
-
-# ARM64: closure-compiler native binary needs glibc 2.32+ but the base image
-# has 2.31. Remove native binary so npm falls back to Java-based compiler.
-# Also install Temurin JRE 21 (closure-compiler Java needs Java 21+ on ARM64).
-RUN set -e; if [ "$(dpkg --print-architecture)" = "arm64" ]; then \
-      rm -f /usr/lib/node_modules/google-closure-compiler/node_modules/google-closure-compiler-linux-arm64/compiler 2>/dev/null || true \
-      && curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public \
-        | gpg --dearmor -o /usr/share/keyrings/adoptium-archive.gpg \
-      && . /etc/os-release && echo "deb [signed-by=/usr/share/keyrings/adoptium-archive.gpg] https://packages.adoptium.net/artifactory/deb ${VERSION_CODENAME} main" \
-        > /etc/apt/sources.list.d/adoptium.list \
-      && apt-get update -qq && apt-get install -y -qq --no-install-recommends temurin-21-jre \
-      && rm -rf /var/lib/apt/lists/*; \
-    fi
 
 # Install Python packages for system tests. pytest-timeout provides the
 # per-test limit that test/system/pytest.ini sets; keep its pin equal to

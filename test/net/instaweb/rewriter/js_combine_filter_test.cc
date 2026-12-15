@@ -815,6 +815,65 @@ TEST_F(JsCombineFilterTest, IntegrityScriptsNeverCombined) {
   VerifyUse(scripts[3], kJsUrl3);
 }
 
+TEST_F(JsCombineFilterTest, ExtraAttributeScriptsNeverCombined) {
+  // The combined element is a bare <script>, so a script carrying an
+  // attribute the browser or the page acts on must never enter a
+  // combination: nomodule would make a legacy bundle run in modern browsers,
+  // and data-*, nonce and crossorigin would vanish from the page. The two
+  // plain scripts after it still combine among themselves.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  for (const char* attribute :
+       {"nomodule", "data-config=\"x\"", "crossorigin=anonymous", "nonce=n"}) {
+    SCOPED_TRACE(attribute);
+    scripts.clear();
+    ParseUrl(kTestDomain, StrCat("<script src=", kJsUrl1, " ", attribute,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl2,
+                                 "></script>"
+                                 "<script src=",
+                                 kJsUrl3, "></script>"));
+    ASSERT_EQ(4, scripts.size());
+    EXPECT_EQ(GoogleString(kJsUrl1), scripts[0].url);
+    EXPECT_TRUE(scripts[0].text_content.empty());
+    VerifyCombined(scripts[1], MultiUrl(kJsUrl2, kJsUrl3));
+    VerifyUse(scripts[2], kJsUrl2);
+    VerifyUse(scripts[3], kJsUrl3);
+  }
+}
+
+TEST_F(JsCombineFilterTest, TypeAndCharsetScriptsCombined) {
+  // Control: type and charset do not block combining.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain, StrCat("<script type=\"text/javascript\" src=", kJsUrl1,
+                               " charset=\"utf-8\"></script>"
+                               "<script src=",
+                               kJsUrl2, " charset=\"utf-8\"></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kJsUrl1, kJsUrl2));
+  VerifyUse(scripts[1], kJsUrl1);
+  VerifyUse(scripts[2], kJsUrl2);
+}
+
+TEST_F(JsCombineFilterTest, IgnorableAttributeScriptsCombined) {
+  // Control: id, language, class and the like change nothing about how the
+  // combined code runs, and CMSes put them on nearly every script (e.g.
+  // id="handle-js"), so they do not block combining.
+  ScriptInfoVector scripts;
+  PrepareToCollectScriptsInto(&scripts);
+  ParseUrl(kTestDomain,
+           StrCat("<script id=\"a-js\" language=\"javascript\" src=", kJsUrl1,
+                  " class=c data-cfasync=\"false\"></script>"
+                  "<script src=",
+                  kJsUrl2, " id=\"b-js\" fetchpriority=low></script>"));
+  ASSERT_EQ(3, scripts.size());
+  VerifyCombined(scripts[0], MultiUrl(kJsUrl1, kJsUrl2));
+  VerifyUse(scripts[1], kJsUrl1);
+  VerifyUse(scripts[2], kJsUrl2);
+}
+
 TEST_F(JsCombineFilterTest, IntegrityBarrierPartitionsCombination) {
   // The barrier partitions the combination but does not disable it: the
   // two classic scripts before an integrity-bearing script still combine,
@@ -2322,6 +2381,43 @@ TEST_F(JsCombineFilterTest, ModuleBarrierCombiningResumes) {
   VerifyCombined(scripts[4], MultiUrl(kJsUrl3, kJsUrl4));
   VerifyUse(scripts[5], kJsUrl3);
   VerifyUse(scripts[6], kJsUrl4);
+}
+
+// A script whose text passes the 10 MB token limit is closed before that
+// text, which is passed through with its end tag. It is a barrier: combining
+// it would replace its start tag and leave its text as page content. (The
+// <base> keeps the page's base URL known past the passed-through text.)
+TEST_F(JsCombineFilterTest, HugeScriptIsCombinationBarrier) {
+  GoogleString input = StrCat("<head><base href=\"", kTestDomain,
+                              "\"></head><script src=", kJsUrl1,
+                              "></script><script src=", kJsUrl2, ">var a = \"");
+  input.append(10 * 1024 * 1024 + 2, 'A');
+  input += "\";</script>";
+  Parse("huge_script", input);
+  EXPECT_EQ(GoogleString::npos, output_buffer_.find("eval("));
+  EXPECT_TRUE(AddHtmlBody(input) == output_buffer_)
+      << output_buffer_.substr(0, 200);
+}
+
+// A debug comment about such a script goes before it, not into its text.
+TEST_F(JsCombineFilterTest, DebugCommentGoesBeforeHugeScript) {
+  // Can't use EnableDebug since fixture uses SoftEnableFilterForTesting.
+  options()->ClearSignatureForTesting();
+  options()->SoftEnableFilterForTesting(RewriteOptions::kDebug);
+  server_context()->ComputeSignature(options());
+
+  static const char kCsp[] =
+      "<meta http-equiv=\"Content-Security-Policy\" "
+      "content=\"script-src *\">";
+  GoogleString script = StrCat("<script src=", kJsUrl1, ">var a = \"");
+  script.append(10 * 1024 * 1024 + 2, 'A');
+  script += "\";</script>";
+  Parse("huge_script_csp", StrCat(kCsp, script));
+  EXPECT_TRUE(AddHtmlBody(StrCat(kCsp,
+                                 "<!--Not considering JS combining since CSP "
+                                 "forbids eval or inline scripts-->",
+                                 script)) == output_buffer_)
+      << output_buffer_.substr(0, 300);
 }
 
 }  // namespace net_instaweb

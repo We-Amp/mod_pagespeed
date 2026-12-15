@@ -78,6 +78,12 @@ class IisModuleBaseFetch : public IisBaseFetch {
   // into request memory.  Other fetch types are not subject to the rule and
   // these calls do nothing for them.
   //
+  // The response headers (response_headers()) are shared with the rewriter,
+  // whose filters edit them.  In the send that creates the rewriter,
+  // OnSendResponse holds the rewriter's worker (ProxyFetch::HoldHtmlWorker)
+  // until CollectHeaders has copied them into IIS; after that only the
+  // rewriter touches them, and HandleDone reads them once it is done.
+  //
   // The calling thread becomes the one that may touch IIS.
   void EnterNotification();
   // The calling thread gives the right up again.

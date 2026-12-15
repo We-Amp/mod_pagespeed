@@ -71,8 +71,11 @@ class HtmlVaryFilter : public CommonFilter {
   static void HtmlVaryTokens(const RewriteOptions& options,
                              StringVector* tokens);
 
-  // Adds each token of HtmlVaryTokens that the driver's response headers do
-  // not already name (case-insensitive), unless the headers carry Vary: *.
+  // Adds each token of HtmlVaryTokens, plus Save-Data when
+  // prioritize_critical_images is on and
+  // PrioritizeCriticalImagesFilter::AddsSaveDataVary(driver), that the
+  // driver's response headers do not already name (case-insensitive), unless
+  // the headers carry Vary: *.
   // The tokens it added are recorded on the driver
   // (RewriteDriver::html_vary_tokens_added()). Does nothing when the response
   // headers are not wired, or no longer mutable after the first flush.

@@ -1607,6 +1607,10 @@ class NginxProvider(conf.Provider):
         """The serve-cached-html knobs, the server's own body filters and
         compression, and the rewriter the adversarial origin's rows run."""
         lines: List[str] = []
+        if "policy_rules" in vhost:
+            lines += [f"pagespeed DaemonHtmlCachePolicy {line};"
+                      for line in vhost["policy_rules"]]
+            applied.add("policy_rules")
         directives = (("serve_scope", "DaemonHtmlCacheServeScope", str),
                       ("max_age_s", "DaemonHtmlCacheMaxAge", int),
                       ("grace_s", "DaemonHtmlCacheGrace", int),
@@ -1923,6 +1927,17 @@ http {{
         except OSError:
             return 0
 
+    def decision_lines(self) -> List[str]:
+        out: List[str] = []
+        for inst in self.instances.values():
+            d = os.path.join(inst.root, "logs", "daemon-html")
+            for dirpath, _, files in os.walk(d):
+                for name in sorted(files):
+                    if name.endswith(".jsonl"):
+                        with open(os.path.join(dirpath, name), errors="replace") as f:
+                            out += f.read().splitlines()
+        return out
+
     def log_lines(self) -> List[str]:
         out: List[str] = []
         for inst in self.instances.values():
@@ -2189,9 +2204,11 @@ http {{
         return not answered
 
     def rearm_breaker(self) -> None:
-        # The server shows the trip once process a has read the record (a
-        # trip record written beside the volume: at its next request); then
-        # it is re-armed by name.
+        # The trip is re-armed by name once process a's record holds it: a
+        # trip record written beside the volume raises the process at its
+        # next request but is adopted into its record at the next breaker
+        # tick, and a process's own trip is written later still (conf.
+        # breaker_rearm_target). The answer must say it re-armed.
         deadline = time.monotonic() + 10
         while True:
             r = self._send(self.instances["a"], "GET", ADMIN_BREAKER, ROW_HOST, [])
@@ -2199,18 +2216,18 @@ http {{
                 raise conf.ProviderUnsupported(
                     f"GET {ADMIN_BREAKER}: {r.status} {r.body[:200]!r}")
             status = json.loads(r.body)
-            if status.get("state") != "armed" or time.monotonic() > deadline:
+            rearm = conf.breaker_rearm_target(status)
+            if rearm is not None:
                 break
+            if time.monotonic() > deadline:
+                raise conf.ProviderUnsupported(
+                    f"the breaker record never showed a trip: {status!r}")
             time.sleep(0.2)
-        record = status.get("record") or {}
-        if not status.get("available") or "generation" not in record:
-            raise conf.ProviderUnsupported(f"the breaker status names no record: {status!r}")
-        target = f"{ADMIN_BREAKER}?rearm={record['generation']}:{int(record['trip_time_s'])}"
-        r = self._send(self.instances["a"], "POST", target, ROW_HOST,
+        r = self._send(self.instances["a"], "POST", f"{ADMIN_BREAKER}?rearm={rearm}", ROW_HOST,
                        [("X-Requested-With", "XMLHttpRequest"), ("Content-Length", "0")])
-        answer = json.loads(r.body) if r.body.startswith(b"{") else {}
-        if r.status != 200 or not answer.get("success"):
-            raise conf.ProviderUnsupported(f"POST {target}: {r.status} {r.body[:300]!r}")
+        failure = conf.rearm_answer_failure(rearm, r.status, r.body)
+        if failure is not None:
+            raise conf.ProviderUnsupported(failure)
 
     def counters(self) -> Dict[str, int]:
         total: Dict[str, int] = {}

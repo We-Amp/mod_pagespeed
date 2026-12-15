@@ -34,6 +34,7 @@
 #include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/system/curl_fetch.h"
+#include "pagespeed/system/https_fetch_options.h"
 
 namespace net_instaweb {
 
@@ -106,16 +107,20 @@ class CurlUrlAsyncFetcher : public UrlAsyncFetcher {
   bool SetHttpsOptions(StringPiece directive);
   static bool ValidateHttpsOptions(StringPiece directive,
                                    GoogleString* error_message);
-  // Parses a FetchHttps directive into HttpsOptions flags. Public so other
-  // fetchers (the nginx native fetcher) share the same interpretation.
+  // Parses a FetchHttps directive into HttpsOptions flags; delegates to
+  // HttpsFetchOptions::Parse, which every fetcher shares.
   static bool ParseHttpsOptions(StringPiece directive, uint32* options,
                                 GoogleString* error_message);
 
-  enum HttpsOptions {
-    kEnableHttps = 1 << 0,
-    kAllowSelfSigned = 1 << 1,
-    kAllowUnknownCertificateAuthority = 1 << 2,
-    kAllowCertificateNotYetValid = 1 << 3,
+  // The shared FetchHttps flags (https_fetch_options.h), kept under these
+  // names for existing callers.
+  enum HttpsOptions : uint32 {
+    kEnableHttps = HttpsFetchOptions::kEnableHttps,
+    kAllowSelfSigned = HttpsFetchOptions::kAllowSelfSigned,
+    kAllowUnknownCertificateAuthority =
+        HttpsFetchOptions::kAllowUnknownCertificateAuthority,
+    kAllowCertificateNotYetValid =
+        HttpsFetchOptions::kAllowCertificateNotYetValid,
   };
 
   bool allow_https() const { return (https_options_ & kEnableHttps) != 0; }

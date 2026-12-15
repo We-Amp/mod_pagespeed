@@ -891,11 +891,19 @@ void DaemonServeReader::Compose(const DaemonServeRequest& request,
   memset(&freshness, 0, sizeof(freshness));
   freshness.struct_size = sizeof(freshness);
   if (abi_->EvaluateFreshness(&freshness_input, nullptr, &freshness) != kPsOk ||
-      freshness.verdict == kPsFreshnessRevalidate ||
-      freshness.verdict == kPsFreshnessStaleServeRetired) {
+      freshness.verdict != kPsFreshnessFresh) {
     // Do not serve.  Falling through goes to the origin, which IS the
     // revalidation -- and a failure to evaluate is treated the same way,
     // because an unevaluated entry is one whose lifetime is unknown.
+    //
+    // FAIL CLOSED: FRESH is the only verdict that positively allows the
+    // stored copy to be reused.  Every other value falls through -- the
+    // revalidate verdict, the retired stale-serve value, the peer's
+    // serve-with-no-cache verdict (an entry the peer found no storable
+    // lifetime for: `no-store`, a shared-cache `private`, a silent HTML
+    // origin), and any value a newer peer may add.  Serving on an
+    // unrecognised verdict would let a verdict this module does not
+    // understand reuse bytes nobody confirmed may be reused.
     decision->verdict = DaemonServeVerdict::kFallThrough;
     decision->reason = daemon_serve_reason::kNeedsRevalidation;
     decision->serve_class = kPsServeClassOriginalPending;

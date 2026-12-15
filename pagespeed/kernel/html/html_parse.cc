@@ -19,6 +19,7 @@
 
 #include "pagespeed/kernel/html/html_parse.h"
 
+#include <iterator>
 #include <list>
 #include <new>
 #include <vector>
@@ -1305,6 +1306,23 @@ void HtmlParse::CloseElement(HtmlElement* element, HtmlElement::Style style,
   element->set_end_line_number(line_number);
 }
 
+bool HtmlParse::RemoveLiteralElement(HtmlElement* element) {
+  if (!IsRewritableIgnoringDeferral(element) ||
+      std::next(element->begin()) != element->end()) {
+    return false;
+  }
+  HtmlEventListIterator begin = element->begin();
+  HtmlEventListIterator end = element->end();
+  delete *begin;
+  queue_.erase(begin);
+  delete *end;
+  queue_.erase(end);
+  element->MarkAsDead(queue_.end());
+  need_sanity_check_ = true;
+  need_coalesce_characters_ = true;
+  return true;
+}
+
 HtmlName HtmlParse::MakeName(HtmlName::Keyword keyword) {
   const StringPiece* str = HtmlKeywords::KeywordToString(keyword);
   return HtmlName(keyword, str);
@@ -1347,8 +1365,20 @@ void HtmlParse::set_pass_through_after(int64 x) {
 
 bool HtmlParse::passing_through() const { return lexer_->passing_through(); }
 
+bool HtmlParse::IsPassedThroughElement(const HtmlNode* node) const {
+  if (!passing_through() || !IsRewritableIgnoringDeferral(node)) {
+    return false;
+  }
+  const HtmlElement* element = (*node->begin())->GetElementIfStartEvent();
+  return element != nullptr && element->style() == HtmlElement::UNCLOSED;
+}
+
 bool HtmlParse::hidden_end_tag_seen() const {
   return lexer_->hidden_end_tag_seen();
+}
+
+bool HtmlParse::token_limit_reached() const {
+  return lexer_->token_limit_reached();
 }
 
 bool HtmlParse::InsertComment(StringPiece unescaped) {

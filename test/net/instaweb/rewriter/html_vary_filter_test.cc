@@ -422,6 +422,51 @@ TEST_F(HtmlVaryFilterTest, PrioritizeCriticalImagesSaveDataIsRecorded) {
   EXPECT_EQ("User-Agent", added[2]);
 }
 
+// AddVaryTokens runs on the thread that hands the parse to another one, before
+// the property-cache lookup is done. It adds prioritize_critical_images'
+// Save-Data token there too, deciding from the configuration only: with the
+// default (beacon) finder, on exactly when the factory uses beacon results.
+TEST_F(HtmlVaryFilterTest, AddVaryTokensAddsPrioritizeSaveDataFromConfig) {
+  options()->ClearSignatureForTesting();
+  options()->EnableFilter(RewriteOptions::kPrioritizeCriticalImages);
+  options()->set_critical_images_beacon_enabled(true);
+  options()->set_image_recompress_quality(85);
+  options()->set_image_jpeg_quality_for_save_data(30);
+  server_context()->ComputeSignature(options());
+  ASSERT_TRUE(options()->SupportSaveData());
+
+  // Beacon results unused (the test factory's default): the finder is
+  // disabled by configuration, so no Save-Data.
+  factory()->set_use_beacon_results_in_filters(false);
+  ResponseHeaders headers;
+  rewrite_driver()->set_response_headers_ptr(&headers);
+  HtmlVaryFilter::AddVaryTokens(rewrite_driver());
+  EXPECT_FALSE(
+      headers.HasValueCaseInsensitive(HttpAttributes::kVary,
+                                      HttpAttributes::kSaveData));
+
+  factory()->set_use_beacon_results_in_filters(true);
+  HtmlVaryFilter::AddVaryTokens(rewrite_driver());
+  EXPECT_TRUE(
+      headers.HasValueCaseInsensitive(HttpAttributes::kVary,
+                                      HttpAttributes::kSaveData));
+  // Idempotent.
+  HtmlVaryFilter::AddVaryTokens(rewrite_driver());
+  ConstStringStarVector values;
+  ASSERT_TRUE(headers.Lookup(HttpAttributes::kVary, &values));
+  int save_data = 0;
+  for (const GoogleString* value : values) {
+    if (StringCaseEqual(*value, HttpAttributes::kSaveData)) {
+      ++save_data;
+    }
+  }
+  EXPECT_EQ(1, save_data);
+  // Nothing read the property cache: the driver's critical-image data is
+  // still unset for the filter to fill once the lookup is done.
+  EXPECT_EQ(nullptr, rewrite_driver()->critical_images_info());
+  rewrite_driver()->set_response_headers_ptr(nullptr);
+}
+
 TEST_F(HtmlVaryFilterTest, VaryStarIsLeftAlone) {
   EnableCore();
   ClearRewriteDriver();

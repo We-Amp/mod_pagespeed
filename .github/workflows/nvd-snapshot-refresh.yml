@@ -74,6 +74,10 @@ jobs:
           set -uo pipefail
           mkdir -p "${RUNNER_TEMP}/nvd"
           cp -- "${SNAPSHOT}" "${RUNNER_TEMP}/nvd/nvd-snapshot.json"
+          # Scanner output is shown as plain text: the runner does not act on
+          # workflow commands between the stop-commands markers.
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           python3 tools/dependency/cve_scan.py \
             --severity medium \
             --refresh \
@@ -81,6 +85,7 @@ jobs:
             --json "${RUNNER_TEMP}/nvd/report.json" \
             | tee "${RUNNER_TEMP}/nvd/scan.txt"
           rc="${PIPESTATUS[0]}"
+          echo "::${marker}::"
           if [ "$rc" -eq 3 ]; then
             echo "::error::NVD unreachable or rate limited: no snapshot to propose this run"
             exit 1
@@ -109,27 +114,34 @@ jobs:
             --snapshot "${RUNNER_TEMP}/nvd/nvd-snapshot.json" \
             > "${RUNNER_TEMP}/nvd/validate.txt" 2>&1
           echo "$?" > "${RUNNER_TEMP}/nvd/validate.rc"
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           cat "${RUNNER_TEMP}/nvd/validate.txt"
+          echo "::${marker}::"
 
       # A CVE the matcher stops reporting because NVD's new ranges exclude the
       # pin is listed in the pull request body, so the reviewer sees every
-      # CVE the refresh moves out of the findings.
+      # CVE the refresh moves out of the findings. Like the cve-ignore.yaml
+      # check above, an error here does not stop the refresh: its exit code
+      # goes to outside.rc, and the pull request body says the listing could
+      # not be produced instead of showing an empty one.
       - name: List CVEs newly outside NVD's affected range
         run: |
           set -uo pipefail
           python3 tools/dependency/cve_scan.py --snapshot "${SNAPSHOT}" \
             --severity medium --json "${RUNNER_TEMP}/nvd/report-old.json" \
-            > /dev/null 2>&1 || true
+            > "${RUNNER_TEMP}/nvd/scan-old.txt" 2>&1
+          echo "Scan against master's snapshot exited $?."
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
           python3 - "${RUNNER_TEMP}/nvd/report-old.json" \
             "${RUNNER_TEMP}/nvd/report.json" \
             > "${RUNNER_TEMP}/nvd/outside-new.txt" <<'PY'
           import json, sys
           def rows(path):
-              try:
-                  with open(path) as f:
-                      results = json.load(f)["results"]
-              except (OSError, ValueError, KeyError):
-                  return {}
+              # An unreadable report is an error, never an empty listing.
+              with open(path) as f:
+                  results = json.load(f)["results"]
               return {(r["dep"], o["cve"]): (r.get("version", "?"), o.get("nvd_excluded_by", ""))
                       for r in results for o in r.get("outside_nvd_range", [])}
           old, new = rows(sys.argv[1]), rows(sys.argv[2])
@@ -137,7 +149,19 @@ jobs:
               version, bounds = new[(dep, cve)]
               print(f"{dep} {version}  {cve}  NVD: {bounds}")
           PY
+          rc=$?
+          echo "::${marker}::"
+          echo "$rc" > "${RUNNER_TEMP}/nvd/outside.rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::could not list the CVEs newly outside NVD's affected range (exit ${rc}); the pull request body says so"
+          fi
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
+          if [ "$rc" -ne 0 ]; then
+            tail -n 20 "${RUNNER_TEMP}/nvd/scan-old.txt" || true
+          fi
           cat "${RUNNER_TEMP}/nvd/outside-new.txt"
+          echo "::${marker}::"
 
       - name: Job summary
         if: always()
@@ -146,7 +170,7 @@ jobs:
             echo '## NVD snapshot refresh'
             echo
             echo '```'
-            cat "${RUNNER_TEMP}/nvd/scan.txt" 2>/dev/null || echo "(the scan produced no output)"
+            { cat "${RUNNER_TEMP}/nvd/scan.txt" 2>/dev/null || echo "(the scan produced no output)"; } | tr -d '`'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -159,6 +183,7 @@ jobs:
             ${{ runner.temp }}/nvd/validate.txt
             ${{ runner.temp }}/nvd/validate.rc
             ${{ runner.temp }}/nvd/outside-new.txt
+            ${{ runner.temp }}/nvd/outside.rc
           if-no-files-found: error
           retention-days: 14
 
@@ -192,8 +217,14 @@ jobs:
           NEW: ${{ runner.temp }}/new/nvd-snapshot.json
         run: |
           set -euo pipefail
+          # Its messages quote snapshot content: shown as plain text.
+          marker="$(openssl rand -hex 16)"
+          echo "::stop-commands::${marker}"
+          rc=0
           python3 -I tools/dependency/check_snapshot_refresh.py \
-            "$NEW" "$SNAPSHOT" --max-bytes "$MAX_SNAPSHOT_BYTES"
+            "$NEW" "$SNAPSHOT" --max-bytes "$MAX_SNAPSHOT_BYTES" || rc=$?
+          echo "::${marker}::"
+          exit "$rc"
 
       - name: Commit to the bot branch, then open or update the pull request
         env:
@@ -215,6 +246,7 @@ jobs:
           git push --force origin "HEAD:refs/heads/${BOT_BRANCH}"
 
           validate_rc="$(cat "${NEW_DIR}/validate.rc" 2>/dev/null || echo 1)"
+          outside_rc="$(cat "${NEW_DIR}/outside.rc" 2>/dev/null || echo 1)"
           body="${RUNNER_TEMP}/pr-body.md"
           {
             echo "Refreshes \`${SNAPSHOT}\` from the live NVD feed (generated ${generated}). The per-pull-request CVE scan reads this file; it warns once the file is older than 14 days and fails once it is older than 30, so merge this while it is current."
@@ -224,16 +256,22 @@ jobs:
             echo "### Scan against the rebuilt snapshot"
             echo
             echo '```'
-            tail -n 40 "${NEW_DIR}/scan.txt" 2>/dev/null || echo "(no scan output)"
+            # NVD text is untrusted: drop backticks so it cannot close the fence.
+            { tail -n 40 "${NEW_DIR}/scan.txt" 2>/dev/null || echo "(no scan output)"; } | tr -d '`'
             echo '```'
             echo
-            if [ -s "${NEW_DIR}/outside-new.txt" ]; then
+            if [ "$outside_rc" != 0 ]; then
+              echo "### CVEs newly outside NVD's affected range"
+              echo
+              echo "The listing could not be produced in this run (see the run log), so this pull request does not show which CVEs the refresh moves out of the findings. Compare the scan above with the scan on master, or re-run the workflow, before merging."
+              echo
+            elif [ -s "${NEW_DIR}/outside-new.txt" ]; then
               echo "### CVEs newly outside NVD's affected range"
               echo
               echo "NVD's ranges in the rebuilt snapshot exclude the pinned version for these CVEs, so the scan no longer reports them. Check each against the upstream advisory before merging:"
               echo
               echo '```'
-              cat "${NEW_DIR}/outside-new.txt"
+              tr -d '`' < "${NEW_DIR}/outside-new.txt"
               echo '```'
               echo
             fi
@@ -245,7 +283,7 @@ jobs:
               echo "\`validate-deps.py\` fails against the rebuilt snapshot, so this pull request's gate will fail until the entries below are pruned or updated with a commit on \`${BOT_BRANCH}\` (merge the same day, before the next run force-pushes the branch):"
               echo
               echo '```'
-              cat "${NEW_DIR}/validate.txt" 2>/dev/null || true
+              tr -d '`' 2>/dev/null < "${NEW_DIR}/validate.txt" || true
               echo '```'
             fi
             echo

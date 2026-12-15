@@ -31,8 +31,13 @@ constexpr size_t kMaxLogHostBytes = 255;
 // The formatter's bound on a vary or vhost_added value.
 constexpr size_t kMaxLogListBytes = 1024;
 
-// Longer than any line the field limits above allow.
-constexpr size_t kLineBufferBytes = 4096;
+// Longer than any line the field limits above allow.  The worst case is a
+// store-side line: a path of kMaxLogPathBytes, each byte outside ASCII
+// written by the formatter as a 6-byte JSON escape (1800 bytes), a host of
+// kMaxLogHostBytes (255), vary and vhost_added at kMaxLogListBytes each
+// (2048), a personalisation detail (at most 128), and the key names, their
+// quoting and the remaining short values (under 1 KB): under 5.3 KB.
+constexpr size_t kLineBufferBytes = 8192;
 
 // Lines waiting for the writer; past this a line is dropped and counted.
 constexpr size_t kMaxQueuedLines = 1024;
@@ -248,7 +253,7 @@ GoogleString DaemonHtmlLogPath(StringPiece path) {
   size_t end = 0;
   while (end < path.size() && end < kMaxLogPathBytes) {
     const char c = path[end];
-    if (c == '?' || c == '#' || c == ';' ||
+    if (c == '?' || c == '#' || c == ';' || c == '%' ||
         static_cast<unsigned char>(c) < 0x20 || c == 0x7f) {
       break;
     }

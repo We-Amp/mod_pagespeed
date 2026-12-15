@@ -71,17 +71,19 @@ const char kIproNotRewritable[] = "ipro_not_rewritable";
 // refused_no_lifetime_absent and refused_no_lifetime_no_cache, the two parts
 // of refused_no_lifetime).  would_store_agent_default is inside would_store:
 // pages judged storable (not entries written) only through
-// DaemonHtmlCacheAgentDefaultMaxAge.  would_store_validators_only is inside
-// would_store too: pages judged storable only with a lifetime of 0 kept for
-// their ETag or Last-Modified, with no caching header (never served, as the
-// lookups are fresh-only; the default lifetime stores them).  unavailable
-// counts HTML responses no installed library could classify, and is not inside
-// evaluated.
+// DaemonHtmlCacheAgentDefaultMaxAge, would_store_rule_fill likewise through a
+// DaemonHtmlCachePolicy rule's default-max-age.  would_store_validators_only
+// is inside would_store too: pages judged storable only with a lifetime of 0
+// kept for their ETag or Last-Modified, with no caching header (never served,
+// as the lookups are fresh-only; a default lifetime stores them).
+// unavailable counts HTML responses no installed library could classify, and
+// is not inside evaluated.
 const char* const kDaemonHtmlCounters[] = {
     "daemon_html_evaluated",
     "daemon_html_would_store",
     "daemon_html_would_store_no_notify",
     "daemon_html_would_store_agent_default",
+    "daemon_html_would_store_rule_fill",
     "daemon_html_would_store_validators_only",
     "daemon_html_would_store_bytes",
     "daemon_html_refused",
@@ -323,6 +325,10 @@ const char* const RewriteStats::kDaemonHtmlRefusedReasons[] = {
     // echoed into the page (the engine's own check).
     "path",
     "cookie_echo",
+    // DaemonHtmlCachePolicy: a path an off rule keeps out of the HTML cache,
+    // and, with rules configured, a path that is not in canonical form.
+    "rule_off",
+    "rule_noncanonical",
     nullptr,
 };
 
@@ -350,6 +356,13 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_purge_race_refused",
     "daemon_html_removed",
     "daemon_html_removed_on_refusal",
+    // A stored page removed because a DaemonHtmlCachePolicy off rule now
+    // covers its path (at the first clean GET of it).
+    "daemon_html_removed_rule_off",
+    // A response whose path a DaemonHtmlCachePolicy rule with grace= or
+    // scope= matched, but which holds ";" or a backslash: the virtual
+    // host's values applied instead (an off rule still applies).
+    "daemon_html_rule_positive_ignored",
     "daemon_html_restore_skipped",
     // A failed read of the site's purge-epoch file: the site's stored copies
     // count as purged until a read succeeds.
@@ -475,6 +488,9 @@ const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
     "cookie",
     // Auto grace for a page stored under DaemonHtmlCacheAgentDefaultMaxAge.
     "agent_default",
+    // Auto grace for a page stored under a DaemonHtmlCachePolicy rule's
+    // default-max-age.
+    "rule_fill",
     // The stored header block could not be evaluated (an older entry).
     "unparsed",
     nullptr,
@@ -486,9 +502,11 @@ const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
 // pagespeed/system/daemon_html_serve_gaps.cc, in its order
 // (daemon_html_serve_gaps_test checks).
 const char* const RewriteStats::kDaemonHtmlServeGapCodes[] = {
-    "library_missing",    "library_below_1_15",    "module_agent_optimize_off",
-    "module_report_only", "worker_config_missing", "worker_agent_optimize_off",
-    "worker_html_mode",   "logdir_unset",          nullptr,
+    "library_missing",           "library_below_1_15",
+    "module_agent_optimize_off", "module_report_only",
+    "worker_config_missing",     "worker_agent_optimize_off",
+    "worker_html_mode",          "logdir_unset",
+    "policy_rule_refused",       nullptr,
 };
 const char RewriteStats::kDaemonOptimizerApiMinor[] =
     "daemon_optimizer_api_minor";
@@ -544,6 +562,30 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     // A server that reads off its event thread had no room to queue the
     // serve's reads (the request went to the origin).
     "serve_queue_full",
+    // DaemonHtmlCachePolicy, for either body: a path an off rule keeps out
+    // of the HTML cache, and (with rules configured) a path not in
+    // canonical form.  Never read.
+    "rule_off",
+    "rule_noncanonical",
+    // serve-cached-html: the optimizer library's other fall-throughs for a
+    // stored page (ps_html_serve_reason_name, in its order), and "other"
+    // for a reason this module has no counter for.
+    "mode",
+    "auth_request",
+    "cookie_request",
+    "client_no_cache",
+    "needs_validation",
+    "stale",
+    "headers_not_reproducible",
+    "sidecar_missing",
+    "purged",
+    "absent",
+    "method",
+    "range",
+    "cors",
+    "no_transform",
+    "skew",
+    "other",
     nullptr,
 };
 

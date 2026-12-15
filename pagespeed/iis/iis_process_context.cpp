@@ -20,6 +20,7 @@
 //#include "win_thread/win_thread_system.h"
 #include "pagespeed/kernel/base/stdio_file_system.h"
 
+#include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/site_cache_fragment.h"
 #include "pagespeed/system/system_thread_system.h"
@@ -253,6 +254,22 @@ IisServerContext* IisProcessContext::GetServerContext(const GoogleString& site_a
 			options->set_file_cache_path(server_cache_path);
 		}
 
+		// A site file that sets any DaemonHtmlCachePolicy rule replaces the
+		// rules of the global file: say so once, a warning when an inherited
+		// off rule no longer applies.
+		{
+			GoogleString note;
+			bool warning = false;
+			if (DaemonHtmlPolicyMergeNote(
+					root_options_->daemon_html_cache_policy(),
+					options->daemon_html_cache_policy(),
+					options->daemon_html_cache_policy_was_set(),
+					StrCat("IIS site ", site_app_id_),
+					"the global configuration", &note, &warning)) {
+				message_handler_->Message(warning ? kWarning : kInfo, "%s",
+					note.c_str());
+			}
+		}
 		server_options->Merge(*options);
 		delete options;
 		
