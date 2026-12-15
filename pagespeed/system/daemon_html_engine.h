@@ -294,14 +294,29 @@ uint64 DaemonHtmlStampFromDigest(const uint8_t digest[8]);
 // default v1" NUL, `stamp` as 8 bytes big-endian, `lifetime_s` as 4 bytes
 // big-endian), never 0, and never `stamp` itself.  A lookup sends it only
 // under the agents scope with the same lifetime configured, so such a page
-// is a policy_mismatch for every other lookup.  A later per-path rule can
-// record itself the same way, with its own domain string.
+// is a policy_mismatch for every other lookup.
 uint64 DaemonHtmlAgentDefaultStamp(uint64 stamp, uint32_t lifetime_s);
+
+// The stamp a page stored under a DaemonHtmlCachePolicy rule's
+// default-max-age records in place of the request's own `stamp`: the first
+// 8 bytes, read big-endian, of SHA-256("mod_pagespeed html path rule v1"
+// NUL, `stamp` as 8 bytes big-endian, `lifetime_s` as 4 bytes big-endian),
+// never 0, never `stamp` and never DaemonHtmlAgentDefaultStamp(stamp,
+// lifetime_s).  It records the stored lifetime alone: the rule's pattern,
+// position, grace and scope are read at each lookup, so only a change of
+// the lifetime the path's rule fills (or of what the stamp derives from)
+// makes such a page a policy_mismatch.
+uint64 DaemonHtmlRuleFillStamp(uint64 stamp, uint32_t lifetime_s);
 
 // `derived`, unless it is `stamp`: then another value that is neither
 // `stamp` nor 0 (DaemonHtmlAgentDefaultStamp's last step, exposed for its
 // test).
 uint64 DaemonHtmlStampOtherThan(uint64 derived, uint64 stamp);
+
+// `derived`, unless it is 0, `stamp` or `other`: then another value that is
+// none of the three (DaemonHtmlRuleFillStamp's last step, with `other` the
+// agent-default stamp; exposed for its test).
+uint64 DaemonHtmlStampOtherThanBoth(uint64 derived, uint64 stamp, uint64 other);
 
 // Whether a response line of this name states, or denies, a lifetime:
 // Cache-Control and every targeted cache control (a name ending in
@@ -842,10 +857,13 @@ class DaemonHtmlRecording {
   // With C API 1.15: the stamp the stored page records, bound to the
   // request's target (DaemonHtmlBoundPolicyStamp).
   uint64 request_stamp_ = 0;
-  // The lifetime DaemonHtmlCacheAgentDefaultMaxAge gives this request's
-  // page, under the scope resolved for its path (AgentDefaultLifetime), or
-  // 0: decided when the recording starts.
-  uint32_t agent_default_s_ = 0;
+  // The lifetime this request's page is stored with when the origin sent no
+  // caching line (DaemonHtmlEngine::FillFor), or 0: the path's
+  // DaemonHtmlCachePolicy default-max-age (rule_fill_), else
+  // DaemonHtmlCacheAgentDefaultMaxAge under the scope resolved for the
+  // path.  Decided when the recording starts.
+  uint32_t fill_s_ = 0;
+  bool rule_fill_ = false;
 };
 
 // One serve, split for a server that must not block its event thread
@@ -959,7 +977,10 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     // canonical form is kept out of the cache too (rule_noncanonical).  A
     // rule's grace= and scope= replace grace_s and serve_scope for the
     // paths it matches (ResolvePagePolicy); every read of either goes
-    // through the request's resolved values.
+    // through the request's resolved values.  A rule's default-max-age=
+    // replaces agent_default_max_age_s there (FillFor): a page stored with
+    // it records DaemonHtmlRuleFillStamp, and is answered under the scope
+    // all only when the rule itself says scope=all (EntryServeScope).
     std::vector<DaemonHtmlPathRule> path_rules;
     // The first refused DaemonHtmlCachePolicy line and its reason, or empty
     // (RewriteOptions::daemon_html_cache_policy_refused).  When set, the
@@ -1231,8 +1252,13 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
     int64 grace_s = -1;
     // The matched rule itself says scope=all.
     bool rule_says_all = false;
-    // The matched rule has grace= or scope=, which this path does not get:
-    // it holds ";" or "\\" (DaemonHtmlPathRulePositiveApplies).
+    // The matched rule's default-max-age: seconds, 0 (no lifetime filled on
+    // this path, the agent default's included), or -1 when the rule has
+    // none (the agent default applies, under serve_scope).
+    int64 fill_s = -1;
+    // The matched rule has default-max-age=, grace= or scope=, which this
+    // path does not get: it holds ";" or "\\"
+    // (DaemonHtmlPathRulePositiveApplies).
     bool positive_ignored = false;
   };
   // Memoized per thread for the last path this engine resolved, so the
@@ -1359,51 +1385,92 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // DaemonHtmlCacheMaxAge; 0 when it gives none (off, a resolved scope
   // other than agents, no C API 1.15 set or no policy stamp).
   uint32_t AgentDefaultLifetime(int serve_scope) const;
+  // The lifetime a page of a path a rule's default-max-age=`fill_s` covers
+  // is stored with: capped by DaemonHtmlCacheMaxAge; 0 when it gives none
+  // (fill_s 0, a configuration that does not serve or has AgentOptimize
+  // off, no C API 1.15 set or no policy stamp).  No scope is required: the
+  // scope a lookup sends for such a page is decided per entry
+  // (EntryServeScope).
+  uint32_t RuleFillLifetime(int64 fill_s) const;
+  // The lifetime a page whose path resolves to `page` is stored with when
+  // the origin sent no caching line, and whether it is a rule's: the rule's
+  // default-max-age when it has one (0 included), else the agent default.
+  struct Fill {
+    uint32_t seconds = 0;
+    bool rule = false;
+  };
+  Fill FillFor(const PagePolicy& page) const;
   // Logs once, from the constructor, that DaemonHtmlCacheAgentDefaultMaxAge
   // is set but gives no lifetime here, and why.
   void NoteAgentDefaultIgnored() const;
-  // Whether `verdict` (of `r`'s view) is one the default lifetime lifts:
-  // no_lifetime, or a store with no lifetime kept for the validators alone
+  // Whether `verdict` (of `r`'s view) is one the fill lifetime (a rule's
+  // default-max-age, or the agent default) lifts: no_lifetime, or a store
+  // with no lifetime kept for the validators alone
   // (StoreVerdict::validators_only), with no caching line in the view or in
   // the origin's lines, for an anonymous request evaluated under the 1.15
   // request policy.
-  bool AgentDefaultLifts(const DaemonHtmlRecording& r,
-                         const StoreVerdict& verdict) const;
-  // Classifies `view` again with the default lifetime stated, into `out`
-  // (agent_default set), keeping `plain`'s Cache-Control bits: the stored
-  // entry records the lifetime, never a directive the origin did not send,
-  // and the stored header block is the view itself.  False, with `out`
-  // untouched, when the call fails.
-  bool ClassifyWithAgentDefault(const DaemonHtmlRecording& r,
-                                const DaemonHtmlHeaderLines& view, int mode,
-                                bool body_complete, const StoreVerdict& plain,
-                                StoreVerdict* out);
-  // The stamp a lookup sends for an entry with these stored facts: the
-  // request's own (RequestPolicy::stamp), or the agent-default stamp when
-  // the entry records it and this lookup runs under the agents scope with
-  // the same default lifetime (never for the shadow sample, which asks what
-  // the scope all would answer).
-  uint64 ServeStamp(const RequestPolicy& policy,
-                    const PsHtmlStoredFacts& stored, bool shadow) const;
-  // The serve scope a lookup sends for an entry with these stored facts:
-  // the path's resolved scope, but agents for an entry stored under the
-  // agent-default lifetime on a path whose rule says scope=all (a second
-  // barrier: ServeStamp already offers that entry's stamp only under a
-  // resolved agents scope, so the entry is a policy_mismatch there).
-  int EntryServeScope(const RequestPolicy& policy,
-                      const PsHtmlStoredFacts& stored) const;
+  bool FillLifts(const DaemonHtmlRecording& r,
+                 const StoreVerdict& verdict) const;
+  // Classifies `view` again with the fill lifetime stated, into `out`
+  // (agent_default or rule_fill set), keeping `plain`'s Cache-Control bits:
+  // the stored entry records the lifetime, never a directive the origin did
+  // not send, and the stored header block is the view itself.  False, with
+  // `out` untouched, when the call fails.
+  bool ClassifyWithFill(const DaemonHtmlRecording& r,
+                        const DaemonHtmlHeaderLines& view, int mode,
+                        bool body_complete, const StoreVerdict& plain,
+                        StoreVerdict* out);
+  // What a stored entry is to a lookup with this policy, by the stamp it
+  // records: one the origin gave its lifetime (or one this lookup cannot
+  // match), one stored with the path's rule's default-max-age, or one
+  // stored with the agent default.
+  enum class EntryKind { kOwn, kRuleFill, kAgentDefault };
+  // What one lookup knows of the entry it found, computed once per lookup
+  // (MatchEntry) and read by every step that depends on it, so a lookup
+  // derives a fill stamp at most once.
+  struct EntryMatch {
+    EntryKind kind = EntryKind::kOwn;
+    // The stamp the lookup sends: the request's own (RequestPolicy::stamp);
+    // the rule-fill stamp when the entry records it and the path's rule
+    // fills the same lifetime today; the agent-default stamp when the entry
+    // records it and the agent default applies to the path (a resolved
+    // agents scope, no default-max-age of the rule's) with the same
+    // lifetime.
+    uint64 stamp = 0;
+    // The request's own stamp, which the shadow sample always sends.
+    uint64 own = 0;
+    // An agent-default entry on a path whose rule says scope=all, where it
+    // is a policy_mismatch by its stamp (EntryServeScope).
+    bool agent_default_under_rule_all = false;
+  };
+  EntryMatch MatchEntry(const RequestPolicy& policy,
+                        const PsHtmlStoredFacts& stored) const;
+  // The stamp a lookup sends for the entry it matched, but always the
+  // request's own for the shadow sample, which asks what the scope all
+  // would answer.
+  static uint64 ServeStamp(const EntryMatch& match, bool shadow) {
+    return shadow ? match.own : match.stamp;
+  }
+  // The serve scope a lookup sends for the entry it matched.  A rule-filled
+  // entry: all only when the path's rule itself says scope=all, else agents
+  // (this is the control: its stamp is offered under any resolved scope).
+  // An agent-default entry on a path whose rule says scope=all: agents (a
+  // second barrier: its stamp is offered only under a resolved agents
+  // scope, so it is a policy_mismatch there).  Any other: the path's
+  // resolved scope.
+  static int EntryServeScope(const RequestPolicy& policy,
+                             const EntryMatch& match);
   // Whether a lookup in this mode may be sent a grace window: one under
   // serve-cached-html, or any serving lookup with
   // Config::markdown_grace_when_serving (IIS).
   bool GraceAppliesTo(bool cached_html) const;
-  // The grace window a lookup sends for an entry with these stored facts
-  // (the path's resolved grace, GraceCeilingFor): 0 without the C API 1.18
-  // set, for a lookup
-  // GraceAppliesTo refuses, for the shadow sample, and, under auto, for an
-  // entry stored under the agent-default lifetime.
-  uint32_t GraceFor(const RequestPolicy& policy,
-                    const PsHtmlStoredFacts& stored, bool shadow,
-                    bool cached_html) const;
+  // The grace window a lookup sends for the entry it matched (the path's
+  // resolved grace, GraceCeilingFor): 0 without the C API 1.18 set, for a
+  // lookup GraceAppliesTo refuses, for the shadow sample, and, under auto,
+  // for an entry stored with a fill lifetime (a rule's default-max-age or
+  // the agent default).
+  uint32_t GraceFor(const RequestPolicy& policy, const EntryMatch& match,
+                    bool shadow, bool cached_html) const;
   // The grace window a path with this policy may be sent: its resolved
   // grace (auto: 3600 under a resolved agents scope, 0 under all), capped
   // at the option's limit; 0 without the C API 1.18 set, and 0 unless the
@@ -1421,7 +1488,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
   // (daemon_html_grace_vetoed_<cause>), when grace was asked for.
   void CountGraceVeto(const DaemonHtmlRequestFacts& facts,
                       const RequestPolicy& policy,
-                      const PsHtmlStoredFacts& stored, uint32_t grace_s);
+                      const PsHtmlStoredFacts& stored, const EntryMatch& match,
+                      uint32_t grace_s);
   // The report of one recording: the counters, and a decision line.
   void Report(const DaemonHtmlRecording& r, const StoreVerdict& verdict,
               bool classified, const DaemonHtmlHeaderLines& store_view,
@@ -1482,7 +1550,8 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                           const GoogleString& reason,
                           const DaemonMarkdownBucketFacts& page);
   // A fall-through of an HTML lookup: counted under daemon_html_fallthrough_
-  // when the reason has such a counter, never under the Markdown counters.
+  // (a reason with no counter of its own under "other"), never under the
+  // Markdown counters.
   void CountHtmlFallThrough(const GoogleString& reason);
   void Hook(const char* point);
 
@@ -1495,13 +1564,16 @@ class DaemonHtmlEngine : public DaemonHtmlPurgeObserver,
                         const RequestPolicy& policy, bool cached_html,
                         int64 now_s, PsHtmlServeRequest* request) const;
   // Whether the credentialed policy forbids answering `facts` from an entry
-  // with these stored facts, whatever the library said.
+  // with these stored facts, whatever the library said.  A filled entry
+  // (MatchEntry) never answers a request with a blocking cookie.
   bool CredentialedForbids(const RequestPolicy& policy,
-                           const PsHtmlStoredFacts& stored) const;
+                           const PsHtmlStoredFacts& stored,
+                           const EntryMatch& match) const;
   // The stored page as a kAsOrigin answer, emitted through the port; a
   // fall-through when a check at emit refuses it or the port cannot.
   DaemonHtmlServeResult EmitStoredPage(DaemonHtmlPendingServe::State* s,
                                        const PsHtmlStoredFacts& stored,
+                                       const EntryMatch& match,
                                        const PsHtmlServeVerdict& verdict,
                                        bool markdown_preference);
   // A sampled would-serve page: its stored body hash, compared with the

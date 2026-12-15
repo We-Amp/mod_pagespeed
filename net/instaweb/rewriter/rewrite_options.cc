@@ -3121,7 +3121,7 @@ RewriteOptions::OptionSettingResult RewriteOptions::ParseAndSetOptionFromName3(
     const GoogleString line = StrCat(arg1, " ", arg2, " ", arg3);
     const GoogleString reason =
         "separate keys with commas and no spaces, for example "
-        "grace=600,scope=all";
+        "default-max-age=600,grace=86400";
     RefuseDaemonHtmlCachePolicy(line, reason);
     *msg = StrCat(kDaemonHtmlCachePolicy, ": ", reason);
     result = RewriteOptions::kOptionValueInvalid;

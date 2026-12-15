@@ -378,7 +378,14 @@ inline constexpr char kConditionalPolicyError[] =
     "its query string, ignoring ASCII case, and the first rule that matches "  \
     "decides. Keys, comma-separated: off keeps the path out of the HTML "      \
     "cache (neither looked up nor stored, and a page stored for it earlier "   \
-    "is removed at the next plain request); grace=N sets the path's grace "    \
+    "is removed at the next plain request); default-max-age=N stores the "     \
+    "path's pages with that lifetime in seconds when the origin sent no "      \
+    "caching header, capped by DaemonHtmlCacheMaxAge (0: no default "          \
+    "lifetime here, DaemonHtmlCacheAgentDefaultMaxAge's included; it does "    \
+    "not turn caching off), and such a page is answered to every visitor "     \
+    "only when the same rule says scope=all; a lifetime a rule fills is safe " \
+    "only when such pages are the same for every anonymous visitor; "          \
+    "grace=N sets the path's grace "                                           \
     "window in seconds in place of DaemonHtmlCacheGrace, within its limits; "  \
     "scope=agents|all sets who the path's stored page is answered to in "      \
     "place of DaemonHtmlCacheServeScope (a rule that opens a path of an "      \

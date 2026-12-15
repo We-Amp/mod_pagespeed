@@ -84,6 +84,21 @@
         {"path": "/d/x", "rule": 2, "off": null, "scope": "agents", "grace": 120},
         {"path": "/z", "rule": -1, "off": null, "scope": "agents", "grace": 120}
       ]
+    },
+    {
+      "comment": "default-max-age: fill, the rule's own value (0 included: no default lifetime on the path, the agent default's included), or -1 when the rule has none or does not apply (the agent default then applies under the resolved scope). A ; or \\ path gets none of a rule's default-max-age, grace or scope.",
+      "vhost": {"scope": "agents", "grace": "auto"},
+      "rules": [["/blog/*", "default-max-age=600,grace=86400"], ["/docs/*", "scope=all,DEFAULT-MAX-AGE=300"], ["/news/*", "default-max-age=0"], ["/x/*", "scope=all"], ["/cart*", "off"]],
+      "cases": [
+        {"path": "/blog/a", "rule": 0, "off": null, "scope": "agents", "grace": 86400, "ignored": false, "fill": 600},
+        {"path": "/Blog/A?x=1", "rule": 0, "off": null, "scope": "agents", "grace": 86400, "ignored": false, "fill": 600},
+        {"path": "/blog/a;x=1", "rule": 0, "off": null, "scope": "agents", "grace": 3600, "ignored": true, "fill": -1},
+        {"path": "/docs/a", "rule": 1, "off": null, "scope": "all", "grace": 0, "ignored": false, "fill": 300},
+        {"path": "/news/a", "rule": 2, "off": null, "scope": "agents", "grace": 3600, "ignored": false, "fill": 0},
+        {"path": "/x/a", "rule": 3, "off": null, "scope": "all", "grace": 0, "ignored": false, "fill": -1},
+        {"path": "/cart/1", "rule": 4, "off": "rule_off"},
+        {"path": "/other", "rule": -1, "off": null, "scope": "agents", "grace": 3600, "ignored": false, "fill": -1}
+      ]
     }
   ]
 }

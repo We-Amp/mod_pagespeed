@@ -85,7 +85,7 @@ KNOBS = frozenset([
     "expires_by_type", "deflate", "brotli", "ssi", "substitute", "proxy_html",
     "rewriter_off_for_type", "rewriter_declines",
     "disable_rewrite_on_no_transform", "tls_front", "respect_xfp",
-    "redirect", "merge_slashes",
+    "redirect", "merge_slashes", "policy_rules",
 ])
 
 # The front_controller knob: static pages under /fc/ in the docroot (index.html
@@ -757,6 +757,8 @@ class ApacheProvider(conf.Provider):
     def _serve_knob_lines(self, knobs: dict) -> List[str]:
         """The serving-cached-HTML knobs as directives of the row's host."""
         out: List[str] = []
+        for line in knobs.get("policy_rules", []):
+            out.append(f"ModPagespeedDaemonHtmlCachePolicy {line}")
         if "serve_scope" in knobs:
             out.append(f"ModPagespeedDaemonHtmlCacheServeScope {knobs['serve_scope']}")
         if "max_age_s" in knobs:
@@ -1465,6 +1467,13 @@ class ApacheProvider(conf.Provider):
                              capture_output=True, text=True, timeout=30)
         if out.returncode != 0:
             raise AssertionError(f"the trip record was not written: {out.stderr.strip()[-400:]}")
+
+    def decision_lines(self) -> List[str]:
+        # The server's user owns the log directory.
+        out = subprocess.run(
+            ["sudo", "-n", "sh", "-c", 'cat "$1"/*.jsonl 2>/dev/null; true', "sh",
+             f"{self.state_dir}/log/daemon-html"], capture_output=True)
+        return out.stdout.decode("utf-8", "replace").splitlines()
 
     def log_lines(self) -> List[str]:
         out = subprocess.run(["sudo", "cat", self.error_log], capture_output=True)

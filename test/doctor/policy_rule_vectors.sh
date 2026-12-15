@@ -8,9 +8,10 @@
 # test/pagespeed/system/daemon_html_path_rules_test.cc), so the two cannot
 # drift. Each case's rule index and off reason must match; a set may also give
 # the virtual host's scope and grace ("vhost") and a case the resolved
-# "scope", "grace" (seconds) and "ignored" (a ; or \ path: the rule's grace
-# and scope do not apply). It then checks the doctor refuses what the module
-# refuses. Needs jq; no root, no server.
+# "scope", "grace" (seconds), "ignored" (a ; or \ path: the rule's
+# default-max-age, grace and scope do not apply) and "fill" (the rule's
+# default-max-age in force for the path, -1 none). It then checks the
+# doctor refuses what the module refuses. Needs jq; no root, no server.
 #
 #   DOCTOR=path   the doctor to test (default: install/common/pagespeed-doctor)
 set -u
@@ -36,15 +37,17 @@ for ((s = 0; s < nsets; s++)); do
   scope=$(jq -r ".sets[$s].vhost.scope // \"agents\"" "$VECTORS")
   grace=$(jq -r ".sets[$s].vhost.grace // \"auto\"" "$VECTORS")
   jq -r ".sets[$s].cases[].path" "$VECTORS" > "$W/paths"
-  # expected: rule, off, then scope, grace, ignored or "" when not given
-  jq -r ".sets[$s].cases[] | [(.rule | tostring), (.off // \"-\"), (.scope // \"\"), ((.grace // \"\") | tostring), ((.ignored // \"\") | tostring)] | @tsv" \
+  # expected: rule, off, then scope, grace, ignored, fill or "" when not
+  # given; "|"-separated, as a run of tabs would read as one separator
+  # and shift the empty fields
+  jq -r ".sets[$s].cases[] | [(.rule | tostring), (.off // \"-\"), (.scope // \"\"), ((.grace // \"\") | tostring), (if .ignored == null then \"\" else (.ignored | tostring) end), ((.fill // \"\") | tostring)] | join(\"|\")" \
     "$VECTORS" > "$W/expected"
   if ! resolve "$W/rules" "$scope" "$grace" < "$W/paths" > "$W/got"; then
     echo "FAIL: set $s: the doctor refused a rule: $(cat "$W/got")"; fail=1; continue
   fi
   n=0
-  while IFS= read -r path <&3 && IFS=$'\t' read -r e_rule e_off e_scope e_grace e_ign <&4 &&
-        IFS=$'\t' read -r g_rule g_off g_ign g_scope g_grace _g_auto <&5; do
+  while IFS= read -r path <&3 && IFS='|' read -r e_rule e_off e_scope e_grace e_ign e_fill <&4 &&
+        IFS=$'\t' read -r g_rule g_off g_ign g_scope g_grace _g_auto g_fill <&5; do
     n=$((n + 1)); cases=$((cases + 1))
     what="set $s, $path"
     ok=1
@@ -56,6 +59,7 @@ for ((s = 0; s < nsets; s++)); do
       want_ign=0; [ "$e_ign" = true ] && want_ign=1
       [ "$g_ign" = "$want_ign" ] || { echo "FAIL: $what: ignored $g_ign, want $want_ign"; ok=0; }
     fi
+    if [ -n "$e_fill" ] && [ "$g_fill" != "$e_fill" ]; then echo "FAIL: $what: fill $g_fill, want $e_fill"; ok=0; fi
     [ "$ok" = 1 ] || fail=1
   done 3< "$W/paths" 4< "$W/expected" 5< "$W/got"
   want=$(wc -l < "$W/paths" | tr -d ' ')
@@ -92,8 +96,12 @@ refused '/a*b*c*d*e*f*g*h*i*' off 'more than 8 *'
 refused "/$(printf 'a%.0s' $(seq 1 512))" off 'longer than 512'
 refused /a bogus 'unknown key bogus'
 refused /a max-age=600 'use default-max-age=N'
-refused /a default-max-age=0 'default-max-age is not available yet'
-refused /a default-max-age=600 'default-max-age is not available yet'
+refused /a default-max-age 'default-max-age takes a whole number of seconds'
+refused /a default-max-age=86401 'from 0 to 86400'
+refused /a default-max-age=-1 'from 0 to 86400'
+refused /a default-max-age=1e3 'from 0 to 86400'
+refused /a default-max-age=60,Default-Max-Age=60 'given twice'
+refused /a off,default-max-age=60 'off takes no other key'
 refused /a stale-if-error=60 'not available in this release'
 refused /a override-origin 'not available in this release'
 refused /a off,grace=60 'off takes no other key'
@@ -113,6 +121,8 @@ accepted /a/* OFF
 accepted /a/* grace=0,scope=all
 accepted /a/* Scope=Agents,GRACE=86400
 accepted '/a*b*c*d*e*f*g*h*' off
+accepted /a/* default-max-age=0
+accepted /a/* scope=all,grace=86400,default-max-age=600
 
 [ "$fail" = 0 ] && echo "ALL PASS (policy rule vectors)" || echo "SOME FAILED (policy rule vectors)"
 exit "$fail"

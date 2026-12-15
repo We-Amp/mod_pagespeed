@@ -57,8 +57,18 @@ const LineCase kLines[] = {
     {"/cart*", "max-age=600",
      "use default-max-age=N (a lifetime used only when the origin sends no "
      "caching header)"},
-    {"/cart*", "default-max-age=600", "not available yet"},
-    {"/cart*", "grace=60,default-max-age=60", "not available yet"},
+    {"/cart*", "default-max-age",
+     "default-max-age takes a whole number of seconds"},
+    {"/cart*", "default-max-age=",
+     "default-max-age takes a whole number of seconds"},
+    {"/cart*", "default-max-age=-1",
+     "default-max-age takes a whole number of seconds"},
+    {"/cart*", "default-max-age=1e3",
+     "default-max-age takes a whole number of seconds"},
+    {"/cart*", "default-max-age=86401", "from 0 to 86400"},
+    {"/cart*", "default-max-age=60,default-max-age=60", "given twice"},
+    {"/cart*", "default-max-age=60,DEFAULT-MAX-AGE=60", "given twice"},
+    {"/cart*", "off,default-max-age=60", "off takes no other key"},
     {"/cart*", "grace", "grace takes a whole number of seconds"},
     {"/cart*", "grace=", "grace takes a whole number of seconds"},
     {"/cart*", "grace=-1", "grace takes a whole number of seconds"},
@@ -75,6 +85,8 @@ const LineCase kLines[] = {
     {"/cart*", "stale-if-error=60", "not available in this release"},
     {"/cart*", "override-origin", "not available in this release"},
     {"/cart*", "off, grace=1", "separate keys with commas and no spaces"},
+    {"/cart*", "default-max-age=600 grace=86400",
+     "for example default-max-age=600,grace=86400"},
     {"/cart*", "off\tgrace=1", "separate keys with commas and no spaces"},
 };
 
@@ -96,14 +108,16 @@ TEST(DaemonHtmlPathRulesTest, LineTable) {
   }
 }
 
-// grace= and scope=: accepted, stored in the canonical form (lowercased,
-// grace before scope, a number without leading zeros).
+// default-max-age=, grace= and scope=: accepted, stored in the canonical
+// form (lowercased, default-max-age then grace then scope, a number without
+// leading zeros).
 TEST(DaemonHtmlPathRulesTest, GraceAndScope) {
   struct Case {
     const char* keys;
     const char* canonical;
     int64 grace_s;
     DaemonHtmlPathRule::Scope scope;
+    int64 fill_s = -1;
   };
   const Case kCases[] = {
       {"grace=0", "grace=0", 0, DaemonHtmlPathRule::kScopeAbsent},
@@ -113,6 +127,17 @@ TEST(DaemonHtmlPathRulesTest, GraceAndScope) {
       {"Scope=Agents", "scope=agents", -1, DaemonHtmlPathRule::kScopeAgents},
       {"scope=all,grace=60", "grace=60,scope=all", 60,
        DaemonHtmlPathRule::kScopeAll},
+      {"default-max-age=600", "default-max-age=600", -1,
+       DaemonHtmlPathRule::kScopeAbsent, 600},
+      {"default-max-age=0", "default-max-age=0", -1,
+       DaemonHtmlPathRule::kScopeAbsent, 0},
+      {"default-max-age=86400", "default-max-age=86400", -1,
+       DaemonHtmlPathRule::kScopeAbsent, 86400},
+      {"Default-Max-Age=0060", "default-max-age=60", -1,
+       DaemonHtmlPathRule::kScopeAbsent, 60},
+      {"scope=all,grace=86400,default-max-age=600",
+       "default-max-age=600,grace=86400,scope=all", 86400,
+       DaemonHtmlPathRule::kScopeAll, 600},
   };
   for (const Case& c : kCases) {
     DaemonHtmlPathRule rule;
@@ -123,6 +148,7 @@ TEST(DaemonHtmlPathRulesTest, GraceAndScope) {
     EXPECT_EQ(c.canonical, rule.keys) << c.keys;
     EXPECT_EQ(c.grace_s, rule.grace_s) << c.keys;
     EXPECT_EQ(c.scope, rule.scope) << c.keys;
+    EXPECT_EQ(c.fill_s, rule.fill_s) << c.keys;
     // The canonical form reads back as itself, with the same id.
     DaemonHtmlPathRule again;
     ASSERT_TRUE(
@@ -133,6 +159,7 @@ TEST(DaemonHtmlPathRulesTest, GraceAndScope) {
     const DaemonHtmlPathRule copy(rule);
     EXPECT_EQ(rule.grace_s, copy.grace_s);
     EXPECT_EQ(rule.scope, copy.scope);
+    EXPECT_EQ(rule.fill_s, copy.fill_s);
   }
   // The stored form keeps them.
   std::vector<DaemonHtmlPathRule> rules;
