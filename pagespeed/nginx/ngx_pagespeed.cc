@@ -8390,6 +8390,10 @@ void MaybeStartKeyDirectoryWarmer(
       new webbotauth::KeyDirectoryWarmer(
           warmer_config, transport.get(), &g_key_directory_resolver, cache,
           server_context->thread_system(), server_context->timer(), handler));
+  // Worker processes on this FileCachePath share one lease per directory,
+  // so only one of them fetches it per refresh interval. The lock manager is
+  // this server's cache path's, as the dedup key above.
+  warmer->set_lock_manager(factory->caches()->GetLockManager(opt));
   if (!warmer->Start()) {
     return;  // unique_ptrs clean up; never started so no Join needed
   }
