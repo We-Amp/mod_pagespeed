@@ -1007,7 +1007,7 @@ TEST_F(EnvoyVHostConfigTest, DuplicatePatterns) {
 
 // Envoy accepts every WebBotAuth* option as a per-vhost custom option, with
 // no warning, and stores it, but does not act on it yet: no Envoy source
-// reads them (pinned below), and the factory logs a notice instead.
+// reads them, and the factory logs a notice instead.
 TEST_F(EnvoyVHostConfigTest, WebBotAuthOptionsParseButAreInert) {
   // name, value: every WebBotAuth* option, set to a value other than its
   // default.
