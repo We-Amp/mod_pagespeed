@@ -604,26 +604,20 @@ private:
 
 	UrlAsyncFetcher* IisRewriteDriverFactory::AllocateFetcher(
 		SystemRewriteOptions* config) {
-		// FetchHttps allow_self_signed: the curl-based system fetcher parses
-		// the https_options string; the WinHTTP fetcher has no curl, so detect
-		// the token here and pass it through to relax TLS validation when set.
-		bool allow_self_signed = config != nullptr &&
-			config->https_options().find("allow_self_signed") != GoogleString::npos;
 		if (use_native_fetcher_) {
 			message_handler()->Message(kInfo, "Allocating native fetcher");
-			IisAsyncUrlFetcher* f = new IisAsyncUrlFetcher();
-			f->set_allow_self_signed(allow_self_signed);
-			native_fetchers_.push_back(f);
-			return f;
 		}
 		else {
 			message_handler()->Message(kInfo, "Allocating default fetcher");
-			// WinHTTP is the only fetcher on Windows (no curl)
-			IisAsyncUrlFetcher* f = new IisAsyncUrlFetcher();
-			f->set_allow_self_signed(allow_self_signed);
-			native_fetchers_.push_back(f);
-			return f;
 		}
+		// WinHTTP is the only fetcher on Windows (no curl). FetchHttps is
+		// applied with the same parser and meaning as the curl fetcher.
+		IisAsyncUrlFetcher* f = new IisAsyncUrlFetcher();
+		if (config != nullptr) {
+			f->SetHttpsOptions(config->https_options(), message_handler());
+		}
+		native_fetchers_.push_back(f);
+		return f;
 	}
 
 	MessageHandler* IisRewriteDriverFactory::DefaultHtmlParseMessageHandler() {
