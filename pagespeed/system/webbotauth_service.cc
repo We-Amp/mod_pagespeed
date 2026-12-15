@@ -9,6 +9,7 @@
 
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 
@@ -179,6 +180,14 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
     outcome.reason = "no-authority";
     return outcome;
   }
+  // "@authority" as RFC 9421 section 2.2.3 defines it, the same on every
+  // port: lower-case host, default ports dropped, any other port kept.
+  GoogleString authority;
+  if (!webbotauth::NormalizeAuthority(request.authority, &authority)) {
+    outcome.verdict = Verdict::kUnknown;
+    outcome.reason = "bad-authority";
+    return outcome;
+  }
 
   const GoogleString sig_input_joined = JoinLines(headers, "Signature-Input");
   const GoogleString sig_joined = JoinLines(headers, "Signature");
@@ -196,7 +205,7 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
 
   webbotauth::RequestView req;
   req.method = request.method;
-  req.authority = request.authority;
+  req.authority = authority;
   req.path = wire_path;
   req.signature_input = sig_input_joined;
   req.signature = sig_joined;

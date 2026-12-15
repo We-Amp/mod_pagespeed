@@ -38,6 +38,19 @@ pagespeed_cc_test(
     ],
 )
 
+# The "@authority" normaliser (RFC 9421 section 2.2.3): lower-case host,
+# default ports dropped, other ports kept, malformed authorities rejected.
+pagespeed_cc_test(
+    name = "authority_test",
+    size = "small",
+    srcs = ["authority_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+    ],
+)
+
 # Opt-in Web-Bot-Auth counter store: FNV-1a-64 keyid hash (asserted cross-engine
 # compatible with the optimizer), lock-free slot claim + overflow (single-threaded and
 # under 8-thread contention), latency bucketing, boot-identity minting, and the
