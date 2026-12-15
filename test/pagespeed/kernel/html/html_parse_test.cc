@@ -724,6 +724,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughUnclosedComment) {
   Parse("huge_unclosed_comment", huge_comment);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_FALSE(html_parse_.size_limit_exceeded());
   EXPECT_EQ(huge_comment, output_buffer_);
 }
@@ -737,6 +738,7 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitKeepsRemainingInput) {
   Parse("huge_closed_comment", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   // Nothing is dropped, and no end tag is added for the open elements.
   EXPECT_EQ(input, output_buffer_);
 }
@@ -749,7 +751,23 @@ TEST_F(HtmlParseTestNoBodyNoHtml, TokenSizeLimitPassesThroughHugeScript) {
   Parse("huge_inline_script", input);
 
   EXPECT_TRUE(html_parse_.passing_through());
+  EXPECT_TRUE(html_parse_.token_limit_reached());
   EXPECT_EQ(input, output_buffer_);
+}
+
+// token_limit_reached() belongs to one document: the next document starts
+// without it, and a document with no token past the ceiling never sets it.
+TEST_F(HtmlParseTestNoBodyNoHtml, TokenLimitReachedIsResetForTheNextDocument) {
+  GoogleString huge = "<p><!--";
+  huge.append(kTestMaxTokenSize + 2, 'A');
+  Parse("huge_comment_first", huge);
+  EXPECT_TRUE(html_parse_.token_limit_reached());
+
+  output_buffer_.clear();
+  Parse("small_page_next", "<p>small</p>");
+  EXPECT_FALSE(html_parse_.passing_through());
+  EXPECT_FALSE(html_parse_.token_limit_reached());
+  EXPECT_EQ("<p>small</p>", output_buffer_);
 }
 
 // Removes script and style elements when they end, as a strip filter does.
@@ -2216,6 +2234,7 @@ TEST_F(HtmlHiddenEndTagTest, TheSwitchIsAtTheTokenThatHoldsTheEndTag) {
       "</textarea>' -noscript(u)",
       annotation());
   EXPECT_TRUE(html_parse_.hidden_end_tag_seen());
+  EXPECT_FALSE(html_parse_.token_limit_reached());
   ResetAnnotation();
   ValidateNoChanges(
       "hidden_end_tag_in_attribute",
@@ -6186,6 +6205,8 @@ TEST_F(HtmlEndTagAtEofTest, PassedThroughTailGetsNoEndTags) {
       }
       html_parse_.FinishParse();
       EXPECT_TRUE(html_parse_.passing_through());
+      // This pass-through is the byte limit's, not the token ceiling's.
+      EXPECT_FALSE(html_parse_.token_limit_reached());
       EXPECT_EQ(append ? StrCat(input, "<script>s</script>") : input,
                 output_buffer_)
           << "append " << append << " piece " << piece;
