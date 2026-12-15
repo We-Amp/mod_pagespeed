@@ -328,6 +328,14 @@ uint64 DaemonHtmlStampOtherThanBoth(uint64 derived, uint64 stamp, uint64 other);
 bool DaemonHtmlIsCachingLine(StringPiece name);
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines);
 
+// The origin Cache-Control flags a stored page keeps from its two views (the
+// store view and the final view): the more restrictive reading.  A widening
+// bit (public, immutable, s-maxage) is kept only when both views carry it,
+// every restricting bit when either does.  kPsCcOriginNoCacheVerified, which
+// lets a Set-Cookie-only no-cache be reused while fresh, is kept only when
+// every view with any no-cache carries a verified field-qualified one.
+uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b);
+
 // The request target as the client sent it, for DaemonHtmlRequestFacts::
 // raw_path: path and query, with the scheme and authority of an
 // absolute-form target taken off; "/" for an empty one.
