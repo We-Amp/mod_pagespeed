@@ -546,7 +546,8 @@ pagespeed DaemonHtmlCacheGrace 600;
 - **Default.** 3600 seconds under `DaemonHtmlCacheServeScope agents`, 0
   under `all`, and 0 for pages stored through
   `DaemonHtmlCacheAgentDefaultMaxAge`. A value you set (0 to 86400) applies
-  to every page, and takes effect only under `serve-cached-html`: in any
+  to every page a path rule does not give its own (see "Path rules"), and
+  takes effect only under `serve-cached-html`: in any
   other mode no page is answered stale, except Markdown copies on IIS (see
   "Ports" below). `DaemonHtmlCacheGrace 0` turns it off and keeps the
   earlier behaviour: only fresh pages are answered.
@@ -594,8 +595,8 @@ pagespeed DaemonHtmlCacheGrace 600;
   agent's stale answer under the agents scope may reach other visitors
   through it.
 - **Purges and unsafe methods** end the window at once, as they end a fresh
-  page. The unsafe-method fence lasts the cap plus the grace window, where
-  grace applies.
+  page. The unsafe-method fence lasts the cap plus the longest grace window
+  any path can get, where grace applies.
 - **Revocation.** A page past its lifetime is removed when its origin now
   answers a clean `GET` with something it would not store: a `200` the
   store refuses for a reason of the response (`private`, `no-store`,
@@ -614,6 +615,134 @@ pagespeed DaemonHtmlCacheGrace 600;
   `refresh` (sent to the origin to refresh the page).
 - **Older libraries.** With an optimizer library below C API 1.18 the
   setting has no effect: only fresh pages are answered.
+
+## Path rules (`DaemonHtmlCachePolicy`)
+
+`DaemonHtmlCachePolicy <pattern> <keys>` sets a rule for the pages whose path
+matches `<pattern>`. `<keys>` is one key, or several separated by commas and
+no spaces:
+
+- **`off`**: the HTML cache neither looks up nor stores those pages, in every
+  mode (report-only included, where they are counted as refused). `off` takes
+  no other key.
+- **`scope=agents`** or **`scope=all`**: who may be answered with the stored
+  page on those paths, in place of `DaemonHtmlCacheServeScope` (see "Who is
+  answered" below).
+- **`grace=N`**, 0 to 86400 seconds: the grace window for those paths, in
+  place of `DaemonHtmlCacheGrace` (see "The grace window").
+
+```apache
+ModPagespeedDaemonHtmlCachePolicy /cart* off
+ModPagespeedDaemonHtmlCachePolicy /account/* off
+ModPagespeedDaemonHtmlCachePolicy /blog/* scope=all,grace=600
+```
+
+```nginx
+pagespeed DaemonHtmlCachePolicy /cart* off;
+pagespeed DaemonHtmlCachePolicy /account/* off;
+pagespeed DaemonHtmlCachePolicy /blog/* scope=all,grace=600;
+```
+
+On IIS the line is `DaemonHtmlCachePolicy /cart* off` in the site's
+configuration.
+
+A rule never turns the HTML cache on: with `DaemonHtmlCache off` rules have no
+effect, and under `report-only` only `off` acts, on what is counted. A key the
+rule does not set takes the virtual host's value.
+
+- **Patterns.** A pattern starts with `/`, or is `*` (every path). `*` matches
+  any run of characters, `/` included, so `/cart*` also matches `/cartography`;
+  write `/cart/*` to cover only the pages under `/cart/`. A pattern is matched
+  against the request path without its query string, ignoring ASCII case. Write
+  it decoded: a pattern with `%`, `?`, `#`, a space, a control character or a
+  byte outside ASCII is refused. At most 8 `*` per pattern, 512 bytes per
+  pattern and 64 rules per server or virtual host.
+- **First match wins.** Rules are tried in the order they are written; the
+  first that matches decides.
+- **Path parameters.** A path with `;` parameters (`/cart;jsessionid=...`) is
+  matched with them. For an `off` rule on such a path, end the pattern with
+  `*` (`/cart*`, not `/cart`), so the rule covers every spelling.
+- **`;` and `\` get no widening.** On a path holding `;` or `\`, a matching
+  rule's `scope=` and `grace=` are ignored and the virtual host's values
+  apply (counted in `daemon_html_rule_positive_ignored`); an `off` rule still
+  applies. Behind some servers an application may treat a path holding `;`
+  or `\` differently from the pattern match, so a rule must not open such a
+  path wider than the virtual host does.
+  A narrowing key is ignored there too: a `scope=agents` or a short `grace=`
+  on such a path gives way to the virtual host's values, which may be wider.
+  Where a path must not be cached or answered, write an `off` rule ending in
+  `*`, not a narrowing key.
+- **Paths not in plain form.** While any rule is set, a request whose path has
+  an encoded byte (`%`), a `.` or `..` segment or an empty segment (`//`) is
+  neither looked up nor stored, because no pattern can be trusted to match all
+  of its spellings. Without rules nothing changes.
+- **Removal.** A page stored before an `off` rule covered its path is removed
+  at the next plain `GET` for it (no cookie, no credentials, no conditional or
+  range header), at most once a minute per server process. A lookup never
+  answers it in the meantime. A page that is never requested again with a
+  plain `GET` stays stored until it expires, and is answered again if the
+  rule is removed before then: purge the paths after adding a rule you may
+  later remove. Purges and unsafe methods (`POST` and the like) remove a
+  page as before, whatever the rules say.
+- **Who is answered (`scope=`).** `scope=all` on a virtual host whose
+  `DaemonHtmlCacheServeScope` is `agents` answers every visitor without a
+  blocking cookie on those paths, not only agents; `scope=agents` on an `all`
+  virtual host answers only agents there. The scope is read at each lookup,
+  so changing it empties nothing. A page stored through
+  `DaemonHtmlCacheAgentDefaultMaxAge` is only ever answered to agents, and is
+  stored only where the path's scope is `agents`: a `scope=all` rule turns
+  that default off on its paths.
+- **Grace (`grace=`).** A rule's `grace=N` replaces `DaemonHtmlCacheGrace` on
+  its paths, with every limit of "The grace window" still in force
+  (`DaemonHtmlCacheMaxAge` stays the ceiling, the origin and the client still
+  decide first, and a rule has effect only where grace does). Without
+  `grace=`, a path gets the virtual host's grace, with one exception: a
+  `scope=all` rule on an `agents` virtual host does not take an explicit
+  `DaemonHtmlCacheGrace` from it, and gets the default under `all`, which is
+  0. Write `grace=N` on that rule to have one. The default (3600 seconds
+  under `agents`, 0 under `all`) follows the path's own scope. The
+  unsafe-method fence lasts the cap plus the longest grace any path can get.
+- **Server and virtual host only.** The directive is refused in `.htaccess`,
+  `<Directory>` and `<Location>` on Apache, in `location` on nginx, and inside
+  a match block on IIS.
+- **A virtual host's rules replace the inherited ones.** The first
+  `DaemonHtmlCachePolicy` line in a virtual host (an nginx `server` block, an
+  IIS site) starts a new list; the rules of the server configuration (the
+  nginx `http` block, the IIS global configuration) no longer apply there. The
+  server logs a warning at startup when a virtual host drops inherited `off`
+  rules this way, naming them.
+- **A refused line stops the HTML cache.** A line with an unknown or malformed
+  key, a bad pattern or a 65th rule is refused when the configuration is read:
+  the server logs the line and the reason, and that configuration runs
+  report-only, storing and serving nothing, until the line is corrected and the
+  server restarted. The serving gap `policy_rule_refused` names it. On IIS a
+  refusal stays in force until the next restart, as the other IIS
+  configuration refusals do.
+- **Which rule matched.** Apache sets the note `pagespeed-html-cache-rule`
+  (`%{pagespeed-html-cache-rule}n` in a `LogFormat`) and nginx the variable
+  `$pagespeed_html_cache_rule` to `<index>:<id>` for a request a rule
+  matched: the rule's position in its list, counted from 0, and a short id of
+  8 hexadecimal digits computed from the rule's text, which stays the same
+  when other rules are added or moved. With optimizer C API 1.19 or later the decision log carries
+  the same value as `rule=`, and its lines for these pages give the reason
+  `rule_off` or `rule_noncanonical`; with an older library those lines are left
+  out of the decision log and only counted. `rule=` names the rule that
+  matched the request's path, also on a line whose outcome the rule did not
+  decide (a page stored or refused for another reason on a `scope=` or
+  `grace=` path). The log writes a path cut at its first `;` or `%`, but
+  `rule=` is the rule of the whole path, which may differ from the rule the
+  cut path would match.
+- **Diagnostics bundle.** The rules name paths of your site, so the admin
+  console's diagnostics bundle replaces their values, and the value of a
+  refused line, like other values not known to be safe to share.
+
+Counters: `daemon_html_refused_rule_off` and
+`daemon_html_refused_rule_noncanonical` at the store,
+`daemon_html_fallthrough_rule_off` and
+`daemon_html_fallthrough_rule_noncanonical` at lookups, and
+`daemon_html_removed_rule_off` for pages removed because an `off` rule now
+covers them (also counted in `daemon_html_removed`; a page removed because its
+path is not in canonical form counts in `daemon_html_removed` only).
 
 ## Purging
 

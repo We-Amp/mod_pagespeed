@@ -19,6 +19,7 @@
 
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "openssl/sha.h"
+#include "pagespeed/kernel/base/json.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/null_mutex.h"
 #include "pagespeed/kernel/base/string.h"
@@ -3251,7 +3252,7 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIgnoredLogsOnce) {
   };
   const Case kCases[] = {
       {"scope all", kPsHtmlServeScopeAll, true, DaemonHtmlMode::kServeVariants,
-       "only under DaemonHtmlCacheServeScope agents"},
+       "only where the resolved scope is agents"},
       {"below 1.15", kPsHtmlServeScopeAgents, false,
        DaemonHtmlMode::kServeVariants, "older than C API 1.15"},
       {"report-only", kPsHtmlServeScopeAgents, true,
@@ -3551,6 +3552,942 @@ TEST(DaemonHtmlAgentAnswerTest, CountsOnlyAMarkdownAnswerWithA200) {
   // A stored page goes to the rewriter: its HTML response counts there.
   result.kind = DaemonHtmlServeResult::kAsOrigin;
   EXPECT_FALSE(DaemonHtmlAgentAnswerCounts(result));
+}
+
+// ---- DaemonHtmlCachePolicy.
+
+std::vector<DaemonHtmlPathRule> PolicyRules(StringPiece stored) {
+  std::vector<DaemonHtmlPathRule> rules;
+  GoogleString error;
+  CHECK(ParseDaemonHtmlPathRules(stored, &rules, &error)) << error;
+  return rules;
+}
+
+// A port that keeps what the engine tells its access log.
+class RulePort : public InlinePort {
+ public:
+  void NoteHtmlCacheRule(const GoogleString& rule) override {
+    rules.push_back(rule);
+  }
+  std::vector<GoogleString> rules;
+};
+
+int64 Counter(SimpleStats* stats, const char* name) {
+  return stats->GetVariable(name)->Get();
+}
+
+FakeVolumeEntry PolicyEntry() {
+  FakeVolumeEntry entry;
+  entry.alternate_id = kPsSentinelOriginal;
+  entry.body = "<html><body>hello</body></html>";
+  entry.inserted_at = static_cast<uint32_t>(kNowMs / 1000 - 10);
+  entry.max_age = 300;
+  entry.origin_ct = "text/html";
+  entry.flags |= kPsFlagHtmlStoreV2;
+  return entry;
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffKeepsALookupFromReading) {
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.path = "/Cart/items?x=1";
+  EXPECT_EQ("rule_off", engine->Serve(facts, &port).reason);
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_TRUE(abi_.serve_requests().empty());
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+  ASSERT_EQ(1u, port.rules.size());
+  EXPECT_EQ(DaemonHtmlRuleLogValue(0, config_.path_rules[0].id), port.rules[0]);
+  EXPECT_EQ(8u + 2u, port.rules[0].size());
+  // A path no rule matches is looked up as before, and named to no log.
+  port.rules.clear();
+  facts.path = "/page";
+  engine->Serve(facts, &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  EXPECT_TRUE(port.rules.empty());
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffKeepsAnHtmlLookupFromReading) {
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  for (const char* method : {"GET", "HEAD"}) {
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines.clear();
+    facts.method = method;
+    facts.path = "/cart";
+    EXPECT_EQ("rule_off", engine->Serve(facts, &port).reason) << method;
+  }
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_EQ(2, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffRefusesTheStoreAndRemovesOnce) {
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off"));
+  EXPECT_EQ(1u, port.rules.size());
+  // Within the minute: refused and counted, but neither read nor removed.
+  const int reads = CallsOf("ps_cache_read_alternate_site");
+  timer_.AdvanceMs(30 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(reads, CallsOf("ps_cache_read_alternate_site"));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  // A minute on, read again (the injected removal left the entry).
+  timer_.AdvanceMs(31 * 1000);
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffRemovesOnlyOnACleanGet) {
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts cookie = MarkdownRequest();
+  cookie.has_cookie = true;
+  cookie.cookie_lines = {"session=1"};
+  DaemonHtmlRequestFacts head = MarkdownRequest();
+  head.method = "HEAD";
+  DaemonHtmlRequestFacts conditional = MarkdownRequest();
+  conditional.has_if_none_match = true;
+  conditional.if_none_match = "\"x\"";
+  for (const DaemonHtmlRequestFacts& facts : {cookie, head, conditional}) {
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  }
+  EXPECT_EQ(3, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffShapesTheReport) {
+  config_.mode = DaemonHtmlMode::kReportOnly;
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(MarkdownRequest(), &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+  // Report-only never writes.
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, CallsOf("ps_cache_read_alternate_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffShapesTheReportBelowFifteen) {
+  abi_.mutable_injection()->has_set_15 = false;
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(MarkdownRequest(), &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(0, CallsOf("ps_cache_remove_site"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalPathOnlyWithRules) {
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/a//page";
+  {
+    // No rules: as before (the library's verdict decides).
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    EXPECT_NE(nullptr, engine->StartRecording(facts, &port));
+    EXPECT_EQ(0, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+  }
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  RulePort port;
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+  facts.accept_lines = {"text/markdown"};
+  EXPECT_EQ("rule_noncanonical", engine->Serve(facts, &port).reason);
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_fallthrough_rule_noncanonical"));
+  // No rule matched: nothing for the access log.
+  EXPECT_TRUE(port.rules.empty());
+}
+
+// A page stored under a path not in canonical form is removed once rules
+// are set, counted as removed but not as removed by an off rule.
+TEST_F(DaemonHtmlEngineTest, PolicyNoncanonicalRemovalCountsItsOwnReason) {
+  config_.path_rules = PolicyRules("/cart* off");
+  volume_.entries()[{
+      FakeDaemonVolume::Key(kSite, "https://www.example.test/a//page"),
+      kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/a//page";
+  EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+}
+
+// The resolved rule is remembered per engine: two engines with different
+// rules, on one thread, each answer the same path with their own rule.
+TEST_F(DaemonHtmlEngineTest, PolicyMemoIsPerEngine) {
+  config_.path_rules = PolicyRules("/page off");
+  std::unique_ptr<DaemonHtmlEngine> off = NewEngine();
+  config_.path_rules = PolicyRules("/other* off /p* off");
+  std::unique_ptr<DaemonHtmlEngine> second = NewEngine();
+  RulePort port;
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ("rule_off", off->Serve(MarkdownRequest(), &port).reason);
+    EXPECT_EQ("rule_off", second->Serve(MarkdownRequest(), &port).reason);
+  }
+  ASSERT_EQ(4u, port.rules.size());
+  EXPECT_EQ(0u, port.rules[0].find("0:"));
+  EXPECT_EQ(0u, port.rules[1].find("1:"));
+  EXPECT_EQ(port.rules[0], port.rules[2]);
+  EXPECT_EQ(port.rules[1], port.rules[3]);
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyOffLiftedDoesNotResurrect) {
+  // While the rule is in force the entry is removed; once it is lifted the
+  // page is looked up again and the library decides (here: absent).
+  config_.path_rules = PolicyRules("/page off");
+  volume_
+      .entries()[{FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+                  kPsSentinelOriginal}] = PolicyEntry();
+  {
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    EXPECT_EQ(nullptr, engine->StartRecording(facts, &port));
+    EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  }
+  config_.path_rules.clear();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  engine->Serve(MarkdownRequest(), &port);
+  EXPECT_FALSE(abi_.serve_requests().empty());
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_fallthrough_rule_off"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyRefusedRunsReportOnlyWithItsGap) {
+  config_.policy_rule_refused = "/cart* of: unknown key of";
+  config_.path_rules.clear();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_LT(engine->effective_mode(), DaemonHtmlMode::kServeVariants);
+  EXPECT_NE(0, Gauge("policy_rule_refused"));
+  EXPECT_NE(GoogleString::npos, Logged().find("DaemonHtmlCachePolicy line"));
+  EXPECT_FALSE(engine->serving());
+  // Nothing is stored: the response is only reported.
+  InlinePort port;
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  abi_.Queue(kPsHtmlStoreActionStore, "none");
+  Capture(engine.get(), &port, kOrigin, kOrigin, MarkdownRequest());
+  EXPECT_EQ(0, CallsOf("ps_cache_write_headers_sidecar_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_stored"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_evaluated"));
+}
+
+TEST_F(DaemonHtmlEngineTest, PolicyWithoutRefusalNamesNoGap) {
+  config_.path_rules = PolicyRules("/cart* off");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(0, Gauge("policy_rule_refused"));
+  EXPECT_EQ(DaemonHtmlMode::kServeVariants, engine->effective_mode());
+}
+
+TEST(DaemonHtmlPolicySettingsTest, ARefusalRunsTheConfigurationReportOnly) {
+  RewriteOptions::Initialize();
+  {
+    std::unique_ptr<ThreadSystem> threads(Platform::CreateThreadSystem());
+    RewriteOptions options(threads.get());
+    NullMessageHandler null_handler;
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk, options.ParseAndSetOptionFromName2(
+                                             "DaemonHtmlCachePolicy", "/cart*",
+                                             "off", &msg, &null_handler));
+    DaemonHtmlEngine::Config config;
+    config.mode = DaemonHtmlMode::kServeCachedHtml;
+    config.agent_optimize = true;
+    FillDaemonHtmlServeSettings(options, &config);
+    ASSERT_EQ(1u, config.path_rules.size());
+    EXPECT_TRUE(config.policy_rule_refused.empty());
+    EXPECT_TRUE(
+        ApplyDaemonHtmlPolicySettingsForPort(nullptr, &config, &null_handler));
+    EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, config.mode);
+
+    options.RefuseDaemonHtmlCachePolicy("/x of", "unknown key of");
+    FillDaemonHtmlServeSettings(options, &config);
+    EXPECT_TRUE(config.path_rules.empty());
+    GoogleString error;
+    EXPECT_FALSE(ApplyDaemonHtmlPolicySettingsForPort(nullptr, &config,
+                                                      &null_handler, &error));
+    EXPECT_EQ("DaemonHtmlCachePolicy /x of: unknown key of", error);
+    EXPECT_EQ(DaemonHtmlMode::kReportOnly, config.mode);
+    EXPECT_EQ(DaemonHtmlMode::kServeCachedHtml, config.configured_mode);
+  }
+  RewriteOptions::Terminate();
+}
+
+// The decision log's grammar is the library's: a library older than the
+// one that knows the `rule` key and the two reasons is never handed them,
+// so no line is dropped for rules.  This fake formats like the library:
+// it refuses a line whose key or reason it does not know.
+class RuleGrammarAbi : public StoreAbi {
+ public:
+  RuleGrammarAbi(const DaemonAbi* inner, int minor)
+      : StoreAbi(inner), minor_(minor) {}
+  int VersionMinor() const override { return minor_; }
+  int HtmlDecisionFormat(const char* const* keys, const char* const* values,
+                         size_t count, char* buf, size_t capacity,
+                         size_t* out_len) const override {
+    GoogleString line;
+    for (size_t i = 0; i < count; ++i) {
+      const StringPiece key(keys[i]);
+      const StringPiece value(values[i]);
+      if (minor_ < 19 && (key == "rule" || (key == "reason" &&
+                                            (value == "rule_off" ||
+                                             value == "rule_noncanonical")))) {
+        ++refused;
+        return -2;
+      }
+      StrAppend(&line, line.empty() ? "" : " ", key, "=", value);
+    }
+    lines.push_back(line);
+    *out_len = line.size();
+    if (line.size() + 1 > capacity) return -3;
+    memcpy(buf, line.c_str(), line.size() + 1);
+    return 0;
+  }
+  mutable std::vector<GoogleString> lines;
+  mutable int refused = 0;
+
+ private:
+  const int minor_;
+};
+
+class DaemonHtmlPolicyLogTest : public DaemonHtmlEngineTest {
+ protected:
+  // An off refusal and its removal, then a non-canonical path, on a
+  // library of `minor`; the lines the library was handed.
+  std::vector<GoogleString> Run(int minor) {
+    RuleGrammarAbi abi(&volume_, minor);
+    *abi.mutable_injection() = *abi_.mutable_injection();
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/page"),
+        kPsSentinelOriginal}] = PolicyEntry();
+    volume_.entries()[{
+        FakeDaemonVolume::Key(kSite, "https://www.example.test/a//b"),
+        kPsSentinelOriginal}] = PolicyEntry();
+    DaemonHtmlEngine::Deps deps;
+    deps.substrate.abi = &abi;
+    deps.substrate.cache = &volume_;
+    deps.purge_source = &source_;
+    deps.statistics = &stats_;
+    deps.timer = &timer_;
+    deps.handler = &handler_;
+    deps.limiter = &limiter_;
+    deps.budget = &budget_;
+    deps.log_dir =
+        StrCat(GTestTempDir(), "/policy_log_", IntegerToString(minor));
+    DaemonHtmlEngine::Config config = config_;
+    config.policy_stamp = 0x5A5A;
+    config.path_rules = PolicyRules("/page off");
+    DaemonHtmlEngine engine(config, deps);
+    InlinePort port;
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines.clear();
+    EXPECT_EQ(nullptr, engine.StartRecording(facts, &port));
+    facts.path = "/a//b";
+    EXPECT_EQ(nullptr, engine.StartRecording(facts, &port));
+    EXPECT_EQ(0, abi.refused) << minor;
+    EXPECT_EQ(0, Counter(&stats_, "daemon_html_log_dropped")) << minor;
+    EXPECT_EQ(1, Counter(&stats_, "daemon_html_removed_rule_off")) << minor;
+    EXPECT_EQ(2, Counter(&stats_, "daemon_html_removed")) << minor;
+    return abi.lines;
+  }
+};
+
+TEST_F(DaemonHtmlPolicyLogTest, BelowNineteenNoRuleLineIsWritten) {
+  for (const GoogleString& line : Run(18)) {
+    EXPECT_EQ(GoogleString::npos, line.find("rule")) << line;
+  }
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_off"));
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_refused_rule_noncanonical"));
+}
+
+TEST_F(DaemonHtmlPolicyLogTest, AnOldLibraryIsNeverSentTheRuleKey) {
+  for (const GoogleString& line : Run(14)) {
+    EXPECT_EQ(GoogleString::npos, line.find("rule")) << line;
+  }
+}
+
+TEST_F(DaemonHtmlPolicyLogTest, FromNineteenTheLinesNameTheRule) {
+  const std::vector<GoogleString> lines = Run(19);
+  const GoogleString rule = StrCat(
+      "rule=", DaemonHtmlRuleLogValue(0, PolicyRules("/page off")[0].id));
+  int refuse = 0;
+  int invalidated = 0;
+  int noncanonical = 0;
+  int noncanonical_invalidated = 0;
+  for (const GoogleString& line : lines) {
+    if (line.find("action=refuse") != GoogleString::npos &&
+        line.find("reason=rule_off") != GoogleString::npos) {
+      ++refuse;
+      EXPECT_NE(GoogleString::npos, line.find(rule)) << line;
+    }
+    if (line.find("action=invalidated") != GoogleString::npos &&
+        line.find("reason=rule_off") != GoogleString::npos) {
+      ++invalidated;
+      EXPECT_NE(GoogleString::npos, line.find(rule)) << line;
+    }
+    if (line.find("reason=rule_noncanonical") != GoogleString::npos) {
+      ++noncanonical;
+      if (line.find("action=invalidated") != GoogleString::npos) {
+        ++noncanonical_invalidated;
+      }
+      // No rule matched a path that is not in canonical form.
+      EXPECT_EQ(GoogleString::npos, line.find("rule=")) << line;
+    }
+  }
+  EXPECT_EQ(1, refuse);
+  EXPECT_EQ(1, invalidated);
+  // The refusal and the removal, each under the reason that decided.
+  EXPECT_EQ(2, noncanonical);
+  EXPECT_EQ(1, noncanonical_invalidated);
+}
+
+// A path whose log spelling is cut at ";" (DaemonHtmlLogPath) is still
+// named by the rule its whole path matched, never by one its cut prefix
+// would match.
+TEST_F(DaemonHtmlPolicyLogTest, ACutPathNamesTheRuleOfTheWholePath) {
+  RuleGrammarAbi abi(&volume_, 19);
+  *abi.mutable_injection() = *abi_.mutable_injection();
+  DaemonHtmlEngine::Deps deps;
+  deps.substrate.abi = &abi;
+  deps.substrate.cache = &volume_;
+  deps.purge_source = &source_;
+  deps.statistics = &stats_;
+  deps.timer = &timer_;
+  deps.handler = &handler_;
+  deps.limiter = &limiter_;
+  deps.budget = &budget_;
+  deps.log_dir = StrCat(GTestTempDir(), "/policy_log_cut");
+  DaemonHtmlEngine::Config config = config_;
+  config.policy_stamp = 0x5A5A;
+  config.path_rules = PolicyRules("/blog off /blog;* off");
+  const uint32_t second_id = config.path_rules[1].id;
+  DaemonHtmlEngine engine(config, deps);
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = MarkdownRequest();
+  facts.accept_lines.clear();
+  facts.path = "/blog;jsessionid=1";
+  EXPECT_EQ(nullptr, engine.StartRecording(facts, &port));
+  int refuse = 0;
+  for (const GoogleString& line : abi.lines) {
+    if (line.find("action=refuse") == GoogleString::npos) continue;
+    ++refuse;
+    EXPECT_NE(GoogleString::npos, line.find("path=/blog ")) << line;
+    EXPECT_NE(GoogleString::npos,
+              line.find(StrCat("rule=", DaemonHtmlRuleLogValue(1, second_id))))
+        << line;
+  }
+  EXPECT_EQ(1, refuse);
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_log_dropped"));
+}
+
+// ---- DaemonHtmlCachePolicy: grace= and scope=.
+
+// An unsafe request to a path an off rule covers still fences the key and
+// removes the stored page, and an admin purge of it still removes it: the
+// rules never stand between a purge and the volume.
+TEST_F(DaemonHtmlEngineTest, PolicyOffPathIsStillFencedAndPurged) {
+  config_.path_rules = PolicyRules("/page off");
+  abi_.mutable_injection()->unsafe_invalidates = 1;
+  const auto key =
+      FakeDaemonVolume::Key(kSite, "https://www.example.test/page");
+  volume_.entries()[{key, kPsSentinelOriginal}] = PolicyEntry();
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts post = MarkdownRequest();
+  post.method = "POST";
+  post.accept_lines.clear();
+  engine->OnUnsafeRequest(post, 200, {}, {}, &port);
+  EXPECT_TRUE(engine->oracle()->UnsafeFenced(
+      "https://www.example.test/page", static_cast<uint32>(kNowMs / 1000 - 1)));
+  EXPECT_EQ(1, CallsOf("ps_cache_remove_site"));
+  EXPECT_EQ(0, Counter(&stats_, "daemon_html_removed_rule_off"));
+  // The admin purge.
+  volume_.entries()[{key, kPsSentinelOriginal}] = PolicyEntry();
+  bool ok = false;
+  engine->OnAdminPurge("https://www.example.test/page", false, kNowMs,
+                       [&ok](bool o, const GoogleString&) { ok = o; });
+  EXPECT_TRUE(ok);
+  EXPECT_EQ(2, CallsOf("ps_cache_remove_site"));
+}
+
+// A serve-cached-html configuration with the 1.18 set, and an HTML request.
+class DaemonHtmlPolicyScopeTest : public DaemonHtmlEngineTest {
+ protected:
+  DaemonHtmlPolicyScopeTest() {
+    abi_.mutable_injection()->has_set_16 = true;
+    abi_.mutable_injection()->has_set_17 = true;
+    abi_.mutable_injection()->has_set_18 = true;
+    abi_.mutable_injection()->wants_markdown = 0;
+    config_.mode = DaemonHtmlMode::kServeCachedHtml;
+    config_.max_age_s = 600;
+  }
+
+  DaemonHtmlRequestFacts Html(const char* path, int agent_class) {
+    DaemonHtmlRequestFacts facts = MarkdownRequest();
+    facts.accept_lines = {"text/html"};
+    facts.path = path;
+    facts.agent_class = agent_class;
+    return facts;
+  }
+
+  // The serve request one lookup sent, on a new engine; false when none.
+  bool Sent(const DaemonHtmlRequestFacts& facts, RecordedServeRequest* out,
+            GoogleString* reason = nullptr) {
+    abi_.ResetHtmlCalls();
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    InlinePort port;
+    const DaemonHtmlServeResult result = engine->Serve(facts, &port);
+    if (reason != nullptr) *reason = result.reason;
+    if (abi_.serve_requests().empty()) return false;
+    *out = abi_.serve_requests()[0];
+    return true;
+  }
+};
+
+// The pre-gate reads the path's resolved scope: a rule's scope=all on an
+// agents virtual host reads a request from no known agent, and sends the
+// scope all; another path is still pre-gated.  A rule's scope=agents on an
+// all virtual host sends agents.
+TEST_F(DaemonHtmlPolicyScopeTest, ThePreGateAndTheRequestReadTheRuleScope) {
+  config_.serve_scope = kPsHtmlServeScopeAgents;
+  config_.path_rules = PolicyRules("/docs/* scope=all");
+  RecordedServeRequest sent;
+  ASSERT_TRUE(Sent(Html("/docs/a", 0), &sent));
+  EXPECT_EQ(kPsHtmlServeScopeAll, sent.serve_scope);
+  GoogleString reason;
+  EXPECT_FALSE(Sent(Html("/page", 0), &sent, &reason));
+  EXPECT_EQ("scope", reason);
+
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/agents/* scope=agents");
+  ASSERT_TRUE(Sent(Html("/agents/a", 3), &sent));
+  EXPECT_EQ(kPsHtmlServeScopeAgents, sent.serve_scope);
+  EXPECT_FALSE(Sent(Html("/agents/a", 0), &sent, &reason));
+  EXPECT_EQ("scope", reason);
+  ASSERT_TRUE(Sent(Html("/page", 0), &sent));
+  EXPECT_EQ(kPsHtmlServeScopeAll, sent.serve_scope);
+}
+
+// The grace a lookup sends, in all four combinations of the virtual host's
+// scope and a rule's, with auto and an explicit virtual host grace, and a
+// rule's own grace=.  A rule that opens an agents virtual host's path to all
+// does not inherit its explicit grace; on an all virtual host scope=all
+// changes nothing.
+TEST_F(DaemonHtmlPolicyScopeTest, GraceInEveryScopeCombination) {
+  struct Case {
+    const char* what;
+    int vhost_scope;
+    int64 vhost_grace;
+    const char* rule;
+    uint32_t sent;
+  };
+  const int kAgents = kPsHtmlServeScopeAgents;
+  const int kAll = kPsHtmlServeScopeAll;
+  const Case kCases[] = {
+      {"agents/agents, auto", kAgents, -1, "/p* scope=agents", 3600},
+      {"agents/all, auto", kAgents, -1, "/p* scope=all", 0},
+      {"all/agents, auto", kAll, -1, "/p* scope=agents", 3600},
+      {"all/all, auto", kAll, -1, "/p* scope=all", 0},
+      {"agents/agents, explicit", kAgents, 600, "/p* scope=agents", 600},
+      {"agents/all, explicit: not inherited", kAgents, 600, "/p* scope=all", 0},
+      {"all/agents, explicit", kAll, 600, "/p* scope=agents", 600},
+      {"all/all, explicit: inherited", kAll, 600, "/p* scope=all", 600},
+      {"rule grace, widening", kAgents, 600, "/p* grace=120,scope=all", 120},
+      {"rule grace, no scope", kAll, -1, "/p* grace=120", 120},
+      {"rule grace 0", kAgents, -1, "/p* grace=0", 0},
+      {"rule grace past the cap", kAgents, -1, "/p* grace=86400", 86400},
+      {"no rule matches", kAgents, 600, "/q* scope=all,grace=5", 600},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.what);
+    config_.serve_scope = c.vhost_scope;
+    config_.grace_s = c.vhost_grace;
+    config_.path_rules = PolicyRules(StrCat(c.rule));
+    RecordedServeRequest sent;
+    ASSERT_TRUE(Sent(Html("/page", 3), &sent));
+    EXPECT_EQ(c.sent, sent.grace_s);
+    // The cap is always the virtual host's: no rule raises it.
+    EXPECT_EQ(600u, sent.html_max_lifetime_s);
+  }
+  // No cap: still the virtual host's (none).
+  config_.max_age_s = 0;
+  config_.path_rules = PolicyRules("/p* grace=86400");
+  RecordedServeRequest sent;
+  ASSERT_TRUE(Sent(Html("/page", 3), &sent));
+  EXPECT_EQ(86400u, sent.grace_s);
+  EXPECT_EQ(0u, sent.html_max_lifetime_s);
+}
+
+// A rule's grace is sent only where grace applies: never under
+// serve-variants on Apache and nginx, on IIS for Markdown copies in either
+// serving mode, and never by a library without the C API 1.18 set.
+TEST_F(DaemonHtmlPolicyScopeTest, RuleGraceOnlyWhereGraceApplies) {
+  config_.path_rules = PolicyRules("/page grace=120");
+  config_.grace_s = 600;
+  DaemonHtmlRequestFacts markdown = MarkdownRequest();
+  markdown.agent_class = 3;
+  abi_.mutable_injection()->wants_markdown = 1;
+  RecordedServeRequest sent;
+  config_.mode = DaemonHtmlMode::kServeVariants;
+  ASSERT_TRUE(Sent(markdown, &sent));
+  EXPECT_EQ(0u, sent.grace_s);
+  config_.markdown_grace_when_serving = true;
+  ASSERT_TRUE(Sent(markdown, &sent));
+  EXPECT_EQ(120u, sent.grace_s);
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  ASSERT_TRUE(Sent(markdown, &sent));
+  EXPECT_EQ(120u, sent.grace_s);
+  // A 1.17 library: inert.
+  abi_.mutable_injection()->has_set_18 = false;
+  ASSERT_TRUE(Sent(markdown, &sent));
+  EXPECT_EQ(0u, sent.grace_s);
+}
+
+// The unsafe-method fence is kept the cap plus the longest grace any path
+// may be sent: a rule's grace longer than the virtual host's, and auto
+// under a rule's own scope (an all virtual host with one scope=agents rule
+// keeps 3600, not 0).  An off rule adds nothing.
+TEST_F(DaemonHtmlPolicyScopeTest, TheFenceKeepsTheLongestRuleGrace) {
+  struct Case {
+    const char* what;
+    int vhost_scope;
+    int64 vhost_grace;
+    const char* rules;
+    int64 grace;
+  };
+  const Case kCases[] = {
+      {"no rules, all, auto", kPsHtmlServeScopeAll, -1, "", 0},
+      {"all, auto, one scope=agents rule", kPsHtmlServeScopeAll, -1,
+       "/a* scope=agents", 3600},
+      {"rule grace past the vhost's", kPsHtmlServeScopeAgents, 600,
+       "/cart* off /b* grace=7200", 7200},
+      {"vhost grace past the rules'", kPsHtmlServeScopeAgents, 900,
+       "/b* grace=60,scope=all", 900},
+      {"off rules only", kPsHtmlServeScopeAll, -1, "/a* off", 0},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.what);
+    config_.serve_scope = c.vhost_scope;
+    config_.grace_s = c.vhost_grace;
+    config_.path_rules.clear();
+    if (*c.rules != '\0') config_.path_rules = PolicyRules(c.rules);
+    std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+    const int64 retention_s = 2 * (600 + c.grace);
+    const int64 start_ms = timer_.NowMs();
+    engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/page",
+                                             start_ms);
+    const uint32 stored_s = static_cast<uint32>(start_ms / 1000 - 1);
+    timer_.AdvanceMs(retention_s * 1000 - 1);
+    engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/q",
+                                             timer_.NowMs());
+    EXPECT_TRUE(engine->oracle()->UnsafeFenced("https://www.example.test/page",
+                                               stored_s));
+    timer_.AdvanceMs(1);
+    EXPECT_FALSE(engine->oracle()->UnsafeFenced("https://www.example.test/page",
+                                                stored_s));
+  }
+}
+
+// Breaker-capped modes with a rule's grace: under a hit-path trip (Markdown
+// copies only) the rule's grace still bounds a Markdown answer (IIS, where
+// grace applies to them), and the fence keeps the longest grace.  (Under a
+// content trip the engine runs report-only and looks nothing up, before
+// any rule is read.)
+TEST_F(DaemonHtmlPolicyScopeTest, RuleGraceUnderABreakerTrip) {
+  config_.markdown_grace_when_serving = true;
+  config_.grace_s = 3600;
+  config_.path_rules = PolicyRules("/page grace=120 /long* grace=7200");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  // An HTML lookup the library answers with a validation: a hit-path trip.
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionValidate;
+  engine->Serve(Html("/page", 3), &port);
+  EXPECT_EQ(DaemonHtmlBreakerState::kHitPath, engine->BreakerStatus().state);
+  abi_.ResetHtmlCalls();
+  abi_.mutable_injection()->wants_markdown = 1;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  DaemonHtmlRequestFacts markdown = MarkdownRequest();
+  markdown.agent_class = 3;
+  engine->Serve(markdown, &port);
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+  EXPECT_EQ(120u, abi_.serve_requests()[0].grace_s);
+  const int64 start_ms = timer_.NowMs();
+  engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/page",
+                                           start_ms);
+  const uint32 stored_s = static_cast<uint32>(start_ms / 1000 - 1);
+  timer_.AdvanceMs(int64{2} * (600 + 7200) * 1000 - 1);
+  engine->oracle()->NoteUnsafeInvalidation("https://www.example.test/q",
+                                           timer_.NowMs());
+  EXPECT_TRUE(engine->oracle()->UnsafeFenced("https://www.example.test/page",
+                                             stored_s));
+}
+
+// The shared vectors pagespeed-doctor's resolver reads: for each set that
+// states its virtual host, the scope and grace a lookup sends for each path
+// that no rule keeps out.
+TEST_F(DaemonHtmlPolicyScopeTest, SharedVectorsResolveScopeAndGrace) {
+  std::ifstream in(
+      StrCat(GTestSrcDir(), "/test/system/daemon_html/policy_rule_vectors.json")
+          .c_str(),
+      std::ios::binary);
+  ASSERT_TRUE(in.good());
+  Json::Value root;
+  Json::CharReaderBuilder builder;
+  std::string errors;
+  ASSERT_TRUE(Json::parseFromStream(builder, in, &root, &errors)) << errors;
+  int cases = 0;
+  for (const Json::Value& set : root["sets"]) {
+    if (!set.isMember("vhost")) continue;
+    const Json::Value& vhost = set["vhost"];
+    config_.serve_scope = vhost["scope"].asString() == "all"
+                              ? kPsHtmlServeScopeAll
+                              : kPsHtmlServeScopeAgents;
+    const GoogleString grace = vhost["grace"].asString();
+    int64 grace_s = -1;
+    if (grace != "auto") ASSERT_TRUE(StringToInt64(grace, &grace_s)) << grace;
+    config_.grace_s = grace_s;
+    GoogleString stored;
+    for (const Json::Value& rule : set["rules"]) {
+      StrAppend(&stored, stored.empty() ? "" : " ", rule[0].asString(), " ",
+                rule[1].asString());
+    }
+    config_.path_rules = PolicyRules(stored);
+    for (const Json::Value& c : set["cases"]) {
+      if (!c["off"].isNull()) continue;
+      ++cases;
+      const GoogleString path = c["path"].asString();
+      RecordedServeRequest sent;
+      ASSERT_TRUE(Sent(Html(path.c_str(), 3), &sent)) << stored << " " << path;
+      EXPECT_EQ(c["scope"].asString() == "all" ? kPsHtmlServeScopeAll
+                                               : kPsHtmlServeScopeAgents,
+                sent.serve_scope)
+          << stored << " " << path;
+      EXPECT_EQ(c["grace"].asUInt(), sent.grace_s) << stored << " " << path;
+    }
+  }
+  EXPECT_GT(cases, 10);
+}
+
+// Scope and grace are read live: an origin-lifetime entry's lookups send the
+// same stamp whatever a rule says, so a scope or grace edit, either way,
+// empties nothing.
+TEST_F(DaemonHtmlPolicyScopeTest, ScopeAndGraceEditsKeepTheStamp) {
+  config_.serve_scope = kPsHtmlServeScopeAgents;
+  RecordedServeRequest none;
+  ASSERT_TRUE(Sent(Html("/page", 3), &none));
+  for (const char* rules : {"/page scope=all", "/page scope=agents",
+                            "/page grace=5", "/page grace=5,scope=all"}) {
+    SCOPED_TRACE(rules);
+    config_.path_rules = PolicyRules(rules);
+    RecordedServeRequest sent;
+    ASSERT_TRUE(Sent(Html("/page", 3), &sent));
+    EXPECT_EQ(none.policy_stamp, sent.policy_stamp);
+    EXPECT_NE(0u, sent.policy_stamp);
+  }
+}
+
+// Rules that do not match the path change nothing a lookup sends.
+TEST_F(DaemonHtmlPolicyScopeTest, RulesThatDoNotMatchChangeNothing) {
+  for (const int scope : {kPsHtmlServeScopeAgents, kPsHtmlServeScopeAll}) {
+    config_.serve_scope = scope;
+    config_.path_rules.clear();
+    RecordedServeRequest none;
+    ASSERT_TRUE(Sent(Html("/page", 3), &none));
+    config_.path_rules =
+        PolicyRules("/blog/* grace=60,scope=all /docs/* scope=agents /x off");
+    RecordedServeRequest sent;
+    ASSERT_TRUE(Sent(Html("/page", 3), &sent));
+    EXPECT_EQ(none.serve_scope, sent.serve_scope) << scope;
+    EXPECT_EQ(none.grace_s, sent.grace_s) << scope;
+    EXPECT_EQ(none.policy_stamp, sent.policy_stamp) << scope;
+    EXPECT_EQ(none.html_max_lifetime_s, sent.html_max_lifetime_s) << scope;
+    EXPECT_EQ(none.request_flags, sent.request_flags) << scope;
+  }
+}
+
+// A path holding ";" or a backslash gets the virtual host's scope and grace
+// even where a rule with grace= or scope= matches it (counted once per
+// response, at the store); an off rule still keeps it out.
+TEST_F(DaemonHtmlPolicyScopeTest, SemicolonAndBackslashPathsGetNoPositiveRule) {
+  config_.serve_scope = kPsHtmlServeScopeAgents;
+  config_.path_rules = PolicyRules("/cart* off /blog/* grace=60,scope=all");
+  for (const char* path : {"/blog/..;/cart", "/blog/a\\b"}) {
+    SCOPED_TRACE(path);
+    RecordedServeRequest sent;
+    ASSERT_TRUE(Sent(Html(path, 3), &sent));
+    EXPECT_EQ(kPsHtmlServeScopeAgents, sent.serve_scope);
+    EXPECT_EQ(3600u, sent.grace_s);
+    // A request from no known agent is pre-gated, as on the virtual host.
+    GoogleString reason;
+    EXPECT_FALSE(Sent(Html(path, 0), &sent, &reason));
+    EXPECT_EQ("scope", reason);
+  }
+  RecordedServeRequest sent;
+  ASSERT_TRUE(Sent(Html("/blog/a", 0), &sent));
+  EXPECT_EQ(kPsHtmlServeScopeAll, sent.serve_scope);
+  EXPECT_EQ(60u, sent.grace_s);
+  GoogleString reason;
+  EXPECT_FALSE(Sent(Html("/cart;jsessionid=1", 3), &sent, &reason));
+  EXPECT_EQ("rule_off", reason);
+  // The store side counts the ignored keys.
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  DaemonHtmlRequestFacts facts = Html("/blog/a;x=1", 3);
+  engine->StartRecording(facts, &port);
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_rule_positive_ignored"));
+  facts.path = "/blog/a";
+  engine->StartRecording(facts, &port);
+  facts.path = "/other;x=1";
+  engine->StartRecording(facts, &port);
+  EXPECT_EQ(1, Counter(&stats_, "daemon_html_rule_positive_ignored"));
+}
+
+// A path whose own resolved grace is 0 is not counted as an agent-default
+// veto because another rule has a grace (the veto reads the path's ceiling,
+// not the virtual host's longest).
+TEST_F(DaemonHtmlNoLifetimeTest, GraceVetoReadsThePathsOwnCeiling) {
+  const uint64 kOwn = 0x5A5A;
+  abi_.mutable_injection()->has_set_16 = true;
+  abi_.mutable_injection()->has_set_17 = true;
+  abi_.mutable_injection()->has_set_18 = true;
+  abi_.mutable_injection()->facts.flags =
+      kPsHtmlFactsPresent | kPsHtmlFactsStoreV2 | kPsHtmlFactsAnonymousRecorded;
+  abi_.mutable_injection()->facts.entry_policy_stamp =
+      DaemonHtmlAgentDefaultStamp(kOwn, 300);
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  abi_.mutable_injection()->verdict.reason = 6;  // stale
+  DaemonHtmlRequestFacts html = MarkdownRequest();
+  html.accept_lines = {"text/html"};
+  html.agent_class = 3;
+  ConfigureAgentDefault(300);
+  config_.grace_s = 0;
+  config_.path_rules = PolicyRules("/blog/* grace=600");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  InlinePort port;
+  EXPECT_EQ("stale", engine->Serve(html, &port).reason);
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+  EXPECT_EQ(0u, abi_.serve_requests()[0].grace_s);
+  EXPECT_EQ(0, Count("daemon_html_grace_vetoed_agent_default"));
+  // Where auto gives the path a window, the veto is counted as before.
+  config_.grace_s = -1;
+  engine = NewEngine();
+  EXPECT_EQ("stale", engine->Serve(html, &port).reason);
+  EXPECT_EQ(1, Count("daemon_html_grace_vetoed_agent_default"));
+}
+
+// On an agents virtual host with DaemonHtmlCacheAgentDefaultMaxAge, a
+// rule's scope=all (with no fill of its own) keeps the agent default off
+// that path: nothing is stored under it there, and an agent-default entry
+// stored there earlier is never answered under the scope all (its stamp is
+// not offered, and the scope sent for it is agents).
+TEST_F(DaemonHtmlNoLifetimeTest, AScopeAllRuleKeepsTheAgentDefaultOff) {
+  ConfigureAgentDefault(300);
+  config_.path_rules = PolicyRules("/docs/* scope=all");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  // The virtual host's own paths still get it: no warning that it is unused.
+  EXPECT_EQ(GoogleString::npos, Logged().find("has no effect"));
+  InlinePort port;
+  DaemonHtmlRequestFacts docs = MarkdownRequest();
+  docs.accept_lines.clear();
+  docs.path = "/docs/a";
+  Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, &docs);
+  EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
+  EXPECT_EQ(1, Count("daemon_html_refused_no_lifetime_absent"));
+  EXPECT_TRUE(abi_.sidecar_stamps().empty());
+  // Another path of the virtual host: stored under the default.
+  Record(engine.get(), &port, kHtmlOnly);
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+
+  // The lookup of an agent-default entry on the scope=all path.
+  const uint64 kOwn = 0x5A5A;
+  config_.mode = DaemonHtmlMode::kServeCachedHtml;
+  abi_.mutable_injection()->facts.flags =
+      kPsHtmlFactsPresent | kPsHtmlFactsStoreV2 | kPsHtmlFactsAnonymousRecorded;
+  abi_.mutable_injection()->facts.entry_policy_stamp =
+      DaemonHtmlAgentDefaultStamp(kOwn, 300);
+  abi_.mutable_injection()->wants_markdown = 0;
+  abi_.mutable_injection()->verdict.action = kPsHtmlServeActionFallThrough;
+  engine = NewEngine();
+  for (const int agent_class : {0, 3}) {
+    abi_.ResetHtmlCalls();
+    DaemonHtmlRequestFacts html = docs;
+    html.accept_lines = {"text/html"};
+    html.agent_class = agent_class;
+    engine->Serve(html, &port);
+    ASSERT_EQ(1u, abi_.serve_requests().size()) << agent_class;
+    EXPECT_EQ(kOwn, abi_.serve_requests()[0].policy_stamp) << agent_class;
+    EXPECT_EQ(kPsHtmlServeScopeAgents, abi_.serve_requests()[0].serve_scope)
+        << agent_class;
+  }
+  // An entry the origin gave a lifetime is answered under the rule's scope.
+  abi_.ResetHtmlCalls();
+  abi_.mutable_injection()->facts.entry_policy_stamp = kOwn;
+  DaemonHtmlRequestFacts html = docs;
+  html.accept_lines = {"text/html"};
+  engine->Serve(html, &port);
+  ASSERT_EQ(1u, abi_.serve_requests().size());
+  EXPECT_EQ(kPsHtmlServeScopeAll, abi_.serve_requests()[0].serve_scope);
+}
+
+// The agent default is said to have no effect only where no path resolves
+// to the scope agents: an all virtual host with a rule's scope=agents uses
+// it there.
+TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultIgnoredReadsTheRuleScopes) {
+  ConfigureAgentDefault(300);
+  config_.serve_scope = kPsHtmlServeScopeAll;
+  config_.path_rules = PolicyRules("/docs/* scope=agents");
+  std::unique_ptr<DaemonHtmlEngine> engine = NewEngine();
+  EXPECT_EQ(GoogleString::npos, Logged().find("has no effect"));
+  InlinePort port;
+  DaemonHtmlRequestFacts docs = MarkdownRequest();
+  docs.accept_lines.clear();
+  docs.path = "/docs/a";
+  Record(engine.get(), &port, kHtmlOnly, nullptr, nullptr, &docs);
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+  // Elsewhere on the all virtual host: not stored under the default.
+  Record(engine.get(), &port, kHtmlOnly);
+  EXPECT_EQ(1, Count("daemon_html_would_store_agent_default"));
+
+  config_.path_rules = PolicyRules("/docs/* scope=all");
+  engine = NewEngine();
+  EXPECT_NE(GoogleString::npos,
+            Logged().find("applies only where the resolved scope is agents"));
+}
+
+TEST(DaemonHtmlRuleLogValueTest, IndexDecimalIdZeroPadded) {
+  EXPECT_EQ("0:00000000", DaemonHtmlRuleLogValue(0, 0));
+  EXPECT_EQ("12:0000abcd", DaemonHtmlRuleLogValue(12, 0xabcd));
+  EXPECT_EQ("63:ffffffff", DaemonHtmlRuleLogValue(63, 0xffffffffu));
 }
 
 }  // namespace

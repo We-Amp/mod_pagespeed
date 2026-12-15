@@ -323,6 +323,10 @@ const char* const RewriteStats::kDaemonHtmlRefusedReasons[] = {
     // echoed into the page (the engine's own check).
     "path",
     "cookie_echo",
+    // DaemonHtmlCachePolicy: a path an off rule keeps out of the HTML cache,
+    // and, with rules configured, a path that is not in canonical form.
+    "rule_off",
+    "rule_noncanonical",
     nullptr,
 };
 
@@ -350,6 +354,13 @@ const char* const RewriteStats::kDaemonHtmlEngineCounters[] = {
     "daemon_html_purge_race_refused",
     "daemon_html_removed",
     "daemon_html_removed_on_refusal",
+    // A stored page removed because a DaemonHtmlCachePolicy off rule now
+    // covers its path (at the first clean GET of it).
+    "daemon_html_removed_rule_off",
+    // A response whose path a DaemonHtmlCachePolicy rule with grace= or
+    // scope= matched, but which holds ";" or a backslash: the virtual
+    // host's values applied instead (an off rule still applies).
+    "daemon_html_rule_positive_ignored",
     "daemon_html_restore_skipped",
     // A failed read of the site's purge-epoch file: the site's stored copies
     // count as purged until a read succeeds.
@@ -486,9 +497,11 @@ const char* const RewriteStats::kDaemonHtmlGraceVetoCauses[] = {
 // pagespeed/system/daemon_html_serve_gaps.cc, in its order
 // (daemon_html_serve_gaps_test checks).
 const char* const RewriteStats::kDaemonHtmlServeGapCodes[] = {
-    "library_missing",    "library_below_1_15",    "module_agent_optimize_off",
-    "module_report_only", "worker_config_missing", "worker_agent_optimize_off",
-    "worker_html_mode",   "logdir_unset",          nullptr,
+    "library_missing",           "library_below_1_15",
+    "module_agent_optimize_off", "module_report_only",
+    "worker_config_missing",     "worker_agent_optimize_off",
+    "worker_html_mode",          "logdir_unset",
+    "policy_rule_refused",       nullptr,
 };
 const char RewriteStats::kDaemonOptimizerApiMinor[] =
     "daemon_optimizer_api_minor";
@@ -544,6 +557,11 @@ const char* const RewriteStats::kDaemonHtmlFallthroughReasons[] = {
     // A server that reads off its event thread had no room to queue the
     // serve's reads (the request went to the origin).
     "serve_queue_full",
+    // DaemonHtmlCachePolicy, for either body: a path an off rule keeps out
+    // of the HTML cache, and (with rules configured) a path not in
+    // canonical form.  Never read.
+    "rule_off",
+    "rule_noncanonical",
     nullptr,
 };
 
