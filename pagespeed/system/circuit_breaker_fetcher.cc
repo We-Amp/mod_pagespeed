@@ -101,4 +101,6 @@ void CircuitBreakerFetcher::Fetch(const GoogleString& url,
   base_fetcher_->Fetch(url, message_handler, callback);
 }
 
+void CircuitBreakerFetcher::ShutDown() { base_fetcher_->ShutDown(); }
+
 }  // namespace net_instaweb

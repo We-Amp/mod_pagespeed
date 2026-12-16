@@ -55,6 +55,11 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
              AsyncFetch* fetch) override;
 
   bool SupportsHttps() const override { return base_fetcher_->SupportsHttps(); }
+  int64 timeout_ms() override { return base_fetcher_->timeout_ms(); }
+
+  // Shuts down the wrapped fetcher, which stops its active fetches and any
+  // background thread it runs.
+  void ShutDown() override;
 
   // Returns the current circuit breaker state for monitoring.
   CircuitBreaker::State GetCircuitState() const {
