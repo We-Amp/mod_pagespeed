@@ -9,6 +9,6 @@
   are served with resources left unoptimized; optimized resource URLs that
   were already handed out are still served, and HTML and proxied requests
   are not affected. PageSpeed's admin and health replies carry an
-  `X-PageSpeed-Degraded` header meanwhile, and the breaker logs once when
-  it opens and when it closes. Remove the block, or set `enabled: false`,
+  `X-PageSpeed-Degraded` header meanwhile, and the breaker logs each change
+  of its state, not each fetch. Remove the block, or set `enabled: false`,
   to keep the previous behaviour.
