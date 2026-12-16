@@ -1476,6 +1476,14 @@ TEST_F(HttpFilterTest, HtmlAnswerToResourceUrlEndsItsRecording) {
                    inserted_before);
 }
 
+// A fetch made while rewriting a page, to optimize what it references: the
+// only kind the circuit breaker skips.
+class BackgroundFetch : public StringAsyncFetch {
+ public:
+  using StringAsyncFetch::StringAsyncFetch;
+  bool IsBackgroundFetch() const override { return true; }
+};
+
 // Runs 'send', which makes the filter send one local reply with body "reply",
 // and returns that reply's X-PageSpeed-Degraded header ("" when it has none).
 std::string DegradedHeaderOfReply(
@@ -1541,7 +1549,7 @@ TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
   }
   EXPECT_EQ(CircuitBreaker::State::OPEN, breaker->GetState());
 
-  StringAsyncFetch skipped(
+  BackgroundFetch skipped(
       RequestContext::NewTestRequestContext(thread_system_));
   fetcher.Fetch("http://other.example.com/b.css", &handler, &skipped);
   EXPECT_TRUE(skipped.done());

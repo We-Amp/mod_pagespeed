@@ -25,6 +25,7 @@
 #include <memory>
 
 #include "net/instaweb/http/public/async_fetch.h"
+#include "net/instaweb/http/public/http_cache_failure.h"
 #include "net/instaweb/http/public/url_async_fetcher.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
@@ -91,6 +92,13 @@ class ScriptedFetcher : public UrlAsyncFetcher {
   int* fetch_calls_;
 };
 
+// A fetch made while rewriting a page, to optimize what it references.
+class BackgroundFetch : public StringAsyncFetch {
+ public:
+  using StringAsyncFetch::StringAsyncFetch;
+  bool IsBackgroundFetch() const override { return true; }
+};
+
 class CircuitBreakerFetcherTest : public testing::Test {
  protected:
   CircuitBreakerFetcherTest()
@@ -147,7 +155,7 @@ TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
   CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
                                 &breaker);
   auto fetch_once = [this, &fetcher]() {
-    StringAsyncFetch fetch(
+    BackgroundFetch fetch(
         RequestContext::NewTestRequestContext(&thread_system_));
     fetcher.Fetch("http://origin.example.com/a.css", &handler_, &fetch);
     EXPECT_TRUE(fetch.done());
@@ -189,6 +197,66 @@ TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
   // Open, half-open, open, half-open, closed: five changes, five lines.
   EXPECT_EQ(2, log.MessagesOfType(kWarning));
   EXPECT_EQ(5, log.TotalMessages());
+}
+
+// While the breaker is open, a user-facing fetch (the input of an optimized
+// resource URL a client asks for) still reaches the origin, and does not
+// move the breaker on, even once timeout_ms has passed.
+TEST_F(CircuitBreakerFetcherTest, UserFacingFetchGoesThroughWhileOpen) {
+  CircuitBreaker::Config config;
+  config.failure_threshold = 1;
+  config.timeout_ms = 1000;
+  CircuitBreaker breaker(config, &timer_);
+  int status = 0;
+  int fetch_calls = 0;
+  CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
+                                &breaker);
+  {
+    BackgroundFetch failing(
+        RequestContext::NewTestRequestContext(&thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler_, &failing);
+  }
+  ASSERT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+
+  status = HttpStatus::kOK;
+  for (int64 advance_ms : {0, 1000}) {
+    timer_.AdvanceMs(advance_ms);
+    StringAsyncFetch user_facing(
+        RequestContext::NewTestRequestContext(&thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler_, &user_facing);
+    EXPECT_TRUE(user_facing.done());
+    EXPECT_TRUE(user_facing.success());
+    EXPECT_EQ(HttpStatus::kOK, user_facing.response_headers()->status_code());
+    EXPECT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+  }
+  EXPECT_EQ(3, fetch_calls);
+}
+
+// A skipped fetch is marked as load shedding, so the HTTP cache remembers it
+// as dropped, not as the origin failing: briefly, and a user-facing fetch of
+// the same input tries again.
+TEST_F(CircuitBreakerFetcherTest, SkippedFetchIsRememberedAsDropped) {
+  CircuitBreaker::Config config;
+  config.failure_threshold = 1;
+  CircuitBreaker breaker(config, &timer_);
+  breaker.RecordFailure();
+  ASSERT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+  int status = HttpStatus::kOK;
+  int fetch_calls = 0;
+  CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
+                                &breaker);
+  BackgroundFetch skipped(
+      RequestContext::NewTestRequestContext(&thread_system_));
+  fetcher.Fetch("http://origin.example.com/a.css", &handler_, &skipped);
+  EXPECT_EQ(0, fetch_calls);
+  ASSERT_TRUE(skipped.done());
+  EXPECT_FALSE(skipped.success());
+  EXPECT_STREQ(
+      "1", skipped.response_headers()->Lookup1(HttpAttributes::kXPsaLoadShed));
+  EXPECT_EQ(kFetchStatusDropped,
+            HttpCacheFailure::ClassifyFailure(*skipped.response_headers(), "",
+                                              false /* physical success */,
+                                              true /* cacheable */));
 }
 
 }  // namespace

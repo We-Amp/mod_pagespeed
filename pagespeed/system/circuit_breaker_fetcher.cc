@@ -67,13 +67,20 @@ CircuitBreakerFetcher::~CircuitBreakerFetcher() {}
 void CircuitBreakerFetcher::Fetch(const GoogleString& url,
                                   MessageHandler* message_handler,
                                   AsyncFetch* fetch) {
-  // Check if the circuit allows the request.
-  if (!circuit_breaker_->AllowRequest()) {
+  // Only background fetches (inputs to optimize while rewriting a page) are
+  // ever skipped.  A user-facing fetch, such as the input of an optimized
+  // resource URL a client asks for, always goes through; it is tested
+  // first so that it never moves the breaker from OPEN to HALF_OPEN.
+  if (fetch->IsBackgroundFetch() && !circuit_breaker_->AllowRequest()) {
     // Circuit is OPEN - fail immediately with 503.  Not logged per fetch:
     // the breaker logs when it opens and closes.
     fetch->response_headers()->SetStatusAndReason(HttpStatus::kUnavailable);
     // Add a header to indicate the circuit breaker is open.
     fetch->response_headers()->Add("X-PageSpeed-Circuit-Breaker", "open");
+    // Marked as load shedding, like a fetch the rate controller drops: the
+    // skip is remembered only briefly, and a user-facing fetch of the same
+    // input does not take it as the origin's answer.
+    fetch->response_headers()->Add(HttpAttributes::kXPsaLoadShed, "1");
     fetch->HeadersComplete();
     fetch->Done(false);
     return;

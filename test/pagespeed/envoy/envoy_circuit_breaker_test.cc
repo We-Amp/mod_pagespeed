@@ -56,6 +56,14 @@ TEST(CircuitBreakerConfigFromProtoTest, EnabledTrueTurnsItOn) {
   EXPECT_TRUE(Envoy::Http::CircuitBreakerConfigFromProto(proto_config).enabled);
 }
 
+// A fetch made while rewriting a page, to optimize what it references: the
+// only kind the circuit breaker skips.
+class BackgroundFetch : public StringAsyncFetch {
+ public:
+  using StringAsyncFetch::StringAsyncFetch;
+  bool IsBackgroundFetch() const override { return true; }
+};
+
 UrlAsyncFetcher* ProcessFetcher(EnvoyProcessContext* process_context) {
   // The fetcher the server context took at start-up; asking again with the
   // same options returns that same fetcher.
@@ -64,15 +72,15 @@ UrlAsyncFetcher* ProcessFetcher(EnvoyProcessContext* process_context) {
 }
 
 // With the breaker configured, the process's resource fetcher goes through
-// it: once the breaker is open, a fetch fails at once with a 503 and never
-// reaches the network.
+// it: once the breaker is open, a background fetch fails at once with a 503
+// and never reaches the network.
 TEST(EnvoyProcessContextCircuitBreakerTest, ConfiguredBreakerWrapsTheFetcher) {
   EnvoyCacheConfig cache_config;
   cache_config.circuit_breaker.enabled = true;
   cache_config.circuit_breaker.failure_threshold = 1;
   cache_config.circuit_breaker.timeout_ms = 60000;
   // Declared before the context, so it outlives any fetch still running.
-  std::unique_ptr<StringAsyncFetch> fetch;
+  std::unique_ptr<BackgroundFetch> fetch;
   EnvoyProcessContext process_context(cache_config);
 
   CircuitBreaker* breaker = process_context.driver_factory()->circuit_breaker();
@@ -81,7 +89,7 @@ TEST(EnvoyProcessContextCircuitBreakerTest, ConfiguredBreakerWrapsTheFetcher) {
   ASSERT_EQ(CircuitBreaker::State::OPEN, breaker->GetState());
 
   fetch =
-      std::make_unique<StringAsyncFetch>(RequestContext::NewTestRequestContext(
+      std::make_unique<BackgroundFetch>(RequestContext::NewTestRequestContext(
           process_context.driver_factory()->thread_system()));
   ProcessFetcher(&process_context)
       ->Fetch("http://127.0.0.1:1/style.css", process_context.message_handler(),

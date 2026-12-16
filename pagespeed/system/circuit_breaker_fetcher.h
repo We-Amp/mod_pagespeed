@@ -35,7 +35,8 @@ class MessageHandler;
 // CircuitBreakerFetcher wraps another UrlAsyncFetcher and applies circuit
 // breaker logic to prevent cascade failures.
 //
-// When the circuit is OPEN, fetches are immediately failed with a 503 status.
+// When the circuit is OPEN, background fetches are immediately failed with a
+// 503 status, marked as load shedding; user-facing fetches still go through.
 // When CLOSED or HALF_OPEN, fetches are forwarded to the underlying fetcher.
 // The circuit breaker is updated based on fetch success/failure.
 //
