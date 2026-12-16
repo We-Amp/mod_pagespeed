@@ -498,7 +498,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::HandleHealthRequest(
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), json_body);
+  sendAdminReply(response_headers.get(), json_body);
   return FilterHeadersStatus::StopIteration;
 }
 
@@ -619,7 +619,7 @@ void HttpPageSpeedDecoderFilter::SendUnauthorizedResponse() {
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), "401 Unauthorized\n");
+  sendAdminReply(response_headers.get(), "401 Unauthorized\n");
 }
 
 void HttpPageSpeedDecoderFilter::SendRateLimitedResponse() {
@@ -639,7 +639,7 @@ void HttpPageSpeedDecoderFilter::SendRateLimitedResponse() {
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), "429 Too Many Requests\n");
+  sendAdminReply(response_headers.get(), "429 Too Many Requests\n");
 }
 
 bool HttpPageSpeedDecoderFilter::IsInDegradedMode() const {
@@ -664,12 +664,9 @@ void HttpPageSpeedDecoderFilter::MaybeAddDegradationHeaders(
     return;
   }
 
+  // No log line here: the breaker logs its own state changes.
   if (IsInDegradedMode()) {
     headers->Add("X-PageSpeed-Degraded", "circuit-breaker-open");
-    server_context_->message_handler()->Message(
-        net_instaweb::kWarning,
-        "PageSpeed is in degraded mode (circuit breaker open) for %s",
-        pristine_url_ != nullptr ? pristine_url_->spec_c_str() : "unknown");
   }
 }
 
@@ -1114,12 +1111,16 @@ void AddAdminSecurityHeadersToResponse(net_instaweb::ResponseHeaders* headers) {
                    "private, no-store, no-cache, must-revalidate");
 }
 
+void HttpPageSpeedDecoderFilter::sendAdminReply(
+    net_instaweb::ResponseHeaders* response_headers, std::string body) {
+  CHECK(response_headers != nullptr);
+  MaybeAddDegradationHeaders(response_headers);
+  sendReply(response_headers, std::move(body));
+}
+
 void HttpPageSpeedDecoderFilter::sendReply(
     net_instaweb::ResponseHeaders* response_headers, std::string body) {
   CHECK(response_headers != nullptr);
-
-  // Add degradation headers if the system is in degraded mode.
-  MaybeAddDegradationHeaders(response_headers);
 
   // When called from the encode path (HTML rewriting), we need to:
   // 1. Modify the stored response headers in place

@@ -101,7 +101,7 @@ void EnvoyAdminFetch::SendReplyOnDispatcher() {
     response_headers()->Replace(HttpAttributes::kCacheControl,
                                 "private, no-store, no-cache, must-revalidate");
 
-    decoder->sendReply(response_headers(), std::move(buffer_));
+    decoder->sendAdminReply(response_headers(), std::move(buffer_));
   }
 }
 

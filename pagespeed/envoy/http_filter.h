@@ -190,6 +190,12 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   void prepareForIproRecording();
   void sendReply(net_instaweb::ResponseHeaders* response_headers,
                  std::string body);
+  // Sends a reply from one of PageSpeed's own endpoints (admin pages, the
+  // health check, admin auth failures).  These are never cached, so they are
+  // the only replies marked X-PageSpeed-Degraded while the circuit breaker
+  // is open; a cacheable response would keep the mark after recovery.
+  void sendAdminReply(net_instaweb::ResponseHeaders* response_headers,
+                      std::string body);
 
   // Called by EnvoyAdminFetch's constructor: the filter holds a reference to
   // the admin fetch serving this request and detaches it on destruction.

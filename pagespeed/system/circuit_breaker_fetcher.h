@@ -45,8 +45,7 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
  public:
   // Takes ownership of base_fetcher. circuit_breaker must outlive this object.
   CircuitBreakerFetcher(UrlAsyncFetcher* base_fetcher,
-                        CircuitBreaker* circuit_breaker,
-                        MessageHandler* handler);
+                        CircuitBreaker* circuit_breaker);
 
   ~CircuitBreakerFetcher() override;
 
@@ -72,7 +71,6 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
 
   std::unique_ptr<UrlAsyncFetcher> base_fetcher_;
   CircuitBreaker* circuit_breaker_;  // Not owned
-  MessageHandler* handler_;
 
   CircuitBreakerFetcher(const CircuitBreakerFetcher&) = delete;
   CircuitBreakerFetcher& operator=(const CircuitBreakerFetcher&) = delete;

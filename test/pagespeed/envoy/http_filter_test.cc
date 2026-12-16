@@ -1476,21 +1476,19 @@ TEST_F(HttpFilterTest, HtmlAnswerToResourceUrlEndsItsRecording) {
                    inserted_before);
 }
 
-// Sends an admin reply through the filter and returns the reply's
-// X-PageSpeed-Degraded header ("" when it has none).
-std::string DegradedHeaderOfAdminReply(
+// Runs 'send', which makes the filter send one local reply with body "reply",
+// and returns that reply's X-PageSpeed-Degraded header ("" when it has none).
+std::string DegradedHeaderOfReply(
     testing::MockStreamDecoderFilterCallbacks& callbacks,
-    EnvoyServerContext* server_context,
-    Envoy::Http::HttpPageSpeedDecoderFilter* filter) {
+    const std::function<void()>& send) {
   callbacks.SetupResponseHeaderCapture(
       Envoy::Http::ResponseHeaderMapImpl::create());
-  EXPECT_CALL(callbacks,
-              sendLocalReply(Envoy::Http::Code::OK, "reply", ::testing::_,
-                             ::testing::_, ::testing::_))
+  EXPECT_CALL(callbacks, sendLocalReply(::testing::_, "reply", ::testing::_,
+                                        ::testing::_, ::testing::_))
       .WillOnce(::testing::Invoke(
           &callbacks,
           &testing::MockStreamDecoderFilterCallbacks::CaptureLocalReply));
-  CompleteAdminFetch(new EnvoyAdminFetch(server_context, filter), "reply");
+  send();
   ::testing::Mock::VerifyAndClearExpectations(&callbacks);
   EXPECT_CALL(callbacks, dispatcher()).Times(::testing::AnyNumber());
   const auto entries = callbacks.captured_response_headers()->get(
@@ -1501,11 +1499,11 @@ std::string DegradedHeaderOfAdminReply(
 
 // After failure_threshold failed fetches through the breaker it opens: the
 // next fetch fails at once without reaching the origin, and the filter marks
-// its replies as degraded.
+// its admin replies, and only those, as degraded.
 TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
-  // The degraded-mode warning goes to the server context's handler, which a
-  // running server has; the fixture's server context has none yet.
-  factory_->SetServerContextMessageHandler(server_context_);
+  // Configured after the fixture's set-up, which makes no fetcher; that the
+  // process context applies the setting before it makes its fetcher is
+  // tested in envoy_circuit_breaker_test.cc.
   factory_->SetCircuitBreakerConfig(true, 2 /* failure_threshold */,
                                     1 /* success_threshold */,
                                     60000 /* timeout_ms */);
@@ -1513,14 +1511,27 @@ TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
   ASSERT_NE(nullptr, breaker);
   NullMessageHandler handler;
   auto* origin = new testing::MockUrlAsyncFetcher;
-  CircuitBreakerFetcher fetcher(origin, breaker, &handler);
+  CircuitBreakerFetcher fetcher(origin, breaker);
   EXPECT_CALL(*origin, Fetch(::testing::_, ::testing::_, ::testing::_))
       .Times(2)
       .WillRepeatedly([](const GoogleString&, MessageHandler*,
                          AsyncFetch* fetch) { fetch->Done(false); });
+  auto admin_reply = [this]() {
+    CompleteAdminFetch(new EnvoyAdminFetch(server_context_, filter_.get()),
+                       "reply");
+  };
+  // A reply PageSpeed builds for a resource (an optimized resource, an
+  // in-place hit, a static asset) is sent the same way, without the admin
+  // headers.
+  auto resource_reply = [this]() {
+    ResponseHeaders headers;
+    headers.SetStatusAndReason(HttpStatus::kOK);
+    headers.Add(HttpAttributes::kContentType, "text/css");
+    headers.Add(HttpAttributes::kCacheControl, "max-age=31536000");
+    filter_->sendReply(&headers, "reply");
+  };
 
-  EXPECT_EQ("", DegradedHeaderOfAdminReply(decoder_callbacks_, server_context_,
-                                           filter_.get()));
+  EXPECT_EQ("", DegradedHeaderOfReply(decoder_callbacks_, admin_reply));
   for (int i = 0; i < 2; ++i) {
     EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker->GetState());
     StringAsyncFetch fetch(
@@ -1538,8 +1549,82 @@ TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
             skipped.response_headers()->status_code());
 
   EXPECT_EQ("circuit-breaker-open",
-            DegradedHeaderOfAdminReply(decoder_callbacks_, server_context_,
-                                       filter_.get()));
+            DegradedHeaderOfReply(decoder_callbacks_, admin_reply));
+  EXPECT_EQ("", DegradedHeaderOfReply(decoder_callbacks_, resource_reply));
+}
+
+// A rewritten HTML page sent while the breaker is open carries no
+// X-PageSpeed-Degraded header: a cache downstream would keep it after the
+// breaker closes.
+TEST_F(HttpFilterTest, RewrittenHtmlIsNotMarkedWhileTheBreakerIsOpen) {
+  factory_->SetCircuitBreakerConfig(true, 1 /* failure_threshold */,
+                                    1 /* success_threshold */,
+                                    60000 /* timeout_ms */);
+  factory_->circuit_breaker()->RecordFailure();
+  ASSERT_EQ(CircuitBreaker::State::OPEN,
+            factory_->circuit_breaker()->GetState());
+  std::vector<SystemServerContext*> server_contexts{server_context_};
+  GoogleString error_message;
+  int error_index = -1;
+  Statistics* global_statistics = nullptr;
+  factory_->PostConfig(server_contexts, &error_message, &error_index,
+                       &global_statistics);
+  ASSERT_EQ(-1, error_index) << error_message;
+  EnvoyRewriteDriverFactory::InitStats(global_statistics);
+  factory_->RootInit();
+  factory_->ChildInit();
+  RewriteOptions* options = server_context_->global_options();
+  options->ClearSignatureForTesting();
+  options->set_enabled(RewriteOptions::kEnabledOn);
+  server_context_->ComputeSignature(options);
+
+  testing::FakeDispatcher fake_dispatcher;
+  testing::MockStreamEncoderFilterCallbacks encoder_callbacks;
+  ON_CALL(encoder_callbacks, dispatcher())
+      .WillByDefault(::testing::ReturnRef(fake_dispatcher));
+  EXPECT_CALL(encoder_callbacks, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, dispatcher()).Times(::testing::AnyNumber());
+  EXPECT_CALL(decoder_callbacks_, requestHeaders())
+      .Times(::testing::AnyNumber());
+  EXPECT_CALL(fake_dispatcher, post(::testing::_))
+      .Times(::testing::AnyNumber());
+  std::string sent_body;
+  bool continued = false;
+  EXPECT_CALL(encoder_callbacks, addEncodedData(::testing::_, false))
+      .WillOnce([&sent_body](Envoy::Buffer::Instance& data, bool) {
+        sent_body = data.toString();
+      });
+  EXPECT_CALL(encoder_callbacks, continueEncoding()).WillOnce([&continued]() {
+    continued = true;
+  });
+
+  ProxyFetchFactory proxy_fetch_factory(server_context_);
+  auto filter = std::make_unique<Envoy::Http::HttpPageSpeedDecoderFilter>(
+      config_, server_context_, &proxy_fetch_factory);
+  filter->setDecoderFilterCallbacks(decoder_callbacks_);
+  filter->setEncoderFilterCallbacks(encoder_callbacks);
+  Envoy::Http::TestRequestHeaderMapImpl request{{":method", "GET"},
+                                                {":path", "/page.html"},
+                                                {":authority", "example.com"}};
+  ASSERT_EQ(FilterHeadersStatus::Continue,
+            filter->decodeHeaders(request, true));
+  Envoy::Http::TestResponseHeaderMapImpl response{
+      {":status", "200"}, {"content-type", "text/html"}};
+  ASSERT_EQ(FilterHeadersStatus::StopIteration,
+            filter->encodeHeaders(response, false));
+  Envoy::Buffer::OwnedImpl body("<html><body><p>a page</p></body></html>");
+  filter->encodeData(body, true);
+
+  // The rewrite completes on a PageSpeed thread and posts the reply.
+  for (int i = 0; i < 1000 && !continued; ++i) {
+    fake_dispatcher.runAllPendingCallbacks();
+    if (!continued) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(continued);
+  EXPECT_NE(std::string::npos, sent_body.find("a page")) << sent_body;
+  EXPECT_TRUE(response.get(Envoy::Http::LowerCaseString("x-pagespeed-degraded"))
+                  .empty());
+  filter.reset();
 }
 
 }  // namespace

@@ -30,11 +30,8 @@ namespace net_instaweb {
 class CircuitBreakerFetcher::CircuitBreakerCallback : public SharedAsyncFetch {
  public:
   CircuitBreakerCallback(AsyncFetch* base_fetch,
-                         CircuitBreaker* circuit_breaker,
-                         MessageHandler* handler)
-      : SharedAsyncFetch(base_fetch),
-        circuit_breaker_(circuit_breaker),
-        handler_(handler) {}
+                         CircuitBreaker* circuit_breaker)
+      : SharedAsyncFetch(base_fetch), circuit_breaker_(circuit_breaker) {}
 
   void HandleDone(bool success) override {
     // Record the result to the circuit breaker.
@@ -46,16 +43,11 @@ class CircuitBreakerFetcher::CircuitBreakerCallback : public SharedAsyncFetch {
       } else if (status_code >= 500) {
         // 5xx errors indicate server-side failures.
         circuit_breaker_->RecordFailure();
-        handler_->Message(kWarning,
-                          "Circuit breaker: recorded failure for status %d",
-                          status_code);
       }
       // 4xx errors are client errors - don't affect circuit breaker.
     } else {
       // Network/connection failure.
       circuit_breaker_->RecordFailure();
-      handler_->Message(kWarning,
-                        "Circuit breaker: recorded failure (fetch failed)");
     }
 
     SharedAsyncFetch::HandleDone(success);
@@ -64,15 +56,11 @@ class CircuitBreakerFetcher::CircuitBreakerCallback : public SharedAsyncFetch {
 
  private:
   CircuitBreaker* circuit_breaker_;
-  MessageHandler* handler_;
 };
 
 CircuitBreakerFetcher::CircuitBreakerFetcher(UrlAsyncFetcher* base_fetcher,
-                                             CircuitBreaker* circuit_breaker,
-                                             MessageHandler* handler)
-    : base_fetcher_(base_fetcher),
-      circuit_breaker_(circuit_breaker),
-      handler_(handler) {}
+                                             CircuitBreaker* circuit_breaker)
+    : base_fetcher_(base_fetcher), circuit_breaker_(circuit_breaker) {}
 
 CircuitBreakerFetcher::~CircuitBreakerFetcher() {}
 
@@ -81,10 +69,8 @@ void CircuitBreakerFetcher::Fetch(const GoogleString& url,
                                   AsyncFetch* fetch) {
   // Check if the circuit allows the request.
   if (!circuit_breaker_->AllowRequest()) {
-    // Circuit is OPEN - fail immediately with 503.
-    handler_->Message(kWarning, "Circuit breaker OPEN: blocking fetch to %s",
-                      url.c_str());
-
+    // Circuit is OPEN - fail immediately with 503.  Not logged per fetch:
+    // the breaker logs when it opens and closes.
     fetch->response_headers()->SetStatusAndReason(HttpStatus::kUnavailable);
     // Add a header to indicate the circuit breaker is open.
     fetch->response_headers()->Add("X-PageSpeed-Circuit-Breaker", "open");
@@ -96,7 +82,7 @@ void CircuitBreakerFetcher::Fetch(const GoogleString& url,
   // Circuit is CLOSED or HALF_OPEN - forward the request.
   // Wrap the callback to record the result.
   CircuitBreakerCallback* callback =
-      new CircuitBreakerCallback(fetch, circuit_breaker_, handler_);
+      new CircuitBreakerCallback(fetch, circuit_breaker_);
 
   base_fetcher_->Fetch(url, message_handler, callback);
 }

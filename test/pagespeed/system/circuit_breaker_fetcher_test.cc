@@ -34,6 +34,7 @@
 #include "pagespeed/opt/http/request_context.h"
 #include "pagespeed/system/circuit_breaker.h"
 #include "test/pagespeed/kernel/base/gtest.h"
+#include "test/pagespeed/kernel/base/mock_message_handler.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/base/null_thread_system.h"
 
@@ -99,8 +100,7 @@ class CircuitBreakerFetcherTest : public testing::Test {
   std::unique_ptr<CircuitBreakerFetcher> MakeFetcher(int64 timeout_ms,
                                                      bool https) {
     return std::make_unique<CircuitBreakerFetcher>(
-        new RecordingFetcher(&shutdown_calls_, timeout_ms, https), &breaker_,
-        &handler_);
+        new RecordingFetcher(&shutdown_calls_, timeout_ms, https), &breaker_);
   }
 
   NullThreadSystem thread_system_;
@@ -133,17 +133,19 @@ TEST_F(CircuitBreakerFetcherTest, HttpsSupportIsWrappedFetchers) {
 
 // The breaker opens after failure_threshold failures, skips fetches while
 // open, lets a test fetch through once timeout_ms has passed, and closes
-// again after success_threshold successes.
+// again after success_threshold successes.  It logs each state change once,
+// and nothing for single fetches.
 TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
   CircuitBreaker::Config config;
   config.failure_threshold = 2;
   config.success_threshold = 2;
   config.timeout_ms = 1000;
-  CircuitBreaker breaker(config, &timer_);
+  MockMessageHandler log(thread_system_.NewMutex());
+  CircuitBreaker breaker(config, &timer_, &log);
   int status = 0;
   int fetch_calls = 0;
   CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
-                                &breaker, &handler_);
+                                &breaker);
   auto fetch_once = [this, &fetcher]() {
     StringAsyncFetch fetch(
         RequestContext::NewTestRequestContext(&thread_system_));
@@ -158,13 +160,17 @@ TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
   status = 0;
   fetch_once();
   EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
+  EXPECT_EQ(0, log.TotalMessages());
   fetch_once();
   EXPECT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
   EXPECT_EQ(3, fetch_calls);
+  EXPECT_EQ(1, log.MessagesOfType(kWarning));
 
-  // Open: skipped with a 503, the origin is not asked.
+  // Open: skipped with a 503, the origin is not asked, nothing is logged.
+  EXPECT_EQ(HttpStatus::kUnavailable, fetch_once());
   EXPECT_EQ(HttpStatus::kUnavailable, fetch_once());
   EXPECT_EQ(3, fetch_calls);
+  EXPECT_EQ(1, log.TotalMessages());
 
   // After the timeout a test fetch goes through; a failure opens it again.
   timer_.AdvanceMs(1000);
@@ -180,6 +186,9 @@ TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
   fetch_once();
   EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
   EXPECT_EQ(6, fetch_calls);
+  // Open, half-open, open, half-open, closed: five changes, five lines.
+  EXPECT_EQ(2, log.MessagesOfType(kWarning));
+  EXPECT_EQ(5, log.TotalMessages());
 }
 
 }  // namespace

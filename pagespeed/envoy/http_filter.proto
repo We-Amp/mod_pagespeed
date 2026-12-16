@@ -220,7 +220,8 @@ message Decoder {
     // whatever the host: after failure_threshold consecutive failed fetches
     // it skips resource fetches for timeout_ms, then lets test fetches
     // through.  Proxied requests and HTML responses are not blocked; while it
-    // is open, responses carry an X-PageSpeed-Degraded header.
+    // is open, PageSpeed's admin and health replies carry an
+    // X-PageSpeed-Degraded header.
     CircuitBreakerConfig circuit_breaker = 21;
 
     // JavaScript library canonicalization entries.
