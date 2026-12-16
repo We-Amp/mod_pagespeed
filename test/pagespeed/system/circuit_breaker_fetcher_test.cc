@@ -232,6 +232,64 @@ TEST_F(CircuitBreakerFetcherTest, UserFacingFetchGoesThroughWhileOpen) {
   EXPECT_EQ(3, fetch_calls);
 }
 
+// User-facing fetches never feed the breaker: failures from outside
+// requests do not open it, and in HALF_OPEN they neither reopen it nor count
+// toward closing it.
+TEST_F(CircuitBreakerFetcherTest, UserFacingResultsDoNotMoveTheBreaker) {
+  CircuitBreaker::Config config;
+  config.failure_threshold = 2;
+  config.success_threshold = 2;
+  config.timeout_ms = 1000;
+  CircuitBreaker breaker(config, &timer_);
+  int status = 0;
+  int fetch_calls = 0;
+  CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
+                                &breaker);
+  auto user_facing_fetch = [this, &fetcher]() {
+    StringAsyncFetch fetch(
+        RequestContext::NewTestRequestContext(&thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler_, &fetch);
+    EXPECT_TRUE(fetch.done());
+  };
+  auto background_fetch = [this, &fetcher]() {
+    BackgroundFetch fetch(
+        RequestContext::NewTestRequestContext(&thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler_, &fetch);
+    EXPECT_TRUE(fetch.done());
+  };
+
+  // Closed: failing user-facing fetches, as many as the threshold and more.
+  for (int i = 0; i < 3; ++i) {
+    user_facing_fetch();
+  }
+  EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
+  EXPECT_EQ(0, breaker.GetFailureCount());
+
+  // Open it with background failures, then let one test fetch succeed.
+  background_fetch();
+  background_fetch();
+  ASSERT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+  timer_.AdvanceMs(1000);
+  status = HttpStatus::kOK;
+  background_fetch();
+  ASSERT_EQ(CircuitBreaker::State::HALF_OPEN, breaker.GetState());
+
+  // Half-open: a failing user-facing fetch does not reopen it, and a
+  // succeeding one does not count toward closing it.
+  status = 0;
+  user_facing_fetch();
+  EXPECT_EQ(CircuitBreaker::State::HALF_OPEN, breaker.GetState());
+  status = HttpStatus::kOK;
+  user_facing_fetch();
+  EXPECT_EQ(CircuitBreaker::State::HALF_OPEN, breaker.GetState());
+  EXPECT_EQ(1, breaker.GetSuccessCount());
+
+  // The second background success closes it.
+  background_fetch();
+  EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
+  EXPECT_EQ(9, fetch_calls);
+}
+
 // A skipped fetch is marked as load shedding, so the HTTP cache remembers it
 // as dropped, not as the origin failing: briefly, and a user-facing fetch of
 // the same input tries again.

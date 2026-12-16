@@ -1542,7 +1542,7 @@ TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
   EXPECT_EQ("", DegradedHeaderOfReply(decoder_callbacks_, admin_reply));
   for (int i = 0; i < 2; ++i) {
     EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker->GetState());
-    StringAsyncFetch fetch(
+    BackgroundFetch fetch(
         RequestContext::NewTestRequestContext(thread_system_));
     fetcher.Fetch("http://origin.example.com/a.css", &handler, &fetch);
     EXPECT_FALSE(fetch.success());

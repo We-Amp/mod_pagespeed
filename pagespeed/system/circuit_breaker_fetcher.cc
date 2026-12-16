@@ -67,11 +67,16 @@ CircuitBreakerFetcher::~CircuitBreakerFetcher() {}
 void CircuitBreakerFetcher::Fetch(const GoogleString& url,
                                   MessageHandler* message_handler,
                                   AsyncFetch* fetch) {
-  // Only background fetches (inputs to optimize while rewriting a page) are
-  // ever skipped.  A user-facing fetch, such as the input of an optimized
-  // resource URL a client asks for, always goes through; it is tested
-  // first so that it never moves the breaker from OPEN to HALF_OPEN.
-  if (fetch->IsBackgroundFetch() && !circuit_breaker_->AllowRequest()) {
+  // The breaker covers only background fetches (inputs to optimize while
+  // rewriting a page).  A user-facing fetch, such as the input of an
+  // optimized resource URL a client asks for, goes straight through and
+  // never feeds the breaker: outside requests can neither open nor close it.
+  if (!fetch->IsBackgroundFetch()) {
+    base_fetcher_->Fetch(url, message_handler, fetch);
+    return;
+  }
+
+  if (!circuit_breaker_->AllowRequest()) {
     // Circuit is OPEN - fail immediately with 503.  Not logged per fetch:
     // the breaker logs when it opens and closes.
     fetch->response_headers()->SetStatusAndReason(HttpStatus::kUnavailable);
