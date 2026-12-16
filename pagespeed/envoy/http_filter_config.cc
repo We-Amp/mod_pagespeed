@@ -382,6 +382,12 @@ void initializeDispatcher(FactoryContext& context,
     // This eliminates the need for a separate SchedulerThread.
     process_ctx.InitializeEnvoyDispatcher(
         &context.serverFactoryContext().mainThreadDispatcher());
+    // Stop PageSpeed's threads at exit once the workers have stopped, while
+    // their dispatchers still exist: nothing may complete afterwards and
+    // post to a dispatcher that is gone.
+    CallOnMainThreadExit(context.serverFactoryContext().threadLocal(),
+                         context.serverFactoryContext().mainThreadDispatcher(),
+                         []() { g_process_context->ShutDown(); });
   }
 }
 

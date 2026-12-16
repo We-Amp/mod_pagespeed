@@ -24,8 +24,10 @@
 #include "pagespeed/envoy/envoy_process_context.h"
 
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "envoy/thread_local/thread_local.h"
 #include "net/instaweb/rewriter/public/domain_lawyer.h"
 #include "pagespeed/automatic/proxy_fetch.h"
 #include "pagespeed/envoy/envoy_message_handler.h"
@@ -298,13 +300,49 @@ void EnvoyProcessContext::ShutDown() {
   shut_down_ = true;
   message_handler_->Message(kInfo, "Shutting down EnvoyProcessContext");
 
-  // Shut down the proxy fetch factory first (stops accepting new requests).
-  proxy_fetch_factory_.reset();
-
-  // Shut down the driver factory (stops threads, cleans up resources).
+  // Shut down the driver factory (stops threads, cleans up resources).  The
+  // proxy fetch factory stays: rewrites still finishing deregister from it,
+  // and it lives as long as this context.
   if (driver_factory_) {
     driver_factory_->ShutDown();
   }
+}
+
+namespace {
+
+// One per thread; only the main thread's copy carries the callback, and it
+// runs it when Envoy destroys that copy at exit.
+class MainThreadExitHook : public Envoy::ThreadLocal::ThreadLocalObject {
+ public:
+  explicit MainThreadExitHook(std::function<void()> on_exit)
+      : on_exit_(std::move(on_exit)) {}
+  ~MainThreadExitHook() override {
+    if (on_exit_) {
+      on_exit_();
+    }
+  }
+
+ private:
+  std::function<void()> on_exit_;
+};
+
+}  // namespace
+
+void CallOnMainThreadExit(Envoy::ThreadLocal::SlotAllocator& tls,
+                          Envoy::Event::Dispatcher& main_dispatcher,
+                          std::function<void()> on_exit) {
+  // Envoy destroys the main thread's thread-local objects in
+  // InstanceImpl::shutdownThread(), which the server calls at exit after it
+  // has stopped the workers.  The slot itself is kept for the life of the
+  // process: destroying it later could touch a server that is already gone.
+  static auto* slots = new std::vector<Envoy::ThreadLocal::SlotSharedPtr>();
+  Envoy::ThreadLocal::SlotSharedPtr slot = tls.allocateSlot();
+  slot->set([main = &main_dispatcher, on_exit = std::move(on_exit)](
+                Envoy::Event::Dispatcher& dispatcher) {
+    return std::make_shared<MainThreadExitHook>(
+        &dispatcher == main ? on_exit : std::function<void()>());
+  });
+  slots->push_back(std::move(slot));
 }
 
 }  // namespace net_instaweb
