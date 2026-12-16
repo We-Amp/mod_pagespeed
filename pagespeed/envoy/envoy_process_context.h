@@ -67,6 +67,16 @@ struct EnvoyDomainShard {
   GoogleString shards;  // comma-separated
 };
 
+// Circuit breaker for resource fetching. One breaker covers every fetch the
+// process makes, whatever the host. Zero thresholds and timeout mean the
+// defaults.
+struct EnvoyCircuitBreakerConfig {
+  bool enabled = false;
+  int failure_threshold = 0;
+  int success_threshold = 0;
+  int64 timeout_ms = 0;
+};
+
 // Configuration for PageSpeed caches.
 struct EnvoyCacheConfig {
   // Redis configuration
@@ -103,6 +113,9 @@ struct EnvoyCacheConfig {
   // HTTPS fetch options (e.g., "enable,allow_self_signed").
   // Empty string means use default ("enable").
   GoogleString fetch_https_options;
+
+  // Applied before the fetcher is made, so that the fetcher is wrapped in it.
+  EnvoyCircuitBreakerConfig circuit_breaker;
 };
 
 class EnvoyProcessContext : public ProcessContext {
@@ -127,10 +140,12 @@ class EnvoyProcessContext : public ProcessContext {
   // Returns true if threads have been started (either via dispatcher or fallback).
   bool threads_started() const { return threads_started_; }
 
-  // Shuts down the process context, stopping all threads and releasing resources.
-  // After calling this, the process context cannot be reused.  Called on
-  // Envoy's main thread at exit, after the workers have stopped (see
-  // CallOnMainThreadExit).
+  // Shuts down the driver factory, which stops PageSpeed's threads and
+  // fetchers.  Nothing is freed: the driver factory and the proxy fetch
+  // factory live as long as this context, because rewrites still finishing
+  // use them.  The process context cannot be used again afterwards; a second
+  // call does nothing.  Called on Envoy's main thread at exit, after the
+  // workers have stopped (see CallOnMainThreadExit).
   void ShutDown();
 
   // Returns true if ShutDown() has been called.

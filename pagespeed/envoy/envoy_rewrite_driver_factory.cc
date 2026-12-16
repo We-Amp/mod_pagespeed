@@ -153,8 +153,7 @@ UrlAsyncFetcher* EnvoyRewriteDriverFactory::AllocateFetcher(
   // Wrap with circuit breaker if enabled.
   if (circuit_breaker_ != nullptr) {
     LOG(INFO) << "Wrapping fetcher with circuit breaker";
-    return new CircuitBreakerFetcher(curl_fetcher, circuit_breaker_.get(),
-                                     message_handler());
+    return new CircuitBreakerFetcher(curl_fetcher, circuit_breaker_.get());
   }
 
   return curl_fetcher;
@@ -317,7 +316,8 @@ void EnvoyRewriteDriverFactory::SetCircuitBreakerConfig(bool enabled,
   config.success_threshold = success_threshold > 0 ? success_threshold : 2;
   config.timeout_ms = timeout_ms > 0 ? timeout_ms : 30000;
 
-  circuit_breaker_ = std::make_unique<CircuitBreaker>(config, timer());
+  circuit_breaker_ =
+      std::make_unique<CircuitBreaker>(config, timer(), message_handler());
   LOG(INFO) << "Circuit breaker enabled: failure_threshold="
             << config.failure_threshold
             << ", success_threshold=" << config.success_threshold

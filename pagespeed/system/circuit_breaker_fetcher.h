@@ -35,9 +35,11 @@ class MessageHandler;
 // CircuitBreakerFetcher wraps another UrlAsyncFetcher and applies circuit
 // breaker logic to prevent cascade failures.
 //
-// When the circuit is OPEN, fetches are immediately failed with a 503 status.
-// When CLOSED or HALF_OPEN, fetches are forwarded to the underlying fetcher.
-// The circuit breaker is updated based on fetch success/failure.
+// Only background fetches feed the breaker or are skipped by it.  When the
+// circuit is OPEN, they are immediately failed with a 503 status, marked as
+// load shedding; when CLOSED or HALF_OPEN, they are forwarded and their
+// success or failure updates the breaker.  User-facing fetches always go
+// straight to the underlying fetcher and are not counted.
 //
 // Thread-safety: This class is thread-safe. The underlying CircuitBreaker
 // uses atomic operations for state management.
@@ -45,8 +47,7 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
  public:
   // Takes ownership of base_fetcher. circuit_breaker must outlive this object.
   CircuitBreakerFetcher(UrlAsyncFetcher* base_fetcher,
-                        CircuitBreaker* circuit_breaker,
-                        MessageHandler* handler);
+                        CircuitBreaker* circuit_breaker);
 
   ~CircuitBreakerFetcher() override;
 
@@ -55,6 +56,11 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
              AsyncFetch* fetch) override;
 
   bool SupportsHttps() const override { return base_fetcher_->SupportsHttps(); }
+  int64 timeout_ms() override { return base_fetcher_->timeout_ms(); }
+
+  // Shuts down the wrapped fetcher, which stops its active fetches and any
+  // background thread it runs.
+  void ShutDown() override;
 
   // Returns the current circuit breaker state for monitoring.
   CircuitBreaker::State GetCircuitState() const {
@@ -67,7 +73,6 @@ class CircuitBreakerFetcher : public UrlAsyncFetcher {
 
   std::unique_ptr<UrlAsyncFetcher> base_fetcher_;
   CircuitBreaker* circuit_breaker_;  // Not owned
-  MessageHandler* handler_;
 
   CircuitBreakerFetcher(const CircuitBreakerFetcher&) = delete;
   CircuitBreakerFetcher& operator=(const CircuitBreakerFetcher&) = delete;

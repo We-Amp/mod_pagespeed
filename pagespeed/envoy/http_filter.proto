@@ -215,9 +215,17 @@ message Decoder {
     // Controls access to admin endpoints (/pagespeed_admin, /pagespeed_statistics).
     AdminAuthConfig admin_auth = 20;
 
-    // Circuit breaker configuration for resource fetching.
-    // When enabled, protects against cascade failures by temporarily
-    // blocking requests to failing origins.
+    // Circuit breaker configuration for resource fetching.  Off when absent;
+    // a block without 'enabled' turns it on.  One breaker covers every
+    // origin: after failure_threshold consecutive failed fetches of resources
+    // to optimize (5xx or no answer; 4xx does not count), from any origin,
+    // PageSpeed stops those fetches on every site until test fetches succeed
+    // success_threshold times after timeout_ms.  While it is open, resources
+    // that need a new fetch are left unoptimized; optimized resource URLs
+    // already handed out are still served (their inputs are fetched, and
+    // these fetches neither count nor are skipped), and HTML and proxied
+    // requests are not affected.  PageSpeed's admin and health replies carry
+    // an X-PageSpeed-Degraded header meanwhile.
     CircuitBreakerConfig circuit_breaker = 21;
 
     // JavaScript library canonicalization entries.
