@@ -55,6 +55,13 @@ EnvoyProcessContext::EnvoyProcessContext(const EnvoyCacheConfig& cache_config)
   // 1. When InitializeEnvoyDispatcher() is called with an Envoy dispatcher
   // 2. Lazily on first request via EnsureThreadsStarted()
   driver_factory_->Init();
+  // Before ChildInit() below makes the fetcher: the fetcher is wrapped in the
+  // circuit breaker only if the breaker exists by then.
+  driver_factory_->SetCircuitBreakerConfig(
+      cache_config.circuit_breaker.enabled,
+      cache_config.circuit_breaker.failure_threshold,
+      cache_config.circuit_breaker.success_threshold,
+      cache_config.circuit_breaker.timeout_ms);
   server_context_ = driver_factory()->MakeEnvoyServerContext("", -1);
 
   EnvoyRewriteOptions* root_options_ =

@@ -29,6 +29,9 @@
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/google_message_handler.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/opt/http/request_context.h"
 #include "pagespeed/system/circuit_breaker.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
@@ -60,6 +63,31 @@ class RecordingFetcher : public UrlAsyncFetcher {
   int* shutdown_calls_;
   int64 timeout_ms_;
   bool https_;
+};
+
+// Answers every fetch with 'status' (and success), or fails it when status
+// is 0, counting the fetches that reach it.
+class ScriptedFetcher : public UrlAsyncFetcher {
+ public:
+  ScriptedFetcher(int* status, int* fetch_calls)
+      : status_(status), fetch_calls_(fetch_calls) {}
+
+  void Fetch(const GoogleString& url, MessageHandler* message_handler,
+             AsyncFetch* fetch) override {
+    ++*fetch_calls_;
+    if (*status_ == 0) {
+      fetch->Done(false);
+      return;
+    }
+    fetch->response_headers()->SetStatusAndReason(
+        static_cast<HttpStatus::Code>(*status_));
+    fetch->HeadersComplete();
+    fetch->Done(true);
+  }
+
+ private:
+  int* status_;
+  int* fetch_calls_;
 };
 
 class CircuitBreakerFetcherTest : public testing::Test {
@@ -101,6 +129,57 @@ TEST_F(CircuitBreakerFetcherTest, TimeoutIsWrappedFetchers) {
 TEST_F(CircuitBreakerFetcherTest, HttpsSupportIsWrappedFetchers) {
   EXPECT_TRUE(MakeFetcher(1000, true)->SupportsHttps());
   EXPECT_FALSE(MakeFetcher(1000, false)->SupportsHttps());
+}
+
+// The breaker opens after failure_threshold failures, skips fetches while
+// open, lets a test fetch through once timeout_ms has passed, and closes
+// again after success_threshold successes.
+TEST_F(CircuitBreakerFetcherTest, OpensSkipsAndRecovers) {
+  CircuitBreaker::Config config;
+  config.failure_threshold = 2;
+  config.success_threshold = 2;
+  config.timeout_ms = 1000;
+  CircuitBreaker breaker(config, &timer_);
+  int status = 0;
+  int fetch_calls = 0;
+  CircuitBreakerFetcher fetcher(new ScriptedFetcher(&status, &fetch_calls),
+                                &breaker, &handler_);
+  auto fetch_once = [this, &fetcher]() {
+    StringAsyncFetch fetch(
+        RequestContext::NewTestRequestContext(&thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler_, &fetch);
+    EXPECT_TRUE(fetch.done());
+    return fetch.response_headers()->status_code();
+  };
+
+  // A 4xx answer is the client's error and does not count.
+  status = HttpStatus::kNotFound;
+  fetch_once();
+  status = 0;
+  fetch_once();
+  EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
+  fetch_once();
+  EXPECT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+  EXPECT_EQ(3, fetch_calls);
+
+  // Open: skipped with a 503, the origin is not asked.
+  EXPECT_EQ(HttpStatus::kUnavailable, fetch_once());
+  EXPECT_EQ(3, fetch_calls);
+
+  // After the timeout a test fetch goes through; a failure opens it again.
+  timer_.AdvanceMs(1000);
+  fetch_once();
+  EXPECT_EQ(4, fetch_calls);
+  EXPECT_EQ(CircuitBreaker::State::OPEN, breaker.GetState());
+
+  // Next time two successes close it.
+  timer_.AdvanceMs(1000);
+  status = HttpStatus::kOK;
+  fetch_once();
+  EXPECT_EQ(CircuitBreaker::State::HALF_OPEN, breaker.GetState());
+  fetch_once();
+  EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker.GetState());
+  EXPECT_EQ(6, fetch_calls);
 }
 
 }  // namespace

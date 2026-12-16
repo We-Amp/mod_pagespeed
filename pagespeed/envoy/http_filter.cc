@@ -65,6 +65,19 @@ namespace Http {
 // Defined later in this file with other security header functions.
 void AddAdminSecurityHeadersToResponse(net_instaweb::ResponseHeaders* headers);
 
+net_instaweb::EnvoyCircuitBreakerConfig CircuitBreakerConfigFromProto(
+    const pagespeed::Decoder& proto_config) {
+  net_instaweb::EnvoyCircuitBreakerConfig config;
+  if (proto_config.has_circuit_breaker()) {
+    const auto& cb = proto_config.circuit_breaker();
+    config.enabled = !cb.has_enabled() || cb.enabled();
+    config.failure_threshold = cb.failure_threshold();
+    config.success_threshold = cb.success_threshold();
+    config.timeout_ms = cb.timeout_ms();
+  }
+  return config;
+}
+
 HttpPageSpeedDecoderFilterConfig::HttpPageSpeedDecoderFilterConfig(
     const pagespeed::Decoder& proto_config, Envoy::Stats::Scope& scope)
     : key_(proto_config.key()),

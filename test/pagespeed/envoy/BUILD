@@ -88,3 +88,16 @@ envoy_cc_test(
         "@envoy//source/common/stats:isolated_store_lib",
     ],
 )
+
+# The circuit_breaker setting: read from the proto, and wrapping the fetcher
+# the process context makes.
+envoy_cc_test(
+    name = "envoy_circuit_breaker_test",
+    srcs = ["envoy_circuit_breaker_test.cc"],
+    copts = _PAGESPEED_TEST_COPTS,
+    tags = ["manual"],
+    deps = [
+        "//pagespeed/envoy:http_filter_lib",
+        "//pagespeed/system:circuit_breaker",
+    ],
+)

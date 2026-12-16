@@ -63,6 +63,16 @@ struct EnvoyDomainShard {
   GoogleString shards;  // comma-separated
 };
 
+// Circuit breaker for resource fetching. One breaker covers every fetch the
+// process makes, whatever the host. Zero thresholds and timeout mean the
+// defaults.
+struct EnvoyCircuitBreakerConfig {
+  bool enabled = false;
+  int failure_threshold = 0;
+  int success_threshold = 0;
+  int64 timeout_ms = 0;
+};
+
 // Configuration for PageSpeed caches.
 struct EnvoyCacheConfig {
   // Redis configuration
@@ -99,6 +109,9 @@ struct EnvoyCacheConfig {
   // HTTPS fetch options (e.g., "enable,allow_self_signed").
   // Empty string means use default ("enable").
   GoogleString fetch_https_options;
+
+  // Applied before the fetcher is made, so that the fetcher is wrapped in it.
+  EnvoyCircuitBreakerConfig circuit_breaker;
 };
 
 class EnvoyProcessContext : public ProcessContext {

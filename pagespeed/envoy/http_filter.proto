@@ -216,8 +216,11 @@ message Decoder {
     AdminAuthConfig admin_auth = 20;
 
     // Circuit breaker configuration for resource fetching.
-    // When enabled, protects against cascade failures by temporarily
-    // blocking requests to failing origins.
+    // When enabled, one breaker covers every resource fetch PageSpeed makes,
+    // whatever the host: after failure_threshold consecutive failed fetches
+    // it skips resource fetches for timeout_ms, then lets test fetches
+    // through.  Proxied requests and HTML responses are not blocked; while it
+    // is open, responses carry an X-PageSpeed-Degraded header.
     CircuitBreakerConfig circuit_breaker = 21;
 
     // JavaScript library canonicalization entries.

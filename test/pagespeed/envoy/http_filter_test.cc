@@ -46,6 +46,9 @@
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/opt/http/request_context.h"
+#include "pagespeed/system/circuit_breaker.h"
+#include "pagespeed/system/circuit_breaker_fetcher.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/system_server_context.h"
 #include "pagespeed/system/system_thread_system.h"
@@ -1471,6 +1474,72 @@ TEST_F(HttpFilterTest, HtmlAnswerToResourceUrlEndsItsRecording) {
   run("/present.css", "text/css");
   EXPECT_EQ(1, stats->GetVariable("ipro_recorder_inserted_into_cache")->Get() -
                    inserted_before);
+}
+
+// Sends an admin reply through the filter and returns the reply's
+// X-PageSpeed-Degraded header ("" when it has none).
+std::string DegradedHeaderOfAdminReply(
+    testing::MockStreamDecoderFilterCallbacks& callbacks,
+    EnvoyServerContext* server_context,
+    Envoy::Http::HttpPageSpeedDecoderFilter* filter) {
+  callbacks.SetupResponseHeaderCapture(
+      Envoy::Http::ResponseHeaderMapImpl::create());
+  EXPECT_CALL(callbacks,
+              sendLocalReply(Envoy::Http::Code::OK, "reply", ::testing::_,
+                             ::testing::_, ::testing::_))
+      .WillOnce(::testing::Invoke(
+          &callbacks,
+          &testing::MockStreamDecoderFilterCallbacks::CaptureLocalReply));
+  CompleteAdminFetch(new EnvoyAdminFetch(server_context, filter), "reply");
+  ::testing::Mock::VerifyAndClearExpectations(&callbacks);
+  EXPECT_CALL(callbacks, dispatcher()).Times(::testing::AnyNumber());
+  const auto entries = callbacks.captured_response_headers()->get(
+      Envoy::Http::LowerCaseString("x-pagespeed-degraded"));
+  return entries.empty() ? ""
+                         : std::string(entries[0]->value().getStringView());
+}
+
+// After failure_threshold failed fetches through the breaker it opens: the
+// next fetch fails at once without reaching the origin, and the filter marks
+// its replies as degraded.
+TEST_F(HttpFilterTest, CircuitBreakerOpensAfterTheConfiguredFailures) {
+  // The degraded-mode warning goes to the server context's handler, which a
+  // running server has; the fixture's server context has none yet.
+  factory_->SetServerContextMessageHandler(server_context_);
+  factory_->SetCircuitBreakerConfig(true, 2 /* failure_threshold */,
+                                    1 /* success_threshold */,
+                                    60000 /* timeout_ms */);
+  CircuitBreaker* breaker = factory_->circuit_breaker();
+  ASSERT_NE(nullptr, breaker);
+  NullMessageHandler handler;
+  auto* origin = new testing::MockUrlAsyncFetcher;
+  CircuitBreakerFetcher fetcher(origin, breaker, &handler);
+  EXPECT_CALL(*origin, Fetch(::testing::_, ::testing::_, ::testing::_))
+      .Times(2)
+      .WillRepeatedly([](const GoogleString&, MessageHandler*,
+                         AsyncFetch* fetch) { fetch->Done(false); });
+
+  EXPECT_EQ("", DegradedHeaderOfAdminReply(decoder_callbacks_, server_context_,
+                                           filter_.get()));
+  for (int i = 0; i < 2; ++i) {
+    EXPECT_EQ(CircuitBreaker::State::CLOSED, breaker->GetState());
+    StringAsyncFetch fetch(
+        RequestContext::NewTestRequestContext(thread_system_));
+    fetcher.Fetch("http://origin.example.com/a.css", &handler, &fetch);
+    EXPECT_FALSE(fetch.success());
+  }
+  EXPECT_EQ(CircuitBreaker::State::OPEN, breaker->GetState());
+
+  StringAsyncFetch skipped(
+      RequestContext::NewTestRequestContext(thread_system_));
+  fetcher.Fetch("http://other.example.com/b.css", &handler, &skipped);
+  EXPECT_TRUE(skipped.done());
+  EXPECT_EQ(HttpStatus::kUnavailable,
+            skipped.response_headers()->status_code());
+
+  EXPECT_EQ("circuit-breaker-open",
+            DegradedHeaderOfAdminReply(decoder_callbacks_, server_context_,
+                                       filter_.get()));
 }
 
 }  // namespace

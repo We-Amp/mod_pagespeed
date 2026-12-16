@@ -173,6 +173,10 @@ EnvoyCacheConfig protoToCacheConfig(const pagespeed::Decoder& proto_config) {
     config.fetch_https_options = proto_config.fetch_https_options();
   }
 
+  // Circuit breaker for resource fetching.
+  config.circuit_breaker =
+      Envoy::Http::CircuitBreakerConfigFromProto(proto_config);
+
   return config;
 }
 
@@ -359,20 +363,6 @@ EnvoyProcessContext& getProcessContext(const pagespeed::Decoder& proto_config) {
     initializeVHosts(proto_config, g_process_context->server_context(),
                      g_process_context->driver_factory()->thread_system(),
                      g_process_context->message_handler());
-
-    // Configure circuit breaker for resource fetching reliability.
-    EnvoyRewriteDriverFactory* factory = g_process_context->driver_factory();
-    if (proto_config.has_circuit_breaker()) {
-      const auto& cb = proto_config.circuit_breaker();
-      // Presence-aware default: when the breaker is configured but 'enabled'
-      // is left unset, honor the proto's documented Default: true.
-      bool enabled = !cb.has_enabled() || cb.enabled();
-      factory->SetCircuitBreakerConfig(enabled, cb.failure_threshold(),
-                                       cb.success_threshold(), cb.timeout_ms());
-    } else {
-      // Circuit breaker disabled by default if not configured.
-      factory->SetCircuitBreakerConfig(false, 0, 0, 0);
-    }
 
     // Remember the config that initialized the singleton so createFilter can
     // detect a later filter instance that carries a different proto. This runs
