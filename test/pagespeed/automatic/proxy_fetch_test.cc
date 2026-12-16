@@ -61,9 +61,7 @@ class MockProxyFetch : public ProxyFetch {
                    async_fetch,
                    nullptr,  // no original content fetch
                    GetNewRewriteDriver(server_context, async_fetch),
-                   server_context,
-                   nullptr,  // timer
-                   factory),
+                   server_context, server_context->timer(), factory),
         complete_(false) {
     response_headers()->set_status_code(HttpStatus::kOK);
   }
@@ -1108,6 +1106,34 @@ TEST_F(ProxyFetchHoldTest, IdleTimeWhileHeldFlushesNothing) {
   EXPECT_FALSE(HasCharset(*fetch.response_headers()));
 
   proxy_fetch->ReleaseHtmlWorker();
+  proxy_fetch->Done(true);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
+  EXPECT_EQ(1, fetch.headers_complete_calls());
+}
+
+// Same as above, but the released worker runs before the fetch is done, so the
+// idle alarm is armed while the response is still open.
+TEST_F(ProxyFetchHoldTest, IdleTimeWhileHeldReleaseBeforeDone) {
+  RewriteOptions* options = server_context()->global_options();
+  options->ClearSignatureForTesting();
+  options->EnableFilter(RewriteOptions::kConvertMetaTags);
+  options->set_flush_html(true);
+  options->set_idle_flush_time_ms(10);
+  options->ComputeSignature();
+  HoldRecordingFetch fetch(NewRequestContext());
+  ProxyFetchFactory factory(server_context_);
+  MockProxyFetch* proxy_fetch = NewHtmlProxyFetch(&fetch, &factory);
+
+  proxy_fetch->HoldHtmlWorker();
+  proxy_fetch->Write(kHeldPage, &handler_);
+  AdvanceTimeMs(100);
+  mock_scheduler()->AwaitQuiescence();
+  EXPECT_EQ(0, fetch.headers_complete_calls());
+  EXPECT_EQ("", fetch.buffer());
+
+  proxy_fetch->ReleaseHtmlWorker();
+  mock_scheduler()->AwaitQuiescence();
   proxy_fetch->Done(true);
   mock_scheduler()->AwaitQuiescence();
   EXPECT_EQ(0, server_context()->num_active_rewrite_drivers());
