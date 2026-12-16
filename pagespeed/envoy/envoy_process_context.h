@@ -23,6 +23,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,9 @@ namespace Envoy {
 namespace Event {
 class Dispatcher;
 }  // namespace Event
+namespace ThreadLocal {
+class SlotAllocator;
+}  // namespace ThreadLocal
 }  // namespace Envoy
 
 namespace net_instaweb {
@@ -124,7 +128,9 @@ class EnvoyProcessContext : public ProcessContext {
   bool threads_started() const { return threads_started_; }
 
   // Shuts down the process context, stopping all threads and releasing resources.
-  // After calling this, the process context cannot be reused.
+  // After calling this, the process context cannot be reused.  Called on
+  // Envoy's main thread at exit, after the workers have stopped (see
+  // CallOnMainThreadExit).
   void ShutDown();
 
   // Returns true if ShutDown() has been called.
@@ -141,5 +147,14 @@ class EnvoyProcessContext : public ProcessContext {
   bool threads_started_;
   bool shut_down_ = false;
 };
+
+// Calls 'on_exit' once, on Envoy's main thread (the one 'main_dispatcher'
+// runs on), when the server tears down its thread-local storage at exit.
+// By then every worker has stopped and released its streams, and the
+// workers' dispatchers still exist.  The registration lasts for the life of
+// the process.  Call on the main thread.
+void CallOnMainThreadExit(Envoy::ThreadLocal::SlotAllocator& tls,
+                          Envoy::Event::Dispatcher& main_dispatcher,
+                          std::function<void()> on_exit);
 
 }  // namespace net_instaweb
