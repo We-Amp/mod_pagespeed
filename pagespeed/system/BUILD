@@ -691,6 +691,17 @@ pagespeed_system_library(name = "system")
 pagespeed_system_library(name = "system_apache")
 
 
+# FetchHttps keyword parsing shared by every fetcher (curl, the nginx native
+# fetcher, the IIS WinHTTP fetcher).  No curl and no platform headers, so it
+# builds on every platform.
+cc_library(
+    name = "https_fetch_options",
+    srcs = ["https_fetch_options.cc"],
+    hdrs = ["https_fetch_options.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
 cc_library(
     name = "curl_fetcher",
     srcs = [
@@ -706,11 +717,31 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":daemon_reader",
+        ":https_fetch_options",
         "//net/instaweb/http",
         "//net/instaweb:net_instaweb_lib",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
         "//pagespeed/kernel/http:fetch_limits",
+        "//bazel:curl",
+    ],
+)
+
+# Web Bot Auth / RSL-CAP key-directory fetches on the server side: the
+# dedicated curl transport and the startup check of the fetch settings.
+cc_library(
+    name = "key_directory_fetch",
+    srcs = ["key_directory_fetch.cc"],
+    hdrs = ["key_directory_fetch.h"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":curl_fetcher",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//bazel:curl",
     ],
 )

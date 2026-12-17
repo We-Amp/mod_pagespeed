@@ -353,6 +353,21 @@ class ProxyFetch : public SharedAsyncFetch {
 
   void set_trusted_input(bool trusted_input) { trusted_input_ = trusted_input; }
 
+  // For a server port whose request thread reads the response headers after
+  // it has started writing the body (IIS sends the headers with the send
+  // that carries the first part of the body). The response headers are
+  // shared with the HTML parse, and filters edit them up to the first flush
+  // and already on the first ParseText. While the hold is on, queued text,
+  // flushes and Done are not handed to the HTML worker sequence, so nothing
+  // but the caller's thread touches the headers.
+  //
+  // HoldHtmlWorker: call once, right after the fetch is created and before the
+  // first Write. ReleaseHtmlWorker: call once the headers have been read;
+  // calling it again does nothing. Done() releases an outstanding hold, so a
+  // missed release cannot stall the fetch. Neither blocks a thread.
+  void HoldHtmlWorker();
+  void ReleaseHtmlWorker();
+
  protected:
   // protected interface from AsyncFetch.
   void HandleHeadersComplete() override;
@@ -375,6 +390,7 @@ class ProxyFetch : public SharedAsyncFetch {
   friend class MockProxyFetch;
   FRIEND_TEST(ProxyFetchTest, TestInhibitParsing);
   FRIEND_TEST(ProxyFetchTest, TestFollowFlushes);
+  FRIEND_TEST(ProxyFetchTest, HoldIsInertForNonHtml);
 
   // Called by ProxyFetchPropertyCallbackCollector when all property-cache
   // fetches are complete.  This function takes ownership of collector.
@@ -498,6 +514,12 @@ class ProxyFetch : public SharedAsyncFetch {
   // True if we have queued up ExecuteQueued but did not
   // execute it yet.
   bool queue_run_job_created_;
+
+  // HoldHtmlWorker/ReleaseHtmlWorker state, guarded by mutex_. While
+  // html_worker_held_ is set, ScheduleQueueExecutionIfNeeded queues nothing.
+  // html_worker_hold_used_ makes the hold one-shot.
+  bool html_worker_held_;
+  bool html_worker_hold_used_;
 
   // As the UrlAsyncFetcher calls our Write & Flush methods, we collect
   // the text in text_queue, and note the Flush call in

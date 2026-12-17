@@ -99,6 +99,16 @@ void ps_webbotauth_set_var_index(ngx_int_t index);
 void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
                                      ngx_log_t* log);
 
+// Configuration-load check of key-directory fetches, once per server that
+// has a remote key directory (Web Bot Auth or RSL-CAP) configured. Logs one
+// warning when the server's fetch settings would weaken certificate or
+// host-name verification: key-directory fetches are then disabled for that
+// server (no warmer starts; a local key file still works). Otherwise logs a
+// warning when a proxy is set (key-directory fetches go direct) and when no
+// usable CA certificate store is found. Called from ps_init_module.
+void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
+                                   ngx_log_t* log);
+
 // Opt-in counter (EXPERIMENTAL, default off).
 //
 // Map (or, on first run, create) the shared memory-mapped counter file at

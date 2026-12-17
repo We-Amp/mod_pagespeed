@@ -3106,6 +3106,50 @@ TEST_F(DaemonHtmlNoLifetimeTest, AgentDefaultValidatorOnlyKeepsEveryRefusal) {
   EXPECT_EQ(0, Count("daemon_html_would_store_agent_default"));
 }
 
+// The two views' Cache-Control flags merge to the more restrictive reading.
+TEST(DaemonHtmlMergeCcFlagsTest, KeepsTheMoreRestrictiveReading) {
+  constexpr uint16_t kHeader = kPsCcOriginHeaderPresent;
+  constexpr uint16_t kNoCache = kPsCcOriginNoCache;
+  constexpr uint16_t kQualified = kPsCcOriginNoCacheQualified;
+  constexpr uint16_t kVerified = kPsCcOriginNoCacheVerified;
+  constexpr uint16_t kBare = kPsCcOriginNoCacheBare;
+  // A widening bit only when both views carry it; a restricting one when
+  // either does.
+  EXPECT_EQ(kHeader | kPsCcOriginPrivate,
+            DaemonHtmlMergeCcFlags(kHeader | kPsCcOriginPublic,
+                                   kHeader | kPsCcOriginPrivate));
+  EXPECT_EQ(kHeader | kPsCcOriginPublic,
+            DaemonHtmlMergeCcFlags(kHeader | kPsCcOriginPublic,
+                                   kHeader | kPsCcOriginPublic));
+  // no-cache="Set-Cookie" in both views stays reusable while fresh.
+  const uint16_t verified = kHeader | kNoCache | kQualified | kVerified;
+  EXPECT_EQ(verified, DaemonHtmlMergeCcFlags(verified, verified));
+  // A view with no no-cache at all does not take the verification away.
+  EXPECT_EQ(verified, DaemonHtmlMergeCcFlags(verified, kHeader));
+  EXPECT_EQ(verified, DaemonHtmlMergeCcFlags(0, verified));
+  // A view whose qualified no-cache is not verified (an entry written
+  // before the flag existed) does.
+  const uint16_t unverified = kHeader | kNoCache | kQualified;
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(verified, unverified));
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(unverified, verified));
+  // A blanket no-cache in either view keeps Bare and drops Verified.
+  const uint16_t bare = kHeader | kNoCache | kBare;
+  EXPECT_EQ(kHeader | kNoCache | kQualified | kBare,
+            DaemonHtmlMergeCcFlags(verified, bare));
+  EXPECT_EQ(kHeader | kNoCache | kQualified | kBare,
+            DaemonHtmlMergeCcFlags(bare, verified));
+  // The base no-cache bit alone (neither form recorded) is not verified.
+  const uint16_t base_only = kHeader | kNoCache;
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(base_only, verified));
+  EXPECT_EQ(unverified, DaemonHtmlMergeCcFlags(verified, base_only));
+  // no-cache="Link": qualified, but read as blanket.
+  const uint16_t other_field = kHeader | kNoCache | kQualified | kBare;
+  EXPECT_EQ(other_field, DaemonHtmlMergeCcFlags(other_field, verified));
+  EXPECT_EQ(other_field, DaemonHtmlMergeCcFlags(verified, other_field));
+  // Verified alone, with no qualified no-cache, is never kept.
+  EXPECT_EQ(kHeader, DaemonHtmlMergeCcFlags(kHeader | kVerified, kHeader));
+}
+
 // Every name that states or denies a lifetime, in any case; nothing else.
 TEST(DaemonHtmlCachingLineTest, NamesEveryCachingLine) {
   for (const char* name :

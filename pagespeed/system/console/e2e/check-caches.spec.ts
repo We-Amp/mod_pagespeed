@@ -6,6 +6,18 @@ import { LIVE_BASE } from "./support/live";
 
 const BASE = LIVE_BASE;
 
+// The per-vhost console looks up only URLs of the host and port it serves,
+// and refuses any other with a 403.  Lookups therefore use a URL on the
+// console's own origin; FOREIGN_URLS keep the refusal covered.
+const OWN_URL = new URL("/test.jpg", BASE);
+const OWN_PORT = Number(OWN_URL.port || (OWN_URL.protocol === "https:" ? 443 : 80));
+const FOREIGN_URLS = [
+  // Another host.
+  "http://foreign-host.example.test/test.jpg",
+  // The console's own host on another port.
+  `${OWN_URL.protocol}//${OWN_URL.hostname}:${OWN_PORT + 1}/test.jpg`,
+];
+
 async function navigateToCaches(page: Page) {
   await page.goto(`${BASE}#/caches`);
   await expect(page.getByRole("heading", { level: 1, name: "Caches" })).toBeVisible({ timeout: 10000 });
@@ -57,23 +69,40 @@ test.describe("Caches page", () => {
     await expect(button).toBeVisible();
     // The button is disabled while the input is empty and enabled once it has a URL.
     await expect(button).toBeDisabled();
-    await input.fill("http://example.com/test.jpg");
+    await input.fill(OWN_URL.href);
     await expect(button).toBeEnabled();
   });
 
   test("Cache lookup performs a lookup and displays results", async ({ page }) => {
     await navigateToCaches(page);
     await tab(page, "Cache lookup").click();
-    await page.locator("#lookup-url").fill("http://example.com/test.jpg");
+    await page.locator("#lookup-url").fill(OWN_URL.href);
     await page.getByRole("button", { name: "Lookup", exact: true }).click();
 
     const result = page.locator(".result-box");
     await expect(result).toBeVisible({ timeout: 10000 });
     const text = (await result.textContent()) ?? "";
     expect(text).not.toContain("[object Object]");
-    expect(text).toContain("example.com/test.jpg");
+    expect(text).not.toContain("belongs to another host");
+    expect(text).toContain(`${OWN_URL.host}${OWN_URL.pathname}`);
     await expect(result.locator(".result-pre")).toContainText("cache_ok");
   });
+
+  for (const foreign of FOREIGN_URLS) {
+    test(`Cache lookup refuses a URL of another host or port (${new URL(foreign).host})`, async ({ page }) => {
+      await navigateToCaches(page);
+      await tab(page, "Cache lookup").click();
+      await page.locator("#lookup-url").fill(foreign);
+      await page.getByRole("button", { name: "Lookup", exact: true }).click();
+
+      const result = page.locator(".result-box");
+      await expect(result).toBeVisible({ timeout: 10000 });
+      await expect(result).toContainText("HTTP 403");
+      await expect(result).toContainText("URL belongs to another host; use that host's console");
+      // Refused before any cache is read: no lookup result is shown.
+      expect((await result.textContent()) ?? "").not.toContain("cache_ok");
+    });
+  }
 
   test("Purge tab has proper form controls", async ({ page }) => {
     await navigateToCaches(page);

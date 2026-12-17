@@ -3044,6 +3044,7 @@ jobs:
                 //third_party/css_parser:parser_fuzz \
                 //third_party/css_parser:parser_fuzz_corpus_test \
                 //pagespeed/kernel/html:html_fuzz \
+                //pagespeed/kernel/image:gif_decode_fuzz \
                 //pagespeed/kernel/packs:pack_loader_fuzz \
                 //pagespeed/kernel/packs:rule_pack_filter_fuzz \
                 //pagespeed/system:daemon_html_path_rules_fuzz \
@@ -3052,6 +3053,7 @@ jobs:
               mkdir -p "$B"
               cp -L bazel-bin/third_party/css_parser/parser_fuzz "$B/parser_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/html/html_fuzz "$B/html_fuzz_replay"
+              cp -L bazel-bin/pagespeed/kernel/image/gif_decode_fuzz "$B/gif_decode_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "$B/pack_loader_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "$B/rule_pack_filter_fuzz_replay"
               cp -L bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "$B/path_rules_fuzz_replay"
@@ -3102,6 +3104,8 @@ jobs:
               export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
               export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
               "$B/html_fuzz_replay" tools/html-parse-corpus/seeds/*
+              "$B/gif_decode_fuzz_replay" test/pagespeed/kernel/image/testdata/gif/*.gif \
+                test/pagespeed/kernel/image/testdata/pngsuite/gif/*.gif
               "$B/pack_loader_fuzz_replay" tools/pack-loader-corpus/seeds/* \
                 test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json
               "$B/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
@@ -3843,6 +3847,7 @@ jobs:
             //test/pagespeed/system:injected_verdict_daemon_abi_test `
             //test/pagespeed/kernel/image:avif_test `
             //test/pagespeed/kernel/packs/... `
+            //test/pagespeed/kernel/net/... `
             //third_party/css_parser:css_parser_test
           exit $LASTEXITCODE
 

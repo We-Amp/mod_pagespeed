@@ -281,6 +281,15 @@ SIMPLE = {
              "Extension directives."),
     "/agecheck": ("max-age=30", [("Age", "20")], "Arrives already aged."),
     "/nocache": ("no-cache", [], "Always revalidate."),
+    # A no-cache that names only Set-Cookie: reusable while fresh, never
+    # with the cookie (RFC 9111 5.2.2.4).  The -sets form also sends one.
+    "/nocache-set-cookie": ('no-cache="Set-Cookie", max-age=60', [],
+                            "No-cache names only Set-Cookie."),
+    "/nocache-set-cookie-sets": ('no-cache="Set-Cookie", max-age=60', None,
+                                 "No-cache names Set-Cookie, and sets one."),
+    # A no-cache that names another field: revalidated every time.
+    "/nocache-link": ('no-cache="Link", max-age=60', [],
+                      "No-cache names Link."),
     "/zero": ("max-age=0", [], "Zero lifetime."),
     "/mr": ("max-age=10, must-revalidate", [], "Must revalidate."),
     "/swr": ("max-age=2, stale-while-revalidate=600, stale-if-error=600", [],
@@ -508,7 +517,7 @@ class AdversarialHandler(BaseHTTPRequestHandler):
 
     def _simple(self, path):
         cc, extra, text = SIMPLE[path]
-        if extra is None:  # /setcookie
+        if extra is None:  # /setcookie, /nocache-set-cookie-sets
             extra = [("Set-Cookie",
                       "session=%s; Path=/; HttpOnly" % secrets.token_hex(8))]
         self._page(200, cc, path[1:], "<p>%s</p>" % html.escape(text),

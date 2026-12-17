@@ -462,6 +462,12 @@ inline constexpr uint16_t kPsCcOriginPrivateBare = 0x0800u;
 inline constexpr uint16_t kPsCcOriginNoCacheQualified = 0x1000u;
 inline constexpr uint16_t kPsCcOriginNoCacheBare = 0x2000u;
 inline constexpr uint16_t kPsCcOriginSMaxageRepeated = 0x4000u;
+// Set beside kPsCcOriginNoCacheQualified when every `no-cache` on the line
+// named only Set-Cookie (or Set-Cookie2); any other qualified `no-cache`
+// sets kPsCcOriginNoCacheBare instead.  Only Qualified + Verified with Bare
+// clear lets the peer's evaluator reuse the entry while fresh, never with a
+// Set-Cookie.  Flags written before the peer's C API 1.18 never carry it.
+inline constexpr uint16_t kPsCcOriginNoCacheVerified = 0x8000u;
 // The bit the peer's parser stamps when the origin sent a `Cache-Control`
 // line at all, whatever it said.  At serve time it means "the lifetime on
 // this entry is the origin's statement, not silence", which is what
