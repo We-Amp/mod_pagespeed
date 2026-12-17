@@ -44,7 +44,7 @@ tier_jobs() {
 # PR-tier jobs that run on a hosted runner (no fleet- label) but are still
 # required by the release gate. Job ids as in pipeline-pr.yml. Every id here
 # must exist there: the check below fails otherwise, so the list cannot rot.
-HOSTED_REQUIRED_PR_IDS="js-minify-corpus html-parse-corpus"
+HOSTED_REQUIRED_PR_IDS="js-minify-corpus html-parse-corpus console-bundle"
 pr_ids="$(tier_jobs "${WF}/pipeline-pr.yml" | cut -d'|' -f1)"
 for hid in ${HOSTED_REQUIRED_PR_IDS}; do
   case "

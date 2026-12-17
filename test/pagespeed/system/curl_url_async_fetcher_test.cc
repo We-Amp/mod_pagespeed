@@ -350,6 +350,32 @@ class CurlUrlAsyncFetcherTest : public ::testing::Test {
     curl_fetcher_->Fetch(urls_[idx], &message_handler_, fetches_[idx]);
   }
 
+  // Starts fetch `idx` with CurlUrlAsyncFetcher::FetchPinned().
+  void StartPinnedFetch(int idx, StringPiece address) {
+    fetches_[idx]->Reset();
+    curl_fetcher_->FetchPinned(urls_[idx], address, 0 /* timeout_ms */,
+                               0 /* max_response_body_bytes */,
+                               &message_handler_, fetches_[idx]);
+  }
+
+  // Waits for fetch `idx` and expects it to have failed without content.
+  void ExpectPinnedFetchFails(int idx) {
+    ASSERT_EQ(1, WaitTillDone(idx, idx));
+    EXPECT_FALSE(fetches_[idx]->success()) << urls_[idx];
+    EXPECT_EQ(HttpStatus::kNotFound, response_headers(idx)->status_code())
+        << urls_[idx];
+    EXPECT_STREQ("", contents(idx)) << urls_[idx];
+  }
+
+  // Writes `pem` to a file under the test temp dir and returns its path.
+  GoogleString WritePem(StringPiece name, const char* pem) {
+    GoogleString path = StrCat(GTestTempDir(), "/", name);
+    StdioFileSystem file_system;
+    NullMessageHandler handler;
+    EXPECT_TRUE(file_system.WriteFile(path.c_str(), pem, &handler));
+    return path;
+  }
+
   void StartFetches(size_t first, size_t last) {
     for (size_t idx = first; idx <= last; ++idx) {
       StartFetch(idx);
@@ -1298,6 +1324,145 @@ TEST_F(CurlUrlAsyncFetcherTestWithProxy, TestBlankUrl) {
   ValidateMonitoringStats(0, 1);
 }
 
+// FetchPinned() connects to the given address while the URL's host name
+// stays the TLS server name. pagespeed.test is a reserved name (RFC 6761)
+// that does not resolve, so the fetch can only succeed over the pin. It does
+// not need https to be enabled with SetHttpsOptions().
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchConnectsToPinnedAddress) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  CurlTestServer server(CurlTestServer::kHttps, CurlTestServer::kHostName,
+                        thread_system_.get());
+  ASSERT_TRUE(server.StartAndWait());
+  curl_fetcher_->SetSslCertificatesFile(
+      WritePem("curl_test_pinned_name.pem", kTestHostNameCertPem));
+  int index = AddTestUrl(StrCat("https://pagespeed.test:",
+                                IntegerToString(server.port()), "/html"),
+                         "<!DOCTYPE html>");
+  StartPinnedFetch(index, "127.0.0.1");
+  ExpectHttpsSucceeds(index);
+  server.ShutDown();
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchConnectsToPinnedIpv6Address) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  CurlTestServer server(CurlTestServer::kHttps, CurlTestServer::kHostName,
+                        thread_system_.get());
+  server.set_ipv6(true);
+  if (!server.StartAndWait()) {
+    server.ShutDown();
+    GTEST_SKIP() << "no IPv6 loopback on this host";
+  }
+  curl_fetcher_->SetSslCertificatesFile(
+      WritePem("curl_test_pinned_name_v6.pem", kTestHostNameCertPem));
+  int index = AddTestUrl(StrCat("https://pagespeed.test:",
+                                IntegerToString(server.port()), "/html"),
+                         "<!DOCTYPE html>");
+  StartPinnedFetch(index, "::1");
+  ExpectHttpsSucceeds(index);
+  server.ShutDown();
+}
+
+// Every FetchHttps setting, each relaxation included, leaves a pinned fetch
+// with full certificate and host-name checks.
+const char* const kPinnedHttpsSettings[] = {
+    "enable",
+    "enable,allow_self_signed",
+    "enable,allow_unknown_certificate_authority",
+    "enable,allow_certificate_not_yet_valid",
+    ("enable,allow_self_signed,allow_unknown_certificate_authority,"
+     "allow_certificate_not_yet_valid"),
+};
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchChecksHostName) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  // The trusted server's certificate names localhost and 127.0.0.1 only.
+  GoogleString url = StrCat("https://pagespeed.test:",
+                            IntegerToString(https_ca_server_->port()), "/html");
+  for (const char* setting : kPinnedHttpsSettings) {
+    SCOPED_TRACE(setting);
+    ASSERT_TRUE(curl_fetcher_->SetHttpsOptions(setting));
+    int index = AddTestUrl(url, "");
+    StartPinnedFetch(index, "127.0.0.1");
+    ExpectPinnedFetchFails(index);
+  }
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchChecksCertificateIssuer) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  GoogleString url = StrCat(
+      "https://localhost:", IntegerToString(https_self_signed_server_->port()),
+      "/html");
+  for (const char* setting : kPinnedHttpsSettings) {
+    SCOPED_TRACE(setting);
+    ASSERT_TRUE(curl_fetcher_->SetHttpsOptions(setting));
+    int index = AddTestUrl(url, "");
+    StartPinnedFetch(index, "127.0.0.1");
+    ExpectPinnedFetchFails(index);
+  }
+  // The same setting does apply to an ordinary fetch.
+  ASSERT_TRUE(curl_fetcher_->SetHttpsOptions("enable,allow_self_signed"));
+  int index = AddTestUrl(url, "<!DOCTYPE html>");
+  StartFetches(index, index);
+  ASSERT_EQ(1, WaitTillDone(index, index));
+  EXPECT_EQ(HttpStatus::kOK, response_headers(index)->status_code());
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchDoesNotFollowRedirect) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  int index = AddTestUrl(
+      StrCat("https://localhost:", IntegerToString(https_ca_server_->port()),
+             "/redirect"),
+      "");
+  StartPinnedFetch(index, "127.0.0.1");
+  ASSERT_EQ(1, WaitTillDone(index, index));
+  EXPECT_EQ(HttpStatus::kFound, response_headers(index)->status_code());
+  EXPECT_STREQ("moved\n", contents(index));
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchNeedsHttpsAndAnAddress) {
+  GoogleString port = IntegerToString(https_ca_server_->port());
+  struct Case {
+    GoogleString url;
+    const char* address;
+  };
+  const Case cases[] = {
+      {StrCat("http://", test_host_, "/html"), "127.0.0.1"},
+      {StrCat("https://localhost:", port, "/html"), "localhost"},
+      {StrCat("https://localhost:", port, "/html"), ""},
+      {StrCat("https://localhost:", port, "/html"), "[::1]"},
+      {StrCat("https://127.0.0.1:", port, "/html"), "127.0.0.2"},
+      {StrCat("https://[::1]:", port, "/html"), "127.0.0.1"},
+      {"not a url", "127.0.0.1"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(StrCat(c.url, " -> ", c.address));
+    int index = AddTestUrl(c.url, "");
+    StartPinnedFetch(index, c.address);
+    ExpectPinnedFetchFails(index);
+  }
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchAcceptsMatchingAddressUrl) {
+  ScopedNoEnvironmentProxy no_environment_proxy;
+  int index =
+      AddTestUrl(StrCat("https://", https_host_, "/html"), "<!DOCTYPE html>");
+  StartPinnedFetch(index, "127.0.0.1");
+  ExpectHttpsSucceeds(index);
+}
+
+TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchIgnoresEnvironmentProxy) {
+  // A proxy nothing listens on: a fetch through it would fail.
+  ScopedEnv https_proxy("https_proxy", "http://127.0.0.1:1");
+  ScopedEnv https_proxy_upper("HTTPS_PROXY", "http://127.0.0.1:1");
+  ScopedEnv all_proxy("all_proxy", "http://127.0.0.1:1");
+  int index = AddTestUrl(
+      StrCat("https://localhost:", IntegerToString(https_ca_server_->port()),
+             "/html"),
+      "<!DOCTYPE html>");
+  StartPinnedFetch(index, "127.0.0.1");
+  ExpectHttpsSucceeds(index);
+}
+
 // Fetches through CurlTestServer's CONNECT proxy, set as the fetcher's proxy
 // the way ModPagespeedFetchProxy does.
 class CurlUrlAsyncFetcherTestWithTunnel : public CurlUrlAsyncFetcherTest {
@@ -1331,6 +1496,16 @@ TEST_F(CurlUrlAsyncFetcherTestWithTunnel, TestHttpsThroughProxy) {
                     "<!DOCTYPE html>");
   ValidateMonitoringStats(1, 0);
   EXPECT_EQ(1, tunnel_->tunnels());
+}
+
+TEST_F(CurlUrlAsyncFetcherTestWithTunnel, PinnedFetchIgnoresConfiguredProxy) {
+  int index = AddTestUrl(
+      StrCat("https://localhost:", IntegerToString(https_ca_server_->port()),
+             "/html"),
+      "<!DOCTYPE html>");
+  StartPinnedFetch(index, "127.0.0.1");
+  ExpectHttpsSucceeds(index);
+  EXPECT_EQ(0, tunnel_->tunnels());
 }
 
 TEST_F(CurlUrlAsyncFetcherTestWithTunnel,

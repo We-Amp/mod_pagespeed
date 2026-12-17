@@ -111,6 +111,72 @@ jobs:
           if [ "${EVENT}" = pull_request ] && { [ "${PR_FORK}" = true ] || [ "${PR_HEAD_REPO}" != "${REPOSITORY}" ]; }; then echo "::error::pull requests from forks are not allowed in this pipeline"; exit 1; fi
           echo "event ${EVENT} on ${REF} accepted"
 
+  # The admin console bundle, built from source for this run with the fixed
+  # "source" stamp, as in the pull request tier (pipeline-pr.yml,
+  # console-bundle). The nightly jobs that embed the console put it in
+  # place of the committed snapshot before they build
+  # (tools/ci/apply-console-bundle.sh). The artifact has its own name: a
+  # caller can run this tier and another one in the same run.
+  console-bundle:
+    permissions:
+      contents: read
+    name: Console bundle (built from source)
+    needs: event-guard
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          sparse-checkout: |
+            pagespeed/system/console
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: pagespeed/system/console/.nvmrc
+      # The build checks the console's synced product facts against the
+      # canonical file (the same materialization as the guards job).
+      - name: Materialize canonical product facts
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/product-facts"
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/We-Amp/pagespeed-optimizer.git "${RUNNER_TEMP}/product-facts"
+          git -C "${RUNNER_TEMP}/product-facts" sparse-checkout set --no-cone /shared/product-facts.mjs
+          test -f "${RUNNER_TEMP}/product-facts/shared/product-facts.mjs"
+          echo "MODPAGESPEED2_DIR=${RUNNER_TEMP}/product-facts" >> "$GITHUB_ENV"
+      # The release lane's console step with the fixed stamp: corepack
+      # provides the pnpm version of the packageManager field, build.sh
+      # installs with --frozen-lockfile.
+      - name: Build the admin console with the fixed stamp
+        env:
+          CONSOLE_VERSION_STAMP: source
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          command -v pnpm >/dev/null 2>&1 || corepack enable
+          bash pagespeed/system/console/build.sh
+          # What --require-fresh demands of a release snapshot holds for this
+          # build too: the source hash matches and the stamp is the fixed one.
+          bash pagespeed/system/console/check-no-drift.sh --require-fresh
+      - name: Stage the bundle
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/console-bundle"
+          rm -rf "${out}"; mkdir -p "${out}"
+          cp pagespeed/system/console/admin_console.html pagespeed/system/console/admin_console.html.srchash "${out}/"
+          # The commit the bundle was built from, for consumers without bash.
+          echo "${GITHUB_SHA}" > "${out}/commit"
+          ls -l "${out}"
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle/
+          if-no-files-found: error
+          retention-days: 3
+
   # ---------------------------------------------------------------------
   # The vendored tree. Every Linux and Windows job below builds from it
   # (common:vendored in pagespeed.bazelrc): the git-only dependencies are
@@ -483,7 +549,7 @@ jobs:
     permissions:
       contents: read
     name: Apache ASan graceful-restart stress
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -531,6 +597,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -668,7 +745,7 @@ jobs:
     permissions:
       contents: read
     name: Apache system tests (daemon lane)
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 90
@@ -699,6 +776,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -817,7 +905,7 @@ jobs:
     permissions:
       contents: read
     name: nginx system tests (daemon lane)
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
     timeout-minutes: 90
@@ -848,6 +936,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Docker daemon gate
         run: |
@@ -972,7 +1071,7 @@ jobs:
     permissions:
       contents: read
     name: Shared-cache check (Apache, nginx)
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
     if: ${{ vars.FLEET_ENABLED == 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -1009,6 +1108,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Record the package mode
         run: |
@@ -1179,7 +1289,7 @@ jobs:
     permissions:
       contents: read
     name: Hydration browser check (Apache, nginx)
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
     if: ${{ vars.FLEET_ENABLED == 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -1216,6 +1326,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Record the package mode
         run: |
@@ -1386,7 +1507,7 @@ jobs:
     permissions:
       contents: read
     name: nginx ASan reload stress
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy-fast' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -1434,6 +1555,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -1561,7 +1693,7 @@ jobs:
     permissions:
       contents: read
     name: IPRO proxy race smoke (h1/h2)
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -1605,6 +1737,17 @@ jobs:
 
       - name: Stamp GIT_COMMIT
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -3711,7 +3854,7 @@ jobs:
     permissions:
       contents: read
     name: IIS ASan recycle stress
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'windows-2022' || 'fleet-iis' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && vars.FLEET_IIS_ENABLED == 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 120
@@ -3771,6 +3914,37 @@ jobs:
       - name: Stamp GIT_COMMIT
         shell: bash
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle"). The
+      # artifact carries the commit it was built from.
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $art = Join-Path $env:RUNNER_TEMP 'console-bundle'
+          foreach ($f in @('admin_console.html', 'admin_console.html.srchash', 'commit')) {
+            $p = Join-Path $art $f
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
+              Write-Host "::error::the console-bundle artifact has no $f; the console-bundle job must succeed first"
+              exit 1
+            }
+          }
+          $built = (Get-Content -LiteralPath (Join-Path $art 'commit') -Raw).Trim()
+          if ($built -ne $env:GITHUB_SHA) {
+            Write-Host "::error::the console-bundle artifact was built from commit $built, this run is at $($env:GITHUB_SHA)"
+            exit 1
+          }
+          $console = Join-Path $env:GITHUB_WORKSPACE 'pagespeed\system\console'
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html') -Destination $console -Force
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html.srchash') -Destination $console -Force
+          Write-Host "admin console bundle from this run's console-bundle job in place"
 
 
       - name: Set up the toolchain from the runner environment
@@ -4031,7 +4205,7 @@ jobs:
     permissions:
       contents: read
     name: IIS AppVerif provider matrix
-    needs: nightly-vendor
+    needs: [nightly-vendor, console-bundle]
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'windows-2022' || 'fleet-iis' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && vars.FLEET_IIS_ENABLED == 'true' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
     timeout-minutes: 240
@@ -4087,6 +4261,37 @@ jobs:
       - name: Stamp GIT_COMMIT
         shell: bash
         run: echo -n "$GITHUB_SHA" > GIT_COMMIT
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle"). The
+      # artifact carries the commit it was built from.
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $art = Join-Path $env:RUNNER_TEMP 'console-bundle'
+          foreach ($f in @('admin_console.html', 'admin_console.html.srchash', 'commit')) {
+            $p = Join-Path $art $f
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
+              Write-Host "::error::the console-bundle artifact has no $f; the console-bundle job must succeed first"
+              exit 1
+            }
+          }
+          $built = (Get-Content -LiteralPath (Join-Path $art 'commit') -Raw).Trim()
+          if ($built -ne $env:GITHUB_SHA) {
+            Write-Host "::error::the console-bundle artifact was built from commit $built, this run is at $($env:GITHUB_SHA)"
+            exit 1
+          }
+          $console = Join-Path $env:GITHUB_WORKSPACE 'pagespeed\system\console'
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html') -Destination $console -Force
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html.srchash') -Destination $console -Force
+          Write-Host "admin console bundle from this run's console-bundle job in place"
 
 
       - name: Set up the toolchain from the runner environment
@@ -4520,7 +4725,7 @@ jobs:
     permissions:
       contents: read
     name: Envoy Filter Build and Tests
-    needs: event-guard
+    needs: [event-guard, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) && 'ubuntu-24.04' || 'fleet-heavy' }}
     if: ${{ vars.FLEET_ENABLED != 'false' && !(github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) }}
@@ -4534,6 +4739,17 @@ jobs:
         run: |
           for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; echo "docker daemon not ready ($i/30)"; sleep 2; done
           docker info >/dev/null 2>&1 || { echo "::error::the container daemon is unreachable after 60s"; exit 1; }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
