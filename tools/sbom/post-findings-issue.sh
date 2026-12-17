@@ -23,11 +23,15 @@
 #   CLEAN_NOTE  env — phrase used in the auto-close comment.
 #   FINDINGS_ARTIFACT env — name of the run artifact that holds the complete
 #               findings; named in the body when the findings are shortened.
-#   FINDINGS_BODY_LIMIT env — most characters the issue body may have
-#               (default 60000; GitHub refuses a body over 65536).
-# A body over FINDINGS_BODY_LIMIT characters is shortened, never refused:
-# see shorten_body below. The shortened body is a pure function of the
-# findings file, so an unchanged oversize report posts the same text every run.
+#   FINDINGS_BODY_LIMIT env — most bytes the issue body may have (default
+#               60000; GitHub refuses a body over 65536 characters).
+# A body over FINDINGS_BODY_LIMIT bytes is shortened, never refused: see
+# shorten_body below. Bytes are never fewer than characters or UTF-16 units,
+# so the byte limit holds however GitHub counts, in any locale. The footer
+# (timestamp, run link, hint) counts against the limit. The shortened text
+# depends on the findings file, the run link and FINDINGS_ARTIFACT only, so
+# an unchanged oversize report posts the same text apart from the run link
+# and the footer.
 set -uo pipefail
 
 LABEL="${1:?label}"; TITLE="${2:?title}"; BODY_FILE="${3:?findings md file}"
@@ -39,41 +43,41 @@ LIMIT="${FINDINGS_BODY_LIMIT:-60000}"
 
 gh_() { if [ "${DRY_RUN:-0}" = "1" ]; then echo "DRY: gh $*" >&2; else gh "$@"; fi; }
 
-# nchars <text>: its length in characters, as GitHub counts the body. Uses
-# the first UTF-8 locale that counts the three-byte check mark as one
-# character; with none available it counts bytes, which is never fewer.
-nchars() {
-  local l
-  for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
-    if [ "$(printf '\342\234\205' | LC_ALL="$l" wc -m 2>/dev/null | tr -d ' ')" = 1 ]; then
-      printf '%s' "$1" | LC_ALL="$l" wc -m | tr -d ' '
-      return
-    fi
-  done
-  printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '
-}
+# nbytes <text>: its length in bytes.
+nbytes() { printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '; }
 
-# shorten_body <file> <budget> <chars>: a body of at most <budget> bytes (so
-# at most <budget> characters, in any count) that stands in for the findings
-# in <file> (<chars> characters in full). It opens with a note that the list
+# shorten_body <file> <budget> <bytes>: a body of at most <budget> bytes that
+# stands in for the findings in <file> (<bytes> bytes in full, with the
+# footer). It opens with a note that the list
 # was shortened, its size, and where the complete findings are (the run, and
 # the artifact when FINDINGS_ARTIFACT names one), and ends with a
 # "… N more lines omitted" line. Whole-line HTML comments (state markers such
 # as `<!-- clean-nights: N -->`) are always kept, at the end.
 #   - Scan format (`### ` section headings and `- … fix: <ver|none>` lines):
 #     every section heading, with its count, as a summary; then the findings
-#     with a fix (a `fix:` other than `none`) under their headings; then the
-#     rest; cut at a whole line once the budget is spent.
+#     with a fix (a `fix: <value>` whose value is not `none`, in any case)
+#     under their headings; then the rest; cut at a whole line once the
+#     budget is spent. The cut is final: the first line that does not fit
+#     ends the list, even when a shorter line after it would fit.
 #   - Any other markdown: the lines in order, cut at a whole line.
 shorten_body() {
-  SB_BUDGET="$2" SB_CHARS="$3" SB_RUN="$RUN_URL" SB_ART="${FINDINGS_ARTIFACT:-}" \
+  SB_BUDGET="$2" SB_BYTES="$3" SB_RUN="$RUN_URL" SB_ART="${FINDINGS_ARTIFACT:-}" \
     LC_ALL=C awk '
     function emit(s) {
       if (full || used + length(s) + 1 > cap) { full = 1; return 0 }
       out = out s "\n"; used += length(s) + 1; return 1
     }
     function marker(s) { return s ~ /^[[:space:]]*<!--.*-->[[:space:]]*$/ }
-    function fixline(s) { return s ~ /^- .*fix: / && s !~ /fix: none([^[:alnum:]]|$)/ }
+    function fixval(s) {
+      if (s !~ /^- / || !match(s, /(^|[^[:alnum:]])fix: [^[:space:]]+/)) return ""
+      s = substr(s, RSTART, RLENGTH)
+      sub(/.*fix: /, "", s)
+      return s
+    }
+    function fixline(s,   v) {
+      v = fixval(s)
+      return v != "" && tolower(v) !~ /^none([^[:alnum:]]|$)/
+    }
     { L[++n] = $0 }
     END {
       where = "[workflow run](" ENVIRON["SB_RUN"] ")"
@@ -82,14 +86,14 @@ shorten_body() {
         if (marker(L[i])) { marks = marks "\n" L[i]; continue }
         total++
         if (L[i] ~ /^### /) heads++
-        else if (L[i] ~ /^- /) { items++; if (L[i] ~ /^- .*fix: /) scan++ }
+        else if (L[i] ~ /^- /) { items++; if (fixval(L[i]) != "") scan++ }
         else if (L[i] !~ /[^[:space:]]/) blanks++
       }
       fmt = (heads > 0 && scan > 0)
       tail = "\n_… " n " more lines omitted. The complete findings: " where "._"
       cap = ENVIRON["SB_BUDGET"] - length(tail) - length(marks) - 1
       emit("> **The complete findings did not fit in one issue body** (" n " lines, " \
-        items " findings, " ENVIRON["SB_CHARS"] " characters). " \
+        (items + 0) " findings, " ENVIRON["SB_BYTES"] " bytes). " \
         (fmt ? "Below: every section with its count, then the findings with a fix available, then the rest" \
              : "Below: the first lines") \
         ", cut at a whole line. The complete findings: " where ".")
@@ -100,7 +104,7 @@ shorten_body() {
         for (i = 1; i <= n; i++) if (L[i] ~ /^### /) emit("- " substr(L[i], 5))
         for (pass = 1; pass <= 2; pass++) {
           emit("")
-          emit(pass == 1 ? "#### Findings with a fix available" : "#### The rest")
+          emit(pass == 1 ? "**Findings with a fix available:**" : "**The rest:**")
           h = ""
           for (i = 1; i <= n && !full; i++) {
             if (L[i] ~ /^### /) { h = L[i]; continue }
@@ -141,11 +145,10 @@ if [ "$has_findings" = "1" ]; then
 ---
 _Automated by \`${GITHUB_WORKFLOW:-dep-scan}\` at ${NOW} — [run](${RUN_URL}). ${HINT}_"
   body="$(cat "$BODY_FILE")${footer}"
-  chars="$(nchars "$body")"
-  if [ "$chars" -gt "$LIMIT" ]; then
-    budget=$((LIMIT - $(printf '%s' "$footer" | LC_ALL=C wc -c)))
-    body="$(shorten_body "$BODY_FILE" "$budget" "$chars")${footer}"
-    echo "::notice::the findings body is ${chars} characters, over the ${LIMIT} limit; posting a shortened body ($(nchars "$body") characters)" >&2
+  size="$(nbytes "$body")"
+  if [ "$size" -gt "$LIMIT" ]; then
+    body="$(shorten_body "$BODY_FILE" "$((LIMIT - $(nbytes "$footer")))" "$size")${footer}"
+    echo "::notice::the findings body is ${size} bytes, over the ${LIMIT}-byte limit; posting a shortened body ($(nbytes "$body") bytes)" >&2
   fi
   if [ -n "$existing" ]; then
     gh_ issue edit "$existing" --repo "$REPO" --body "$body"
