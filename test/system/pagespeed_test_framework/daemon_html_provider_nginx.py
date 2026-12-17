@@ -2062,13 +2062,16 @@ http {{
             raise AssertionError(f"nginx {inst.name}: a worker crashed: {crashed[-1]}")
 
     def _stats(self, inst: _Instance) -> Dict[str, int]:
+        return parse_statistics(self._global_statistics(inst, GLOBAL_STATISTICS_PATH))
+
+    def _global_statistics(self, inst: _Instance, target: str) -> str:
         # A worker of the previous generation that is closing after a reload
         # may drop a connection it had accepted; that is transport, so the
         # read is retried a few times (an assertion never is).
         for attempt in range(5):
             c = http.client.HTTPConnection("127.0.0.1", inst.ports["probe"], timeout=30)
             try:
-                c.request("GET", GLOBAL_STATISTICS_PATH, headers={"Host": "localhost"})
+                c.request("GET", target, headers={"Host": "localhost"})
                 r = c.getresponse()
                 text = r.read().decode("utf-8", "replace")
                 break
@@ -2083,7 +2086,7 @@ http {{
                 c.close()
         if r.status != 200:
             raise conf.ProviderUnsupported(f"global statistics of {inst.name}: {r.status}")
-        return parse_statistics(text)
+        return text
 
     def commits(self) -> Dict[str, Tuple[int, int]]:
         """(posted, finished) per instance."""
@@ -2274,6 +2277,19 @@ http {{
             for name, value in self._stats(inst).items():
                 if name.startswith("daemon_"):
                     total[name] = total.get(name, 0) + value
+        return total
+
+    def latency_histograms(self) -> Dict[str, int]:
+        # The global statistics' histograms (the JSON the admin histograms
+        # page serves, which leaves out a histogram with no samples), summed
+        # over the instances as counters() sums their counters: the same
+        # statistics, so the samples compare with the agent-class counters.
+        total: Dict[str, int] = {}
+        for inst in self.instances.values():
+            text = self._global_statistics(inst, f"{GLOBAL_STATISTICS_PATH}?histograms")
+            for h in json.loads(text)["histograms"]:
+                if h["name"].startswith("daemon_html_latency_"):
+                    total[h["name"]] = total.get(h["name"], 0) + int(h["count"])
         return total
 
     def origin_requests(self) -> List[HeaderLines]:

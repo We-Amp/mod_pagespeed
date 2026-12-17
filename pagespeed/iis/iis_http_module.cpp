@@ -60,6 +60,7 @@
 #include "pagespeed/iis/iis_entity_chunk.h"
 #include "net/instaweb/rewriter/public/rewrite_stats.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_serve_arm.h"
 #include "pagespeed/iis/iis_process_context.h"
 #include "pagespeed/iis/iis_rewrite_driver_factory.h"
@@ -1400,6 +1401,14 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				StrCat("kind=", IntegerToString(result.kind), " reason=", result.reason));
 		}
 		CountIisAgentClassAnswer(http_context, inner, facts, result);
+		// The HTML cache latency histograms: what the cache did with the
+		// request, sampled at the final-view registration's last send.  IIS
+		// never serves the stored page, so only a Markdown request is
+		// looked up (DaemonHtmlLatencyLookedUp).
+		inner->agent_class_slot()->set_latency_outcome(
+			DaemonHtmlLatencyLookedUp(facts, /*serves_page=*/false)
+				? DaemonHtmlLatencyOutcomeOf(result)
+				: DaemonHtmlLatencyOutcome::kUncached);
 		if (result.kind != DaemonHtmlServeResult::kFinal) {
 			return false;
 		}
@@ -1799,13 +1808,17 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// request's one context is created (a child request finds its
 		// parent's), for a site whose HTML cache engine reads it; counted only
 		// for the HTML page response (CountIisAgentClassPage), which
-		// classifies it first on a site without an engine.
+		// classifies it first on a site without an engine.  The HTML cache
+		// latency histograms' start is stamped first, on the same slot
+		// (IisRecordDaemonHtmlLatencyAtSend); a site whose HTML cache is off
+		// has no engine, so it stamps nothing.
 		{
 			IisInnerRequestContext* inner = ctx->GetInnerContext();
 			IisServerContext* sc = inner->server_context();
 			DaemonHtmlEngine* engine = sc == nullptr ? nullptr :
 				sc->daemon_html_engine(inner->process_context()->site_id());
 			if (engine != nullptr) {
+				inner->agent_class_slot()->StampLatencyStart(DaemonHtmlLatencyNowUs());
 				ResolveIisAgentClass(pHttpContext, inner);
 				// The target the request is bound to: the URL it executes
 				// after URL Rewrite (which runs before this stage), read here

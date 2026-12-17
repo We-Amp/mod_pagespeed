@@ -375,6 +375,7 @@ cc_library(
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
+        "//pagespeed/system:daemon_html_agent_class",
         "//pagespeed/system:daemon_html_engine",
     ],
 )

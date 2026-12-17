@@ -84,7 +84,8 @@ TEST(IisDaemonHtmlAgentClassTest, ClassifiedAtTheContextOnlyWithAnEngine) {
   const size_t gate = src.find(
       "DaemonHtmlEngine*engine=sc==nullptr?nullptr:"
       "sc->daemon_html_engine(inner->process_context()->site_id());"
-      "if(engine!=nullptr){ResolveIisAgentClass(pHttpContext,inner);",
+      "if(engine!=nullptr){inner->agent_class_slot()->StampLatencyStart("
+      "DaemonHtmlLatencyNowUs());ResolveIisAgentClass(pHttpContext,inner);",
       keep);
   ASSERT_NE(GoogleString::npos, gate);
   EXPECT_LT(gate - keep, 800u);
@@ -180,6 +181,64 @@ TEST(IisDaemonHtmlAgentClassTest, TheFactsReadTheKeptClass) {
   ASSERT_FALSE(body.empty());
   EXPECT_NE(GoogleString::npos,
             body.find("facts->agent_class=inner->agent_class();"));
+}
+
+// The HTML cache latency histograms' three touch points: the start is
+// stamped where the context is created for a site with an engine (pinned
+// above, before the class is resolved); what the cache did is kept right
+// after the Markdown answer is counted, a request that asks for no Markdown
+// keeping kUncached; and the sample is taken at the final-view
+// registration's send, after a pending answer is finalised and before the
+// capture reads the response, through the one helper.
+TEST(IisDaemonHtmlAgentClassTest, TheLatencyTouchPoints) {
+  const GoogleString src = ReadStrippedSource("iis_http_module.cpp");
+  EXPECT_EQ(1u, Occurrences(src, "StampLatencyStart("));
+  const GoogleString serve =
+      Body(src, "staticboolServeIisMarkdownAnswer(IHttpContext*http_context,");
+  ASSERT_FALSE(serve.empty());
+  const size_t count =
+      serve.find("CountIisAgentClassAnswer(http_context,inner,facts,result);");
+  const size_t outcome = serve.find(
+      "inner->agent_class_slot()->set_latency_outcome("
+      "DaemonHtmlLatencyLookedUp(facts,/*serves_page=*/false)?"
+      "DaemonHtmlLatencyOutcomeOf(result):"
+      "DaemonHtmlLatencyOutcome::kUncached);");
+  const size_t kept = serve.find(
+      "if(result.kind!=DaemonHtmlServeResult::kFinal){returnfalse;}");
+  ASSERT_NE(GoogleString::npos, count);
+  ASSERT_NE(GoogleString::npos, outcome);
+  ASSERT_NE(GoogleString::npos, kept);
+  EXPECT_LT(count, outcome);
+  EXPECT_LT(outcome, kept);
+  // Nothing in the main registration samples.
+  EXPECT_EQ(0u, Occurrences(src, "RecordLatencyOnce("));
+  EXPECT_EQ(0u, Occurrences(src, "IisRecordDaemonHtmlLatencyAtSend("));
+
+  const GoogleString view = ReadStrippedSource("iis_final_view_module.cpp");
+  const GoogleString helper =
+      Body(view, "voidRecordIisDaemonHtmlLatency(IHttpContext*http_context,");
+  ASSERT_FALSE(helper.empty());
+  for (const char* part :
+       {"inner->agent_class_slot()",
+        "server_context->daemon_html_latency_histograms()",
+        "http_context->GetParentContext()==nullptr",
+        "(provider->GetFlags()&HTTP_SEND_RESPONSE_FLAG_MORE_DATA)!=0",
+        "connection!=nullptr&&connection->IsConnected()"}) {
+    EXPECT_NE(GoogleString::npos, helper.find(part)) << part;
+  }
+  const GoogleString send = Body(view, "IisFinalViewModule::OnSendResponse(");
+  ASSERT_FALSE(send.empty());
+  const char kRecord[] =
+      "RecordIisDaemonHtmlLatency(pHttpContext,pProvider,inner);";
+  EXPECT_EQ(2u, Occurrences(send, kRecord));
+  const size_t finalize = send.find("FinalizeIisMarkdownAnswer(");
+  const size_t first = send.find(kRecord);
+  const size_t second = send.find(kRecord, first + 1);
+  const size_t capture = send.find("inner->daemon_html_capture();");
+  ASSERT_NE(GoogleString::npos, finalize);
+  ASSERT_NE(GoogleString::npos, capture);
+  EXPECT_LT(finalize, first);
+  EXPECT_LT(second, capture);
 }
 
 }  // namespace
