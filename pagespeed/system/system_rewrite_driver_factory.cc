@@ -211,7 +211,11 @@ SystemRewriteDriverFactory::AllocateAndInitSharedMemStatistics(
   // before any child attaches: every counter in this segment counts from
   // this moment, and the console stamps "since" with it.  Plain Set: the
   // root is this gauge's only writer, and no child exists yet.
-  stats->GetUpDownCounter(RewriteStats::kProcessStartMs)->Set(timer()->NowMs());
+  const int64 start_ms = timer()->NowMs();
+  stats->GetUpDownCounter(RewriteStats::kProcessStartMs)->Set(start_ms);
+  // The HTML cache latency histograms count from the same moment.
+  stats->GetUpDownCounter(RewriteStats::kDaemonHtmlLatencySinceMs)
+      ->Set(start_ms);
   if (local && init_ok) {
     local_shm_stats_segment_names_.push_back(stats->SegmentName());
   }

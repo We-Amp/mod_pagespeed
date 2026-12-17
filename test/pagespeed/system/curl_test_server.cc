@@ -281,8 +281,8 @@ void CurlTestServer::Run() {
     } else {
       memset(&addr, 0, sizeof(addr));
       addr.sin_family = AF_INET;
-      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      addr.sin_port = 0;  // ephemeral
+      addr.sin_addr.s_addr = htonl(ipv4_address_);
+      addr.sin_port = htons(static_cast<uint16_t>(fixed_port_));
       listening = bind(fd, reinterpret_cast<struct sockaddr*>(&addr),
                        sizeof(addr)) == 0 &&
                   listen(fd, 32) == 0;
@@ -347,6 +347,7 @@ void CurlTestServer::Run() {
 }
 
 void CurlTestServer::HandleConnection(int client_fd) {
+  ++connections_;
   if (scheme_ == kHttpProxy) {
     TunnelConnection(client_fd);
     return;
@@ -518,6 +519,10 @@ void CurlTestServer::ServeRequest(const GoogleString& method,
     respond(200, "OK", "application/json", "Content-Encoding: gzip\r\n", gz);
   } else if (path == "/status/204") {
     respond(204, "No Content", "", "", "");
+  } else if (path == "/redirect") {
+    // A redirect to a link-local address; the fetchers never follow it.
+    respond(302, "Found", "text/plain",
+            "Location: https://169.254.169.254/latest/\r\n", "moved\n");
   } else if (path == "/get") {
     respond(200, "OK", "application/json", "", "{\"ok\": true}\n");
   } else if (StringCaseStartsWith(path, "/delay/")) {

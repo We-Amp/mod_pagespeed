@@ -102,12 +102,16 @@ GoogleString BeaconCriticalImagesFinder::GetKeyForUrl(StringPiece url) {
 
 CriticalImagesFinder::Availability BeaconCriticalImagesFinder::Available(
     RewriteDriver* driver) {
-  if (driver->options()->critical_images_beacon_enabled() &&
-      driver->server_context()->factory()->UseBeaconResultsInFilters()) {
-    return CriticalImagesFinder::Available(driver);
-  } else {
+  if (DisabledByConfiguration(driver)) {
     return CriticalImagesFinder::kDisabled;
   }
+  return CriticalImagesFinder::Available(driver);
+}
+
+bool BeaconCriticalImagesFinder::DisabledByConfiguration(
+    const RewriteDriver* driver) const {
+  return !(driver->options()->critical_images_beacon_enabled() &&
+           driver->server_context()->factory()->UseBeaconResultsInFilters());
 }
 
 bool BeaconCriticalImagesFinder::ShouldBeacon(RewriteDriver* driver) {

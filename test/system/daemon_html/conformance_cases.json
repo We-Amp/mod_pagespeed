@@ -20585,6 +20585,103 @@
       }
     },
     {
+      "id": "live-latency-histograms-agent-mix",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "latency histograms: one sample per counted page, by what the HTML cache did",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {"serve_scope": "agents"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "agent_class_once": "c3", "latency_once": "miss_agent"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "hit": true, "agent_class_once": "c3", "latency_once": "served_agent"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]]},
+            "expect": {"status": 200, "content_type": "text/html", "hit": false, "agent_class_once": "c4", "latency_once": "ineligible"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["Accept", "text/markdown"], ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "pre": [{"wait_markdown": {"timeout_s": 30}}],
+            "expect": {"status": 200, "content_type": "text/markdown; charset=utf-8", "agent_class_once": "c3", "latency_once": "markdown_served"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-latency-histograms-browser-scope-all",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "latency histograms: an unidentified visitor's miss and hit under scope all",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {"serve_scope": "all"},
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]]},
+            "expect": {"status": 200, "content_type": "text/html", "stored": true, "agent_class_once": "c4", "latency_once": "miss_browser"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]]},
+            "expect": {"status": 200, "content_type": "text/html", "hit": true, "agent_class_once": "c4", "latency_once": "served_browser"}
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-latency-histograms-uncached-baseline",
+      "runners": ["live"],
+      "why": "latency histograms: below serve-cached-html a page is never looked up",
+      "ports": ["apache"],
+      "live": {
+        "mode": "serve-variants",
+        "agent_optimize": true,
+        "origin": {
+          "status": 200,
+          "headers": [
+            ["Content-Type", "text/html; charset=utf-8"],
+            ["Cache-Control", "max-age=300"]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]]},
+            "expect": {"status": 200, "content_type": "text/html", "agent_class_once": "c4", "latency_once": "uncached"}
+          },
+          {
+            "request": {"method": "GET", "path": "/page", "headers": [["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]]},
+            "expect": {"status": 200, "content_type": "text/html", "agent_class_once": "c3", "latency_once": "uncached"}
+          }
+        ]
+      }
+    },
+    {
       "id": "live-escaped-query-never-stored",
       "runners": ["live"],
       "why": "request: a percent-escaped path is never stored",
@@ -47240,6 +47337,153 @@
             "request": {
               "method": "GET",
               "path": "/nocache",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-set-cookie-fresh-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming only Set-Cookie is reused while fresh, never with a cookie (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {"Age": {"count": 1}},
+              "headers_absent": ["Set-Cookie", "Set-Cookie2"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-set-cookie-sets-never-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "store: a response that sets a cookie is never stored, whatever its no-cache names",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {"Set-Cookie": {"count": 1, "contains": "session="}},
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-other-field-revalidates",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming another field revalidates every request (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
               "headers": [
                 ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
               ]

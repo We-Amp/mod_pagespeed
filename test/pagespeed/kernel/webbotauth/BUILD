@@ -90,10 +90,9 @@ pagespeed_cc_test(
     ],
 )
 
-# SSRF-guard test: fetcher is nullptr on every path; only the fail-closed GetKey
-# branches + pure IP/URL predicates run BEFORE any I/O. No network/threads/DNS.
-# Depends on the heavier :webbotauth_netfetch closure (never built in CI before)
-# + //pagespeed/opt/http:http (request_context.h).
+# Key-directory fetch flow: ASCII URL form, allowlist, the address checks on
+# the resolver's answer, the pinned address and the response rules, with a
+# fake resolver and a fake transport. No network.
 pagespeed_cc_test(
     name = "net_fetch_key_directory_test",
     size = "small",
@@ -106,6 +105,7 @@ pagespeed_cc_test(
         "//pagespeed/kernel/util:util",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//pagespeed/opt/http:http",
+        "//test/pagespeed/kernel/http:url_backend_testing",
     ],
 )
 
@@ -126,9 +126,13 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/cache:cache",
         "//pagespeed/kernel/http:http",
+        "//pagespeed/kernel/sharedmem",
         "//pagespeed/kernel/util:util",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "//test/pagespeed/kernel/thread:thread_test_base",
     ],
 )
 

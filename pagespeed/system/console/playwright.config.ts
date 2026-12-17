@@ -13,8 +13,10 @@ export default defineConfig({
   },
   projects: [
     {
-      // Self-contained: the committed bundle with mocked admin endpoints
-      // (e2e/support/mock-admin.ts). No server is needed; CI runs these.
+      // Self-contained: admin_console.html with mocked admin endpoints
+      // (e2e/support/mock-admin.ts). No server is needed. CI runs these on
+      // the bundle its console-bundle job built from source; locally it is
+      // whatever build.sh last wrote (or the committed snapshot).
       name: "mocked",
       testMatch: /.*\.mock\.spec\.ts$/,
       use: { browserName: "chromium" },

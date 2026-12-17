@@ -9,6 +9,8 @@
 // fake (completes from a SEPARATE thread after a brief delay, so the warmer
 // actually blocks in TimedWait and is woken cross-thread -- the production path).
 // The warmer thread itself is not started; RefreshOnce is exercised directly.
+// The lease tests drive MaybeRefresh, the run loop's cycle, against the
+// shared-memory lock manager (one manager per cache path) on a mock clock.
 
 #include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 
@@ -18,10 +20,10 @@
 
 #include "gtest/gtest.h"
 #include "net/instaweb/http/public/async_fetch.h"
-#include "net/instaweb/http/public/url_async_fetcher.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/condvar.h"
+#include "pagespeed/kernel/base/md5_hasher.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
 #include "pagespeed/kernel/base/posix_timer.h"
 #include "pagespeed/kernel/base/string.h"
@@ -32,9 +34,14 @@
 #include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/http/http_names.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/sharedmem/inprocess_shared_mem.h"
+#include "pagespeed/kernel/sharedmem/shared_mem_lock_manager.h"
 #include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/threadsafe_lock_manager.h"
 #include "pagespeed/kernel/webbotauth/base64.h"
 #include "pagespeed/kernel/webbotauth/key_directory.h"
+#include "test/pagespeed/kernel/base/mock_timer.h"
+#include "test/pagespeed/kernel/thread/mock_scheduler.h"
 
 namespace net_instaweb {
 namespace webbotauth {
@@ -51,17 +58,28 @@ GoogleString TwoKeyDoc() {
                 kX2, "\"}]}");
 }
 
+// Answers every lookup with one public address.
+class PublicResolver : public KeyDirectoryResolver {
+ public:
+  bool Resolve(const GoogleString& host,
+               std::vector<GoogleString>* addresses) override {
+    addresses->push_back("93.184.215.14");
+    return true;
+  }
+};
+
 // Completes the AsyncFetch inline (synchronously, inside Fetch). Parameterizable
-// status/success so the post-fetch failure branches of FetchJwksBody are
+// status/success so the post-fetch failure branches of FetchKeyDirectory are
 // reachable. Records call count.
-class FakeFetcher : public UrlAsyncFetcher {
+class FakeFetcher : public KeyDirectoryTransport {
  public:
   explicit FakeFetcher(GoogleString body) : body_(std::move(body)) {}
   void set_status(int status) { status_ = status; }
   void set_success(bool success) { success_ = success; }
   void set_body(GoogleString body) { body_ = std::move(body); }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     ++calls_;
     fetch->response_headers()->SetStatusAndReason(
         static_cast<HttpStatus::Code>(status_));
@@ -81,7 +99,7 @@ class FakeFetcher : public UrlAsyncFetcher {
 // warmer genuinely blocks in SyncFetcherAdapterCallback::TimedWait and is woken
 // by the cross-thread Done(). The generous fetch_timeout_ms in the test keeps
 // the result deterministic regardless of scheduling.
-class DeferredFetcher : public UrlAsyncFetcher {
+class DeferredFetcher : public KeyDirectoryTransport {
  public:
   DeferredFetcher(ThreadSystem* thread_system, GoogleString body)
       : thread_system_(thread_system), body_(std::move(body)) {}
@@ -91,8 +109,9 @@ class DeferredFetcher : public UrlAsyncFetcher {
       delete completer;
     }
   }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     ++calls_;
     Completer* c = new Completer(thread_system_, fetch, handler, body_);
     completers_.push_back(c);
@@ -140,15 +159,16 @@ class DeferredFetcher : public UrlAsyncFetcher {
 
 // Accepts the fetch and never completes it until destruction, so the warmer's
 // bounded wait has to expire on its own.
-class HungFetcher : public UrlAsyncFetcher {
+class HungFetcher : public KeyDirectoryTransport {
  public:
   ~HungFetcher() override {
     for (AsyncFetch* fetch : pending_) {
       fetch->Done(false);
     }
   }
-  void Fetch(const GoogleString& url, MessageHandler* handler,
-             AsyncFetch* fetch) override {
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
     pending_.push_back(fetch);
   }
 
@@ -198,12 +218,13 @@ class KeyDirectoryWarmerTest : public ::testing::Test {
   std::unique_ptr<ThreadSystem> thread_system_;
   PosixTimer timer_;
   NullMessageHandler handler_;
+  PublicResolver resolver_;
   LRUCache cache_;
 };
 
 TEST_F(KeyDirectoryWarmerTest, FetchPopulatesCacheAndRequestPathResolves) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(2, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());
@@ -216,7 +237,7 @@ TEST_F(KeyDirectoryWarmerTest, FetchPopulatesCacheAndRequestPathResolves) {
 // the warmer is parked in TimedWait. Result must still be the warmed keys.
 TEST_F(KeyDirectoryWarmerTest, DeferredCrossThreadCompletionResolves) {
   DeferredFetcher fetcher(thread_system_.get(), TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(2, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());
@@ -227,7 +248,7 @@ TEST_F(KeyDirectoryWarmerTest, DeferredCrossThreadCompletionResolves) {
 // warmed keys intact (they lapse only on their own TTL).
 TEST_F(KeyDirectoryWarmerTest, FailedRefreshDoesNotClobberWarmedKeys) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   ASSERT_EQ(2, warmer.RefreshOnce());  // warm
   ASSERT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
@@ -242,7 +263,7 @@ TEST_F(KeyDirectoryWarmerTest, FailedRefreshDoesNotClobberWarmedKeys) {
 TEST_F(KeyDirectoryWarmerTest, Non200ResponseWritesNothing) {
   FakeFetcher fetcher(TwoKeyDoc());
   fetcher.set_status(HttpStatus::kNotFound);  // 404
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(1, fetcher.calls());  // it did fetch, but the result was rejected
@@ -252,7 +273,7 @@ TEST_F(KeyDirectoryWarmerTest, Non200ResponseWritesNothing) {
 TEST_F(KeyDirectoryWarmerTest, UnsuccessfulFetchWritesNothing) {
   FakeFetcher fetcher(TwoKeyDoc());
   fetcher.set_success(false);
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(KeyLookupResult::kNotFound, ReadCacheOnly("k1").status);
@@ -262,8 +283,8 @@ TEST_F(KeyDirectoryWarmerTest, OversizedBodyIsRejected) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.max_response_bytes = 16;  // smaller than the JWKS body
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(KeyLookupResult::kNotFound, ReadCacheOnly("k1").status);
 }
@@ -272,7 +293,7 @@ TEST_F(KeyDirectoryWarmerTest, OversizedBodyIsRejected) {
 // promptly (revocation), while keys still present remain.
 TEST_F(KeyDirectoryWarmerTest, RefreshPrunesVanishedKid) {
   FakeFetcher fetcher(TwoKeyDoc());
-  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &cache_,
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
                             thread_system_.get(), &timer_, &handler_);
   ASSERT_EQ(2, warmer.RefreshOnce());
   ASSERT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
@@ -295,8 +316,8 @@ TEST_F(KeyDirectoryWarmerTest, FetchTimeoutIgnoresBackwardWallClock) {
   BackwardWallClockTimer stepping_timer;
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.fetch_timeout_ms = 100;
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &stepping_timer, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &stepping_timer, &handler_);
   const int64 start_ms = timer_.NowMonotonicMs();
   EXPECT_EQ(0, warmer.RefreshOnce());
   const int64 elapsed_ms = timer_.NowMonotonicMs() - start_ms;
@@ -309,8 +330,8 @@ TEST_F(KeyDirectoryWarmerTest, EmptyAllowlistDoesNotFetch) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.allowlist.clear();  // disabled => fail closed, no network
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(0, fetcher.calls());
 }
@@ -319,10 +340,354 @@ TEST_F(KeyDirectoryWarmerTest, OffAllowlistUrlDoesNotFetch) {
   FakeFetcher fetcher(TwoKeyDoc());
   KeyDirectoryWarmer::Config cfg = BaseConfig();
   cfg.url = "https://evil.example.com/jwks";  // not in the allowlist
-  KeyDirectoryWarmer warmer(cfg, &fetcher, &cache_, thread_system_.get(),
-                            &timer_, &handler_);
+  KeyDirectoryWarmer warmer(cfg, &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
   EXPECT_EQ(0, warmer.RefreshOnce());
   EXPECT_EQ(0, fetcher.calls());
+}
+
+// A directory whose name resolves to a non-public address is not fetched.
+TEST_F(KeyDirectoryWarmerTest, NonPublicAnswerDoesNotFetch) {
+  class LoopbackResolver : public KeyDirectoryResolver {
+   public:
+    bool Resolve(const GoogleString& host,
+                 std::vector<GoogleString>* addresses) override {
+      addresses->push_back("127.0.0.1");
+      return true;
+    }
+  } loopback;
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &loopback, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
+  EXPECT_EQ(0, warmer.RefreshOnce());
+  EXPECT_EQ(0, fetcher.calls());
+}
+
+TEST_F(KeyDirectoryWarmerTest, WithoutLockManagerEveryCycleFetches) {
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer warmer(BaseConfig(), &fetcher, &resolver_, &cache_,
+                            thread_system_.get(), &timer_, &handler_);
+  EXPECT_EQ(2, warmer.MaybeRefresh());
+  EXPECT_EQ(2, warmer.MaybeRefresh());
+  EXPECT_EQ(2, fetcher.calls());
+}
+
+// Warmers of several serving processes on one cache path, modelled as
+// warmers sharing one shared-memory lock manager. Lock ages run on a mock
+// clock.
+class KeyDirectoryWarmerLeaseTest : public KeyDirectoryWarmerTest {
+ protected:
+  static constexpr int64_t kRefreshSec = 3600;
+
+  KeyDirectoryWarmerLeaseTest()
+      : shm_(thread_system_.get()),
+        mock_timer_(thread_system_->NewMutex(), MockTimer::kApr_5_2010_ms),
+        scheduler_(thread_system_.get(), &mock_timer_) {}
+
+  void TearDown() override {
+    for (const GoogleString& path : paths_) {
+      SharedMemLockManager::GlobalCleanup(&shm_, path, &handler_);
+    }
+  }
+
+  // The lock manager of one cache path.
+  std::unique_ptr<SharedMemLockManager> NewLockManager(const char* path) {
+    std::unique_ptr<SharedMemLockManager> manager(new SharedMemLockManager(
+        &shm_, path, &scheduler_, &hasher_, &handler_));
+    EXPECT_TRUE(manager->Initialize());
+    paths_.push_back(path);
+    return manager;
+  }
+
+  KeyDirectoryWarmer::Config LeaseConfig() {
+    KeyDirectoryWarmer::Config cfg = BaseConfig();
+    cfg.refresh_sec = kRefreshSec;
+    return cfg;
+  }
+
+  std::unique_ptr<KeyDirectoryWarmer> NewWarmer(
+      const KeyDirectoryWarmer::Config& cfg, KeyDirectoryTransport* fetcher,
+      NamedLockManager* lock_manager) {
+    std::unique_ptr<KeyDirectoryWarmer> warmer(
+        new KeyDirectoryWarmer(cfg, fetcher, &resolver_, &cache_,
+                               thread_system_.get(), &timer_, &handler_));
+    warmer->set_lock_manager(lock_manager);
+    return warmer;
+  }
+
+  InProcessSharedMem shm_;
+  MockTimer mock_timer_;
+  MockScheduler scheduler_;
+  MD5Hasher hasher_;
+  std::vector<GoogleString> paths_;
+};
+
+TEST_F(KeyDirectoryWarmerLeaseTest, TwoWarmersOnOneCachePathFetchOnce) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+
+  EXPECT_EQ(2, warmer_a->MaybeRefresh());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+  EXPECT_EQ(0, fetcher_b.calls());
+  // The process that skipped reads the keys the holder wrote.
+  EXPECT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
+}
+
+// The holder renews its lease every cycle (release and retake). Over
+// several intervals, with the other process trying right after each renewal
+// and again late in each interval, the directory is fetched once per
+// interval, by the holder only.
+TEST_F(KeyDirectoryWarmerLeaseTest, RenewalCausesNoDoubleFetchPerInterval) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+
+  const int kIntervals = 4;
+  for (int i = 0; i < kIntervals; ++i) {
+    EXPECT_EQ(2, warmer_a->MaybeRefresh()) << "interval " << i;
+    EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+    mock_timer_.AdvanceMs((kRefreshSec - 1) * Timer::kSecondMs);
+    EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+    mock_timer_.AdvanceMs(Timer::kSecondMs);
+  }
+  EXPECT_EQ(kIntervals, fetcher_a.calls());
+  EXPECT_EQ(0, fetcher_b.calls());
+}
+
+// A holder that stops renewing (a process that died) keeps the lease only
+// until it is LeaseMs() old; then another process takes it over.
+TEST_F(KeyDirectoryWarmerLeaseTest, StaleLeaseIsTakenOver) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+
+  ASSERT_EQ(2, warmer_a->MaybeRefresh());
+  // The lease outlasts one refresh interval plus the per-process jitter.
+  EXPECT_LT((kRefreshSec + 30) * Timer::kSecondMs, warmer_b->LeaseMs());
+
+  mock_timer_.AdvanceMs(warmer_b->LeaseMs() - 1);
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+  mock_timer_.AdvanceMs(1);
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_b.calls());
+
+  // The old holder comes back: it lost the lease and does not fetch.
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_a->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+}
+
+// A holder whose refresh fetched nothing releases the lease, so the next
+// process to reach its own cycle tries; the failed holder does not retry
+// before its next cycle, and then finds the lease taken.
+TEST_F(KeyDirectoryWarmerLeaseTest, FailedRefreshReleasesLease) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  fetcher_a.set_success(false);
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+
+  EXPECT_EQ(0, warmer_a->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+  mock_timer_.AdvanceMs(10 * Timer::kSecondMs);  // B's own jittered cycle
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_b.calls());
+  EXPECT_EQ(KeyLookupResult::kFound, ReadCacheOnly("k1").status);
+
+  mock_timer_.AdvanceMs(kRefreshSec * Timer::kSecondMs);  // A's next cycle
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_a->MaybeRefresh());
+  EXPECT_EQ(1, fetcher_a.calls());
+}
+
+// A warmer that stops (a process that exits cleanly) releases the lease, so
+// another process can take it at once.
+TEST_F(KeyDirectoryWarmerLeaseTest, StoppedWarmerReleasesLease) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks.get());
+  {
+    auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+    ASSERT_EQ(2, warmer_a->MaybeRefresh());
+    ASSERT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+  }
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+}
+
+TEST_F(KeyDirectoryWarmerLeaseTest, DifferentCachePathsDoNotBlockEachOther) {
+  std::unique_ptr<SharedMemLockManager> locks_a = NewLockManager("/cache/a");
+  std::unique_ptr<SharedMemLockManager> locks_b = NewLockManager("/cache/b");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks_a.get());
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, locks_b.get());
+
+  EXPECT_EQ(2, warmer_a->MaybeRefresh());
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+}
+
+TEST_F(KeyDirectoryWarmerLeaseTest, DifferentDirectoriesDoNotBlockEachOther) {
+  std::unique_ptr<SharedMemLockManager> locks = NewLockManager("/cache/a");
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  KeyDirectoryWarmer::Config other = LeaseConfig();
+  other.url = "https://keys.example.com/other/jwks.json";
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, locks.get());
+  auto warmer_b = NewWarmer(other, &fetcher_b, locks.get());
+
+  EXPECT_EQ(2, warmer_a->MaybeRefresh());
+  EXPECT_EQ(2, warmer_b->MaybeRefresh());
+}
+
+TEST_F(KeyDirectoryWarmerLeaseTest, LeaseNameIsBounded) {
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer::Config long_url = LeaseConfig();
+  long_url.url = StrCat("https://keys.example.com/", GoogleString(4096, 'p'));
+  auto warmer_long = NewWarmer(long_url, &fetcher, nullptr);
+  auto warmer = NewWarmer(LeaseConfig(), &fetcher, nullptr);
+
+  EXPECT_GT(64u, warmer_long->LeaseName().size());
+  EXPECT_EQ(warmer->LeaseName().size(), warmer_long->LeaseName().size());
+  EXPECT_NE(warmer->LeaseName(), warmer_long->LeaseName());
+  EXPECT_EQ(warmer->LeaseName(),
+            NewWarmer(LeaseConfig(), &fetcher, nullptr)->LeaseName());
+}
+
+// The in-process lock manager (used when shared-memory locking is off)
+// answers a non-waiting attempt at once too, so warmers of one process share
+// the lease the same way.
+TEST_F(KeyDirectoryWarmerLeaseTest, InProcessLockManagerSharesLease) {
+  ThreadSafeLockManager locks(&scheduler_);
+  FakeFetcher fetcher_a(TwoKeyDoc());
+  FakeFetcher fetcher_b(TwoKeyDoc());
+  auto warmer_a = NewWarmer(LeaseConfig(), &fetcher_a, &locks);
+  auto warmer_b = NewWarmer(LeaseConfig(), &fetcher_b, &locks);
+
+  EXPECT_EQ(2, warmer_a->MaybeRefresh());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer_b->MaybeRefresh());
+  EXPECT_EQ(0, fetcher_b.calls());
+}
+
+// A lock manager whose locks answer only when the test says so: the
+// NamedLock contract lets an answer arrive later, from another thread.
+class DeferredLockManager : public NamedLockManager {
+ public:
+  class Lock : public NamedLock {
+   public:
+    explicit Lock(DeferredLockManager* manager) : manager_(manager) {}
+    void LockTimedWait(int64 wait_ms, Function* callback) override {
+      LockTimedWaitStealOld(wait_ms, 0, callback);
+    }
+    void LockTimedWaitStealOld(int64 wait_ms, int64 steal_ms,
+                               Function* callback) override {
+      ++manager_->attempts_;
+      manager_->pending_ = callback;
+      manager_->pending_lock_ = this;
+    }
+    void Unlock() override { held_ = false; }
+    bool Held() override { return held_; }
+    GoogleString name() const override { return "deferred"; }
+
+   private:
+    friend class DeferredLockManager;
+    DeferredLockManager* manager_;
+    bool held_ = false;
+  };
+
+  NamedLock* CreateNamedLock(const StringPiece& name) override {
+    return new Lock(this);
+  }
+
+  // Answers the attempt in flight.
+  void Answer(bool grant) {
+    Function* callback = pending_;
+    pending_ = nullptr;
+    if (grant) {
+      pending_lock_->held_ = true;
+      callback->CallRun();
+    } else {
+      callback->CallCancel();
+    }
+  }
+
+  int attempts() const { return attempts_; }
+
+ private:
+  Function* pending_ = nullptr;
+  Lock* pending_lock_ = nullptr;
+  int attempts_ = 0;
+};
+
+// An attempt with no answer within lock_decision_wait_ms counts as not taken,
+// and the lock is not asked again until it answers. A late grant makes the
+// warmer the holder: its next cycle fetches without asking again.
+TEST_F(KeyDirectoryWarmerLeaseTest, LateAnswerCountsAsNotTaken) {
+  DeferredLockManager locks;
+  FakeFetcher fetcher(TwoKeyDoc());
+  KeyDirectoryWarmer::Config cfg = LeaseConfig();
+  cfg.lock_decision_wait_ms = 20;
+  auto warmer = NewWarmer(cfg, &fetcher, &locks);
+
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(1, locks.attempts());  // no second attempt while one is open
+  EXPECT_EQ(0, fetcher.calls());
+
+  locks.Answer(true);  // granted late
+  EXPECT_EQ(2, warmer->MaybeRefresh());
+  EXPECT_EQ(1, locks.attempts());  // the late grant needs no new attempt
+  EXPECT_EQ(1, fetcher.calls());
+
+  // The next cycle renews: release, ask again, and skip while it is open.
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(2, locks.attempts());
+  locks.Answer(false);
+  EXPECT_EQ(KeyDirectoryWarmer::kRefreshSkipped, warmer->MaybeRefresh());
+  EXPECT_EQ(3, locks.attempts());
+  EXPECT_EQ(1, fetcher.calls());
+  locks.Answer(false);  // leave no callback behind
+}
+
+TEST(KeyDirectoryWarmerRefreshSecTest, ParsesAndKeepsWithinBounds) {
+  bool above_max = true;
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("", &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("soon", &above_max));
+  EXPECT_EQ(3600, KeyDirectoryWarmer::ParseRefreshSec("-5", &above_max));
+  EXPECT_EQ(60, KeyDirectoryWarmer::ParseRefreshSec("30", &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(
+      KeyDirectoryWarmer::kMaxRefreshSec,
+      KeyDirectoryWarmer::ParseRefreshSec(
+          Integer64ToString(KeyDirectoryWarmer::kMaxRefreshSec), &above_max));
+  EXPECT_FALSE(above_max);
+  EXPECT_EQ(KeyDirectoryWarmer::kMaxRefreshSec,
+            KeyDirectoryWarmer::ParseRefreshSec("86400", &above_max));
+  EXPECT_TRUE(above_max);
+  EXPECT_EQ(KeyDirectoryWarmer::kMaxRefreshSec,
+            KeyDirectoryWarmer::ParseRefreshSec("86400", nullptr));
+}
+
+// At the longest interval the key lifetime is not capped by the cache, and
+// it outlasts the slowest takeover after a holder died: the lease age plus
+// the next process's interval, jitter and fetch.
+TEST(KeyDirectoryWarmerRefreshSecTest, KeysOutlastTakeoverAtLongestInterval) {
+  const int64_t r = KeyDirectoryWarmer::kMaxRefreshSec;
+  const int64_t ttl = KeyDirectoryWarmer::PositiveTtlSec(r);
+  EXPECT_LE(ttl, kTtlMaxSec);
+  const int64_t fetch_sec = 2;
+  const int64_t takeover_sec =
+      (r + KeyDirectoryWarmer::kLeaseSlackSec + fetch_sec) + (r + 30) +
+      fetch_sec;
+  EXPECT_LT(takeover_sec, ttl);
 }
 
 }  // namespace

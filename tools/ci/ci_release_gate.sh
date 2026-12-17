@@ -81,6 +81,7 @@ set -uo pipefail
 # listed too: the candidate dispatch sets
 # every path filter true, so they run there, and skipped still fails.
 REQUIRED=(
+  'pr / Console bundle (built from source)'
   'pr / Vendor Dependencies'
   'pr / Linux Build'
   'pr / Linux Unit Tests'
@@ -98,6 +99,7 @@ REQUIRED=(
   'pr / nginx System Tests (changed port)'
   'pr / nginx HTML cache conformance (changed port)'
   'full / Vendor Dependencies'
+  'full / Console bundle (built from source)'
   'full / Linux Build'
   'full / Linux ASan + UBSan'
   'full / Linux TSan'

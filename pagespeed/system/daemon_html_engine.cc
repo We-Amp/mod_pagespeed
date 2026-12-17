@@ -69,15 +69,12 @@ constexpr char kRuleOffReason[] = "rule_off";
 constexpr char kRuleNoncanonicalReason[] = "rule_noncanonical";
 
 // The Cache-Control bits that widen what a cache may do with an entry: kept
-// only when both views carry them.  Every other bit restricts (or only
-// records that a line was present) and is kept when either view carries it.
+// only when both views carry them.  kPsCcOriginNoCacheVerified widens too,
+// and is merged on its own (DaemonHtmlMergeCcFlags).  Every other bit
+// restricts (or only records that a line was present) and is kept when
+// either view carries it.
 constexpr uint16_t kPermissiveCcFlags =
     kPsCcOriginPublic | kPsCcOriginImmutable | kPsCcOriginSMaxagePresent;
-
-uint16_t MergeCcFlags(uint16_t a, uint16_t b) {
-  return static_cast<uint16_t>(((a | b) & ~kPermissiveCcFlags) |
-                               (a & b & kPermissiveCcFlags));
-}
 
 uint32_t MergeStoreFlags(uint32_t store, uint32_t final_flags) {
   uint32_t out =
@@ -946,6 +943,26 @@ GoogleString DaemonHtmlResolveReference(StringPiece scheme, StringPiece host,
   return StrCat(out_scheme, "://", authority, path, query);
 }
 
+uint16_t DaemonHtmlMergeCcFlags(uint16_t a, uint16_t b) {
+  uint16_t out = static_cast<uint16_t>(
+      ((a | b) & ~(kPermissiveCcFlags | kPsCcOriginNoCacheVerified)) |
+      (a & b & kPermissiveCcFlags));
+  // A view with no no-cache at all has nothing to verify; one with any
+  // no-cache must carry a verified field-qualified one.  Bare, kept from
+  // either view, still makes the merged no-cache blanket.
+  const auto verified = [](uint16_t f) {
+    constexpr uint16_t kAnyNoCache = kPsCcOriginNoCache |
+                                     kPsCcOriginNoCacheQualified |
+                                     kPsCcOriginNoCacheBare;
+    return (f & kAnyNoCache) == 0 || ((f & kPsCcOriginNoCacheQualified) != 0 &&
+                                      (f & kPsCcOriginNoCacheVerified) != 0);
+  };
+  if ((out & kPsCcOriginNoCacheQualified) != 0 && verified(a) && verified(b)) {
+    out |= kPsCcOriginNoCacheVerified;
+  }
+  return out;
+}
+
 bool DaemonHtmlIsCachingLine(StringPiece name) {
   static const char* const kCachingLines[] = {"Edge-Control", "Expires",
                                               "Pragma", "Surrogate-Control",
@@ -965,6 +982,19 @@ bool DaemonHtmlAgentAnswerMayCount(const DaemonHtmlRequestFacts& facts) {
 
 bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result) {
   return result.kind == DaemonHtmlServeResult::kFinal && result.status == 200;
+}
+
+DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
+    const DaemonHtmlServeResult& result) {
+  switch (result.kind) {
+    case DaemonHtmlServeResult::kAsOrigin:
+      return DaemonHtmlLatencyOutcome::kServed;
+    case DaemonHtmlServeResult::kFinal:
+      return DaemonHtmlLatencyOutcome::kMarkdownServed;
+    case DaemonHtmlServeResult::kFallThrough:
+      break;
+  }
+  return DaemonHtmlLatencyOutcomeOfFallThrough(result.reason);
 }
 
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines) {
@@ -3670,7 +3700,7 @@ void DaemonHtmlEngine::FinishRecording(DaemonHtmlRecording* r, bool aborted) {
     // The stored entry takes the more restrictive reading of the two
     // views' cache directives.
     verdict.flags = MergeStoreFlags(store.flags, fin.flags);
-    verdict.cc_flags = MergeCcFlags(store.cc_flags, fin.cc_flags);
+    verdict.cc_flags = DaemonHtmlMergeCcFlags(store.cc_flags, fin.cc_flags);
     const bool agent_request =
         deps_.substrate.abi->WantsAgentMarkdown(
             JoinCollection(r->facts_.accept_lines, ", ").c_str()) == 1;

@@ -84,6 +84,7 @@
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "util_filter.h"  // NOLINT
 
 namespace net_instaweb {
@@ -230,6 +231,30 @@ void ApacheCountDaemonHtmlAgentAnswer(
     const DaemonHtmlServeResult& result,
     const DaemonHtmlAgentClassCounters* counters);
 
+// The HTML cache latency histograms (pagespeed/system/daemon_html_latency.h).
+// The request hook stamps the start, `start_us` (DaemonHtmlLatencyNowUs), on
+// the client request's agent-class slot, where the hook computes the class
+// (ApacheDaemonHtmlAgentClassAtRequest); an internal redirect's second pass
+// keeps the first stamp.
+void ApacheDaemonHtmlStampLatencyStart(request_rec* r, int64 start_us);
+
+// After the HTML cache's lookup answered `result`: keeps what the cache did
+// with the request for the HTML page response's sample (a stored page served
+// was kept by EmitAsOrigin before it went to the rewriter), and records a
+// Markdown answer that counted (ApacheCountDaemonHtmlAgentAnswer), with
+// `answer_end_us` the moment the answer was handed to the output filters.
+// Null `histograms` records nothing.
+void ApacheDaemonHtmlLatencyAfterServe(
+    request_rec* r, const DaemonHtmlServeResult& result, int64 answer_end_us,
+    const DaemonHtmlLatencyHistograms* histograms);
+
+// Records the HTML page response's sample, now, as its end of stream leaves
+// the rewriter's output filter: once per client request, only for a request
+// the agent-class counters counted, never for a subrequest.  Null
+// `histograms` records nothing.
+void ApacheRecordDaemonHtmlLatencyPage(
+    request_rec* r, const DaemonHtmlLatencyHistograms* histograms);
+
 // The first AJAX marker (DaemonHtmlAjaxMarker) among the request's header
 // lines, or empty.
 GoogleString ApacheDaemonHtmlAjaxMarker(const apr_table_t* headers_in);
@@ -300,6 +325,9 @@ class ApacheDaemonHtmlPort : public DaemonHtmlPort {
 
   bool ClearAndEmitAllowlisted(const DaemonHtmlServeResult& result,
                                bool head) override;
+  // When ClearAndEmitAllowlisted handed its answer to the output filters
+  // (DaemonHtmlLatencyNowUs), 0 if it did not.
+  int64 answer_end_us() const { return answer_end_us_; }
   void MarkNoCompress() override;
   bool ServesAsOrigin() const override { return true; }
   // The stored page at the rewriter's input (see SERVE, THE STORED PAGE).
@@ -324,6 +352,7 @@ class ApacheDaemonHtmlPort : public DaemonHtmlPort {
   DaemonHtmlEngine* engine_;
   ApacheDaemonHtmlInFlight* in_flight_;
   bool marked_no_compress_ = false;
+  int64 answer_end_us_ = 0;
   // subprocess_env's values before MarkNoCompress (null: unset).
   const char* prior_no_gzip_ = nullptr;
   const char* prior_no_brotli_ = nullptr;

@@ -429,6 +429,7 @@ cc_library(
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
+        "//pagespeed/system:key_directory_fetch",
         "@nginx//:nginx",
     ],
 )
@@ -607,6 +608,7 @@ cc_library(
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
         "//pagespeed/kernel/webbotauth:webbotauth_warmer",
+        "//pagespeed/system:key_directory_fetch",
         "@nginx//:nginx",
     ],
 )

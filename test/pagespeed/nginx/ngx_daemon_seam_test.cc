@@ -506,6 +506,36 @@ TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersStartOnlyInAServingProcess) {
                          "process and update this pin";
 }
 
+TEST_F(NgxDaemonSeamTest, KeyDirectoryWarmersUseTheirOwnCheckedTransport) {
+  // A warmer fetches over a dedicated curl transport, whichever fetcher
+  // serves origin fetches, and only for a server whose fetch settings pass
+  // the startup check; the master logs that check once per server.
+  const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
+  const size_t fn = cc.find("voidMaybeStartKeyDirectoryWarmer(");
+  ASSERT_NE(GoogleString::npos, fn)
+      << "MaybeStartKeyDirectoryWarmer was renamed; this pin needs updating";
+  const size_t fn_end = cc.find("g_key_directory_transports.push_back(", fn);
+  ASSERT_NE(GoogleString::npos, fn_end);
+  const GoogleString body = cc.substr(fn, fn_end - fn);
+  EXPECT_NE(GoogleString::npos, body.find("CheckKeyDirectoryFetch("));
+  EXPECT_NE(GoogleString::npos, body.find(".allowed()"));
+  EXPECT_NE(GoogleString::npos,
+            body.find("RecordKeyDirectoryFetchCheck(fetch_check,"
+                      "server_context->statistics());"));
+  EXPECT_NE(GoogleString::npos, body.find("newCurlKeyDirectoryTransport("));
+  // Name lookups go through the resolver that bounds them in time.
+  EXPECT_NE(GoogleString::npos, body.find("std::make_unique<webbotauth::"
+                                          "BoundedKeyDirectoryResolver>("));
+  EXPECT_EQ(GoogleString::npos, body.find("DefaultSystemFetcher("))
+      << "key-directory fetches must not use the origin fetcher";
+  const size_t init = cc.find("ngx_int_tps_init_module(");
+  ASSERT_NE(GoogleString::npos, init);
+  EXPECT_NE(GoogleString::npos,
+            cc.find("ps_webbotauth_check_key_fetch(cfg_s->server_context->"
+                    "config(),cycle->log);",
+                    init));
+}
+
 TEST_F(NgxDaemonSeamTest, TheMasterNeverOpensTheVolumeHandle) {
   const GoogleString cc = StripWhitespace(ReadSource(kNgxPagespeedCc));
   const size_t fn = cc.find("ngx_int_tps_init_module(");

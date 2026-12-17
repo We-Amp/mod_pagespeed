@@ -749,6 +749,11 @@ bool InstawebHandler::ServeDaemonHtml() {
   // counted by the output filter, as any HTML page response.
   ApacheCountDaemonHtmlAgentAnswer(request_, facts, result,
                                    server_context_->agent_class_counters());
+  // The HTML cache latency histograms: what the cache did with the request,
+  // and a Markdown answer's sample (an HTML page's is recorded at its end).
+  ApacheDaemonHtmlLatencyAfterServe(
+      request_, result, port.answer_end_us(),
+      server_context_->daemon_html_latency_histograms());
   return result.kind == DaemonHtmlServeResult::kFinal ||
          result.kind == DaemonHtmlServeResult::kAsOrigin;
 }

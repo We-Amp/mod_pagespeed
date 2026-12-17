@@ -63,11 +63,12 @@ cc_library(
     ],
 )
 
-# Production network-fetch key-directory provider (the network-trust model:
-# host allowlist + SSRF guard + timeout + size cap). Pulls the engine URL
-# fetcher + http stack and is wired into the nginx server context in a later,
-# default-off pass. Deliberately SEPARATE from :webbotauth_core so the unit
-# test below does NOT need it.
+# Key-directory fetches: the one fetch path for remote key directories
+# (allowlist, the module's address policy on the resolved addresses, a pinned
+# connection with full certificate and host-name verification, timeout, size
+# cap). The transport is supplied by the server (a dedicated curl fetcher).
+# Deliberately SEPARATE from :webbotauth_core so the hermetic core tests do
+# NOT need it.
 cc_library(
     name = "webbotauth_netfetch",
     srcs = ["net_fetch_key_directory.cc"],
@@ -77,12 +78,13 @@ cc_library(
         "//net/instaweb/http:http",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http:http",
+        "//pagespeed/kernel/net:ssrf_guard",
         "//pagespeed/opt/http:http",
     ],
 )
 
 # Background key-directory warmer: a dedicated per-worker thread that
-# does a bounded, SSRF-guarded blocking HTTPS fetch of the directory JWKS off the
+# does a bounded blocking HTTPS fetch (through :webbotauth_netfetch) of the directory JWKS off the
 # request path and populates the shared blocking cache (the request path reads
 # cache-only). Pulls the engine fetcher + http stack + threading; SEPARATE from
 # :webbotauth_core so the hermetic core tests need none of it. Wired into the
