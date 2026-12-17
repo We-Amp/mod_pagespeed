@@ -94,6 +94,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_breaker.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_html_purge_observer.h"
 #include "pagespeed/system/daemon_html_serve_gaps.h"
@@ -403,6 +404,13 @@ bool DaemonHtmlAgentAnswerMayCount(const DaemonHtmlRequestFacts& facts);
 // Whether `result` is a Markdown answer that counts: kFinal with status 200
 // (never a 304).
 bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result);
+
+// What the HTML cache did with a request it answered `result` to, for the
+// latency histograms (daemon_html_latency.h): kServed for the stored page,
+// kMarkdownServed for a Markdown answer, else the fall-through reason's group
+// (DaemonHtmlLatencyOutcomeOfFallThrough).
+DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
+    const DaemonHtmlServeResult& result);
 
 // A unit of blocking volume I/O.  Runs at most once.
 class DaemonHtmlCommit {

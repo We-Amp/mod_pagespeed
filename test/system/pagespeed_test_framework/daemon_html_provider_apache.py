@@ -1391,6 +1391,18 @@ class ApacheProvider(conf.Provider):
         from pagespeed_test_framework.stats import parse_statistics
         return {k: v for k, v in parse_statistics(text).items() if k.startswith("daemon_")}
 
+    def latency_histograms(self) -> Dict[str, int]:
+        # The row's virtual host's admin histograms page: the JSON the
+        # console reads, which leaves out a histogram with no samples. On
+        # Apache (UsePerVhostStatistics off by default, as on this lane) it
+        # holds the same statistics as counters() reads.
+        r = self._send("GET", "/pagespeed_admin/histograms", HOST, [])
+        if r.status != 200:
+            raise AssertionError(f"the admin histograms page answered {r.status}: "
+                                 f"{r.body[:200]!r}")
+        return {h["name"]: int(h["count"]) for h in json.loads(r.body)["histograms"]
+                if h["name"].startswith("daemon_html_latency_")}
+
     def origin_requests(self) -> List[HeaderLines]:
         if self.kind == "static":
             # The document root's answers (its request log carries no header
