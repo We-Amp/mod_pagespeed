@@ -908,6 +908,27 @@ jobs:
           test -f "$FACTS_DIR/shared/product-facts.mjs"
           echo "MODPAGESPEED2_DIR=${FACTS_DIR}" >> "$GITHUB_ENV"
 
+      # The console snapshot committed at the tag must be fresh: it is what a
+      # build from a git checkout of the tag embeds. Its source hash must
+      # match the console source and it must carry the fixed "source" stamp
+      # (pagespeed/system/console/check-no-drift.sh --require-fresh; the
+      # snapshot is refreshed at the release freeze). Checked before the
+      # rebuild below replaces the file. A rehearsal builds the master tip,
+      # whose snapshot lags by design: there the finding is a warning.
+      - name: Check the committed console snapshot is fresh
+        env:
+          REHEARSAL: ${{ needs.version.outputs.rehearsal }}
+        run: |
+          set -euo pipefail
+          if bash pagespeed/system/console/check-no-drift.sh --require-fresh; then
+            exit 0
+          fi
+          if [ "$REHEARSAL" = true ]; then
+            echo "::warning::the console snapshot at the rehearsed commit is not fresh; a release of this commit would be refused"
+            exit 0
+          fi
+          exit 1
+
       # The admin console shows the release version, so it is rebuilt with
       # it rather than carrying the stamp of whoever last committed the file.
       - &v-console

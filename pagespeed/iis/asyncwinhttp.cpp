@@ -429,6 +429,15 @@ void WinHTTP::WinHttpCallback(
 	}
 }
 
+DWORD WinHTTP::RelaxedTlsSecurityFlags()
+{
+	// Not SECURITY_FLAG_IGNORE_CERT_CN_INVALID: the certificate must still
+	// name the requested host.
+	return SECURITY_FLAG_IGNORE_UNKNOWN_CA |
+		SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
+		SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+}
+
 std::wstring WinHTTP::LoopbackConnectHost(const std::wstring &host,bool retry_attempt)
 {
 	// The IPv6 loopback is always returned in BRACKETED form: WinHttpConnect
@@ -565,16 +574,14 @@ bool WinHTTP::StartRequest()
 			}
 			if (requestHandle)
 			{
-				// When configured (FetchHttps allow_self_signed), relax TLS
-				// validation for https requests -- mirrors the curl-based system
-				// fetcher's allow_self_signed on nginx/Apache. Off by default, so
-				// production https origins are validated normally.
+				// When configured (FetchHttps allow_self_signed), accept
+				// self-signed or untrusted certificates on https requests --
+				// mirrors the curl-based system fetcher on nginx/Apache. The
+				// host name is still verified. Off by default, so production
+				// https origins are validated normally.
 				if (allow_self_signed_ && (requestFlags & WINHTTP_FLAG_SECURE))
 				{
-					DWORD secFlags = SECURITY_FLAG_IGNORE_UNKNOWN_CA |
-						SECURITY_FLAG_IGNORE_CERT_CN_INVALID |
-						SECURITY_FLAG_IGNORE_CERT_DATE_INVALID |
-						SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE;
+					DWORD secFlags = RelaxedTlsSecurityFlags();
 					WinHttpSetOption(requestHandle, WINHTTP_OPTION_SECURITY_FLAGS, &secFlags, sizeof(secFlags));
 				}
 				std::list<std::wstring>::iterator itheaders=headers.begin();

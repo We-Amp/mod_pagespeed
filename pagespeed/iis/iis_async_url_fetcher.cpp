@@ -5,7 +5,9 @@
 
 #include "pagespeed/iis/iis_message_handler.h"
 
+#include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/system/https_fetch_options.h"
 
 using namespace ASyncWinHTTP;
 
@@ -117,10 +119,44 @@ GoogleString IisAsyncUrlFetcher::DeriveHost(const char* explicit_host_header,
 	return gurl.HostAndPort().as_string();
 }
 
+bool IisAsyncUrlFetcher::SetHttpsOptions(StringPiece directive,
+                                         MessageHandler* handler)
+{
+	uint32 options = 0;
+	GoogleString error_message;
+	if (!HttpsFetchOptions::Parse(directive, &options, &error_message)) {
+		handler->Message(kError, "FetchHttps: %s; HTTPS fetching is disabled",
+		                 error_message.c_str());
+		fetcher_supports_https_ = false;
+		allow_self_signed_ = false;
+		return false;
+	}
+	fetcher_supports_https_ = (options & HttpsFetchOptions::kEnableHttps) != 0;
+	allow_self_signed_ =
+	    (options & (HttpsFetchOptions::kAllowSelfSigned |
+	                HttpsFetchOptions::kAllowUnknownCertificateAuthority)) != 0;
+	if ((options & HttpsFetchOptions::kAllowCertificateNotYetValid) != 0 &&
+	    !allow_self_signed_) {
+		handler->Message(kWarning,
+		                 "FetchHttps allow_certificate_not_yet_valid is not "
+		                 "supported on IIS and is ignored");
+	}
+	return true;
+}
+
 void IisAsyncUrlFetcher::Fetch(const GoogleString& url,
                      MessageHandler* message_handler,
                      AsyncFetch* fetch)
 {
+	// Mirrors the curl fetcher: with FetchHttps disabled, https URLs are
+	// refused here, whatever the caller checked before scheduling the fetch.
+	if (!SupportsHttps() && StringCaseStartsWith(url, "https:")) {
+		message_handler->Message(
+		    kWarning, "HTTPS fetching is disabled, cannot fetch: %s",
+		    url.c_str());
+		fetch->Done(false);
+		return;
+	}
 	EnterCriticalSection(&cs);
 	this->shutting_down_ = false;
 	IisAsyncWorker *worker = new IisAsyncWorker(this, fetch, message_handler);

@@ -160,6 +160,7 @@ class DaemonServeArmTest : public testing::Test {
     unsetenv("PS_STUB_GZIP_ISIZE");
     unsetenv("PS_STUB_READ_ALT_STATUS");
     unsetenv("PS_STUB_ORIGINAL_FLAGS_SEQUENCE");
+    unsetenv("PS_STUB_FRESHNESS_VERDICT");
   }
 
   GoogleString CallLog() const {
@@ -1807,13 +1808,124 @@ TEST_F(DaemonServeArmTest, AStylesheetForAnotherDeviceKeepsItsLifetime) {
   EXPECT_FALSE(decision.device_fallback_lifetime);
 }
 
-TEST_F(DaemonServeArmTest, OriginNoCacheIsRelayedRatherThanDropped) {
-  // 0x2200 = header present + bare no-cache.
-  setenv("PS_STUB_ORIGIN_CCFLAGS", "8704", 1);
-  SetAlternates("09:00:1");
-  const DaemonServeDecision decision = Serve(Request("image/webp"));
-  EXPECT_TRUE(decision.cache_control.find("no-cache") != GoogleString::npos);
-  unsetenv("PS_STUB_ORIGIN_CCFLAGS");
+TEST_F(DaemonServeArmTest, OnlyAFreshVerdictServesTheStoredCopy) {
+  // FAIL CLOSED.  The entry below is fresh by every stored field; only the
+  // verdict the peer hands back varies.  FRESH (0) is the one verdict that
+  // positively allows reuse.  Everything else falls through to the origin:
+  // the retired stale-serve value (1), the peer's serve-with-no-cache
+  // verdict (2), the revalidate verdict (3), and values no peer this module
+  // was built against returns (4, 99) -- an unrecognised verdict is not a
+  // licence to serve.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_FRESHNESS_VERDICT", "0", 1);
+  EXPECT_EQ(DaemonServeVerdict::kServeOptimized,
+            Serve(Request("image/webp")).verdict);
+  for (const char* verdict : {"1", "2", "3", "4", "99"}) {
+    setenv("PS_STUB_FRESHNESS_VERDICT", verdict, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << verdict;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << verdict;
+    EXPECT_TRUE(decision.body.empty()) << verdict;
+    EXPECT_FALSE(decision.selected) << verdict;
+    // The entry is not age-expired, so no verdict marks it for a refresh.
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << verdict;
+  }
+
+  // AGED OUT, the marker is still earned only by the revalidate verdict: a
+  // verdict that is not one, known or not, never marks the variant set for
+  // the origin-refresh purge, however old the entry is.
+  setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
+  for (const char* verdict : {"2", "99"}) {
+    setenv("PS_STUB_FRESHNESS_VERDICT", verdict, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << verdict;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << verdict;
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << verdict;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AStoredNoStoreOrSharedPrivateEntryIsNotServed) {
+  // The peer's own answer for an entry that should never have been stored
+  // in a shared cache -- `no-store`, or `private` -- is SERVE_NO_CACHE, and
+  // this arm does not serve on it.  No forced verdict here: the stored flags
+  // alone take the entry to the origin, young as it is, and it is not an
+  // age expiry.
+  //   0x0208 = header present + private
+  //   0x0204 = header present + no-store
+  SetAlternates("09:00:1,0c:00:0");
+  for (const char* flags : {"520", "516"}) {
+    setenv("PS_STUB_ORIGIN_CCFLAGS", flags, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << flags;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << flags;
+    EXPECT_TRUE(decision.body.empty()) << flags;
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << flags;
+  }
+}
+
+TEST_F(DaemonServeArmTest, AFarFutureInsertTimeIsTreatedAsExpired) {
+  // The peer's age clamp: an insert stamp more than 60 s ahead of the clock
+  // is corrupt and reads as the maximum age -- stale, and an age expiry --
+  // while one within 60 s is clock skew and reads as age 0.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_INSERTED_AT", "1160", 1);  // now is 1100: 60 s ahead
+  const DaemonServeDecision skewed = Serve(Request("image/webp"));
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, skewed.verdict);
+  EXPECT_EQ(0u, skewed.age_seconds);
+
+  setenv("PS_STUB_INSERTED_AT", "1161", 1);  // 61 s ahead
+  const DaemonServeDecision corrupt = Serve(Request("image/webp"));
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, corrupt.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, corrupt.reason);
+  EXPECT_TRUE(corrupt.body.empty());
+  EXPECT_TRUE(corrupt.stale_variant_expired_by_age);
+}
+
+TEST_F(DaemonServeArmTest, AnOriginNoCacheEntryIsNeverServedWhileFresh) {
+  // THE PEER'S 1.18 RULE: `no-cache` means "revalidate before each use",
+  // bare or qualified alike, so a stored entry carrying it is not served
+  // however young it is (inserted at 1000, now 1100, max-age 600).  The
+  // qualified case is the one without the verified bit -- every entry
+  // written before 1.18, and any `no-cache` that names more than
+  // Set-Cookie -- and it stays blanket too.
+  //   0x2201 = header present + no-cache + bare
+  //   0x1201 = header present + no-cache + qualified (not verified)
+  //   0x3201 = both forms on the line
+  SetAlternates("09:00:1,0c:00:0");
+  for (const char* flags : {"8705", "4609", "12801"}) {
+    setenv("PS_STUB_ORIGIN_CCFLAGS", flags, 1);
+    const DaemonServeDecision decision = Serve(Request("image/webp"));
+    EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict) << flags;
+    EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason)
+        << flags;
+    EXPECT_TRUE(decision.body.empty()) << flags;
+    EXPECT_FALSE(decision.stale_variant_expired_by_age) << flags;
+  }
+}
+
+TEST_F(DaemonServeArmTest, ASetCookieOnlyNoCacheIsServedOnItsLifetime) {
+  // The one `no-cache` that is not blanket: qualified, verified to name only
+  // Set-Cookie (a field no cache hit carries), bare clear.  It is judged on
+  // its lifetime like any other entry, and the directive is not relayed --
+  // relaying it as a plain `no-cache` would forbid downstream reuse the
+  // origin allowed.
+  //   0x9201 = header present + no-cache + qualified + verified
+  setenv("PS_STUB_ORIGIN_CCFLAGS", "37377", 1);
+  SetAlternates("09:00:1,0c:00:0");
+  const DaemonServeDecision fresh = Serve(Request("image/webp"));
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, fresh.verdict);
+  EXPECT_EQ("must-revalidate, max-age=600", fresh.cache_control);
+
+  // Aged out, it falls through like any other entry -- and, unlike a blanket
+  // `no-cache`, that IS an age-based expiry of the selected variant.
+  setenv("PS_STUB_INSERTED_AT", "1", 1);  // now is 1100, max-age 600
+  const DaemonServeDecision stale = Serve(Request("image/webp"));
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, stale.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, stale.reason);
+  EXPECT_TRUE(stale.stale_variant_expired_by_age);
 }
 
 TEST_F(DaemonServeArmTest, AStaleEntryFallsThroughInsteadOfBeingServed) {
@@ -1823,6 +1935,25 @@ TEST_F(DaemonServeArmTest, AStaleEntryFallsThroughInsteadOfBeingServed) {
   EXPECT_EQ(DaemonServeVerdict::kFallThrough, decision.verdict);
   EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, decision.reason);
   EXPECT_TRUE(decision.body.empty());
+}
+
+TEST_F(DaemonServeArmTest, AnEntryExactlyAtItsLifetimeFallsThrough) {
+  // THE BOUNDARY, on both sides.  A response is fresh only while its age is
+  // BELOW its lifetime (RFC 9111 section 4.2, and the peer's evaluator):
+  // one second short of max-age=600 is served, exactly 600 is not -- and
+  // that one is a genuine age-based expiry of the selected variant.
+  SetAlternates("09:00:1,0c:00:0");
+  setenv("PS_STUB_INSERTED_AT", "501", 1);  // now is 1100: age 599
+  const DaemonServeDecision young = Serve(Request("image/webp"));
+  ASSERT_EQ(DaemonServeVerdict::kServeOptimized, young.verdict);
+  EXPECT_EQ(599u, young.age_seconds);
+
+  setenv("PS_STUB_INSERTED_AT", "500", 1);  // now is 1100: age 600
+  const DaemonServeDecision at_lifetime = Serve(Request("image/webp"));
+  EXPECT_EQ(DaemonServeVerdict::kFallThrough, at_lifetime.verdict);
+  EXPECT_STREQ(daemon_serve_reason::kNeedsRevalidation, at_lifetime.reason);
+  EXPECT_TRUE(at_lifetime.body.empty());
+  EXPECT_TRUE(at_lifetime.stale_variant_expired_by_age);
 }
 
 TEST_F(DaemonServeArmTest, ANonStatedLifetimeIsServedOnTheTypeDefault) {
@@ -1972,7 +2103,7 @@ TEST_F(DaemonServeArmTest, AnOriginNoCacheEntryIsNotAnExpiry) {
   // definition -- every use revalidates -- and counting that as expiry
   // would churn the worker's purge -> re-optimize cycle on every request
   // for a very common CMS default.  The stand-in is taught the peer's exact
-  // rule (expired_by_age = !no_cache && age > lifetime) for this case.
+  // rule (expired_by_age = !no_cache && age >= lifetime) for this case.
   //
   // 0x2201 = Cache-Control header present (0x0200) + bare no-cache (0x2000)
   // + the no-cache bit itself (0x0001), which is the combination the peer's

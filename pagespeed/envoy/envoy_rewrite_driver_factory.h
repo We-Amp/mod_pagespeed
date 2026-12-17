@@ -105,8 +105,9 @@ class EnvoyRewriteDriverFactory : public SystemRewriteDriverFactory {
 
   void SetMainConf(EnvoyRewriteOptions* main_conf);
 
-  // Configure circuit breaker for resource fetching.
-  // Must be called before StartThreads().
+  // Configure circuit breaker for resource fetching.  Call it once, before
+  // the first fetcher is made: AllocateFetcher wraps a fetcher in the breaker
+  // only if it exists then, and the wrapper keeps a pointer to it.
   void SetCircuitBreakerConfig(bool enabled, int failure_threshold,
                                int success_threshold, int64 timeout_ms);
 

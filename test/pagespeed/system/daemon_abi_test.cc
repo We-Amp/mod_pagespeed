@@ -280,6 +280,7 @@ TEST_F(DaemonAbiTest, TheServeSetConstantsAreThePublishedValues) {
   EXPECT_EQ(0x0001u, kPsCcOriginNoCache);
   EXPECT_EQ(0x0008u, kPsCcOriginPrivate);
   EXPECT_EQ(0x4000u, kPsCcOriginSMaxageRepeated);
+  EXPECT_EQ(0x8000u, kPsCcOriginNoCacheVerified);
   // The sentinel-shaped ids sit in the reserved viewport.
   for (uint8_t id : {kPsSentinelContentHash, kPsSentinelAgentMarkdown,
                      kPsSentinelMarkdownWithheld}) {
