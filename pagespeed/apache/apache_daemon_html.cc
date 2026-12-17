@@ -477,9 +477,11 @@ void ApacheRecordDaemonHtmlLatencyPage(
     request_rec* r, const DaemonHtmlLatencyHistograms* histograms) {
   if (r == nullptr || r->main != nullptr || histograms == nullptr) return;
   DaemonHtmlAgentClassSlot* slot = ExistingAgentClassSlot(r);
-  if (slot != nullptr) {
-    slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
+  // The clock is read only for a sample that will be recorded.
+  if (slot == nullptr || !slot->counted() || slot->latency_start_us() <= 0) {
+    return;
   }
+  slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
 }
 
 void SetApacheDaemonHtmlSslVarLookupForTesting(

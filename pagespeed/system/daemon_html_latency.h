@@ -6,8 +6,10 @@
 // The interval runs from the port's first request hook (a monotonic
 // microsecond stamp, DaemonHtmlLatencyNowUs) to the moment the complete
 // response leaves the module's last output stage for the server to send:
-// the network write is not part of it, so a slow client does not show up as
-// a slow server.  An aborted response is not recorded.
+// the final write is not part of it.  A page larger than one output window
+// is passed on in parts before its end, so for such a page the earlier
+// parts' writes (and a slow client's) are.  An aborted response is not
+// recorded.
 //
 // The population is the one the agent-class counters count
 // (daemon_html_agent_class.h: c1 + c3 + c4), once per client request, on a

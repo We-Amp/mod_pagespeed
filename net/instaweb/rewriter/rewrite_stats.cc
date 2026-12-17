@@ -231,8 +231,10 @@ const char kBackendLatencyHistogram[] =
 // catcher bucket and still count towards the minimum.
 const int kMsHistogramMaxPowerOfTen = 6;
 const int kClsMilliHistogramMaxPowerOfTen = 6;
-// The HTML cache latency histograms, in microseconds: up to 10^7 (10 s).
-const int kDaemonHtmlLatencyMaxPowerOfTen = 7;
+// The HTML cache latency histograms, in microseconds: up to 10^7 (10 s), as
+// kDaemonHtmlLatencyMaxPowerOfTen (daemon_html_latency_test checks the
+// layout).
+const int kLatencyUsHistogramMaxPowerOfTen = 7;
 
 // TimedVariable names.
 const char kTotalFetchCount[] = "total_fetch_count";
@@ -664,7 +666,7 @@ void RewriteStats::InitStats(Statistics* statistics) {
         "daemon_html_latency_ineligible_us", "daemon_html_latency_uncached_us",
         "daemon_html_latency_markdown_served_us"}) {
     statistics->AddHistogram(name)->SetTwoDigitBuckets(
-        kDaemonHtmlLatencyMaxPowerOfTen);
+        kLatencyUsHistogramMaxPowerOfTen);
   }
   statistics->AddVariable(kFallbackResponsesServed);
   statistics->AddVariable(kProactivelyFreshenUserFacingRequest);

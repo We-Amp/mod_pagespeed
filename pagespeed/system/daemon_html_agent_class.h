@@ -125,8 +125,9 @@ class DaemonHtmlAgentClassSlot {
 
   // Records the response's interval, start to `end_us`, once: only for a
   // request CountOnce counted, so the histograms hold exactly the counted
-  // population.  Every later call records nothing.  Returns whether it
-  // recorded.
+  // population.  Every later call records nothing, also after a first call
+  // that dropped its sample (no start, a clock that went backwards).
+  // Returns whether it recorded.
   bool RecordLatencyOnce(const DaemonHtmlLatencyHistograms* histograms,
                          int64 end_us);
 
