@@ -3850,6 +3850,7 @@ jobs:
             //test/pagespeed/system:injected_verdict_daemon_abi_test `
             //test/pagespeed/kernel/image:avif_test `
             //test/pagespeed/kernel/packs/... `
+            //test/pagespeed/kernel/net/... `
             //third_party/css_parser:css_parser_test
           exit $LASTEXITCODE
 
