@@ -341,11 +341,14 @@ class ApacheProvider(conf.Provider):
     # of its own; the probe budget starts at that line and covers only the
     # new generation taking over. The new generation normally answers in well
     # under a second: the probe budget is sized to ride out a stall of the
-    # whole host, not to detect a slow reload. A reload that fails reports its
-    # own error within 170 s (the load cap plus the probe budget), and two
-    # configuration loads at the cap (a row may reload twice) plus a failing
-    # probe wait fit under the row ceiling (ROW_TIMEOUT_S in
-    # test/system/system/test_daemon_html_conformance.py).
+    # whole host, not to detect a slow reload. One reload waits at most 170 s
+    # (the load cap plus the probe budget) and a failing one reports its own
+    # error within that, under the 300 s row ceiling (ROW_TIMEOUT_S in
+    # test/system/system/test_daemon_html_conformance.py). A row may reload
+    # twice: two reloads that each use their whole budget come to 340 s, so
+    # in that worst case (the first succeeding only at the end of its budget,
+    # the second failing) pytest-timeout stops the row before the second
+    # reports.
     config_load_cap_s = 50.0
     probe_budget_s = 120.0
 
@@ -961,6 +964,8 @@ class ApacheProvider(conf.Provider):
         last_status: Optional[int] = None
         last_error: Optional[str] = None
         while time.monotonic() < deadline:
+            # What the most recent probe saw, and nothing an earlier one did.
+            last_status = last_error = None
             try:
                 r = self._send("GET", f"/__dhc_generation_{self.generation}", HOST, [],
                                count=False)
@@ -979,8 +984,9 @@ class ApacheProvider(conf.Provider):
         load = conf.host_load_snapshot()
         raise AssertionError(
             f"the server never answered with the row's configuration (generation "
-            f"{self.generation}, after {time.monotonic() - start:.1f} s: last probe status "
-            f"{last_status}, last probe error {last_error})"
+            f"{self.generation}, after {time.monotonic() - start:.1f} s: "
+            + (f"last probe failed: {last_error})" if last_error
+               else f"last probe status {last_status})")
             + (f"; host load: {load}" if load else ""))
 
     def _error_log_size(self) -> Optional[int]:

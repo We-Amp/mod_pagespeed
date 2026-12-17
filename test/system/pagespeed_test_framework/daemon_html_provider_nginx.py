@@ -112,11 +112,12 @@ ADMIN_BREAKER = "/pagespeed_admin/html_cache_breaker"
 HTPASSWD_USER = ("lane", "lane-password")
 
 SETTLE_TIMEOUT_S = 90.0
-# A healthy reload serves the new generation in well under a second. The
-# budget is sized to ride out a stall of the whole host (every process held
-# for a minute or more on a loaded machine), not to detect a slow reload: a
-# reload that never serves the new generation still fails, and says what the
-# probe last saw and how loaded the host was.
+# A healthy reload serves the new generation in well under a second. A
+# stall of the whole host (every process held for a minute or more on a
+# loaded machine) is what the reload wait ran into; the budget now outlasts
+# such a stall rather than detecting a slow reload. A reload that never
+# serves the new generation still fails, and says what the last probe saw
+# and how loaded the host was.
 RELOAD_TIMEOUT_S = 120.0
 
 
@@ -124,17 +125,21 @@ def generation_timeout_message(name: str, generation: int, elapsed_s: float,
                                last_gen: Optional[str], accepting: Optional[int],
                                last_error: Optional[str], host_load: str) -> str:
     """The error of a reload wait that ran out: which instance and
-    generation, how long it waited, what the probe last saw (the generation
-    it answered with, how many workers accepted, the last probe error) and
-    the host load read when it gave up. Starts "nginx <name> did not serve
-    generation <n>" so log searches for that text keep matching."""
-    seen = "no probe answered" if last_gen is None \
-        else f"last generation seen {last_gen or '(none)'}"
-    workers = "accepting workers not counted" if accepting is None \
-        else f"{accepting} accepting worker(s)"
-    error = f"last probe error {last_error}" if last_error else "no probe error"
+    generation, how long it waited, what the most recent probe saw (the
+    generation it answered with and how many workers accepted, or the error
+    it failed with) and the host load read when it gave up. Starts "nginx
+    <name> did not serve generation <n>" so log searches for that text keep
+    matching."""
+    if last_error:
+        probe = f"last probe failed: {last_error}"
+    elif last_gen is None:
+        probe = "no probe sent"
+    else:
+        probe = f"last probe answered generation {last_gen or '(none)'}"
+        if accepting is not None:
+            probe += f" with {accepting} accepting worker(s)"
     msg = (f"nginx {name} did not serve generation {generation} "
-           f"(after {elapsed_s:.1f} s: {seen}, {workers}, {error})")
+           f"(after {elapsed_s:.1f} s: {probe})")
     if host_load:
         msg += f"; host load: {host_load}"
     return msg
@@ -1004,6 +1009,8 @@ class NginxProvider(conf.Provider):
         accepting: Optional[int] = None
         last_error: Optional[str] = None
         while time.monotonic() < deadline:
+            # What the most recent probe saw, and nothing an earlier one did.
+            last_gen = accepting = last_error = None
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", inst.ports["probe"], timeout=5)
                 conn.request("GET", "/__dhc_probe", headers={"Host": "localhost"})

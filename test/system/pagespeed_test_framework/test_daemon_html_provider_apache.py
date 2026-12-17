@@ -346,6 +346,43 @@ def test_the_probe_budget_starts_at_ah00163_not_at_the_signal(
     assert sum(p.answered.values()) == 5
 
 
+def _scripted_probes(p, script):
+    """Probes answered with the next entry of script (a status, or an
+    exception to raise), the last one repeating."""
+    script = list(script)
+
+    def send(method, path, host, headers, process=None, count=True):
+        step = script.pop(0) if len(script) > 1 else script[0]
+        if isinstance(step, Exception):
+            raise step
+        return conf.Response(step, [], b"")
+    p._send = send
+
+
+def test_a_probe_error_after_an_answer_is_the_one_reported(log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [], monkeypatch, error_log, load_s=0.1)
+    p.probe_budget_s = 0.3
+    _scripted_probes(p, [404, OSError("refused")])
+    with pytest.raises(AssertionError) as e:
+        p._graceful("shape")
+    msg = str(e.value)
+    assert msg.startswith("the server never answered with the row's configuration "
+                          "(generation 7, after ")
+    assert "last probe failed: OSError('refused'))" in msg
+    assert "404" not in msg
+
+
+def test_an_answer_after_a_probe_error_drops_the_error(log_path, error_log, monkeypatch):
+    p = _reloading_provider(log_path, [], monkeypatch, error_log, load_s=0.1)
+    p.probe_budget_s = 0.3
+    _scripted_probes(p, [OSError("refused"), 404])
+    with pytest.raises(AssertionError) as e:
+        p._graceful("shape")
+    msg = str(e.value)
+    assert ": last probe status 404)" in msg
+    assert "refused" not in msg
+
+
 def test_an_ah00163_line_before_the_signal_is_ignored(log_path, error_log, monkeypatch):
     # The previous reload's AH00163 is already in the log: the wait must
     # not take it for this reload's.
