@@ -185,6 +185,18 @@ TEST_F(EnvoyVHostConfigTest, DaemonHtmlCacheLaterReleaseSettingsParse) {
   EXPECT_EQ(RewriteOptions::kDaemonHtmlCacheOff, options.daemon_html_cache());
 }
 
+// A DaemonHtmlCachePolicy custom option is one value, so it is refused with
+// the generic warning and sets no rule.
+TEST_F(EnvoyVHostConfigTest, DaemonHtmlCachePolicyIsRefused) {
+  EnvoyRewriteOptions options(&thread_system_);
+  RecordingHandler rec;
+  EXPECT_FALSE(ApplyVHostCustomOption(
+      &options, "example.com", "DaemonHtmlCachePolicy", "/cart* off", &rec));
+  EXPECT_EQ(1, rec.Count("Failed to set option"));
+  EXPECT_EQ("", options.daemon_html_cache_policy());
+  EXPECT_FALSE(options.daemon_html_cache_policy_was_set());
+}
+
 // One custom option for every value and form of the serve-cached-html
 // directives that this release accepts, and the values just outside them
 // that it must refuse (logged, and the vhost keeps loading).  On this server

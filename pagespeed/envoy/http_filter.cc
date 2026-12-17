@@ -65,6 +65,19 @@ namespace Http {
 // Defined later in this file with other security header functions.
 void AddAdminSecurityHeadersToResponse(net_instaweb::ResponseHeaders* headers);
 
+net_instaweb::EnvoyCircuitBreakerConfig CircuitBreakerConfigFromProto(
+    const pagespeed::Decoder& proto_config) {
+  net_instaweb::EnvoyCircuitBreakerConfig config;
+  if (proto_config.has_circuit_breaker()) {
+    const auto& cb = proto_config.circuit_breaker();
+    config.enabled = !cb.has_enabled() || cb.enabled();
+    config.failure_threshold = cb.failure_threshold();
+    config.success_threshold = cb.success_threshold();
+    config.timeout_ms = cb.timeout_ms();
+  }
+  return config;
+}
+
 HttpPageSpeedDecoderFilterConfig::HttpPageSpeedDecoderFilterConfig(
     const pagespeed::Decoder& proto_config, Envoy::Stats::Scope& scope)
     : key_(proto_config.key()),
@@ -485,7 +498,7 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::HandleHealthRequest(
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), json_body);
+  sendAdminReply(response_headers.get(), json_body);
   return FilterHeadersStatus::StopIteration;
 }
 
@@ -606,7 +619,7 @@ void HttpPageSpeedDecoderFilter::SendUnauthorizedResponse() {
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), "401 Unauthorized\n");
+  sendAdminReply(response_headers.get(), "401 Unauthorized\n");
 }
 
 void HttpPageSpeedDecoderFilter::SendRateLimitedResponse() {
@@ -626,7 +639,7 @@ void HttpPageSpeedDecoderFilter::SendRateLimitedResponse() {
   // Add security headers for admin endpoint.
   AddAdminSecurityHeadersToResponse(response_headers.get());
 
-  sendReply(response_headers.get(), "429 Too Many Requests\n");
+  sendAdminReply(response_headers.get(), "429 Too Many Requests\n");
 }
 
 bool HttpPageSpeedDecoderFilter::IsInDegradedMode() const {
@@ -651,12 +664,9 @@ void HttpPageSpeedDecoderFilter::MaybeAddDegradationHeaders(
     return;
   }
 
+  // No log line here: the breaker logs its own state changes.
   if (IsInDegradedMode()) {
     headers->Add("X-PageSpeed-Degraded", "circuit-breaker-open");
-    server_context_->message_handler()->Message(
-        net_instaweb::kWarning,
-        "PageSpeed is in degraded mode (circuit breaker open) for %s",
-        pristine_url_ != nullptr ? pristine_url_->spec_c_str() : "unknown");
   }
 }
 
@@ -1101,12 +1111,16 @@ void AddAdminSecurityHeadersToResponse(net_instaweb::ResponseHeaders* headers) {
                    "private, no-store, no-cache, must-revalidate");
 }
 
+void HttpPageSpeedDecoderFilter::sendAdminReply(
+    net_instaweb::ResponseHeaders* response_headers, std::string body) {
+  CHECK(response_headers != nullptr);
+  MaybeAddDegradationHeaders(response_headers);
+  sendReply(response_headers, std::move(body));
+}
+
 void HttpPageSpeedDecoderFilter::sendReply(
     net_instaweb::ResponseHeaders* response_headers, std::string body) {
   CHECK(response_headers != nullptr);
-
-  // Add degradation headers if the system is in degraded mode.
-  MaybeAddDegradationHeaders(response_headers);
 
   // When called from the encode path (HTML rewriting), we need to:
   // 1. Modify the stored response headers in place
@@ -1153,8 +1167,14 @@ void HttpPageSpeedDecoderFilter::sendReply(
     // Note: Security headers are NOT added for HTML rewrites (user-facing content).
     // Only admin endpoints should have restrictive security headers.
 
-    // Update content-length for the rewritten body.
-    stored_response_headers_->setContentLength(body.size());
+    // Update content-length for the rewritten body.  A response that ends
+    // with trailers is sent without one, so that an HTTP/1.1 client gets it
+    // chunked, the only form that carries trailers.
+    if (html_response_has_trailers_) {
+      stored_response_headers_->removeContentLength();
+    } else {
+      stored_response_headers_->setContentLength(body.size());
+    }
 
     // Add body via encoder callbacks and continue encoding.
     // The body will be sent with end_stream=true.
@@ -1163,7 +1183,8 @@ void HttpPageSpeedDecoderFilter::sendReply(
       encoder_callbacks_->addEncodedData(buffer, false /* streaming_filter */);
     }
 
-    // Continue encoding to send the modified response.
+    // Continue encoding to send the modified response.  Trailers held by
+    // encodeTrailers follow the body.
     encoder_callbacks_->continueEncoding();
     stored_response_headers_ = nullptr;
   } else {
@@ -1258,12 +1279,20 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
       if (unavailable != nullptr) unavailable->Add(1);
     }
 
-    if (is_html && is_success && !end_stream) {
+    // A response to HEAD has no body to rewrite, even when its headers do
+    // not end the stream.
+    if (is_html && is_success && !end_stream &&
+        client_method_ != net_instaweb::RequestHeaders::kHead) {
       // This is an HTML response - set up HTML rewriting via ProxyFetch.
-      // Cancel any IPRO recording that may have been started, since we're
-      // going to rewrite the HTML instead.
+      // Finish any IPRO recording that may have been started, since we're
+      // going to rewrite the HTML instead.  The recorder judges the headers
+      // (an HTML type is a content-type drop, not a recording failure) and
+      // deletes itself, returning its concurrent-recordings slot.
       if (recorder_ != nullptr) {
-        recorder_->Fail();
+        recorder_->ConsiderResponseHeaders(
+            net_instaweb::InPlaceResourceRecorder::kPreliminaryHeaders,
+            ps_response_headers.get());
+        recorder_->DoneAndSetHeaders(ps_response_headers.get(), false);
         recorder_ = nullptr;
       }
 
@@ -1418,6 +1447,28 @@ FilterHeadersStatus HttpPageSpeedDecoderFilter::encodeHeaders(
   }
 
   return FilterHeadersStatus::Continue;
+}
+
+FilterTrailersStatus HttpPageSpeedDecoderFilter::encodeTrailers(
+    ResponseTrailerMap&) {
+  if (buffering_html_ && proxy_fetch_ != nullptr) {
+    // The HTML body ended with trailers instead of a last data frame, so
+    // encodeData never saw end_stream: finish the rewrite here.  The
+    // trailers are held (StopIteration) and Envoy sends them after the
+    // rewritten body, when sendReply() continues encoding.
+    html_response_has_trailers_ = true;
+    proxy_fetch_->Done(true);
+    proxy_fetch_ = nullptr;  // ProxyFetch deletes itself after Done
+    buffering_html_ = false;
+    return FilterTrailersStatus::StopIteration;
+  }
+  if (recorder_ != nullptr) {
+    // The body is complete: the response ended with trailers instead of a
+    // last data frame, so encodeData never saw end_stream.
+    recorder_->DoneAndSetHeaders(response_headers_.get(), true);
+    recorder_ = nullptr;
+  }
+  return FilterTrailersStatus::Continue;
 }
 
 FilterDataStatus HttpPageSpeedDecoderFilter::encodeData(Buffer::Instance& data,

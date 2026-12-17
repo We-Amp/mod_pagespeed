@@ -538,6 +538,122 @@ TEST_F(IisConfigurationTest, DaemonOptionInMatchBlockRefused) {
 }
 
 // ==========================================================================
+// DaemonHtmlCachePolicy (server scope, two arguments)
+// ==========================================================================
+
+// Both forms parse, into the one stored line, pattern lowercased.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyBothForms) {
+  IisRewriteOptions rwo(nullptr);
+  ParseAndGetConfig(
+      "pagespeed DaemonHtmlCachePolicy /Cart* off\n"
+      "DaemonHtmlCachePolicy /account/* off\n"
+      "pagespeed DaemonHtmlCachePolicy /blog/* grace=60,default-max-age=600\n",
+      "", &rwo);
+  EXPECT_EQ("/cart* off /account/* off /blog/* default-max-age=600,grace=60",
+            rwo.daemon_html_cache_policy());
+  EXPECT_EQ("", rwo.daemon_html_cache_policy_refused());
+}
+
+// A refused line is recorded, so the site's HTML cache runs report-only
+// instead of serving with a rule missing.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalSticks) {
+  for (const char* line : {
+           "pagespeed DaemonHtmlCachePolicy /cart* of\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* off extra\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* default-max-age=86401\n",
+           "DaemonHtmlCachePolicy /cart?x off\n",
+       }) {
+    IisRewriteOptions rwo(nullptr);
+    ParseAndGetConfig(line, "", &rwo);
+    EXPECT_NE("", rwo.daemon_html_cache_policy_refused()) << line;
+  }
+}
+
+// Inside a match block the line is refused with the parser's warning, and
+// the refusal reaches the site's own options, whatever host is asked for.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyInMatchBlockRefusesTheSite) {
+  for (const char* text : {
+           "host:example\\.com\npagespeed DaemonHtmlCachePolicy /cart* off\n",
+           "host:example\\.com\nDaemonHtmlCachePolicy /cart* off\n",
+       }) {
+    RecordingMessageHandler recorder;
+    ConfigurationFile* cf =
+        CreateTestConfigFile(text, &recorder, global_config_, nullptr);
+    std::map<std::string, std::string> input;
+    input["config"] = "base";
+    IisRewriteOptions rwo(nullptr);
+    TestConfigFileGetConfig(cf, input, rwo);
+    TestConfigFileRelease(cf);
+    EXPECT_EQ(1, recorder.CountContaining("cannot be set inside a match block"))
+        << text;
+    EXPECT_EQ("", rwo.daemon_html_cache_policy()) << text;
+    EXPECT_NE(GoogleString::npos, rwo.daemon_html_cache_policy_refused().find(
+                                      "cannot be set inside a match block"))
+        << text;
+  }
+}
+
+// A line that names the directive but is not read as it (indented, a tab
+// between words, no arguments) refuses the site's rules; a comment does not.
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyUnreadLineRefusesTheSite) {
+  for (const char* text : {
+           "  pagespeed DaemonHtmlCachePolicy /cart* off\n",
+           "\tDaemonHtmlCachePolicy /cart* off\n",
+           "pagespeed\tDaemonHtmlCachePolicy /cart* off\n",
+           "DaemonHtmlCachePolicy\t/cart* off\n",
+           "pagespeed DaemonHtmlCachePolicy\n",
+           "DaemonHtmlCachePolicy\n",
+           "pagespeed DaemonHtmlCachePolicy /cart*\n",
+           // A colon reads as a match line on a header of that name.
+           "DaemonHtmlCachePolicy:/cart* off\n",
+           "daemonhtmlcachepolicy:/cart* off\n",
+           "pagespeed DaemonHtmlCachePolicy:/cart* off\n",
+           "ModPagespeedDaemonHtmlCachePolicy:/cart* off\n",
+           "modpagespeeddaemonhtmlcachepolicy:/cart* off\n",
+       }) {
+    IisRewriteOptions rwo(nullptr);
+    ParseAndGetConfig(text, "", &rwo);
+    EXPECT_NE("", rwo.daemon_html_cache_policy_refused()) << text;
+  }
+  for (const char* text : {
+           "  # DaemonHtmlCachePolicy /cart* off\n",
+           "# DaemonHtmlCachePolicy /cart* off\n",
+           "pagespeed DaemonHtmlCachePolicy /cart* grace=60,scope=all\n",
+           "ModPagespeedDaemonHtmlCachePolicy /cart* default-max-age=0\n",
+           // A match line on some other header is not a rule.
+           "ModPagespeedHeader:/cart*\npagespeed EnableFilters combine_css\n",
+       }) {
+    IisRewriteOptions rwo(nullptr);
+    ParseAndGetConfig(text, "", &rwo);
+    EXPECT_EQ("", rwo.daemon_html_cache_policy_refused()) << text;
+  }
+}
+
+// The site-level refusal never takes over a config:base match line the
+// operator wrote: that line keeps chaining into the next one, so the block
+// it guards still never applies to a request lookup (giving the line
+// options of its own would end its chain, and the block would apply).
+TEST_F(IisConfigurationTest, DaemonHtmlCachePolicyRefusalKeepsOperatorBase) {
+  ConfigurationFile* cf = Parse(
+      "config:base\n"
+      "host:example\\.com\n"
+      "pagespeed EnableFilters combine_css\n"
+      "pagespeed DaemonHtmlCachePolicy /cart* off\n");
+  std::map<std::string, std::string> input;
+  input["config"] = "request";
+  input["host"] = "example.com";
+  IisRewriteOptions request(nullptr);
+  TestConfigFileGetConfig(cf, input, request);
+  EXPECT_FALSE(request.Enabled(RewriteOptions::kCombineCss));
+  input["config"] = "base";
+  IisRewriteOptions base(nullptr);
+  TestConfigFileGetConfig(cf, input, base);
+  TestConfigFileRelease(cf);
+  EXPECT_NE(GoogleString::npos, base.daemon_html_cache_policy_refused().find(
+                                    "cannot be set inside a match block"));
+}
+
+// ==========================================================================
 // The rule_packs options (server scope)
 // ==========================================================================
 

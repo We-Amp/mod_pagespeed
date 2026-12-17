@@ -71,7 +71,7 @@ tier.
 | `linux-build` | `fleet-heavy` | `changes`, `vendor`, `console-bundle` | builds both server modules and the test targets in the dev image, checks the modules' symbols, uploads the `ci-artifacts-linux-x64` bundle |
 | `linux-unit-tests` | `fleet-heavy` | `changes`, `vendor`, `console-bundle` | unit tests against throw-away Redis and memcached containers. Starts beside `linux-build`, not after it: it uses none of that job's outputs and builds its own test tree |
 | `linux-unit-tests-gurl` | `fleet-heavy` | `changes`, `vendor`, `console-bundle` | the Linux unit suite (the targets `linux-unit-tests` runs) with GoogleUrl on googleurl, the previous URL parser (`--//pagespeed/kernel/http:url_backend=gurl`), which source builds can still select; the default build, and so `linux-unit-tests`, uses ada. Runs until googleurl is removed. It does not run `//test/pagespeed/iis/...`, and the Windows unit tests build the default parser, so the googleurl expectations of the IIS in-place agreement tests (`in_place_on_gurl` in `iis_inplace_url_agreement_test.cc`) no longer run in any leg |
-| `lint` | `fleet-heavy` | `changes`, `vendor` | clang-tidy (scoped to the pull request) and clang-format |
+| `lint` | `fleet-heavy` | `changes`, `vendor` | clang-tidy and clang-format, both limited to the files the pull request changes (and, for a header, the `.cc` files that include it directly) |
 | `js-minify-corpus` | hosted | `changes`, `vendor` | JS minifier oracles and goldens freshness gate. Restores `vendor/` from `actions/cache` (see "Short checks on hosted runners") |
 | `html-parse-corpus` | hosted | `changes`, `vendor` | HTML parse goldens freshness gate. Restores `vendor/` from `actions/cache` (see "Short checks on hosted runners") |
 | `fuzz-smoke` | `fleet-heavy` | `changes`, `vendor` | CSS, HTML, rule-pack and JS fuzz harnesses: deterministic replay plus 60 s libFuzzer runs (path-filtered); libFuzzer output goes to a log, and units and logs are uploaded only encrypted with age to `tools/ci/fuzz-evidence-recipient.txt` |
@@ -1085,9 +1085,32 @@ nightly lint jobs and `tools/tidyup.sh` pass no `-header-filter` of their own;
 `.clang-tidy` holds `HeaderFilterRegex: '^$'`, so no header is enforced today.
 It flips to the sweep's positive form, plus an `ExcludeHeaderFilterRegex`,
 once the header debt of the enforced checks has been cleared. In the PR lint
-job, a diff that touches `.clang-tidy`, `tools/ci/lint-scope-expand.sh` or
-`tools/gen_compilation_database.py` forces the full-tree mode instead of the
-pull request scope, because a change to the lint's own plumbing can move
+job, the scope is chosen by `tools/ci/lint-select-scope.sh` (self-test
+`tools/ci/test_lint_select_scope.sh`) from `git diff --no-renames --name-status
+<base>...HEAD`, against the pull request base or the merge group's base commit.
+clang-tidy lints each changed `.cc` file under `base/`, `pagespeed/` and
+`net/` and, for a changed header, the `.cc` files that include it directly
+(`tools/ci/lint-scope-expand.sh`; self-test `tools/ci/test_lint_scope_expand.sh`).
+The dependants of those includers are not linted: the build and test jobs still
+compile and run them, and the nightly whole-tree lint is the backstop. A header
+that no `.cc` file includes directly (after the carve-outs) is followed through
+the headers that include it until the `.cc` files are found. A header that is
+only included by its bare same-directory name, as the `pagespeed/nginx/`
+headers are, has no repo-relative includer and lints no dependant; that gap
+predates this change. clang-format checks only the changed C/C++
+files, selected by `tools/ci/lint-format-select.sh` (self-test
+`tools/ci/test_lint_format_select.sh`): an empty changed list checks nothing and
+a missing list fails the step. When no C/C++ file changed the job skips the vendor extract, the image,
+the Bazel cache and both containers and still reports success. A diff that
+touches `.clang-tidy`, `tools/ci/lint-scope-expand.sh`,
+`tools/ci/lint-select-scope.sh`, `tools/gen_compilation_database.py`,
+`.bazelrc` or `pagespeed.bazelrc` forces the full-tree mode instead of the
+pull request scope, as does a `workflow_dispatch`, an unknown event or a diff
+that cannot be computed (an empty base commit counts, and an output file that
+cannot be written fails the step); a `.clang-format`, `docker/Dockerfile` or
+`docker/Dockerfile.lint` change checks the whole tree with clang-format (the
+image pins the formatter). The list is `LINT_TRIGGER_PATHS` in the selection script. The
+reason is that a change to the lint's own plumbing can move
 findings in any translation unit. The dev image recipes
 (`docker/Dockerfile`, `docker/Dockerfile.lint`) no longer force the
 full-tree mode: a full lint runs for well over an hour on a build runner,

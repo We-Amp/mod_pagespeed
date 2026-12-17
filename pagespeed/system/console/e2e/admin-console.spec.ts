@@ -10,7 +10,7 @@ const BASE = LIVE_BASE;
 async function navigateTo(page, hash: string) {
   await page.goto(`${BASE}${hash}`);
   // Wait for the "Loading..." text to disappear (or never appear).
-  await page.waitForTimeout(500);
+  await expect(page.locator("main")).toBeVisible();
 }
 
 // ---------------------------------------------------------------------------
@@ -30,7 +30,7 @@ test.describe("App shell", () => {
     const items = page.locator(".nav-item");
     await expect(items).toHaveCount(11);
     const labels = await items.allTextContents();
-    expect(labels).toEqual(["Overview", "Savings", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Logs", "Support", "About"]);
+    expect(labels).toEqual(["Overview", "Savings", "Logs", "Statistics", "Histograms", "Caches", "Configuration", "Rule packs", "Status", "Support", "About"]);
   });
 
   test("clicking nav items changes the hash", async ({ page }) => {
@@ -52,7 +52,7 @@ test.describe("App shell", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await page.goto(BASE);
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 });
@@ -73,16 +73,15 @@ test.describe("Statistics page", () => {
 
   test("search filters statistics", async ({ page }) => {
     await navigateTo(page, "#/statistics");
-    await expect(page.locator("table tbody tr").first()).toBeVisible({
-      timeout: 10000,
-    });
-    const totalBefore = await page.locator("table tbody tr").count();
-
-    await page.fill('input[type="text"]', "cache_hits");
-    await page.waitForTimeout(300);
-    const totalAfter = await page.locator("table tbody tr").count();
-    expect(totalAfter).toBeLessThan(totalBefore);
-    expect(totalAfter).toBeGreaterThan(0);
+    const rows = page.locator("main tbody tr");
+    await expect(rows.first()).toBeVisible({ timeout: 10000 });
+    const before = await rows.count();
+    await page.getByRole("searchbox", { name: "Search statistics" }).fill("cache_hits");
+    await expect(async () => {
+      const after = await rows.count();
+      expect(after).toBeGreaterThan(0);
+      expect(after).toBeLessThan(before);
+    }).toPass({ timeout: 5000 });
   });
 
   test("column headers are clickable for sorting", async ({ page }) => {
@@ -91,11 +90,11 @@ test.describe("Statistics page", () => {
       timeout: 10000,
     });
     // Click "Value" header to sort.
-    await page.click("th >> text=Value");
-    await page.waitForTimeout(300);
-    // Should still have rows (no crash).
-    const rowCount = await page.locator("table tbody tr").count();
-    expect(rowCount).toBeGreaterThan(0);
+    const valueHeader = page.locator("main table").first().locator("thead th").nth(1);
+    await expect(valueHeader).toHaveAttribute("aria-sort", "none");
+    await valueHeader.getByRole("button").click();
+    await expect(valueHeader).not.toHaveAttribute("aria-sort", "none");
+    await expect(page.locator("main tbody tr").first()).toBeVisible();
   });
 });
 
@@ -105,17 +104,16 @@ test.describe("Statistics page", () => {
 test.describe("Configuration page", () => {
   test("displays config text", async ({ page }) => {
     await navigateTo(page, "#/configuration");
-    // Wait for the pre block with config content.
-    const pre = page.locator("pre");
+    const pre = page.getByTestId("config-text");
     await expect(pre).toBeVisible({ timeout: 10000 });
     const text = await pre.textContent();
     expect(text).toContain("Version");
     expect(text).toContain("Filters");
   });
 
-  test("has a Refresh button", async ({ page }) => {
+  test("has a Copy text button", async ({ page }) => {
     await navigateTo(page, "#/configuration");
-    await expect(page.locator("button >> text=Refresh")).toBeVisible();
+    await expect(page.getByTestId("config-copy")).toBeVisible();
   });
 });
 
@@ -127,26 +125,22 @@ test.describe("Histograms page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
   test("shows histogram content or empty message", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-    await page.waitForTimeout(3000);
-    // Either shows histogram data in a pre block, or "No histograms" message.
-    const pre = page.locator("pre.histogram-block");
-    const empty = page.locator("text=No histogram");
-    const hasContent = (await pre.count()) > 0 || (await empty.count()) > 0;
-    expect(hasContent).toBe(true);
+    // Either a histogram table, or a message that there are none.
+    const table = page.locator("table.histogram-table");
+    const empty = page.getByText(/No histogram/);
+    await expect(table.or(empty).first()).toBeVisible({ timeout: 10000 });
   });
 
   test("has auto-refresh controls", async ({ page }) => {
     await navigateTo(page, "#/histograms");
-    await expect(page.locator("button >> text=Pause")).toBeVisible({
-      timeout: 5000,
-    });
-    await expect(page.locator("button >> text=Refresh Now")).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Auto-refresh · \d+ s$/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
   });
 });
 
@@ -154,35 +148,38 @@ test.describe("Histograms page", () => {
 // Caches page
 // ---------------------------------------------------------------------------
 test.describe("Caches page", () => {
-  test("shows tabs for cache operations", async ({ page }) => {
+  test("shows the cache views", async ({ page }) => {
     await navigateTo(page, "#/caches");
-    await expect(page.locator("button.tab >> text=Cache Structure")).toBeVisible();
-    await expect(page.locator("button.tab >> text=Cache Lookup")).toBeVisible();
-    await expect(page.locator('button.tab', { hasText: /^Purge$/ })).toBeVisible();
-    await expect(page.locator('button.tab', { hasText: 'Purge Set' })).toBeVisible();
+    const tabs = page.getByRole("tablist", { name: "Cache views" }).getByRole("tab");
+    await expect(tabs.first()).toBeVisible({ timeout: 10000 });
+    // The purge views appear only where purging is enabled.
+    const names = await tabs.allTextContents();
+    expect(names.slice(0, 2)).toEqual(["Cache structure", "Cache lookup"]);
+    expect([2, 4]).toContain(names.length);
   });
 
   test("Cache Structure tab shows cache info", async ({ page }) => {
     await navigateTo(page, "#/caches");
-    // Default tab is structure.
-    const pre = page.locator("pre");
-    await expect(pre).toBeVisible({ timeout: 10000 });
-    const text = await pre.textContent();
-    expect(text).toContain("Cache");
+    await expect(page.getByRole("heading", { name: "HTTP cache" })).toBeVisible({ timeout: 10000 });
   });
 
   test("Cache Lookup tab has URL input", async ({ page }) => {
     await navigateTo(page, "#/caches");
-    await page.click("button.tab >> text=Cache Lookup");
-    await expect(page.locator('input[type="text"]')).toBeVisible();
-    await expect(page.locator('button[type="submit"]', { hasText: 'Lookup' })).toBeVisible();
+    await page.getByRole("tab", { name: "Cache lookup" }).click();
+    await expect(page.locator("#lookup-url")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Lookup", exact: true })).toBeVisible();
   });
 
   test("Purge tab has URL input and Purge All button", async ({ page }) => {
     await navigateTo(page, "#/caches");
-    await page.click("button.tab >> text=Purge");
-    await expect(page.locator("button >> text=Purge URL")).toBeVisible();
-    await expect(page.locator("button >> text=Purge All")).toBeVisible();
+    const purge = page.getByRole("tab", { name: "Purge", exact: true });
+    await expect(page.getByRole("tab", { name: "Cache structure" })).toBeVisible({ timeout: 10000 });
+    // Purging is off by default: the page then says how to turn it on and
+    // offers no purge view.
+    test.skip((await purge.count()) === 0, "purging is not enabled on this server");
+    await purge.click();
+    await expect(page.getByRole("button", { name: "Purge URL" })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Purge All/ })).toBeVisible();
   });
 });
 
@@ -194,7 +191,7 @@ test.describe("Console page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/console");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
@@ -215,7 +212,7 @@ test.describe("Messages page", () => {
     // Info lines, so include Info before expecting a row.
     await navigateTo(page, "#/logs?level=info");
     // Wait for messages to load.
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     // Should have filter checkboxes.
     await expect(page.locator('input[type="checkbox"]').first()).toBeVisible();
     // Should have at least one message row (startup messages).
@@ -227,20 +224,21 @@ test.describe("Messages page", () => {
 
   test("severity filter labels show counts", async ({ page }) => {
     await navigateTo(page, "#/logs");
-    await page.waitForTimeout(3000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     // Should show "Info (N)" in one of the filter badges.
     const infoFilter = page.locator("text=/info \\(\\d+\\)/");
     await expect(infoFilter).toBeVisible({ timeout: 5000 });
   });
 
   test("auto-refresh toggle works", async ({ page }) => {
-    await navigateTo(page, "#/messages");
-    const pauseBtn = page.locator("button >> text=Pause Auto-Refresh");
-    await expect(pauseBtn).toBeVisible({ timeout: 5000 });
-    await pauseBtn.click();
-    await expect(
-      page.locator("button >> text=Resume Auto-Refresh"),
-    ).toBeVisible();
+    await navigateTo(page, "#/logs");
+    const toggle = page.getByRole("button", { name: /^Auto-refresh · \d+ s$/ });
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
   });
 });
 
@@ -252,7 +250,7 @@ test.describe("Graphs page", () => {
     const errors: string[] = [];
     page.on("pageerror", (err) => errors.push(err.message));
     await navigateTo(page, "#/graphs");
-    await page.waitForTimeout(2000);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
     expect(errors).toEqual([]);
   });
 
@@ -288,7 +286,7 @@ test("no JavaScript errors navigating through all pages", async ({ page }) => {
   await page.goto(BASE);
   for (const hash of hashes) {
     await page.goto(`${BASE}${hash}`);
-    await page.waitForTimeout(1500);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible({ timeout: 10000 });
   }
 
   if (errors.length > 0) {

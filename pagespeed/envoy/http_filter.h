@@ -18,6 +18,7 @@
 #include "pagespeed/envoy/envoy_async_fetch.h"
 #include "pagespeed/envoy/envoy_base_fetch.h"
 #include "pagespeed/envoy/envoy_metrics_collector.h"
+#include "pagespeed/envoy/envoy_process_context.h"
 #include "pagespeed/envoy/envoy_rewrite_options.h"
 #include "pagespeed/envoy/envoy_server_context.h"
 #include "pagespeed/envoy/header_utils.h"
@@ -92,6 +93,12 @@ struct AdminAuthConfig {
   std::vector<Network::Address::CidrRange> allowed_ips;
   int32_t rate_limit_rpm = 100;
 };
+
+// The filter's circuit_breaker block.  A block whose 'enabled' is unset
+// turns the breaker on (the field's documented default); no block leaves it
+// off.
+net_instaweb::EnvoyCircuitBreakerConfig CircuitBreakerConfigFromProto(
+    const pagespeed::Decoder& proto_config);
 
 class HttpPageSpeedDecoderFilterConfig {
  public:
@@ -168,9 +175,7 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
 
   FilterDataStatus encodeData(Buffer::Instance& data, bool end_stream) override;
 
-  FilterTrailersStatus encodeTrailers(ResponseTrailerMap& trailers) override {
-    return FilterTrailersStatus::Continue;
-  };
+  FilterTrailersStatus encodeTrailers(ResponseTrailerMap& trailers) override;
   FilterMetadataStatus encodeMetadata(MetadataMap& metadata_map) override {
     return FilterMetadataStatus::Continue;
   };
@@ -185,6 +190,12 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   void prepareForIproRecording();
   void sendReply(net_instaweb::ResponseHeaders* response_headers,
                  std::string body);
+  // Sends a reply from one of PageSpeed's own endpoints (admin pages, the
+  // health check, admin auth failures).  These are never cached, so they are
+  // the only replies marked X-PageSpeed-Degraded while the circuit breaker
+  // is open; a cacheable response would keep the mark after recovery.
+  void sendAdminReply(net_instaweb::ResponseHeaders* response_headers,
+                      std::string body);
 
   // Called by EnvoyAdminFetch's constructor: the filter holds a reference to
   // the admin fetch serving this request and detaches it on destruction.
@@ -329,6 +340,9 @@ class HttpPageSpeedDecoderFilter : public StreamFilter {
   net_instaweb::ProxyFetchFactory* proxy_fetch_factory_{nullptr};
   // Stored response headers from encodeHeaders for modification after rewriting.
   ResponseHeaderMap* stored_response_headers_{nullptr};
+  // Whether the HTML response being rewritten ended with trailers.  They are
+  // held in encodeTrailers and follow the rewritten body.
+  bool html_response_has_trailers_{false};
 
   // Metrics collector for Prometheus metrics.
   net_instaweb::EnvoyMetricsCollectorSharedPtr metrics_collector_;

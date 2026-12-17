@@ -178,7 +178,9 @@
     "(serve-cached-html) live body: origin may be {app adversarial, kind static |",
     "cgi | proxy}: test/system/daemon_html/adversarial_origin.py (and its static",
     "pages) behind the server, request paths naming its endpoints. Vhost knobs",
-    "add max_age_s, credentialed, ignore_cookies, expires_by_type,",
+    "add max_age_s, credentialed, ignore_cookies, policy_rules",
+    "(DaemonHtmlCachePolicy lines, each a pattern and its keys, in order),",
+    "expires_by_type,",
     "deflate, ssi, substitute, proxy_html, sub_filter, rewriter_off_for_type,",
     "rewriter_declines, disable_rewrite_on_no_transform, tls_front,",
     "redirect; nginx adds serve_read_delay_ms, probe_204, proxy_cache {use_stale",
@@ -192,6 +194,9 @@
     "pending). Step keys add abort_after_ms (the client closes once the server",
     "has started on the request; the step expects client_aborted, no byte of",
     "an answer before the close, and nothing else). Expect adds",
+    "decision_lines (objects of decision-log fields, each met by one line",
+    "written from the step's request on; a value starting with ~ is a",
+    "regular expression the field matches in full),",
     "body_cred_identity (the identity whose credential",
     "hash the body carries), log_count {contains, count} (over the whole row),",
     "origin_requests_delta (requests the origin answered during the step), hit,",
@@ -47248,6 +47253,153 @@
       }
     },
     {
+      "id": "live-m2-nocache-set-cookie-fresh-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming only Set-Cookie is reused while fresh, never with a cookie (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {"Age": {"count": 1}},
+              "headers_absent": ["Set-Cookie", "Set-Cookie2"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-set-cookie-sets-never-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "store: a response that sets a cookie is never stored, whatever its no-cache names",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {"Set-Cookie": {"count": 1, "contains": "session="}},
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-other-field-revalidates",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming another field revalidates every request (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-m2-zero-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",
@@ -73308,6 +73460,409 @@
       }
     },
     {
+      "id": "live-grace-markdown-post-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a POST to its URL a Markdown copy served stale is gone; the next Markdown request gets the origin",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "origin_requests_delta": 0,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "POST",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "counter_delta": {
+                "daemon_html_invalidated_unsafe": 1
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-global-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a global purge a page served stale is a miss, never stale",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 3.5
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 502
+                }
+              }
+            ],
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 502,
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_grace_refresh": 1,
+                "daemon_html_served_stale_grace_html": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "age_at_least": 3,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "process": "a",
+            "request": {
+              "method": "GET",
+              "path": "/swr",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_html": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            },
+            "pre": [
+              {
+                "purge_global": {
+                  "via": "admin"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 6
+                }
+              },
+              {
+                "origin_fail": {
+                  "path": "/swr",
+                  "status": 0
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-grace-markdown-global-purge-ends-stale-window",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "grace window: after a global purge a Markdown copy served stale is gone; the next Markdown request gets the origin",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "agents"
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=15"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": []
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown"
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "sleep_s": {
+                  "s": 16
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown",
+              "age_at_least": 16,
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 1,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "pre": [
+              {
+                "purge_global": {
+                  "via": "admin"
+                }
+              },
+              {
+                "sleep_s": {
+                  "s": 6
+                }
+              }
+            ],
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "counter_delta": {
+                "daemon_html_served_stale_grace_markdown": 0,
+                "daemon_html_grace_refresh": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-grace-fc-apache-hop-refreshes-once",
       "runners": [
         "live"
@@ -73548,7 +74103,7 @@
           {
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",
@@ -73567,13 +74122,13 @@
             "pre": [
               {
                 "sleep_s": {
-                  "s": 3.5
+                  "s": 6.5
                 }
               }
             ],
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",
@@ -73596,7 +74151,7 @@
           {
             "request": {
               "method": "GET",
-              "path": "/swr",
+              "path": "/swr5",
               "headers": [
                 [
                   "User-Agent",
@@ -73618,6 +74173,1552 @@
                 "daemon_html_served_stale_grace_html": 0,
                 "daemon_html_grace_refresh": 0
               }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-stores-uncached-page",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= stores a page without a caching header",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "stored_lifetime_s": 300,
+              "sidecar_absent": [
+                "Cache-Control"
+              ],
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_would_store_rule_fill": 1,
+                "daemon_html_would_store_agent_default": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "counter_delta": {
+                "daemon_html_log_dropped": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-stores-etag-only-page",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= stores a page served with only an ETag, and a conditional request still goes to the origin",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "ETag",
+              "\"v1\""
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "stored": true,
+              "stored_lifetime_s": 300,
+              "sidecar_absent": [
+                "Cache-Control",
+                "ETag"
+              ],
+              "counter_delta": {
+                "daemon_html_stored": 1,
+                "daemon_html_would_store_rule_fill": 1,
+                "daemon_html_would_store_validators_only": 0,
+                "daemon_html_would_store_agent_default": 0,
+                "daemon_html_refused_no_lifetime": 0,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "hit": true,
+              "counter_delta": {
+                "daemon_html_served_html": 1,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "If-None-Match",
+                  "\"v1\""
+                ]
+              ]
+            },
+            "expect": {
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_html": 0,
+                "daemon_html_fallthrough_conditional": 1,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-never-lifts-private",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= never lifts a page with a caching or cookie line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "private"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_would_store_rule_fill": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-never-lifts-no-store",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= never lifts a page with a caching or cookie line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "no-store"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_would_store_rule_fill": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-never-lifts-no-cache",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= never lifts a page with a caching or cookie line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "no-cache"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_would_store_rule_fill": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-never-lifts-max-age-0",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= never lifts a page with a caching or cookie line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=0"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_would_store_rule_fill": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-never-lifts-set-cookie",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: default-max-age= never lifts a page with a caching or cookie line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Set-Cookie",
+              "sid=fromorigin; Path=/"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_stored": 0,
+                "daemon_html_would_store_rule_fill": 0,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/docs/a",
+                  "rule": "~[0-9]+:[0-9a-f]{8}"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-scope",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: a filled page reaches every visitor only under its own scope=all",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "serve_scope": "all",
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "stored_lifetime_s": 300,
+              "counter_delta": {
+                "daemon_html_would_store_rule_fill": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_fallthrough_scope": 1,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "set_vhost": {
+                  "policy_rules": [
+                    "/docs/* default-max-age=300,scope=all"
+                  ]
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-cookie-explicit-public",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: under explicit-public a cookie request never reaches a filled page",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "credentialed": "explicit-public",
+          "policy_rules": [
+            "/docs/* default-max-age=300,scope=all"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "stored_lifetime_s": 300,
+              "counter_delta": {
+                "daemon_html_would_store_rule_fill": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0,
+                "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
+                "daemon_html_fallthrough_credentialed": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-cookie-explicit-public-markdown",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: under explicit-public a cookie request never reaches a filled page's copy",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "credentialed": "explicit-public",
+          "policy_rules": [
+            "/docs/* default-max-age=300,scope=all"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_would_store_rule_fill": 1
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/markdown; charset=utf-8",
+              "counter_delta": {
+                "daemon_markdown_served": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
+              ]
+            },
+            "expect": {
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0,
+                "daemon_markdown_fallthrough_cookie_request": 1,
+                "daemon_markdown_fallthrough_credentialed": 0,
+                "daemon_markdown_served": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0,
+                "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
+                "daemon_html_fallthrough_credentialed": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-agent-default-cookie-explicit-public",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "agent default: under explicit-public a cookie request never reaches a filled page",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "credentialed": "explicit-public",
+          "agent_default_max_age_s": 300
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "stored_lifetime_s": 300,
+              "counter_delta": {
+                "daemon_html_would_store_agent_default": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0,
+                "daemon_html_refused_cookie_request": 1,
+                "daemon_html_fallthrough_cookie_request": 1,
+                "daemon_html_fallthrough_credentialed": 0
+              }
+            }
+          },
+          {
+            "pre": [
+              {
+                "wait_markdown": {
+                  "timeout_s": 30
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ],
+                [
+                  "Accept",
+                  "text/markdown"
+                ],
+                [
+                  "Cookie",
+                  "sid=abc12345"
+                ]
+              ]
+            },
+            "expect": {
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0,
+                "daemon_markdown_fallthrough_cookie_request": 1,
+                "daemon_markdown_fallthrough_credentialed": 0,
+                "daemon_markdown_served": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/page",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "counter_delta": {
+                "daemon_html_served_credentialed_refused": 0,
+                "daemon_html_breaker_tripped_content": 0,
+                "daemon_html_breaker_tripped_hit_path": 0,
+                "daemon_html_log_dropped": 0
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-value-change",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: a new default-max-age= value stores a filled page again",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "stored_lifetime_s": 300
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "set_vhost": {
+                  "policy_rules": [
+                    "/docs/* default-max-age=600"
+                  ]
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/elsewhere",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": false,
+              "stored": true,
+              "stored_lifetime_s": 600,
+              "counter_delta": {
+                "daemon_html_fallthrough_policy_mismatch": 1,
+                "daemon_html_would_store_rule_fill": 1,
+                "daemon_html_stored": 1
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/docs/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-fill-value-change-keeps-origin-lifetime",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: a new default-max-age= value keeps a page the origin gave a lifetime",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/fresh default-max-age=300"
+          ]
+        },
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true,
+              "counter_delta": {
+                "daemon_html_would_store_rule_fill": 0
+              }
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "set_vhost": {
+                  "policy_rules": [
+                    "/fresh default-max-age=600"
+                  ]
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/short",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/fresh",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "hit": true,
+              "origin_requests_delta": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-decision-lines",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: the decision log names the rule and drops no rule line",
+      "ports": [
+        "apache",
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/private/* off",
+            "/docs/* default-max-age=300"
+          ]
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=60"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/private/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/private/a",
+                  "reason": "rule_off",
+                  "rule": "~0:[0-9a-f]{8}"
+                }
+              ]
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/later/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": true
+            }
+          },
+          {
+            "pre": [
+              {
+                "set_vhost": {
+                  "policy_rules": [
+                    "/private/* off",
+                    "/docs/* default-max-age=300",
+                    "/later/* off"
+                  ]
+                }
+              }
+            ],
+            "request": {
+              "method": "GET",
+              "path": "/elsewhere",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/later/a",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_removed_rule_off": 1,
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/later/a",
+                  "action": "invalidated",
+                  "reason": "rule_off"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-decision-lines-noncanonical-apache",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: a path not in plain form is logged, not dropped",
+      "ports": [
+        "apache"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/private/* off",
+            "/docs/* default-max-age=300"
+          ],
+          "merge_slashes": false
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=60"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/a//b",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_log_dropped": 0,
+                "daemon_html_refused_rule_noncanonical": 1
+              },
+              "decision_lines": [
+                {
+                  "path": "/a//b",
+                  "reason": "rule_noncanonical"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-rule-decision-lines-noncanonical-nginx",
+      "runners": [
+        "live"
+      ],
+      "pending": "serve-cached-html",
+      "why": "path rules: a path not in plain form is logged, not dropped",
+      "ports": [
+        "nginx"
+      ],
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "vhost": {
+          "policy_rules": [
+            "/private/* off",
+            "/docs/* default-max-age=300"
+          ],
+          "merge_slashes": false
+        },
+        "origin": {
+          "status": 200,
+          "headers": [
+            [
+              "Content-Type",
+              "text/html; charset=utf-8"
+            ],
+            [
+              "Cache-Control",
+              "max-age=60"
+            ]
+          ],
+          "body_ref": "page"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/a//b",
+              "headers": [
+                [
+                  "User-Agent",
+                  "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"
+                ]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "stored": false,
+              "counter_delta": {
+                "daemon_html_log_dropped": 0
+              },
+              "decision_lines": [
+                {
+                  "path": "/a//b",
+                  "reason": "url_disagree"
+                }
+              ]
             }
           }
         ]

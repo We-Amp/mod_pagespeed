@@ -33,7 +33,7 @@ set -u
 WORKSPACE="${WORKSPACE:-/workspace}"
 MODULE="${MODULE:-$WORKSPACE/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so}"
 NGINX_BIN="${NGINX_BINARY:-/usr/local/src/nginx/objs/nginx}"
-D=$(mktemp -d)  # private to this run: no stale pid file can be picked up
+D="${SMOKE_DIR:-$(mktemp -d)}"  # private to this run (set SMOKE_DIR to keep the logs)
 PORT="${BASE_PORT:-8531}"
 BLOCKED_PORT="${BLOCKED_PORT:-$((PORT + 1))}"
 

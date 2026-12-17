@@ -7,6 +7,565 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-12-16
+
+### Security
+
+- **The bundled HTTPS fetch library is updated to curl 8.24.0 and the bundled
+  libpng to 1.6.59.** curl 8.24.0 includes the fixes for the 38
+  vulnerabilities published with curl 8.23.0 and 8.24.0 (CVE-2026-86410,
+  CVE-2026-86412, CVE-2026-86413, CVE-2026-86414, CVE-2026-86415,
+  CVE-2026-87861, CVE-2026-87862, CVE-2026-87863, CVE-2026-87865,
+  CVE-2026-87866, CVE-2026-92386, CVE-2026-92387, CVE-2026-92388,
+  CVE-2026-92389, CVE-2026-92390, CVE-2026-92391, CVE-2026-92392,
+  CVE-2026-94265, CVE-2026-94266, CVE-2026-107928, CVE-2026-107929,
+  CVE-2026-111480, CVE-2026-111481, CVE-2026-111482, CVE-2026-111484,
+  CVE-2026-111878, CVE-2026-111950, CVE-2026-111951, CVE-2026-111952,
+  CVE-2026-111953, CVE-2026-111954, CVE-2026-115528, CVE-2026-124332,
+  CVE-2026-124333, CVE-2026-124334, CVE-2026-124335, CVE-2026-125700 and
+  CVE-2026-125701). libpng 1.6.59 includes the fix for CVE-2026-46675 and an
+  additional memory-safety fix. These vulnerabilities are not known to affect
+  the module as shipped, so this is a hardening update that keeps the bundled
+  versions current.
+- **Requests with an unusually large number of headers are no longer eligible
+  for caching.** This closes a case where a personalised response could be
+  cached and served to other users. Such a request is now treated as carrying
+  cookies and credentials: its response is neither stored by in-place
+  optimization nor given a shared-cache lifetime. A response with an unusually
+  large number of headers is not cached either, and the warning about header
+  lines past the limit is logged once per message instead of once per line.
+  Update recommended.
+- **Envoy filter: fixed a per-request memory leak that could exhaust memory
+  under sustained traffic; update recommended.** Every request through the
+  Envoy filter, including requests with PageSpeed turned off, could leave
+  memory behind that was never freed, so a long-running Envoy kept growing
+  until it was restarted. The filter now releases that memory when the
+  request ends. Two related issues are fixed with it: memory held by an HTML
+  rewrite when the client disconnects before the response is complete, and
+  a rare stability issue when a client disconnects mid-response. Other
+  servers are not affected. Affects releases 2.5.0 through 2.12.0.
+- **Image rewriting now also bounds the memory a GIF's declared screen size
+  can require; update recommended.**
+- **IIS: HTTPS fetches now verify the host name even when self-signed
+  certificates are allowed, and the `FetchHttps` setting is honoured.** Update
+  recommended. `FetchHttps` keywords on IIS now have the same meaning as on
+  Apache and nginx.
+
+### Added
+
+- **A failed purge-epoch read is counted, and purge-epoch failures are logged
+  again while they last.** The new statistic `daemon_html_epoch_read_failed`
+  counts failed reads of the site's purge-epoch file beside the cache volume;
+  while reads fail, the site's cached pages count as purged. The warning for a
+  failed purge-epoch read or write is now logged at most once a minute per
+  server process for as long as the failures continue, instead of once until
+  the operation succeeds. Reads and writes keep separate limits, so failing
+  writes do not hide a failing read.
+- **The HTML cache names every piece that keeps it from serving agents, with
+  its fix.** Serving agents needs an optimizer library with C API 1.15 or
+  later, the optimizer running with agent optimization on and deriving
+  Markdown copies, `DaemonHtmlCache` set to a serve mode, and `AgentOptimize
+  on`. Before, a configuration that missed one of them ran report-only with a
+  single log line naming only the first problem, and a serve mode without
+  `AgentOptimize on` logged nothing at all. Now the module logs one line per
+  missing piece, `DaemonHtmlCache: agent serving is off: <what>; fix: <fix>`,
+  when the state changes rather than for each request. Each piece also has a
+  statistic, `daemon_html_serve_gap_<code>`, holding the time a virtual host
+  was last seen with it (current while at most 10 minutes old), and the
+  admin console's HTML cache panel lists them under "Serving is off
+  because". The new statistic
+  `daemon_optimizer_api_minor` gives the loaded optimizer library's C API
+  minor version. Report-only with `AgentOptimize on` is logged as information,
+  not a warning. Neither directive turns the other on: set both
+  `AgentOptimize on` and a serve mode. What is stored and served does not
+  change.
+- **Markdown requests are counted by outcome.** Six new statistics show what
+  happened to each `GET` that prefers Markdown, sends no `If-None-Match` or
+  `If-Modified-Since`, and reaches the Markdown serve path (the serve-variants
+  docs list the requests that are not counted):
+  `daemon_markdown_unconditional_hit` (the Markdown copy
+  was sent), `_miss_no_copy` (the page is stored but has no Markdown copy yet),
+  `_miss_no_page` (no servable stored page), `_miss_stale_page` (the stored
+  page is stale), `_excluded` (the request or configuration rules Markdown
+  out) and `_unmapped`, which should stay at zero. The admin console's HTML
+  cache panel shows them with the share of requests answered in Markdown.
+  Nothing that is served changes.
+- **The HTML cache can answer a stored page for a while past its lifetime
+  (`DaemonHtmlCacheGrace`, experimental).** With an optimizer library that
+  publishes C API 1.18, `serve-cached-html` answers a page, or its Markdown
+  copy, inside a grace window past its lifetime, never past
+  `DaemonHtmlCacheMaxAge` and never past the origin's own
+  `stale-while-revalidate`, while one request per page per 30 seconds in
+  each server process goes to the origin to refresh it. Grace applies under
+  `serve-cached-html` only; IIS, which answers Markdown copies only, also
+  applies it under `serve-variants`. Pages whose origin says
+  `must-revalidate`, `proxy-revalidate` or `no-cache`, and requests that send
+  `max-age` or `min-fresh`, get no stale answer. The `Age` header is the
+  page's true age, the other headers are those of a fresh answer, and no
+  `stale-*` directive is added. Default: 3600 seconds under
+  `DaemonHtmlCacheServeScope agents`, 0 under `all`. New counters
+  `daemon_html_served_stale_grace_*`, `daemon_html_grace_refresh`,
+  `daemon_html_grace_vetoed_*` and `daemon_html_removed_stale_*`; Apache sets
+  the note `pagespeed-html-cache` and nginx the variable
+  `$pagespeed_html_cache` for the access log.
+- **`pagespeed-doctor` checks the agent-serving chain.** When the configuration
+  sets `AgentOptimize on` or a `DaemonHtmlCache` serve mode, the doctor now
+  reports each link on its own line with a one-line fix: the optimizer
+  library's C API version (D13), the optimizer's agent optimization (D14) and
+  whether it derives Markdown copies of stored pages (D15), the module's
+  directives, `AgentOptimize` and `DaemonHtmlCache` among them ("Module
+  directives", D16), `LogDir` for the decision log (D17), and whether the
+  web server still uses an optimizer library that was replaced (D18, a
+  warning only). The fix lines are the ones
+  the module logs and the admin console shows. A configuration without agent
+  serving gets the same verdict as before.
+- **Opt-in high-density sizes for resized images.** The new
+  `ImageResizeTargetDensityPercent` option (100 to 300) sets how large
+  `resize_images` makes an image relative to its displayed size. The default
+  of 100 keeps today's sizes. 200 serves up to twice the displayed width and
+  height, never more than the original, so images stay sharp on high-density
+  screens. The cost: visitors on standard-density screens download about
+  double the image bytes, and some small images become too large to inline.
+  With a setting above 100, the page layout does not change. The `src` of an
+  image whose `srcset` lists widths, or that has a `sizes` attribute, is not
+  resized. With a density `srcset` (`2x`), or with `responsive_images`, the
+  `src` stays at the displayed size. For sharp images on high-density screens,
+  `responsive_images` is the better route: it adds a 1x/2x `srcset`, so each
+  screen downloads only the size it needs.
+- **Path rules for the HTML cache: `DaemonHtmlCachePolicy <pattern> off`.**
+  A rule keeps the pages whose path matches the pattern out of the HTML cache:
+  they are neither looked up nor stored, in every mode, and a page stored for
+  such a path earlier is removed at the next plain request for it. A pattern
+  starts with `/` or is `*`, where `*` matches any run of characters; it is
+  matched against the path without its query string, ignoring ASCII case, and
+  the first matching rule decides. While any rule is set, a path with an
+  encoded byte, a dot segment or an empty segment is neither looked up nor
+  stored. The directive is accepted for the server and virtual hosts only; a
+  virtual host that sets any rule replaces the rules it would inherit, and the
+  server warns at startup when inherited `off` rules are dropped that way. A
+  refused rule line is logged with its reason and keeps that configuration
+  report-only until it is corrected (serving gap `policy_rule_refused`). Apache
+  sets the note `pagespeed-html-cache-rule` and nginx the variable
+  `$pagespeed_html_cache_rule` to the rule that matched; with optimizer C API
+  1.19 or later the decision log names it too. New counters:
+  `daemon_html_refused_rule_off`, `daemon_html_refused_rule_noncanonical`,
+  `daemon_html_fallthrough_rule_off`,
+  `daemon_html_fallthrough_rule_noncanonical` and
+  `daemon_html_removed_rule_off`. The diagnostics bundle replaces the rules'
+  values. See `docs/html-cache-serve-variants.md`.
+- **More keys for HTML cache path rules: `scope=` and `grace=`.** A
+  `DaemonHtmlCachePolicy` rule can now set `scope=agents` or `scope=all`, who
+  is answered with the stored page on the paths it matches, in place of
+  `DaemonHtmlCacheServeScope`, and `grace=N` (0 to 86400 seconds), their grace
+  window, in place of `DaemonHtmlCacheGrace`; join several keys with commas and
+  no spaces (`scope=all,grace=600`). A rule that opens an agents-only virtual
+  host's paths to every visitor does not take that host's explicit grace, and
+  turns `DaemonHtmlCacheAgentDefaultMaxAge` off there. On a path holding `;`
+  or `\` only `off` applies; a rule's other keys are ignored there (new
+  counter `daemon_html_rule_positive_ignored`), so a path that must not be
+  cached needs an `off` rule ending in `*`. On Apache a rule inside
+  `<ModPagespeedIf>` is refused, and on IIS a line that names the directive
+  but is not read as it, such as an indented one, is refused; either keeps the
+  configuration report-only, as any refused rule does. `pagespeed-doctor`
+  checks the rules of each virtual host in its "Module directives" check
+  (D16), and
+  `pagespeed-doctor --html-cache-path <path>` shows which rule decides a path
+  and the scope and grace it gets. See `docs/html-cache-serve-variants.md`.
+- **A default lifetime per path for the HTML cache: `default-max-age=`.** A
+  `DaemonHtmlCachePolicy` rule can now set `default-max-age=N` (0 to 86400
+  seconds), the lifetime for pages on its paths whose origin sent no caching
+  header at all, in place of `DaemonHtmlCacheAgentDefaultMaxAge` there
+  (`/docs/* default-max-age=600`). It applies under the conditions of that
+  setting (a serving mode with `AgentOptimize on`, an optimizer library with
+  C API 1.15 or later, an anonymous request, and no `Cache-Control`,
+  `Expires`, `Set-Cookie` or other caching header from the origin or the
+  server configuration), except that neither the virtual host's scope nor
+  the rule's own `scope=` limits where such a page is stored;
+  `DaemonHtmlCacheMaxAge` caps it. Such pages are answered to agents only,
+  unless the rule itself also says `scope=all`; they get no automatic grace.
+  `default-max-age=0` gives the paths no default lifetime but does not turn
+  caching off (use `off` for that). Changing the value leaves only the pages
+  stored with it unanswered until they are stored again. New counters
+  `daemon_html_would_store_rule_fill` and
+  `daemon_html_grace_vetoed_rule_fill`. `pagespeed-doctor` checks the key
+  and `pagespeed-doctor --html-cache-path` shows the default lifetime a path
+  gets. See `docs/html-cache-serve-variants.md`.
+
+### Changed
+
+- **Latency histograms keep two significant digits over their full range.**
+  The Core Web Vitals beacon histograms (`Beacon Reported LCP (ms)`,
+  `Beacon Reported INP (ms)`, `Beacon Reported TTFB (ms)`,
+  `Beacon Reported CLS (milli-units)`), the beacon load time histogram, the
+  resource fetch, rewrite and backend first-byte latency histograms, the image
+  rewrite and WebP/AVIF conversion latency histograms and
+  `PropertyStoreLatencyAfterFastFinishCalledMs` used evenly wide buckets that
+  ended at 5,000: every LCP or INP above 5 seconds fell into one overflow
+  bucket, so the 95th and 99th percentiles of a slow site said little. They
+  now use buckets one unit wide below 100 and two significant digits wide
+  above, up to 1,000,000 (about 17 minutes in milliseconds, or every CLS value
+  a beacon may report), so a percentile is within a tenth of the values it
+  stands for. A latency that comes out negative because the clock went
+  backwards is now counted in the bottom bucket instead of buckets of its own.
+  The bucket bounds in the histograms JSON (`start`, `limit`) change; the
+  fields do not. Histogram data resets on upgrade, as on every restart.
+- **IIS now follows `RespectXForwardedProto` like Apache and nginx.** The
+  `X-Forwarded-Proto` request header sets the scheme of the page URL only when
+  `pagespeed RespectXForwardedProto on` is set, and only for the values
+  `http` and `https` (case-insensitive); any other value is ignored and a
+  warning is logged, as on Apache and nginx. On IIS the header changes only
+  the scheme: the port the request came in on stays in the URL unless it is
+  the default one for the connection (80 for http, 443 for https).
+- **Agent traffic is counted on every install, on by default.** Apache,
+  nginx, IIS and Envoy now count, once per client request, every `200` HTML
+  page response and every Markdown answer from the HTML cache, never a
+  `HEAD`, and only where PageSpeed is on, in `daemon_html_agent_class_c1`
+  (signed agent, nginx with Web Bot Auth only), `daemon_html_agent_class_c3`
+  (a User-Agent naming a known AI agent) or
+  `daemon_html_agent_class_c4` (everything else). Images, stylesheets,
+  errors and redirects are not counted. Counting needs no optimizer and
+  works whatever `DaemonHtmlCache` says, an explicit `DaemonHtmlCache off`
+  included. The console's Overview shows the counts and shares in a new
+  Agent traffic card. Counting copies no response and writes no log.
+  Responses that are not counted are not classified. Measured cost: about
+  0.55 microseconds per HTML page uncontended, mostly resolving the agent
+  class from the User-Agent, plus one or two
+  shared-memory counter increments per page. Under heavy concurrency the
+  shared counters can raise that to about 4 microseconds per page in a
+  synthetic worst case (8 threads doing nothing but counting). Turn it off
+  with `ModPagespeedAgentClassCounters off` on Apache,
+  `pagespeed AgentClassCounters off;` on nginx,
+  `pagespeed AgentClassCounters off` in the IIS configuration file, and
+  `AgentClassCounters: "off"` in a virtual host's `custom_options` in the
+  Envoy filter configuration. Where `DaemonHtmlCache` was already on, the
+  counters used to count every request; they now count HTML pages and
+  Markdown answers only, so their totals drop and the shares move toward
+  page traffic.
+- **The published VEX statements now name the SBOM's package identifiers.** Every
+  package in the SBOM carries a purl, and each VEX product names exactly the
+  purl of the package it is about, so `grype sbom:<sbom> --vex <vex>` on the
+  release assets applies the documented suppressions.
+- Update the bundled giflib to 6.1.3. Scanners no longer report
+  CVE-2026-23868, CVE-2026-26740 or CVE-2024-45993 against it; PageSpeed was
+  not affected by them.
+- **Directives that do nothing now say so.** `DomainShardCount`,
+  `ExperimentSlot`, `FinderPropertiesCacheRefreshTimeMs`,
+  `NonCacheablesForCachePartialHtml` and the `experiment_http2` filter log a
+  deprecation warning, and `StatisticsLogging on` without `LogDir` logs a
+  startup warning. Configurations keep loading unchanged. Several option
+  help texts and one log message were corrected.
+- **Vulnerability scanners match more of the published SBOM.** In
+  `pagespeed-1.1-<version>.spdx.json`, the bundled C/C++ components that have
+  an NVD CPE now carry it next to their purl, so CPE-based scanners such as
+  grype match those components; the rest are identified by their source
+  repository and pinned version. The SBOM also lists brotli, which only the
+  source-only Envoy filter build uses. The VEX file
+  (`pagespeed-1.1-<version>.vex.json`) is updated to cover the new matches.
+- **IIS: response headers derived from page content are not sent.** On IIS,
+  the HTML rewriter is held until the response headers have been copied in
+  the send that starts the rewrite, so response headers that filters derive
+  from page content (for example from `<meta http-equiv>` or preload hints)
+  are not sent with that response; previously they appeared intermittently on
+  large pages.
+
+### Fixed
+
+- **Third-party licence notices are now included in the Windows installer,
+  the `pagespeed-lint` archives and beside the bare module downloads.** The
+  installer installs `THIRD-PARTY-NOTICES` next to the module (and the
+  optimizer's as `optimizer-THIRD-PARTY-NOTICES.txt` when its package carries
+  them), the `pagespeed-lint` archives include it, and each
+  `libmod_pagespeed-linux-<arch>.so` download is accompanied by
+  `libmod_pagespeed-notices-linux-<arch>.tar.gz` with `LICENSE`, `NOTICE` and
+  `THIRD-PARTY-NOTICES`.
+- IIS: rewritten HTML that IIS dynamic compression compresses no longer goes out with a repeated `Accept-Encoding` token in `Vary`. This relies on the `PageSpeedFinalView` module entry, which runs after compression.
+- **Apache prefork: the module's resource fetches no longer hold server
+  children idle for seconds.** The fetcher used to keep a finished fetch's
+  connection open for reuse for up to about two minutes. On the prefork MPM
+  each such connection to your own server held a whole child process until
+  `KeepAliveTimeout` ran out, plus up to about 2 seconds of lingering close,
+  so a burst of fetches after a restart or cache flush could exhaust a small
+  pool and make later fetches time out, leaving rewrites incomplete. Under
+  prefork the module now closes a fetch connection after one second without
+  use; the only cost is a new connection for a fetch that follows a quiet
+  second. The worker and event MPMs, nginx, Envoy and IIS are unchanged.
+- **Sticky option cookies keep values that were sent percent-encoded.** An
+  option set through the query string with an encoded character, such as
+  `PageSpeedFilters=rewrite_css%2Ccombine_css` as browsers and forms send it,
+  applied to that request but was dropped on every later request that carried
+  only the cookie. The cookie now applies the same options as the query string
+  it came from.
+- With `lazyload_images` in native mode (the default for browsers that support
+  `loading="lazy"`), pages no longer get the no-script fallback block that
+  redirects to `?PageSpeed=noscript`. Native lazy loading needs no JavaScript;
+  the block is still added for script-mode lazy loading and for other filters
+  that need script.
+- nginx: when a `server` block has the module on but no `FileCachePath`,
+  `nginx -t` now reports `FileCachePath must be set`. The "even for standby"
+  wording is used only for `pagespeed standby;`. The configuration is refused
+  in both cases, as before.
+- **IIS: a cache purge for a URL that a URL Rewrite inbound rule rewrites now
+  works.** A `PURGE` (the configured `PurgeMethod`) from a local client for
+  such a URL was refused and answered by the site, often with `200`, while the
+  stored copy kept being served. The module now judges whether a request is
+  local on the headers the client sent, so the `X-Original-URL` header that
+  URL Rewrite adds no longer counts as a sign of a reverse proxy. Requests a
+  reverse proxy on the same server relays with a forwarding header are still
+  refused.
+- **`AgentOptimize off` for a path now keeps it out of the HTML cache.** With
+  `DaemonHtmlCache serve-variants`, an Apache `<Location>`, `<Directory>` or
+  `.htaccess` (or an nginx `location`) with `AgentOptimize off` previously
+  still got Markdown answers. Such a path now stores nothing and serves no
+  Markdown or cached page, and its HTML has no `Vary: Accept`.
+- **Apache and IIS requests no longer wait for the HTML cache's periodic
+  work.** With the HTML cache in a serving mode, the periodic purge poll,
+  statistics and circuit-breaker checks read and write the site's
+  purge-epoch file and the breaker record. They ran on whichever request
+  found them due, so on a slow disk that request could wait seconds for the
+  file lock and flush. They now run on a background thread in each server
+  process, as on nginx.
+- Responses fetched with `UseNativeFetcher on` now have the same body size
+  limit as the default fetcher; a response over the limit fails the fetch.
+- **The IIS installer no longer hides an IISpeed configuration.** On a server
+  moving from IISpeed, the installer seeded a default `pagespeed.config` at the
+  server level and in the default web root, and because `pagespeed.config` is
+  read before `iiswebspeed.config` the sites silently ran with default settings.
+  The installer now skips the server-level default when an IISpeed server-level
+  file is present (under `%ProgramData%\We-Amp\IISWebSpeed\`, or an
+  `iiswebspeed.config` under `%ProgramData%\We-Amp\PageSpeed\`), and skips the
+  web-root default on such a server or when the default web root holds an
+  `iiswebspeed.config`. A server that already installed an affected version
+  keeps the seeded files: remove them to let the IISpeed files apply again.
+- Responses fetched with `UseNativeFetcher on` now have the same total
+  response-header size limit as the default fetcher; a response whose headers
+  are over the limit fails the fetch.
+- **The `BlockingRewriteKey` help text names the right header.** It said
+  `X-PSA-Pagespeed-Blocking-Rewrite`; it now says `X-PSA-Blocking-Rewrite`, the
+  request header the server actually reads. Server behaviour is unchanged.
+- **Apache prefork stops and restarts no longer risk a rare child crash or
+  hang with the HTML cache on.** The thread that writes the HTML cache
+  decision log could take the server's stop signal and run the child's exit
+  while a request was still running. It now blocks signals, like every other
+  thread the module starts.
+- **nginx fetches remote bot-signature key directories only from worker
+  processes.** With Web Bot Auth or RSL key-directory warming on and a
+  `proxy_cache_path` configured, nginx's cache manager and cache loader
+  processes also started a key-directory warmer and fetched the remote key
+  directory on its refresh schedule, though they serve no requests. Only the
+  worker processes start the warmer now, so there are fewer outbound fetches.
+- **Pages with one very large inline script, style, comment or attribute
+  are no longer served cut off.** When a single token in an HTML page
+  (for example an inline script or a `data:` URI) grew past 10 MB, the
+  rest of the page was dropped and closing tags were added after the first
+  10 MB. The page is now served whole: from that token on it is passed
+  through unchanged and unoptimized.
+- **Stylesheets imported into a cascade layer are no longer lost.** With
+  `inline_import_to_link` or `flatten_css_imports` enabled, an
+  `@import url(...) layer;` was turned into a `<link media="layer">` or
+  flattened under a "layer" media query, so its rules never applied. Such
+  imports, and imports with a `supports()` condition, are now left as they
+  are.
+- **`inline_css` no longer turns on disabled stylesheets.** A
+  `<link rel="stylesheet" disabled>`, such as a theme or dark-mode sheet a
+  script enables later, was inlined into a `<style>` element, which has no
+  disabled state, so its rules always applied. Such links are now left as
+  they are.
+- **End tags are no longer appended after passed-through HTML.** With
+  `MaxHtmlParseBytes` set, a page that the parser passed through unparsed
+  after the limit (one token over 10 MB, or an end tag that browsers read as
+  the end of a `noscript`, `noembed` or `noframes` element) got extra end
+  tags written after its own. Such a page is now served with its exact bytes.
+- **JavaScript module entry points no longer run twice.** `rewrite_javascript`
+  and `extend_cache` renamed the `src` of `<script type="module">`. Browsers
+  key modules by URL, so when a lazily loaded chunk imported the entry under
+  its original name, the browser fetched and ran it a second time: apps built
+  with Vite, Rollup and similar bundlers mounted twice and split their state.
+  `rewrite_javascript` and `extend_cache` no longer rename external module
+  scripts; inline modules are still minified. A page's own
+  `<link rel=modulepreload>` for such a module is now kept: it was removed
+  only because the module's URL changed, and the `Link: rel=modulepreload`
+  hint that `hint_preload_subresources` sends now names the original URL.
+- **`combine_javascript` no longer drops script attributes that matter.** A
+  combined script was written as a bare `<script>`, so `nomodule` was lost
+  (legacy bundles then ran in modern browsers as well), and `crossorigin`,
+  `nonce` and most `data-*` attributes vanished from the page, breaking widgets
+  and analytics that read their configuration from
+  `document.currentScript.dataset`. A script carrying one of these is now
+  left alone and is not combined with its neighbours. Attributes such as
+  `id`, `class`, `language` and `fetchpriority`, which content management
+  systems put on nearly every script, do not prevent combining.
+- **Compressed responses that end early are no longer cached as complete.** A
+  gzip or deflate response from the origin that stops before the end of its
+  compressed data, or without its gzip trailer, is no longer cached or
+  optimized as if it were whole; it is passed on without being optimized. A
+  gzip response made of several concatenated members is passed on
+  unoptimized too, instead of being cut to its first member.
+- **Responses that cannot be decompressed or recorded are not retried on
+  every request.** When in-place optimization cannot record a response from
+  the origin, for example a gzip or deflate body that is corrupt or ends
+  early, it now remembers that for the failed-fetch retry window (5 minutes
+  by default) instead of trying again, and logging a warning, on every
+  request.
+- **Admin console: the connections finding names the right cause, the Statistics header stays in view, and Savings lists images over the resolution limit.**
+  The "Optimizer connections" finding now points at the management API
+  clients instead of dropped notifications or a limit to raise. The
+  Statistics page header stays under the top bar while you scroll (wide
+  screens). The Savings page lists images over `ImageResolutionLimitBytes`
+  as their own reason. Chart grid lines are dotted in forced-colours mode and
+  keep their weight when you zoom the browser. The console's version stamp
+  always reads `vX.Y.Z` (or `vX.Y.Z-N-gSHA` between releases); it could show
+  `module-vX.Y.Z`.
+- **HTML cache decision-log lines are no longer dropped for some paths.** A
+  path holding an encoded byte (`%`) is now logged up to that byte, as a path
+  with parameters already was, instead of its line being dropped and counted
+  in `daemon_html_log_dropped`. A long line, such as one for a long path
+  outside ASCII, is no longer dropped either.
+- **The console's Rule packs page shows signed packs as verified again.** A
+  rule pack that passed signature verification showed as not verified, with
+  no `key_id` in the admin view's JSON. It now shows "Verified with key ..."
+  with its key id. Verification itself was not affected.
+- **A very large inline script or style is no longer moved or removed apart
+  from its text.** On a page where one inline script or style passes 10 MB,
+  filters that remove or move such elements could separate the tag from
+  its content, so that content showed as page text. A style is now served
+  exactly as it came in, with the rest of the page. A script is kept with
+  its text, and with defer_javascript it is still deferred, so it runs in
+  page order after the scripts before it.
+- **`rewrite_domains` moves module preload hints along with module scripts.**
+  With `MapRewriteDomain`, `<script type="module" src>` moved to the mapped
+  host while its `<link rel="modulepreload">` stayed on the original host, so
+  the browser fetched the module twice and the preload was wasted. A
+  `rel="modulepreload"` link now gets the same host as the module script,
+  and stays put when the script does (`integrity=`, an unmapped domain).
+  `rel="preload"` links and plain hyperlinks are unchanged.
+- **IIS refuses a `ModPagespeedDaemonHtmlCachePolicy:` line.** On IIS such a
+  line was read as a match line, so the rule it was meant to be was missing
+  without a refusal. It is now refused, like the unprefixed
+  `DaemonHtmlCachePolicy:` form.
+- **`pagespeed-doctor` reads rules inside an Apache `<Macro>`.** A
+  `DaemonHtmlCachePolicy` rule inside a `<Macro>` is no longer reported as
+  refused.
+- **Every HTML cache fall-through is counted.** In `serve-cached-html`,
+  `daemon_html_fallthrough_<reason>` now also counts the optimizer library's
+  reasons for not answering a lookup of the stored page from the cache,
+  Markdown requests that fall back to the page included (for example
+  `absent`, `stale`, `cookie_request`), and `other` for a reason with no
+  counter of its own.
+- **IIS: a lost optimized copy is written again.** When the optimized copy of
+  a resource was lost from the cache, clients that take the optimized copy
+  without compression were served the original bytes until the stored
+  original expired. IIS now asks the optimizer to write the copy again, as
+  Apache and nginx do.
+- **Envoy filter: HTML responses with trailers could be sent with an empty
+  body.** An HTML response from the origin that ended with trailers reached
+  the client without its body. It is now rewritten and sent in full, with
+  its trailers after the body.
+- **An HTML cache breaker re-arm now reports its real outcome.** An automated
+  re-arm (`/pagespeed_admin/html_cache_breaker?rearm=...`) that arrived just
+  after a trip could report success without taking effect, leaving the HTML
+  cache off. It now answers `refused` with the trip to name, or re-arms when
+  it names that trip. If that trip cannot be saved yet, the re-arm answers
+  `failed` (`"success": false`), so a script knows to retry.
+- **Savings figures no longer count HEAD requests on nginx and Apache.** A
+  HEAD answered from the optimizer's cache was recorded as a hit with the full
+  body size, although no body was sent, so monitoring probes and link checkers
+  inflated the delivered-savings totals. Only responses that send the body
+  count now, as on IIS. HEAD requests still count as served requests.
+- **Update the bundled Cyclone cache.** Fixes a rare data race when copying
+  cached entries into memory, and opening a cache volume that does not exist
+  yet without a size no longer leaves an empty file in its place.
+- **A cached copy is never served when the freshness check could not confirm
+  it may be.**
+- **IIS: fixed a rare worker-process crash while a rewritten HTML response was
+  being sent.** Update recommended for IIS.
+- **Envoy filter: responses that end with trailers are now optimized in
+  place, and responses to HEAD requests are no longer rewritten.** A
+  cacheable resource whose response ended with trailers was never stored
+  for in-place optimization. An HTML response to a HEAD request is now
+  passed through unchanged.
+- **In-place optimization in Envoy no longer stops recording resources after
+  the origin answers some resource URLs with an HTML page.**
+- **Envoy filter: fix a rare crash at Envoy shutdown.** PageSpeed's
+  background work now stops in step with Envoy's own shutdown.
+- **Envoy filter: the `circuit_breaker` setting for resource fetching now
+  takes effect.** Before this release it was accepted but had no effect.
+
+### Upgrade Notes
+
+- **HTTPS origins need a certificate with a Subject Alternative Name (Linux).**
+  The bundled curl 8.24.0 no longer falls back to the subject Common Name when
+  it checks the host name. This affects origin and proxy-origin HTTPS fetches
+  by the curl fetcher on Linux for Apache, Envoy and nginx; Windows uses
+  Schannel and is unaffected. The host name is still checked with
+  `allow_self_signed`, so a self-signed or internal certificate without a
+  Subject Alternative Name now fails. Reissue such certificates with a Subject
+  Alternative Name that lists the host name.
+- **IIS: a refused cache purge is now answered `403`.** When `PurgeMethod` is
+  set and the access rules refuse a request with that method, the module now
+  answers it with `403` instead of passing it on to the site. If the site's own
+  application uses a request method with the same name, set `PurgeMethod` to a
+  different name.
+- **Apache and IIS: the HTML cache now checks the circuit breaker the way
+  nginx does.** A request is not answered from the HTML cache while the
+  breaker record cannot be read without waiting; it goes to the origin
+  instead. After a breaker re-arm, the first request in a server process
+  that finds it waits at most 250 ms for the background check to adopt the
+  re-arm; requests that find it while that check runs do not wait. If the
+  check cannot adopt it (for example, the purge-epoch file cannot be read),
+  the first such request of the next breaker interval waits again, so the
+  wait is at most 250 ms per breaker interval (5 seconds at most) in each
+  process. A request that is not adopted in time goes to the origin.
+- **IIS behind a TLS-terminating proxy: set `RespectXForwardedProto on`.**
+  IIS used to apply `X-Forwarded-Proto` whatever `RespectXForwardedProto`
+  said. A site behind a proxy that terminates TLS and sends
+  `X-Forwarded-Proto: https` now needs `pagespeed RespectXForwardedProto on`
+  in its `pagespeed.config` (or the machine-wide one) for the module to keep
+  treating its pages as https. Without it, the module uses the scheme of the
+  connection from the proxy. If the proxy reaches IIS on a port other than the
+  default for that connection (80 for http, 443 for https), that port now
+  stays in the URL the module works with. Either bind the site to the default
+  port for that connection behind the proxy, or map the public address onto
+  the back-end one and fetch the back-end address from the server itself,
+  for example for a site on port 8080:
+  `pagespeed MapRewriteDomain https://www.example.com https://www.example.com:8080`
+  and
+  `pagespeed MapOriginDomain http://localhost:8080 https://www.example.com:8080`.
+  Rewritten resource URLs then name the public address.
+- **With an optimizer library that publishes C API 1.18,
+  `DaemonHtmlCache serve-cached-html` with `DaemonHtmlCacheServeScope agents`
+  answers agents a stored page past a shorter origin lifetime, up to
+  `DaemonHtmlCacheMaxAge`.** A stored page past its lifetime is also removed
+  when its origin now answers with something the cache would not store, or
+  with a redirect or a 4xx other than 429. Removal on these answers applies
+  only while `DaemonHtmlCacheGrace` is not 0. On IIS the same applies to
+  Markdown copies under `serve-variants` too. Other modes are unchanged. Set
+  `DaemonHtmlCacheGrace 0` to keep the earlier behaviour. With an older
+  library nothing changes.
+- **IIS: `FetchHttps` now reads like on Apache and nginx.** HTTPS resources are
+  fetched only when the value includes `enable` (the default). A value with
+  only certificate keywords, such as `FetchHttps allow_self_signed`, now turns
+  HTTPS fetching off; write `FetchHttps enable,allow_self_signed`. With
+  `allow_self_signed` or `allow_unknown_certificate_authority`, the origin's
+  certificate must still name the host in the fetched URL. For a `localhost`
+  URL the module connects to `127.0.0.1` (and, if that fails, to `::1`), so
+  the certificate must list that address.
+  `allow_certificate_not_yet_valid` is not supported on IIS; it is ignored
+  with a warning in the log.
+- **Envoy: if your filter configuration has a `circuit_breaker` block, it
+  now takes effect.** The breaker is off when the block is absent; a block
+  without `enabled` turns it on. One breaker covers all origins: after
+  `failure_threshold` consecutive failed fetches of resources to optimize
+  (default 5), from any origin, PageSpeed stops those fetches on every site
+  this Envoy serves, until test fetches succeed `success_threshold` times
+  (default 2) after `timeout_ms` (default 30000). Server errors and failed
+  fetches count as failures; 4xx responses do not. While it is open,
+  resources that need a new fetch are left unoptimized; optimized resource
+  URLs that were already handed out are still served, and HTML and proxied
+  requests are not affected. PageSpeed's admin and health replies carry an
+  `X-PageSpeed-Degraded` header meanwhile, and the breaker logs each change
+  of its state, not each fetch. Remove the block, or set `enabled: false`,
+  to keep the previous behaviour.
+
 ## [2.12.0] - 2026-12-11
 
 ### Security

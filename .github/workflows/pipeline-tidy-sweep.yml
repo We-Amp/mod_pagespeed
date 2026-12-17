@@ -195,7 +195,7 @@ jobs:
               COMPDB_TARGETS=(//pagespeed/... //net/...)
               DEFAULT_PATHS="pagespeed/ net/"
               if [ "${TESTS}" = "true" ]; then
-                COMPDB_TARGETS+=(//test/pagespeed/kernel/... //test/net/... //test/pagespeed/opt/... //test/pagespeed/system/... //test/pagespeed/apache/... //test/pagespeed/nginx/...)
+                COMPDB_TARGETS+=(//test/pagespeed/kernel/... //test/net/... //test/pagespeed/opt/... //test/pagespeed/system/... //test/pagespeed/automatic/... //test/pagespeed/apache/... //test/pagespeed/nginx/...)
                 DEFAULT_PATHS="pagespeed/ net/ test/"
               fi
               python3 tools/gen_compilation_database.py -- "${COMPDB_TARGETS[@]}" || {

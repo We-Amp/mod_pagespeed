@@ -249,6 +249,8 @@ jobs:
         run: tools/ci/test_failing_targets.sh
       - name: Nightly red report
         run: tools/ci/test_nightly_red_report.sh
+      - name: Findings issue body size cap
+        run: tools/ci/test_post_findings_issue.sh
       - name: Rehearsal full-tier gate
         run: tools/ci/test_rehearsal_fulltier_gate.sh
       - name: Post-merge tests never reuse cached results

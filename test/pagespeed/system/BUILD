@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 load(
     "//bazel:pagespeed_test.bzl",
     "pagespeed_cc_test",
@@ -187,6 +187,24 @@ pagespeed_cc_test(
     deps = [
         "//test/net/instaweb/rewriter:test_base",
         "//test/pagespeed/system:test_base_core",
+    ],
+)
+
+# The circuit-breaker fetcher wrapper: what it passes through to the fetcher
+# it wraps (shutdown, timeout, HTTPS support), and its open/half-open/closed
+# cycle.
+pagespeed_cc_test(
+    name = "circuit_breaker_fetcher_test",
+    srcs = ["circuit_breaker_fetcher_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/opt/http",
+        "//pagespeed/system:circuit_breaker",
+        "//pagespeed/system:circuit_breaker_fetcher",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 
@@ -855,6 +873,7 @@ pagespeed_cc_test(
         "injected_verdict_daemon_abi.h",
         "recording_daemon_abi.h",
     ],
+    data = ["//test/system/daemon_html:policy_rule_vectors.json"],
     shard_count = 1,
     deps = [
         "//net/instaweb/rewriter",
@@ -878,6 +897,36 @@ pagespeed_cc_test(
         "//net/instaweb/rewriter",
         "//pagespeed/system:daemon_html_serve_gaps",
         "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# DaemonHtmlCachePolicy: the line grammar, the stored form, matching, the
+# canonical-path check, the startup note, the shared vectors and the
+# matcher's cost.
+pagespeed_cc_test(
+    name = "daemon_html_path_rules_test",
+    srcs = ["daemon_html_path_rules_test.cc"],
+    data = ["//test/system/daemon_html:policy_rule_vectors.json"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:daemon_html_path_rules",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+        "@jsoncpp",
+    ],
+)
+
+# The DaemonHtmlCachePolicy fuzz harness over its checked-in seeds: the
+# sanitizer-less floor that runs with the unit tests.
+cc_test(
+    name = "daemon_html_path_rules_fuzz_replay_test",
+    srcs = ["//pagespeed/system:daemon_html_path_rules_fuzz.cc"],
+    args = ["$(locations //tools/path-rules-corpus:seeds)"],
+    data = ["//tools/path-rules-corpus:seeds"],
+    linkstatic = True,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:daemon_html_path_rules",
     ],
 )
 
@@ -1213,6 +1262,18 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         "//pagespeed/system:optimization_thread_policy",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# FetchHttps keyword parsing shared by every fetcher, IIS included.
+pagespeed_cc_test(
+    name = "https_fetch_options_test",
+    srcs = ["https_fetch_options_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:https_fetch_options",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )

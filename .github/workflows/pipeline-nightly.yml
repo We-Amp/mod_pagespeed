@@ -1783,7 +1783,22 @@ jobs:
           { echo "dev:x:$(id -u):$(id -g)::/tmp/ci-home:/bin/bash"
             docker run --rm --entrypoint cat "${DOCKER_IMAGE}" /etc/passwd; } > "${RUNNER_TEMP}/ci-passwd"
           docker rm -f "${CTR}" >/dev/null 2>&1 || true
-          docker run -d --init --name "${CTR}" "${EXTRA[@]}" \
+          # The IPv6 fetcher smoke needs the loopback ::1 and two host names
+          # that /etc/hosts cannot be edited for as a non-root user. A host
+          # with IPv6 disabled refuses the sysctls: the container then runs
+          # without them and that smoke is allowed to skip.
+          V6ARGS=(--add-host v6only.test:::1 --add-host dual.test:127.0.0.1)
+          if docker run --rm --entrypoint true \
+              --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+              --sysctl net.ipv6.conf.lo.disable_ipv6=0 \
+              "${DOCKER_IMAGE}" >/dev/null 2>&1; then
+            V6ARGS+=(--sysctl net.ipv6.conf.all.disable_ipv6=0
+                     --sysctl net.ipv6.conf.lo.disable_ipv6=0)
+          else
+            echo "::notice::this host cannot enable IPv6 in the container: the IPv6 fetcher smoke may skip"
+            echo "NATIVE_IPV6_SMOKE_ALLOW_SKIP=1" >> "${GITHUB_ENV}"
+          fi
+          docker run -d --init --name "${CTR}" "${EXTRA[@]}" "${V6ARGS[@]}" \
             ${SLOT_CPUS:+--cpus="${SLOT_CPUS}"} \
             --memory="${RAM_GB}g" --memory-swap="${RAM_GB}g" \
             --user "$(id -u):$(id -g)" \
@@ -1825,6 +1840,36 @@ jobs:
           export PROTOCOLS="${PROTOCOLS_INPUT:---http1.1 --http2}"
           echo "protocols: ${PROTOCOLS}"
           bash test/system/nginx/protocol_proxy_ipro_race_smoke.sh
+          EOS
+
+      # Failed-reload factory handling and the native fetcher over IPv6.
+      # A missing prerequisite is red, not silently green, except the IPv6
+      # smoke on a host that cannot enable IPv6 in a container. They run even
+      # when the race smoke failed, but not when the job was cancelled.
+      - name: Run the failed-reload smoke
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          export WORKSPACE=/workspace
+          export MODULE=/workspace/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+          export NGINX_BINARY=/usr/local/src/nginx/objs/nginx
+          export SMOKE_DIR="${RUNNER_TEMP}/protocol-race-logs/failed-reload"
+          mkdir -p "${SMOKE_DIR}"
+          bash test/system/nginx/failed_reload_factory_smoke.sh
+          EOS
+
+      - name: Run the native fetcher IPv6 smoke
+        if: ${{ !cancelled() && env.CTR != '' }}
+        run: |
+          docker exec -i -e NATIVE_IPV6_SMOKE_ALLOW_SKIP "${CTR}" bash -s <<'EOS'
+          set -euo pipefail
+          export WORKSPACE=/workspace
+          export MODULE=/workspace/bazel-bin/pagespeed/nginx/ngx_pagespeed_module.so
+          export NGINX_BINARY=/usr/local/src/nginx/objs/nginx
+          export D="${RUNNER_TEMP}/protocol-race-logs/native-ipv6"
+          mkdir -p "${D}"
+          bash test/system/nginx/native_fetcher_ipv6_smoke.sh
           EOS
 
       - name: Collect the error logs
@@ -2197,7 +2242,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (css-fuzz-corpus)
@@ -2473,7 +2518,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (html-fuzz-corpus)
@@ -2631,7 +2676,7 @@ jobs:
   fuzz-packs:
     permissions:
       contents: read
-    name: Pack loader + filter fuzz (libFuzzer)
+    name: Pack loader + filter + path rules fuzz (libFuzzer)
     needs: nightly-vendor
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]'))) && 'ubuntu-24.04' || 'fleet-heavy' }}
@@ -2732,10 +2777,12 @@ jobs:
           set -euo pipefail
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           mkdir -p "${RUNNER_TEMP}/pack-fuzz-bin"
           cp bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_replay"
           cp bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay"
+          cp bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay"
           EOS
 
       - name: Build the libFuzzer binaries
@@ -2743,22 +2790,26 @@ jobs:
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
           # Each harness reads only its own define, so one invocation builds
-          # both; the defines rewrite the same output paths as the replay build.
+          # all three; the defines rewrite the same output paths as the
+          # replay build.
           bazel build ${BZL_FLAGS} --config=clang-asan -c opt \
             --copt=-DPACK_LOADER_LIBFUZZER \
             --copt=-DRULE_PACK_FILTER_LIBFUZZER \
+            --copt=-DDAEMON_HTML_PATH_RULES_LIBFUZZER \
             --copt=-fsanitize=fuzzer-no-link \
             --linkopt=-fsanitize=fuzzer \
             //pagespeed/kernel/packs:pack_loader_fuzz \
-            //pagespeed/kernel/packs:rule_pack_filter_fuzz
+            //pagespeed/kernel/packs:rule_pack_filter_fuzz \
+            //pagespeed/system:daemon_html_path_rules_fuzz
           cp -f bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf"
           cp -f bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_lf"
+          cp -f bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf"
           EOS
 
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (pack-fuzz-corpus)
@@ -2775,15 +2826,24 @@ jobs:
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
           restore-keys: pack-filter-fuzz-corpus-v1-
 
+      - name: Restore the persisted corpus (path-rules-fuzz-corpus)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
+          restore-keys: path-rules-fuzz-corpus-v1-
+
       - name: Seed the corpora from the checked-in seeds
         run: |
           docker exec -i -e BZL_FLAGS "${CTR}" bash -s <<'EOS'
           set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-corpus" \
+            "${RUNNER_TEMP}/path-rules-fuzz-corpus"
           # Plain files. -n: never overwrite what the persisted cache grew.
           cp -n tools/pack-loader-corpus/seeds/* "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json "${RUNNER_TEMP}/pack-fuzz-corpus"/
           cp -n tools/rule-pack-filter-corpus/seeds/* "${RUNNER_TEMP}/pack-filter-fuzz-corpus"/
+          cp -n tools/path-rules-corpus/seeds/* "${RUNNER_TEMP}/path-rules-fuzz-corpus"/
           EOS
 
       - name: Run the seed replay (ASan regression floor)
@@ -2797,15 +2857,18 @@ jobs:
           LOADER_RC=$?
           "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" tools/path-rules-corpus/seeds/*
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "REPLAY_RC=$?" >> "$GITHUB_ENV"
 
-      - name: Run libFuzzer (bounded budget, loader then filter)
+      - name: Run libFuzzer (bounded budget, loader, filter, then path rules)
         run: |
           set +e
           docker exec -i -e FUZZ_SECONDS "${CTR}" bash -s <<'EOS'
-          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes"
+          mkdir -p "${RUNNER_TEMP}/pack-fuzz-crashes" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
+            "${RUNNER_TEMP}/path-rules-fuzz-crashes"
           export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
           export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
           bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/pack_loader_fuzz_lf" "${RUNNER_TEMP}/pack-fuzz-corpus" \
@@ -2822,7 +2885,14 @@ jobs:
             -artifact_prefix="${RUNNER_TEMP}/pack-filter-fuzz-crashes/" \
             -print_final_stats=1
           FILTER_RC=$?
-          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC ))
+          bash tools/ci/fuzz-evidence.sh quiet "${RUNNER_TEMP}/pack-fuzz-logs/fuzz.log" -- "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_lf" "${RUNNER_TEMP}/path-rules-fuzz-corpus" \
+            -max_total_time="${FUZZ_SECONDS}" \
+            -max_len=8192 \
+            -rss_limit_mb=4096 \
+            -artifact_prefix="${RUNNER_TEMP}/path-rules-fuzz-crashes/" \
+            -print_final_stats=1
+          RULES_RC=$?
+          exit $(( LOADER_RC != 0 ? LOADER_RC : FILTER_RC != 0 ? FILTER_RC : RULES_RC ))
           EOS
           echo "FUZZ_RC=$?" >> "$GITHUB_ENV"
 
@@ -2853,10 +2923,17 @@ jobs:
           chmod +x "$W"
           bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/pack-filter-fuzz-corpus" "${RUNNER_TEMP}/pack-filter-fuzz-crashes" \
             "${RUNNER_TEMP}/pack-fuzz-bin/rule_pack_filter_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" || rc=1
+          W="${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay"
+          S="$(find /workspace/tools/path-rules-corpus/seeds -type f | sort | head -1)"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_fuzz_replay" "$S" > "$W"
+          chmod +x "$W"
+          bash tools/ci/scrub-fuzz-corpus.sh "${RUNNER_TEMP}/path-rules-fuzz-corpus" "${RUNNER_TEMP}/path-rules-fuzz-crashes" \
+            "${RUNNER_TEMP}/pack-fuzz-bin/path_rules_scrub_replay" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" || rc=1
           exit "$rc"
           EOS
           echo "SCRUB_RC=$?" >> "$GITHUB_ENV"
-          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" 2>/dev/null | grep -c '^corpus-fail ')"
+          n="$(cat "${RUNNER_TEMP}/pack-fuzz-logs/scrub-loader.log" "${RUNNER_TEMP}/pack-fuzz-logs/scrub-filter.log" \
+            "${RUNNER_TEMP}/pack-fuzz-logs/scrub-rules.log" 2>/dev/null | grep -c '^corpus-fail ')"
           echo "SCRUB_REMOVED=${n:-0}" >> "$GITHUB_ENV"
 
       - name: Gate and write the findings
@@ -2881,8 +2958,9 @@ jobs:
               echo
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:pack_loader_fuzz -- <crash-file>'
               echo '    bazel run --config=clang-asan -c opt //pagespeed/kernel/packs:rule_pack_filter_fuzz -- <crash-file>'
+              echo '    bazel run --config=clang-asan -c opt //pagespeed/system:daemon_html_path_rules_fuzz -- <crash-file>'
               echo
-              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/.)'
+              echo '(Loader crashes are under pack-fuzz-crashes/, filter crashes under pack-filter-fuzz-crashes/, path rule crashes under path-rules-fuzz-crashes/.)'
             } >> "$F"
           fi
           if [ "${SCRUB_REMOVED:-0}" != "0" ]; then
@@ -2910,7 +2988,7 @@ jobs:
         run: |
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/packs-fuzz-evidence/nightly-packs-fuzz-evidence.tar.age" \
-            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes pack-fuzz-logs
+            "${RUNNER_TEMP}" pack-fuzz-crashes pack-filter-fuzz-crashes path-rules-fuzz-crashes pack-fuzz-logs
 
       # A refused upload (artifact storage full) must not add a failure of
       # its own.
@@ -2940,6 +3018,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/pack-filter-fuzz-corpus
           key: pack-filter-fuzz-corpus-v1-${{ github.run_id }}
+
+      - name: Persist the corpus (path-rules-fuzz-corpus)
+        if: always() && env.LANE_RAN == '1' && env.SCRUB_RC == '0'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/path-rules-fuzz-corpus
+          key: path-rules-fuzz-corpus-v1-${{ github.run_id }}
 
       - name: Remove the build container
         if: always()
@@ -3095,7 +3180,7 @@ jobs:
       # age encrypts the evidence before upload (see "Encrypt the evidence").
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus
@@ -3291,7 +3376,7 @@ jobs:
       # age encrypts the evidence before upload (see "Encrypt the evidence").
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       # The four harness builds, as in fuzz-url. The modes are defines on the
@@ -3550,7 +3635,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (js-fuzz-corpus)

@@ -323,7 +323,10 @@ pagespeed_cc_test(
     srcs = ["iis_async_url_fetcher_test.cc"],
     target_compatible_with = ["@platforms//os:windows"],
     deps = [
+        "//net/instaweb/http",
         "//pagespeed/iis:iis_module",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/thread:win_thread",
     ],
 )
 
@@ -580,6 +583,19 @@ pagespeed_cc_test(
     ],
 )
 
+# The IIS port holds the HTML rewriter off the shared response headers until
+# it has copied them into IIS (#430). Reads the port source as data, so it
+# builds and runs on every platform.
+pagespeed_cc_test(
+    name = "iis_html_worker_hold_pin_test",
+    srcs = ["iis_html_worker_hold_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # The stage the module takes up a request at: after IIS authentication and
 # authorization, so nothing is served before IIS has admitted the request.
 # Reads the port source as data, so it builds and runs on every platform.
@@ -662,6 +678,20 @@ pagespeed_cc_test(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
         "//pagespeed/system:daemon_serve_arm",
+    ],
+)
+
+# The worker notifications the in-place serve sends: the origin-refreshed
+# sentinel on an age-expired fall-through, before the re-record, and the
+# fallback re-notify after a served fallback hit, on no other outcome. Reads
+# the port source as data, so it builds and runs on every platform.
+pagespeed_cc_test(
+    name = "iis_daemon_serve_notify_pin_test",
+    srcs = ["iis_daemon_serve_notify_pin_test.cc"],
+    data = ["//pagespeed/iis:iis_module_srcs"],
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base_core",
+        "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
 

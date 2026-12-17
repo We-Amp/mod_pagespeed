@@ -160,5 +160,55 @@ TEST(NgxDaemonHtmlFrontControllerPinTest, AgentOptimizeReadPerLocation) {
   EXPECT_EQ(GoogleString::npos, start.find("facts.agent_optimize="));
 }
 
+// DaemonHtmlCachePolicy: the server block's merge says when its rules
+// replace the http block's, before the options are merged, and the rule
+// that matched reaches the access log as $pagespeed_html_cache_rule.
+TEST(NgxDaemonHtmlFrontControllerPinTest, PolicyMergeNoteAndRuleVariable) {
+  const GoogleString src = ReadStripped();
+  const GoogleString merge =
+      Body(src, "char*ps_merge_srv_conf(ngx_conf_t*cf,void*parent,void*child)");
+  ASSERT_FALSE(merge.empty());
+  const size_t note = merge.find("DaemonHtmlPolicyMergeNote(");
+  const size_t options =
+      merge.find("ps_merge_options(parent_cfg_s->options,&cfg_s->options);");
+  ASSERT_NE(GoogleString::npos, note);
+  ASSERT_NE(GoogleString::npos, options);
+  EXPECT_LT(note, options);
+  EXPECT_NE(GoogleString::npos, merge.find("\"thehttpblock\",&note,&warning)"));
+  EXPECT_NE(GoogleString::npos,
+            merge.find("warning?NGX_LOG_WARN:NGX_LOG_INFO"));
+
+  EXPECT_NE(GoogleString::npos,
+            src.find("ngx_string(\"pagespeed_html_cache_rule\")"));
+  EXPECT_NE(GoogleString::npos, src.find("html_cache_rule_var->get_handler="
+                                         "ps_html_cache_rule_variable;"));
+  // Two ports override NoteHtmlCacheRule, so each is found inside its class.
+  // The serve port writes the request's slot itself.
+  const char kNoteRule[] =
+      "voidNoteHtmlCacheRule(constGoogleString&rule)override";
+  const GoogleString serve_port =
+      Body(src, "classNgxDaemonHtmlServePort:publicDaemonHtmlPort");
+  ASSERT_FALSE(serve_port.empty());
+  EXPECT_NE(GoogleString::npos,
+            Body(serve_port, kNoteRule).find("slot->html_cache_rule=rule;"));
+
+  // The store port forwards to note_rule, which the recording's start sets
+  // to write the same slot.
+  const GoogleString store_port =
+      Body(src, "classNgxDaemonHtmlStorePort:publicDaemonHtmlPort");
+  ASSERT_FALSE(store_port.empty());
+  EXPECT_NE(GoogleString::npos,
+            Body(store_port, kNoteRule).find("if(note_rule)note_rule(rule);"));
+  const GoogleString start =
+      Body(src,
+           "std::unique_ptr<DaemonHtmlRecording>ps_start_daemon_html_"
+           "recording(");
+  ASSERT_FALSE(start.empty());
+  EXPECT_NE(
+      GoogleString::npos,
+      Body(start, "state->store_port.note_rule=[r](constGoogleString&rule)")
+          .find("slot->html_cache_rule=rule;"));
+}
+
 }  // namespace
 }  // namespace net_instaweb
