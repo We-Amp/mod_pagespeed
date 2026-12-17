@@ -5,7 +5,14 @@
 
 #include <algorithm>
 #include <map>
+#include <memory>
 
+#include "pagespeed/kernel/base/statistics.h"
+#include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/util/platform.h"
+#include "pagespeed/kernel/util/simple_stats.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -324,6 +331,102 @@ TEST(IisVaryWithAcceptTest, AnExistingAcceptTokenIsKept) {
   EXPECT_EQ("Accept-Encoding, Accept", IisVaryWithAccept("Accept-Encoding"));
   // "*" already varies on everything.
   EXPECT_EQ("*", IisVaryWithAccept("*"));
+}
+
+// ---- the HTML cache latency sample at the final-view registration's send
+
+class IisDaemonHtmlLatencyTest : public testing::Test {
+ protected:
+  IisDaemonHtmlLatencyTest()
+      : threads_(Platform::CreateThreadSystem()), stats_(threads_.get()) {
+    for (const char* name : {kDaemonHtmlAgentClassC1, kDaemonHtmlAgentClassC3,
+                             kDaemonHtmlAgentClassC4}) {
+      stats_.AddVariable(name);
+    }
+    for (const char* const* name = kDaemonHtmlLatencyHistogramNames;
+         *name != nullptr; ++name) {
+      stats_.AddHistogram(*name);
+    }
+    counters_ = std::make_unique<DaemonHtmlAgentClassCounters>(&stats_);
+    histograms_ = std::make_unique<DaemonHtmlLatencyHistograms>(&stats_);
+  }
+
+  double Samples(const char* name) {
+    return stats_.GetHistogram(name)->Count();
+  }
+
+  double AllSamples() {
+    double total = 0;
+    for (const char* const* name = kDaemonHtmlLatencyHistogramNames;
+         *name != nullptr; ++name) {
+      total += Samples(*name);
+    }
+    return total;
+  }
+
+  // A request as the context's creation leaves it for a site whose HTML
+  // cache engine reads the class: classified, its start stamped.
+  void Created(const char* user_agent) {
+    slot_.StampLatencyStart(DaemonHtmlLatencyNowUs() - 100);
+    slot_.Resolve(user_agent, DaemonHtmlAgentSignature::kNone);
+  }
+
+  bool AtSend(bool main_request, bool more_data, bool connected) {
+    return IisRecordDaemonHtmlLatencyAtSend(&slot_, histograms_.get(),
+                                            main_request, more_data, connected);
+  }
+
+  std::unique_ptr<ThreadSystem> threads_;
+  SimpleStats stats_;
+  std::unique_ptr<DaemonHtmlAgentClassCounters> counters_;
+  std::unique_ptr<DaemonHtmlLatencyHistograms> histograms_;
+  DaemonHtmlAgentClassSlot slot_;
+};
+
+// An HTML page never looked up: sampled once, at the send that ends it,
+// under the outcome kept (kUncached by default), as the counters counted it.
+TEST_F(IisDaemonHtmlLatencyTest, ThePageIsSampledAtItsLastSend) {
+  Created("Mozilla/5.0");
+  slot_.CountOnce(counters_.get());
+  EXPECT_FALSE(AtSend(true, /*more_data=*/true, true));
+  EXPECT_EQ(0, AllSamples());
+  EXPECT_TRUE(AtSend(true, false, true));
+  EXPECT_FALSE(AtSend(true, false, true));
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyUncachedUs));
+  EXPECT_EQ(1, AllSamples());
+}
+
+TEST_F(IisDaemonHtmlLatencyTest, AMarkdownAnswerIsSampledUnderItsOwnRow) {
+  Created("Mozilla/5.0 (compatible; GPTBot/1.2)");
+  slot_.CountOnce(counters_.get());
+  slot_.set_latency_outcome(DaemonHtmlLatencyOutcome::kMarkdownServed);
+  EXPECT_TRUE(AtSend(true, false, true));
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyMarkdownServedUs));
+  EXPECT_EQ(1, AllSamples());
+}
+
+// A child request's send (it finds its parent's context), a client that went
+// away, a response the counters did not count, or a request with no start
+// (no engine reads the class) samples nothing.
+TEST_F(IisDaemonHtmlLatencyTest, OnlyACountedMainRequestStillConnected) {
+  Created("Mozilla/5.0 (compatible; GPTBot/1.2)");
+  slot_.set_latency_outcome(DaemonHtmlLatencyOutcome::kMiss);
+  EXPECT_FALSE(AtSend(true, false, true));
+  slot_.CountOnce(counters_.get());
+  EXPECT_FALSE(AtSend(/*main_request=*/false, false, true));
+  EXPECT_FALSE(AtSend(true, false, /*connected=*/false));
+  EXPECT_EQ(0, AllSamples());
+  EXPECT_TRUE(AtSend(true, false, true));
+  EXPECT_EQ(1, Samples(kDaemonHtmlLatencyMissAgentUs));
+
+  DaemonHtmlAgentClassSlot unstamped;
+  unstamped.Resolve("Mozilla/5.0", DaemonHtmlAgentSignature::kNone);
+  unstamped.CountOnce(counters_.get());
+  EXPECT_FALSE(IisRecordDaemonHtmlLatencyAtSend(&unstamped, histograms_.get(),
+                                                true, false, true));
+  EXPECT_FALSE(
+      IisRecordDaemonHtmlLatencyAtSend(&slot_, nullptr, true, false, true));
+  EXPECT_EQ(1, AllSamples());
 }
 
 }  // namespace

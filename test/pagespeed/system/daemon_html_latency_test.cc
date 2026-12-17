@@ -162,6 +162,20 @@ TEST_F(DaemonHtmlLatencyTest, OutcomeOfAServeResult) {
   EXPECT_EQ(Outcome::kUncached, DaemonHtmlLatencyOutcomeOf(result));
 }
 
+// Where the port does not serve the stored page, only a request whose
+// Accept names Markdown is looked up: any other keeps kUncached, as on
+// Apache, whatever reason the engine gave it.
+TEST_F(DaemonHtmlLatencyTest, LookedUpOnlyForAPageOrAMarkdownRequest) {
+  DaemonHtmlRequestFacts facts;
+  EXPECT_TRUE(DaemonHtmlLatencyLookedUp(facts, true));
+  EXPECT_FALSE(DaemonHtmlLatencyLookedUp(facts, false));
+  facts.accept_lines = {"text/html,application/xhtml+xml", "*/*;q=0.8"};
+  EXPECT_FALSE(DaemonHtmlLatencyLookedUp(facts, false));
+  EXPECT_TRUE(DaemonHtmlLatencyLookedUp(facts, true));
+  facts.accept_lines.push_back("Text/Markdown");
+  EXPECT_TRUE(DaemonHtmlLatencyLookedUp(facts, false));
+}
+
 TEST_F(DaemonHtmlLatencyTest, RegisteredWithTwoDigitMicrosecondBuckets) {
   for (const char* const* name = kDaemonHtmlLatencyHistogramNames;
        *name != nullptr; ++name) {

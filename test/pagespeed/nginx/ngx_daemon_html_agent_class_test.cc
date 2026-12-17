@@ -293,5 +293,152 @@ TEST(NgxDaemonHtmlAgentClassTest, TheVerdictIsReadNotRecomputed) {
                       "kVerifiedBotSuffix);"));
 }
 
+// The HTML cache latency histograms on nginx.  The start: taken by the
+// POST_READ handler for the client request, the module's first hook, and
+// kept on the agent-class slot at the PRECONTENT handler right after the
+// slot is made, only where the server block's HTML cache is on and its
+// engine reads the class.
+TEST(NgxDaemonHtmlAgentClassTest, TheLatencyStart) {
+  const GoogleString src = ReadStripped("ngx_pagespeed.cc");
+  const GoogleString post_read = Body(
+      src, "ngx_int_tps_daemon_html_post_read_handler(ngx_http_request_t*r)");
+  ASSERT_FALSE(post_read.empty());
+  EXPECT_NE(GoogleString::npos,
+            post_read.find("PsDaemonHtmlClientSlot*slot=ps_daemon_html_write_"
+                           "slot(r);if(slot!=nullptr&&slot->latency_start_us=="
+                           "0){slot->latency_start_us=DaemonHtmlLatencyNowUs();"
+                           "}"));
+  const GoogleString stamp =
+      Body(src, "voidps_daemon_html_stamp_latency_start(ngx_http_request_t*r)");
+  ASSERT_FALSE(stamp.empty());
+  for (const char* part :
+       {"ps_daemon_html_agent_class_slot(r,false);",
+        "slot->latency_start_us()!=0",
+        "ps_daemon_html_engine(r->main)==nullptr",
+        "daemon_html_cache()==RewriteOptions::kDaemonHtmlCacheOff",
+        "slot->StampLatencyStart(client!=nullptr&&client->latency_start_us>0?"
+        "client->latency_start_us:DaemonHtmlLatencyNowUs());"}) {
+    EXPECT_NE(GoogleString::npos, stamp.find(part)) << part;
+  }
+  const GoogleString phase = Body(src,
+                                  "ngx_int_tps_phase_handler(ngx_http_request_"
+                                  "t*r,ngx_http_phase_handler_t*ph)");
+  ASSERT_FALSE(phase.empty());
+  EXPECT_NE(GoogleString::npos,
+            phase.find("if(r==r->main){ps_daemon_html_agent_class(r);"
+                       "ps_daemon_html_stamp_latency_start(r);"));
+  size_t n = 0;
+  for (size_t at = src.find("StampLatencyStart("); at != GoogleString::npos;
+       at = src.find("StampLatencyStart(", at + 1)) {
+    ++n;
+  }
+  EXPECT_EQ(1u, n);
+}
+
+// What the cache did: a stored page's outcome is kept before the page goes
+// to the rewriter; a fall-through's after the serve decided, kUncached for
+// a request the cache does not look up (DaemonHtmlLatencyLookedUp, taken
+// from the facts when the serve was prepared); a Markdown answer is
+// sampled there, after it was counted, ending when its body was handed to
+// the output filters.
+TEST(NgxDaemonHtmlAgentClassTest, TheLatencyOutcome) {
+  const GoogleString src = ReadStripped("ngx_pagespeed.cc");
+  const GoogleString emit =
+      Body(src, "boolEmitAsOrigin(constDaemonHtmlServeResult&result)override");
+  ASSERT_FALSE(emit.empty());
+  const size_t served = emit.find(
+      "slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kServed);");
+  const size_t rewrite =
+      emit.find("html_rewrite::ps_html_rewrite_body_filter(r_,&out);");
+  ASSERT_NE(GoogleString::npos, served);
+  ASSERT_NE(GoogleString::npos, rewrite);
+  EXPECT_LT(served, rewrite);
+  const GoogleString answer = Body(
+      src,
+      "boolClearAndEmitAllowlisted(constDaemonHtmlServeResult&result,boolhead)"
+      "override");
+  ASSERT_FALSE(answer.empty());
+  const size_t end = answer.find("answer_end_us_=DaemonHtmlLatencyNowUs();");
+  const size_t out = answer.find("rc_=ngx_http_output_filter(r_,&out);");
+  ASSERT_NE(GoogleString::npos, end);
+  ASSERT_NE(GoogleString::npos, out);
+  EXPECT_LT(end, out);
+  EXPECT_NE(GoogleString::npos,
+            src.find("wait->latency_looked_up=DaemonHtmlLatencyLookedUp(facts,"
+                     "engine->effective_mode()==DaemonHtmlMode::"
+                     "kServeCachedHtml);"));
+  const GoogleString finish =
+      Body(src,
+           "ngx_int_tps_daemon_html_finish_serve(ngx_http_request_t*r,"
+           "PsDaemonHtmlRequest*state)");
+  ASSERT_FALSE(finish.empty());
+  const size_t count = finish.find("ps_count_agent_class_answer(");
+  const size_t after = finish.find(
+      "ps_daemon_html_latency_after_serve(r,result,wait->latency_looked_up,"
+      "wait->port.answer_end_us());");
+  const size_t fall_through =
+      finish.find("if(result.kind==DaemonHtmlServeResult::kFallThrough){");
+  ASSERT_NE(GoogleString::npos, count);
+  ASSERT_NE(GoogleString::npos, after);
+  EXPECT_LT(count, after);
+  EXPECT_LT(after, fall_through);
+  const GoogleString helper =
+      Body(src, "voidps_daemon_html_latency_after_serve(ngx_http_request_t*r,");
+  ASSERT_FALSE(helper.empty());
+  for (const char* part :
+       {"ps_daemon_html_agent_class_slot(r,false);",
+        "slot->set_latency_outcome(looked_up?DaemonHtmlLatencyOutcomeOf("
+        "result):DaemonHtmlLatencyOutcome::kUncached);",
+        "slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kMarkdownServed);"
+        "slot->RecordLatencyOnce(",
+        "answer_end_us);"}) {
+    EXPECT_NE(GoogleString::npos, helper.find(part)) << part;
+  }
+}
+
+// The page's sample: at the module's output stage (the base fetch body
+// filter, where the rewriter's output enters the chain below the module and
+// a page the module passes on unrewritten goes through too), for the main
+// request only, at its last buffer, before the filters below and the network
+// write; once, only for a counted page with a start.
+TEST(NgxDaemonHtmlAgentClassTest, TheLatencySampleAtThePagesLastBuffer) {
+  const GoogleString src = ReadStripped("ngx_pagespeed.cc");
+  const GoogleString filter = Body(
+      src,
+      "ngx_int_tps_base_fetch_filter(ngx_http_request_t*r,ngx_chain_t*in)");
+  ASSERT_FALSE(filter.empty());
+  const size_t call = filter.find(
+      "if(r==r->main&&in!=nullptr){ps_daemon_html_latency_page_end(r,in);}");
+  const size_t next = filter.find("ngx_http_next_body_filter(r,in)");
+  ASSERT_NE(GoogleString::npos, call);
+  ASSERT_NE(GoogleString::npos, next);
+  EXPECT_LT(call, next);
+  const GoogleString end = Body(src,
+                                "voidps_daemon_html_latency_page_end(ngx_http_"
+                                "request_t*r,ngx_chain_t*in)");
+  ASSERT_FALSE(end.empty());
+  const size_t last = end.find("cl->buf->last_buf");
+  const size_t gate = end.find(
+      "if(slot==nullptr||!slot->counted()||slot->latency_start_us()<=0){"
+      "return;}");
+  const size_t record =
+      end.find("slot->RecordLatencyOnce(histograms,DaemonHtmlLatencyNowUs());");
+  ASSERT_NE(GoogleString::npos, last);
+  ASSERT_NE(GoogleString::npos, gate);
+  ASSERT_NE(GoogleString::npos, record);
+  EXPECT_LT(last, gate);
+  EXPECT_LT(gate, record);
+  EXPECT_NE(
+      GoogleString::npos,
+      end.find("cfg_s->server_context->daemon_html_latency_histograms()"));
+  // Recorded in these two places only: the page's end and a Markdown answer.
+  size_t n = 0;
+  for (size_t at = src.find("RecordLatencyOnce("); at != GoogleString::npos;
+       at = src.find("RecordLatencyOnce(", at + 1)) {
+    ++n;
+  }
+  EXPECT_EQ(2u, n);
+}
+
 }  // namespace
 }  // namespace net_instaweb

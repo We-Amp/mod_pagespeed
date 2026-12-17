@@ -96,6 +96,7 @@
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/admin_site.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_latency.h"
 #include "pagespeed/system/daemon_html_path_rules.h"
 #include "pagespeed/system/daemon_ipro_recorder.h"
 #include "pagespeed/system/daemon_serve_arm.h"
@@ -325,6 +326,7 @@ void ps_set_buffered(ngx_http_request_t* r, bool on) {
 namespace {
 
 void ps_release_base_fetch(ps_request_ctx_t* ctx);
+void ps_daemon_html_latency_page_end(ngx_http_request_t* r, ngx_chain_t* in);
 
 // nginx requires a content handler that does not use the request body to
 // discard it before sending its own response.  Discarding is a no-op for
@@ -677,6 +679,12 @@ ngx_int_t ps_base_fetch_filter(ngx_http_request_t* r, ngx_chain_t* in) {
     if (ps_bounded_ring_refill(r, ctx->bounded_ring, &in) != NGX_OK) {
       return NGX_ERROR;  // torn window mid-stream: reset fail-closed.
     }
+  }
+  // The HTML cache latency sample of the main request's page ends here, as
+  // its last buffer leaves the module's output stage for the filters below
+  // and the network write (a stored page's rewrite and a miss's alike).
+  if (r == r->main && in != nullptr) {
+    ps_daemon_html_latency_page_end(r, in);
   }
   if (ctx == nullptr || ctx->base_fetch == nullptr) {
     return ngx_http_next_body_filter(r, in);
@@ -3096,6 +3104,10 @@ struct PsDaemonHtmlClientSlot {
   // The DaemonHtmlCachePolicy rule that matched, "<index>:<id>", for
   // $pagespeed_html_cache_rule; empty when none did.
   GoogleString html_cache_rule;
+  // When the POST_READ handler first wrote this slot
+  // (DaemonHtmlLatencyNowUs), the HTML cache latency histograms' start for
+  // the client request; 0 when it wrote none.
+  int64 latency_start_us = 0;
 };
 
 void ps_daemon_html_client_slot_cleanup(void* data) {
@@ -3170,7 +3182,12 @@ ngx_int_t ps_daemon_html_post_read_handler(ngx_http_request_t* r) {
   if (r == r->main && !r->internal) {
     ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
     if (!ps_disabled(cfg_s) && cfg_s->server_context->initialized()) {
-      ps_daemon_html_write_slot(r);
+      PsDaemonHtmlClientSlot* slot = ps_daemon_html_write_slot(r);
+      // The request's start for the HTML cache latency histograms: the
+      // module's first hook for it, as Apache's post_read_request hook is.
+      if (slot != nullptr && slot->latency_start_us == 0) {
+        slot->latency_start_us = DaemonHtmlLatencyNowUs();
+      }
     }
   }
   return NGX_DECLINED;
@@ -3193,6 +3210,82 @@ void ps_daemon_html_note_pass(ngx_http_request_t* r) {
   slot->pass_seen = true;
   slot->pass_uri_changes = r->uri_changes;
   slot->pass_cause = ps_daemon_html_pass_cause(r, slot, /*at_precontent=*/true);
+}
+
+// The HTML cache latency histograms (daemon_html_latency.h) on nginx: the
+// start, kept on the client request's agent-class slot, which only a server
+// block whose HTML cache engine reads the class has here; the outcome after
+// the serve point; and one sample as the main request's page leaves the
+// module's output stage (ps_daemon_html_latency_page_end).
+
+// At the module's PRECONTENT handler, for the main request: the start the
+// POST_READ handler took for the client request (or now, when it took none),
+// on a server block whose HTML cache is on.  The first stamp is kept, so an
+// internal redirect and a resumed serve keep the client request's.
+void ps_daemon_html_stamp_latency_start(ngx_http_request_t* r) {
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, false);
+  if (slot == nullptr || slot->latency_start_us() != 0 ||
+      ps_daemon_html_engine(r->main) == nullptr ||
+      ps_get_srv_config(r)
+              ->server_context->global_options()
+              ->daemon_html_cache() == RewriteOptions::kDaemonHtmlCacheOff) {
+    return;
+  }
+  const PsDaemonHtmlClientSlot* client = ps_daemon_html_client_slot(r);
+  slot->StampLatencyStart(client != nullptr && client->latency_start_us > 0
+                              ? client->latency_start_us
+                              : DaemonHtmlLatencyNowUs());
+}
+
+// After the serve point decided on `result`: keeps what the cache did with
+// the request for the page's sample (`looked_up`: DaemonHtmlLatencyLookedUp;
+// a stored page served was kept by EmitAsOrigin before the page went to the
+// rewriter), and samples a Markdown answer that counted, ending at
+// `answer_end_us`, when it was handed to the output filters.
+void ps_daemon_html_latency_after_serve(ngx_http_request_t* r,
+                                        const DaemonHtmlServeResult& result,
+                                        bool looked_up, int64 answer_end_us) {
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, false);
+  if (slot == nullptr) return;
+  switch (result.kind) {
+    case DaemonHtmlServeResult::kFallThrough:
+      // The origin's page follows; its last buffer samples it.
+      slot->set_latency_outcome(looked_up
+                                    ? DaemonHtmlLatencyOutcomeOf(result)
+                                    : DaemonHtmlLatencyOutcome::kUncached);
+      break;
+    case DaemonHtmlServeResult::kFinal:
+      slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kMarkdownServed);
+      slot->RecordLatencyOnce(
+          ps_get_srv_config(r)
+              ->server_context->daemon_html_latency_histograms(),
+          answer_end_us);
+      break;
+    case DaemonHtmlServeResult::kAsOrigin:
+      break;
+  }
+}
+
+// The module's output stage passes `in` on for the main request `r`: when it
+// holds the page's last buffer, samples the page, once per client request
+// and only for a page the agent-class counters counted.  The clock is read
+// only for a sample that is recorded.
+void ps_daemon_html_latency_page_end(ngx_http_request_t* r, ngx_chain_t* in) {
+  bool last = false;
+  for (ngx_chain_t* cl = in; cl != nullptr && !last; cl = cl->next) {
+    last = cl->buf != nullptr && cl->buf->last_buf;
+  }
+  if (!last) return;
+  ps_srv_conf_t* cfg_s = ps_get_srv_config(r);
+  if (cfg_s == nullptr || ps_disabled(cfg_s)) return;
+  const DaemonHtmlLatencyHistograms* histograms =
+      cfg_s->server_context->daemon_html_latency_histograms();
+  if (histograms == nullptr) return;
+  DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r, false);
+  if (slot == nullptr || !slot->counted() || slot->latency_start_us() <= 0) {
+    return;
+  }
+  slot->RecordLatencyOnce(histograms, DaemonHtmlLatencyNowUs());
 }
 
 // The client's method, as its request line named it: the first pass's,
@@ -3831,9 +3924,16 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
     ngx_chain_t out;
     out.buf = buf;
     out.next = nullptr;
+    // The latency histograms' end: the answer is complete and handed over;
+    // the network write that follows is not the server's time.
+    answer_end_us_ = DaemonHtmlLatencyNowUs();
     rc_ = ngx_http_output_filter(r_, &out);
     return true;
   }
+
+  // When ClearAndEmitAllowlisted handed its answer's body to the output
+  // filters (DaemonHtmlLatencyNowUs), 0 if it did not.
+  int64 answer_end_us() const { return answer_end_us_; }
 
   // serve-cached-html: the stored page enters the module's own HTML
   // rewriter as a miss's body does.
@@ -3869,6 +3969,12 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
     r_->headers_out.status = NGX_HTTP_OK;
     // The mark first, before any filter of this response runs.
     state_->served_from_cache = true;
+    // The latency sample's outcome, before the page goes to the rewriter,
+    // whose output's last buffer records it.
+    DaemonHtmlAgentClassSlot* slot = ps_daemon_html_agent_class_slot(r_, false);
+    if (slot != nullptr) {
+      slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kServed);
+    }
     ctx->html_rewrite = true;
     // No second opinion on the conditionals (a conditional request is never
     // answered from the cache), and no range of the rewritten page.
@@ -3951,6 +4057,7 @@ class NgxDaemonHtmlServePort : public DaemonHtmlPort {
   PsDaemonHtmlRequest* state_;
   DaemonHtmlEngine* engine_;
   bool mark_no_compress_ = false;
+  int64 answer_end_us_ = 0;
   ngx_int_t rc_ = NGX_DECLINED;
 };
 
@@ -3973,6 +4080,9 @@ struct PsDaemonHtmlServeWait {
   // DaemonHtmlAgentAnswerMayCount for the request's facts: a Markdown answer
   // counts as an agent page (ps_count_agent_class_answer).
   bool agent_answer_may_count = false;
+  // DaemonHtmlLatencyLookedUp for the request's facts: whether a
+  // fall-through's reason is the latency sample's outcome.
+  bool latency_looked_up = false;
 };
 
 // The serve's decision, on the event thread, once its reads are done (or
@@ -3989,6 +4099,10 @@ ngx_int_t ps_daemon_html_finish_serve(ngx_http_request_t* r,
   if (wait->agent_answer_may_count && DaemonHtmlAgentAnswerCounts(result)) {
     ps_count_agent_class_answer(r, ps_get_srv_config(r)->server_context);
   }
+  // The HTML cache latency histograms: what the cache did with the request,
+  // and a Markdown answer's sample (an HTML page's is taken at its end).
+  ps_daemon_html_latency_after_serve(r, result, wait->latency_looked_up,
+                                     wait->port.answer_end_us());
   if (result.kind == DaemonHtmlServeResult::kFallThrough) {
     state->markdown = false;
     ps_daemon_html_undo_no_compress(r, state);
@@ -4131,6 +4245,8 @@ ngx_int_t ps_daemon_html_serve(ngx_http_request_t* r, ps_srv_conf_t* cfg_s,
       options->enabled() && options->IsAllowed(url.Spec());
   PsDaemonHtmlRequest* state = ps_daemon_html_state(ctx);
   auto wait = std::make_unique<PsDaemonHtmlServeWait>(r, state, engine);
+  wait->latency_looked_up = DaemonHtmlLatencyLookedUp(
+      facts, engine->effective_mode() == DaemonHtmlMode::kServeCachedHtml);
   wait->agent_answer_may_count = DaemonHtmlAgentAnswerMayCount(facts);
   wait->pending = engine->PrepareServe(facts, &wait->port);
   if (!wait->pending.needs_read()) {
@@ -7171,6 +7287,8 @@ ngx_int_t ps_phase_handler(ngx_http_request_t* r,
   // module's PRECONTENT (PREACCESS before nginx 1.13.4) slot.
   if (r == r->main) {
     ps_daemon_html_agent_class(r);
+    // The HTML cache latency histograms' start, on the slot just made.
+    ps_daemon_html_stamp_latency_start(r);
     // The client slot on a first pass, a later pass's verdict otherwise
     // (ps_daemon_html_note_pass), before try_files.
     ps_daemon_html_note_pass(r);

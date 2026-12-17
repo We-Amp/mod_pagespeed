@@ -412,6 +412,16 @@ bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result);
 DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
     const DaemonHtmlServeResult& result);
 
+// Whether the HTML cache looks a request with `facts` up at all, for the
+// outcome a port keeps for its latency sample: always where the port serves
+// the stored page (`serves_page`: serve-cached-html on a port that answers
+// with it), else only when an Accept line names Markdown, the one answer
+// the cache has there.  A request it does not look up keeps kUncached
+// whatever its fall-through reason says, as on Apache, which skips the
+// engine for it.
+bool DaemonHtmlLatencyLookedUp(const DaemonHtmlRequestFacts& facts,
+                               bool serves_page);
+
 // A unit of blocking volume I/O.  Runs at most once.
 class DaemonHtmlCommit {
  public:

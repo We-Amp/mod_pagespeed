@@ -39,7 +39,9 @@
 
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/system/daemon_html_agent_class.h"
 #include "pagespeed/system/daemon_html_engine.h"
+#include "pagespeed/system/daemon_html_latency.h"
 
 namespace net_instaweb {
 
@@ -118,6 +120,21 @@ IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
                                           size_t entity_chunks,
                                           const DaemonHtmlHeaderLines& current,
                                           const IisMarkdownAnswer& answer);
+
+// The HTML cache latency histograms (pagespeed/system/daemon_html_latency.h)
+// on IIS.  The start is stamped where the request's one context is created
+// for a site whose HTML cache engine reads the class; what the cache did is
+// kept after the engine answered; and the sample is taken here, at the
+// final-view registration's send, the last stage before IIS writes the
+// response: at the send that ends it (no more data follows: `more_data`
+// false), of the main request (`main_request`, never a child request, which
+// finds its parent's context), while the client is still connected, once,
+// and only for a response the agent-class counters counted.  The clock is
+// read only for a sample that is recorded.  Returns whether it recorded.
+bool IisRecordDaemonHtmlLatencyAtSend(
+    DaemonHtmlAgentClassSlot* slot,
+    const DaemonHtmlLatencyHistograms* histograms, bool main_request,
+    bool more_data, bool connected);
 
 }  // namespace net_instaweb
 
