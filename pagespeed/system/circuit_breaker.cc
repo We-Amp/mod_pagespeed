@@ -19,12 +19,14 @@
 
 #include "pagespeed/system/circuit_breaker.h"
 
+#include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/timer.h"
 
 namespace net_instaweb {
 
-CircuitBreaker::CircuitBreaker(const Config& config, Timer* timer)
-    : config_(config), timer_(timer) {}
+CircuitBreaker::CircuitBreaker(const Config& config, Timer* timer,
+                               MessageHandler* handler)
+    : config_(config), timer_(timer), handler_(handler) {}
 
 bool CircuitBreaker::AllowRequest() {
   State current_state = state_.load(std::memory_order_acquire);
@@ -45,6 +47,11 @@ bool CircuitBreaker::AllowRequest() {
                                            std::memory_order_acq_rel)) {
           // Successfully transitioned to HALF_OPEN, reset success counter.
           success_count_.store(0, std::memory_order_release);
+          if (handler_ != nullptr) {
+            handler_->Message(kInfo,
+                              "Circuit breaker half-open: letting resource "
+                              "fetches through to test the origins");
+          }
           return true;
         }
         // Another thread beat us to the transition.
@@ -131,20 +138,27 @@ int CircuitBreaker::GetSuccessCount() const {
 void CircuitBreaker::TransitionToOpen() {
   // Record the time when the circuit opened.
   open_time_ms_.store(timer_->NowMs(), std::memory_order_release);
-  state_.store(State::OPEN, std::memory_order_release);
+  State previous = state_.exchange(State::OPEN, std::memory_order_acq_rel);
   // Reset failure count for next cycle.
   failure_count_.store(0, std::memory_order_release);
+  // Two failures can both cross the threshold; only the first one that
+  // changed the state logs.
+  if (previous != State::OPEN && handler_ != nullptr) {
+    handler_->Message(kWarning,
+                      "Circuit breaker open: skipping resource fetches for "
+                      "%lld ms",
+                      static_cast<long long>(config_.timeout_ms));
+  }
 }
 
 void CircuitBreaker::TransitionToClosed() {
   failure_count_.store(0, std::memory_order_release);
   success_count_.store(0, std::memory_order_release);
-  state_.store(State::CLOSED, std::memory_order_release);
-}
-
-void CircuitBreaker::TransitionToHalfOpen() {
-  success_count_.store(0, std::memory_order_release);
-  state_.store(State::HALF_OPEN, std::memory_order_release);
+  State previous = state_.exchange(State::CLOSED, std::memory_order_acq_rel);
+  if (previous != State::CLOSED && handler_ != nullptr) {
+    handler_->Message(kInfo,
+                      "Circuit breaker closed: resource fetches resumed");
+  }
 }
 
 }  // namespace net_instaweb

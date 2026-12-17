@@ -172,6 +172,8 @@ class AdversarialOriginTest(unittest.TestCase):
             "/ext": "max-age=30, stale-while-revalidate=600, immutable",
             "/agecheck": "max-age=30",
             "/nocache": "no-cache",
+            "/nocache-set-cookie": 'no-cache="Set-Cookie", max-age=60',
+            "/nocache-link": 'no-cache="Link", max-age=60',
             "/zero": "max-age=0",
             "/mr": "max-age=10, must-revalidate",
             "/swr": "max-age=2, stale-while-revalidate=600, "
@@ -272,6 +274,9 @@ class AdversarialOriginTest(unittest.TestCase):
 
     def test_never_store_shapes(self):
         h, _ = self.assertPage("/setcookie", cc="max-age=60")
+        self.assertRegex(h.get("Set-Cookie"), r"^session=[0-9a-f]{16};")
+        h, _ = self.assertPage("/nocache-set-cookie-sets",
+                               cc='no-cache="Set-Cookie", max-age=60')
         self.assertRegex(h.get("Set-Cookie"), r"^session=[0-9a-f]{16};")
         h, _ = self.assertPage("/vary-cookie", cc="max-age=60")
         self.assertEqual(h.get("Vary"), "Cookie")

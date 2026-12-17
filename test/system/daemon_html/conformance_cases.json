@@ -47253,6 +47253,153 @@
       }
     },
     {
+      "id": "live-m2-nocache-set-cookie-fresh-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming only Set-Cookie is reused while fresh, never with a cookie (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1,
+              "stored": true
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 0,
+              "hit": true,
+              "headers_exact": {"Age": {"count": 1}},
+              "headers_absent": ["Set-Cookie", "Set-Cookie2"]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-set-cookie-sets-never-hit",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "store: a response that sets a cookie is never stored, whatever its no-cache names",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "headers_exact": {"Set-Cookie": {"count": 1, "contains": "session="}},
+              "stored": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-set-cookie-sets",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "live-m2-nocache-other-field-revalidates",
+      "runners": ["live"],
+      "pending": "serve-cached-html",
+      "why": "freshness: a no-cache naming another field revalidates every request (RFC 9111 5.2.2.4)",
+      "live": {
+        "mode": "serve-cached-html",
+        "agent_optimize": true,
+        "origin": {
+          "app": "adversarial",
+          "kind": "proxy"
+        },
+        "steps": [
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "status": 200,
+              "content_type": "text/html",
+              "origin_requests_delta": 1
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          },
+          {
+            "request": {
+              "method": "GET",
+              "path": "/nocache-link",
+              "headers": [
+                ["User-Agent", "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot)"]
+              ]
+            },
+            "expect": {
+              "origin_requests_delta": 1,
+              "hit": false
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "live-m2-zero-never-hit",
       "runners": ["live"],
       "pending": "serve-cached-html",

@@ -2280,6 +2280,38 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		ScopedIisOwner& operator=(const ScopedIisOwner&) = delete;
 	};
 
+	// Holds the HTML rewriter back from the response headers it shares with
+	// this module until this thread has copied them into IIS (#430): the
+	// rewriter's filters edit those headers from the first parse on, and
+	// CollectHeaders walks them. Armed in the send that creates the rewriter,
+	// before its first Write; released straight after the header copy.
+	// Release() before Done(): after Done() the ProxyFetch may be gone, so
+	// the destructor is only a backstop for paths that never reach Done().
+	class ScopedHtmlWorkerHold
+	{
+	public:
+		ScopedHtmlWorkerHold() : fetch_(nullptr) {}
+		~ScopedHtmlWorkerHold() { Release(); }
+		// A null fetch (CreateNewProxyFetch can fail) leaves the guard unarmed.
+		void Arm(ProxyFetch* fetch)
+		{
+			Release();
+			fetch_ = fetch;
+			if (fetch_ != nullptr) fetch_->HoldHtmlWorker();
+		}
+		bool armed() const { return fetch_ != nullptr; }
+		void Release()
+		{
+			ProxyFetch* fetch = fetch_;
+			fetch_ = nullptr;
+			if (fetch != nullptr) fetch->ReleaseHtmlWorker();
+		}
+	private:
+		ProxyFetch* fetch_;
+		ScopedHtmlWorkerHold(const ScopedHtmlWorkerHold&) = delete;
+		ScopedHtmlWorkerHold& operator=(const ScopedHtmlWorkerHold&) = delete;
+	};
+
 	// Request memory for a response body chunk: lives as long as the request.
 	static void* AllocateResponseChunk(void* context, DWORD size)
 	{
@@ -2314,6 +2346,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// final send hands it over. (The first send arms once the rewriter
 		// exists, below.)
 		ScopedIisOwner iis_owner;
+		// Armed only in the send that creates the rewriter (below).
+		ScopedHtmlWorkerHold html_worker_hold;
 		if (innerContext->proxy_fetch() != nullptr) {
 			iis_owner.Arm(request_context->base_fetch());
 		}
@@ -2390,6 +2424,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				if (request_context->base_fetch() != nullptr) {
 					request_context->base_fetch()->HandOffToCompletion();
 				}
+				// Done() may free the ProxyFetch: the hold's destructor must not reach it.
+				html_worker_hold.Release();
 				iis_owner.Release();
 				FinishProxyFetchAndLeave<IisInnerRequestContext, ProxyFetch>(innerContext);
 				return RQ_NOTIFICATION_PENDING;
@@ -2752,6 +2788,9 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					nullptr /* original_content_fetch */);
 
 				innerContext->set_proxy_fetch(f);
+				// Before the first Write: the rewriter must not touch the shared
+				// response headers until CollectHeaders below has copied them.
+				html_worker_hold.Arm(f);
 				// The rewriter now exists and may produce output on its own
 				// threads; this thread keeps the right to touch the response.
 				iis_owner.Arm(bf);
@@ -3054,6 +3093,15 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				if (pProvider->GetHeadersBeingSent() && !request_context->base_fetch()->headers_collected())
 				{
 					log(pHttpContext, "force collect headers");
+					if (!html_worker_hold.armed()) {
+						// IIS sends the headers in a later send than the one that
+						// created the rewriter, so the rewriter may be editing them
+						// while they are copied. Not expected; counted so a run
+						// can show it never happens.
+						innerContext->process_context()->handler()->Message(net_instaweb::kWarning,
+							"Response headers of [%s] copied while the rewriter was not held", innerContext->url());
+						innerContext->server_context()->NoteHtmlHeadersCollectedUnheld();
+					}
 					IisModuleBaseFetch* bf = (IisModuleBaseFetch*)innerContext->base_fetch();
 					if (true || bf->get_flush_html()) { // if we want to flush, buffering needs to be turned off						
 						log(pHttpContext, "OnSendResponse --- disable buffering [%p]", innerContext->proxy_fetch());
@@ -3061,6 +3109,10 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					}
 					request_context->base_fetch()->CollectHeaders();
 				}
+				// The headers are in IIS (or, when IIS did not send them in this
+				// send, HandleDone copies them after the rewrite): the rewriter
+				// may run. Before Done() below, which may free the ProxyFetch.
+				html_worker_hold.Release();
 
 				if (!more_data)/*not chunked, seen final chunk*/
 				{
@@ -3080,6 +3132,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					// thread gives up its right before Done() (the fetch may be
 					// freed by then).
 					request_context->base_fetch()->HandOffToCompletion();
+					// Done() may free the ProxyFetch: the hold's destructor must not reach it.
+					html_worker_hold.Release();
 					iis_owner.Release();
 					// proxy_fetch()->Done() can synchronously run the request
 					// teardown (HandleDone -> IndicateCompletion ->
