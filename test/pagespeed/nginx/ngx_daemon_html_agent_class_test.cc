@@ -382,6 +382,13 @@ TEST(NgxDaemonHtmlAgentClassTest, TheLatencyOutcome) {
   ASSERT_NE(GoogleString::npos, after);
   EXPECT_LT(count, after);
   EXPECT_LT(after, fall_through);
+  // A read the queue turns away is a capacity miss, as the engine counts it.
+  EXPECT_NE(GoogleString::npos,
+            src.find("engine->NoteServeQueueFull(std::move(wait->pending));"
+                     "DaemonHtmlServeResultqueue_full;queue_full.reason="
+                     "\"serve_queue_full\";ps_daemon_html_latency_after_serve("
+                     "r,queue_full,wait->latency_looked_up,0);returnNGX_"
+                     "DECLINED;"));
   const GoogleString helper =
       Body(src, "voidps_daemon_html_latency_after_serve(ngx_http_request_t*r,");
   ASSERT_FALSE(helper.empty());
@@ -408,14 +415,16 @@ TEST(NgxDaemonHtmlAgentClassTest, TheLatencySampleAtThePagesLastBuffer) {
       "ngx_int_tps_base_fetch_filter(ngx_http_request_t*r,ngx_chain_t*in)");
   ASSERT_FALSE(filter.empty());
   const size_t call = filter.find(
-      "if(r==r->main&&in!=nullptr){ps_daemon_html_latency_page_end(r,in);}");
+      "if(r==r->main&&in!=nullptr&&ctx!=nullptr){"
+      "ps_daemon_html_latency_page_end(r,in);}");
   const size_t next = filter.find("ngx_http_next_body_filter(r,in)");
   ASSERT_NE(GoogleString::npos, call);
   ASSERT_NE(GoogleString::npos, next);
   EXPECT_LT(call, next);
   const GoogleString end = Body(src,
                                 "voidps_daemon_html_latency_page_end(ngx_http_"
-                                "request_t*r,ngx_chain_t*in)");
+                                "request_t*r,ngx_chain_t*in){");
+  // (The definition: the forward declaration ends in a semicolon.)
   ASSERT_FALSE(end.empty());
   const size_t last = end.find("cl->buf->last_buf");
   const size_t gate = end.find(
@@ -431,6 +440,8 @@ TEST(NgxDaemonHtmlAgentClassTest, TheLatencySampleAtThePagesLastBuffer) {
   EXPECT_NE(
       GoogleString::npos,
       end.find("cfg_s->server_context->daemon_html_latency_histograms()"));
+  // A client that went away: not sampled.
+  EXPECT_NE(GoogleString::npos, end.find("if(r->connection->error||"));
   // Recorded in these two places only: the page's end and a Markdown answer.
   size_t n = 0;
   for (size_t at = src.find("RecordLatencyOnce("); at != GoogleString::npos;

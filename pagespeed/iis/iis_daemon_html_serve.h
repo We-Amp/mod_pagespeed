@@ -131,6 +131,9 @@ IisMarkdownFinalPlan PlanIisMarkdownFinal(int status, int substatus,
 // finds its parent's context), while the client is still connected, once,
 // and only for a response the agent-class counters counted.  The clock is
 // read only for a sample that is recorded.  Returns whether it recorded.
+// So a site takes samples only where the final-view registration runs (as
+// its Markdown answers need it too); a client that went away before the
+// last send leaves its response unsampled, as an aborted response is.
 bool IisRecordDaemonHtmlLatencyAtSend(
     DaemonHtmlAgentClassSlot* slot,
     const DaemonHtmlLatencyHistograms* histograms, bool main_request,

@@ -1808,15 +1808,15 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// request's one context is created (a child request finds its
 		// parent's), for a site whose HTML cache engine reads it; counted only
 		// for the HTML page response (CountIisAgentClassPage), which
-		// classifies it first on a site without an engine.
+		// classifies it first on a site without an engine.  The HTML cache
+		// latency histograms' start is stamped first, on the same slot
+		// (IisRecordDaemonHtmlLatencyAtSend).
 		{
 			IisInnerRequestContext* inner = ctx->GetInnerContext();
 			IisServerContext* sc = inner->server_context();
 			DaemonHtmlEngine* engine = sc == nullptr ? nullptr :
 				sc->daemon_html_engine(inner->process_context()->site_id());
 			if (engine != nullptr) {
-				// The HTML cache latency histograms' start
-				// (IisRecordDaemonHtmlLatencyAtSend), first.
 				inner->agent_class_slot()->StampLatencyStart(DaemonHtmlLatencyNowUs());
 				ResolveIisAgentClass(pHttpContext, inner);
 				// The target the request is bound to: the URL it executes
