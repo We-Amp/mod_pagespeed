@@ -1369,8 +1369,8 @@ const char* const kPinnedHttpsSettings[] = {
     "enable,allow_self_signed",
     "enable,allow_unknown_certificate_authority",
     "enable,allow_certificate_not_yet_valid",
-    "enable,allow_self_signed,allow_unknown_certificate_authority,"
-    "allow_certificate_not_yet_valid",
+    ("enable,allow_self_signed,allow_unknown_certificate_authority,"
+     "allow_certificate_not_yet_valid"),
 };
 
 TEST_F(CurlUrlAsyncFetcherTest, PinnedFetchChecksHostName) {
