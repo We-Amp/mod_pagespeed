@@ -14,14 +14,34 @@
 # only when the branch itself changes the two files relative to master (a
 # snapshot refresh), and checks the result with check-no-drift.sh
 # --require-fresh. On any other branch it rebuilds nothing and exits 0.
-# Re-running it is a no-op. It is a MERGE, never a rebase: pushed history is
-# not rewritten. It is not wired into CI.
+# Re-running it is a no-op. The detection compares the branch with master, so
+# it cannot see a refresh once master's copies are merged in; when resuming a
+# refresh (after a manual conflict resolution or a failed build), pass
+# --refresh. It is a MERGE, never a rebase: pushed history is not rewritten.
+# It is not wired into CI.
 #
-# Usage: tools/console-update.sh
+# Usage: tools/console-update.sh [--refresh]
+#   --refresh  treat the branch as a snapshot refresh: rebuild, commit and run
+#              check-no-drift.sh --require-fresh even if the branch does not
+#              change the generated files relative to master.
 # Env:   CONSOLE_BUILD_CMD  override the build command (run from the console
 #                           dir); default: pnpm install --frozen-lockfile, then
 #                           build.sh with no stamp variable set.
 set -euo pipefail
+
+usage() {
+  sed -n '/^# Usage:/,/^# *build.sh with no stamp/s/^# \{0,1\}//p' "$0"
+}
+
+force_refresh=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --refresh) force_refresh=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "console-update: unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
 
 CONSOLE_REL="pagespeed/system/console"
 BUNDLE="$CONSOLE_REL/admin_console.html"
@@ -58,7 +78,7 @@ rebuild_and_commit() {
   if ! build_console; then
     echo "console-update: merge committed as $merged; build failed;" >&2
     echo "  restore with: git checkout -- $BUNDLE $SRCHASH" >&2
-    echo "  then fix the build and re-run this script." >&2
+    echo "  then fix the build and re-run: tools/console-update.sh --refresh" >&2
     exit 1
   fi
   if [ -n "$(git status --porcelain --untracked-files=no -- "$BUNDLE" "$SRCHASH")" ]; then
@@ -75,8 +95,14 @@ master="$(git rev-parse FETCH_HEAD)"
 # Decide before merging: does the branch itself change the snapshot relative
 # to master (merge base to HEAD)? Only such a branch, a snapshot refresh,
 # commits the bundle.
-refresh=0
-git diff --quiet "$master...HEAD" -- "$BUNDLE" "$SRCHASH" || refresh=1
+refresh=$force_refresh
+rc=0
+git diff --quiet "$master...HEAD" -- "$BUNDLE" "$SRCHASH" 2>/dev/null || rc=$?
+case "$rc" in
+  0) ;;
+  1) refresh=1 ;;
+  *) die "could not compare this branch with origin/master (git diff exit $rc; no merge base?)." ;;
+esac
 
 if ! git merge --no-edit FETCH_HEAD; then
   [ -f "$(git rev-parse --git-path MERGE_HEAD)" ] \
@@ -86,8 +112,12 @@ if ! git merge --no-edit FETCH_HEAD; then
   if [ -n "$other" ]; then
     echo "console-update: merge stopped with conflicts that need a manual resolution:" >&2
     printf '  %s\n' "$other" >&2
-    echo "The merge is left in progress. Resolve them, 'git commit', then re-run this script" >&2
-    echo "(on a snapshot refresh branch it rebuilds the bundle)." >&2
+    echo "The merge is left in progress. Resolve them and 'git commit'." >&2
+    if [ "$refresh" = 1 ]; then
+      echo "This branch refreshes the snapshot: then re-run: tools/console-update.sh --refresh" >&2
+    else
+      echo "Then re-run this script (with --refresh if this is a snapshot refresh)." >&2
+    fi
     exit 1
   fi
   echo "console-update: conflicts only in the generated console files; taking master's copies."
@@ -99,6 +129,7 @@ fi
 if [ "$refresh" != 1 ]; then
   echo "console-update: merged master. This branch does not change the console snapshot;"
   echo "  feature branches do not commit the bundle (CI builds it from source). Not rebuilding."
+  echo "  (For a snapshot refresh, re-run with --refresh.)"
   exit 0
 fi
 
