@@ -130,6 +130,14 @@ namespace net_instaweb {
 		static const char kDaemonHtmlCommitsFinished[];
 		static void InitDaemonHtmlStats(Statistics* statistics);
 
+		// A rewritten HTML response had its headers copied to IIS while the
+		// rewriter was not held back from them (see ScopedHtmlWorkerHold in
+		// iis_http_module.cpp). Expected to stay 0; each count is also
+		// logged as a warning.
+		void NoteHtmlHeadersCollectedUnheld();
+		static const char kHtmlHeadersCollectedUnheld[];
+		static void InitHtmlRewriteStats(Statistics* statistics);
+
 		// Test equipment: when PAGESPEED_TEST_HTML_TRACE_FILE names a file,
 		// one line per HTML cache decision is appended to it (process id,
 		// time, `event`, the shared purge index, whether this process's

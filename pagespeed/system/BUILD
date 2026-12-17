@@ -4,8 +4,10 @@ load(":system.bzl", "pagespeed_system_library", "SYSTEM_CORE_SRCS", "SYSTEM_GENE
 # =============================================================================
 # Admin Console SPA embedding
 # =============================================================================
-# The Svelte 5 SPA is built outside Bazel (pagespeed/system/console/build.sh)
-# and the output admin_console.html is checked in for hermetic builds.
+# The Svelte 5 SPA is built outside Bazel (pagespeed/system/console/build.sh),
+# so no node runs inside Bazel. CI builds it from source on every run and puts
+# admin_console.html in place before Bazel runs; the checked-in copy is a
+# snapshot for builds from a git checkout, refreshed at each release freeze.
 # This genrule converts it to a C++ string constant via data2c.
 genrule(
     name = "html_admin_console",
@@ -666,6 +668,17 @@ pagespeed_system_library(name = "system")
 pagespeed_system_library(name = "system_apache")
 
 
+# FetchHttps keyword parsing shared by every fetcher (curl, the nginx native
+# fetcher, the IIS WinHTTP fetcher).  No curl and no platform headers, so it
+# builds on every platform.
+cc_library(
+    name = "https_fetch_options",
+    srcs = ["https_fetch_options.cc"],
+    hdrs = ["https_fetch_options.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
 cc_library(
     name = "curl_fetcher",
     srcs = [
@@ -681,6 +694,7 @@ cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":daemon_reader",
+        ":https_fetch_options",
         "//net/instaweb/http",
         "//net/instaweb:net_instaweb_lib",
         "//pagespeed/kernel/base:pagespeed_base",

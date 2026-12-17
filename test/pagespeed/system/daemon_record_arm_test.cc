@@ -728,6 +728,42 @@ TEST_F(DaemonRecordArmTest, NoStoreIsRefusedOutright) {
   EXPECT_STREQ(daemon_record_reason::kOriginNoStore, decision.reason);
 }
 
+TEST_F(DaemonRecordArmTest, OnlyASetCookieOnlyNoCacheIsStoredAsVerified) {
+  // What the stored flags say about an origin `no-cache`, as the peer's
+  // 1.18 parser stamps them: verified only when every `no-cache` on the line
+  // names only Set-Cookie or Set-Cookie2; any other qualified form is
+  // stamped bare as well, so the serve side treats it as blanket.
+  constexpr uint16_t kBase = kPsCcOriginHeaderPresent | kPsCcOriginNoCache;
+  const struct {
+    const char* line;
+    uint16_t flags;
+  } kCases[] = {
+      {"no-cache=\"Set-Cookie\", max-age=600",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheVerified},
+      {"no-cache=set-cookie2, max-age=600",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheVerified},
+      {"no-cache, max-age=600", kBase | kPsCcOriginNoCacheBare},
+      {"no-cache=\"X-Foo\", max-age=600",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
+      {"no-cache=\"Set-Cookie\", no-cache, max-age=600",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
+      {"no-cache=\"Set-Cookie, X-Foo\", max-age=600",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
+      // A line outside the list grammar is never trusted with Verified.
+      {"max-age=600 x, no-cache=set-cookie",
+       kBase | kPsCcOriginNoCacheQualified | kPsCcOriginNoCacheBare},
+  };
+  for (const auto& c : kCases) {
+    DaemonRecordInput input = EligibleInput();
+    input.cache_control_lines.clear();
+    input.cache_control_lines.push_back(c.line);
+    const DaemonRecordDecision decision =
+        EvaluateDaemonRecordGate(*abi_, input, 1000);
+    ASSERT_NE(DaemonRecordVerdict::kRefuse, decision.verdict) << c.line;
+    EXPECT_EQ(c.flags, decision.params.origin_cc_flags) << c.line;
+  }
+}
+
 // --- rule: the transition guard --------------------------------------------
 
 TEST_F(DaemonRecordArmTest, ARewrittenUrlIsNeitherStoredNorNotified) {

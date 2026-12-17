@@ -96,13 +96,12 @@ jobs:
             exit 1
           }
           # The credential itself is read only by the test step.
-          if ($env:CI_IIS_VM_CRED_FILE) {
-            if (-not (Test-Path -LiteralPath $env:CI_IIS_VM_CRED_FILE -PathType Leaf)) {
-              Write-Host "::error::the file named by CI_IIS_VM_CRED_FILE does not exist on this runner; see docs/ci/runner-environment.md"
-              exit 1
-            }
-          } elseif (-not $env:CI_IIS_VM_ADMIN_PASSWORD) {
-            Write-Host "::error::CI_IIS_VM_CRED_FILE is not set; see docs/ci/runner-environment.md"
+          if (-not $env:CI_IIS_VM_CRED_FILE) {
+            Write-Host "::error::CI_IIS_VM_CRED_FILE is not set in the runner environment; see docs/ci/runner-environment.md"
+            exit 1
+          }
+          if (-not (Test-Path -LiteralPath $env:CI_IIS_VM_CRED_FILE -PathType Leaf)) {
+            Write-Host "::error::the file named by CI_IIS_VM_CRED_FILE does not exist on this runner; see docs/ci/runner-environment.md"
             exit 1
           }
           powershell -NoProfile -ExecutionPolicy Bypass -File "$($env:GITHUB_WORKSPACE)\tools\ci\Get-IisGuestCredential_test.ps1"

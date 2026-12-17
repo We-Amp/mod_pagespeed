@@ -12,12 +12,24 @@ ARG PAIR_VERSION=2.5.0
 ARG PACKAGES=published
 ENV DEBIAN_FRONTEND=noninteractive
 COPY pkgs/ /pkgs/
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# apt through the CI apt helper (tools/ci/apt-robust.sh, staged into the build
+# context by run.sh and run_module_check.sh): update retries an index that
+# could not be downloaded or caught the archive mid-sync, and install refreshes
+# the index and retries when a package could not be fetched (a 404 on a package
+# the archive replaced after the update). The helper adds
+# --no-install-recommends; the package installs pass --install-recommends after
+# it (the later option wins) to keep installing recommends as before. The
+# helper and its apt config are removed again at the end.
+COPY apt-robust.sh /tmp/apt-robust.sh
+RUN export APT_RETRY_ATTEMPTS=4 APT_RETRY_DELAY='30 90 180' && \
+    bash /tmp/apt-robust.sh update && \
+    bash /tmp/apt-robust.sh install \
       ca-certificates curl gnupg apache2 imagemagick procps && \
     if [ "$PACKAGES" = local ]; then \
-      apt-get install -y /pkgs/*.deb; \
+      bash /tmp/apt-robust.sh install --install-recommends /pkgs/*.deb; \
     else \
       curl -fsSL https://packages.modpagespeed.com/install.sh | sh && \
-      apt-get update && \
-      apt-get install -y "mod-pagespeed=${PAIR_VERSION}-*" "pagespeed-optimizer=${PAIR_VERSION}"; \
-    fi
+      bash /tmp/apt-robust.sh update && \
+      bash /tmp/apt-robust.sh install --install-recommends "mod-pagespeed=${PAIR_VERSION}-*" "pagespeed-optimizer=${PAIR_VERSION}"; \
+    fi && \
+    rm -f /tmp/apt-robust.sh /etc/apt/apt.conf.d/80-ci-retries

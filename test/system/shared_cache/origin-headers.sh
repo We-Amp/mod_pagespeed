@@ -55,6 +55,7 @@ PAIR=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['tag'].rem
 CTX=$(mktemp -d) || exit 2
 mkdir "$CTX/pkgs"
 cp "$HERE/Dockerfile.$SERVER" "$CTX/"
+cp "$ROOT/tools/ci/apt-robust.sh" "$CTX/" || exit 2
 PACKAGES=published
 if [ -n "${PACKAGE_DIR:-}" ]; then
   PACKAGES=local
