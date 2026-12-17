@@ -1810,7 +1810,8 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 		// for the HTML page response (CountIisAgentClassPage), which
 		// classifies it first on a site without an engine.  The HTML cache
 		// latency histograms' start is stamped first, on the same slot
-		// (IisRecordDaemonHtmlLatencyAtSend).
+		// (IisRecordDaemonHtmlLatencyAtSend); a site whose HTML cache is off
+		// has no engine, so it stamps nothing.
 		{
 			IisInnerRequestContext* inner = ctx->GetInnerContext();
 			IisServerContext* sc = inner->server_context();

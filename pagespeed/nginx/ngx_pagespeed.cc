@@ -3243,7 +3243,9 @@ void ps_daemon_html_stamp_latency_start(ngx_http_request_t* r) {
 // the request for the page's sample (`looked_up`: DaemonHtmlLatencyLookedUp;
 // a stored page served was kept by EmitAsOrigin before the page went to the
 // rewriter), and samples a Markdown answer that counted, ending at
-// `answer_end_us`, when it was handed to the output filters.
+// `answer_end_us`, when it was handed to the output filters.  A later pass
+// that reaches the serve point (a front controller's hop) replaces the
+// outcome with its own decision, the one its response follows.
 void ps_daemon_html_latency_after_serve(ngx_http_request_t* r,
                                         const DaemonHtmlServeResult& result,
                                         bool looked_up, int64 answer_end_us) {
