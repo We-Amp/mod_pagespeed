@@ -2,22 +2,25 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2024-2026 We-Amp B.V.
 
-# Stop-gap helper: merge origin/master into the current branch and regenerate
-# the committed console bundle when it conflicts.
+# Helper for a snapshot refresh branch: merge origin/master into the current
+# branch and rebuild the committed console bundle.
 #
-# Two branches that both touch console sources always conflict on the generated
-# pagespeed/system/console/admin_console.html and admin_console.html.srchash
-# (the srchash is one line and the bundle embeds a `git describe` stamp). This
-# script does the merge, takes master's copy of those two files, rebuilds the
-# bundle with build.sh and commits the result. On a clean merge it rebuilds only
-# when the committed srchash no longer matches the merged sources, so re-running
-# it is a no-op. It is a MERGE, never a rebase:
-# pushed history is not rewritten. It is not wired into CI.
+# Feature branches do not commit the generated
+# pagespeed/system/console/admin_console.html and admin_console.html.srchash:
+# CI builds the bundle from source, and the committed copy is a snapshot
+# refreshed at each release freeze (see docs/ci/pipelines.md, "Admin console
+# bundle"). This script merges master; if the merge conflicts only on those two
+# files it takes master's copies. It then rebuilds with build.sh and commits
+# only when the branch itself changes the two files relative to master (a
+# snapshot refresh), and checks the result with check-no-drift.sh
+# --require-fresh. On any other branch it rebuilds nothing and exits 0.
+# Re-running it is a no-op. It is a MERGE, never a rebase: pushed history is
+# not rewritten. It is not wired into CI.
 #
 # Usage: tools/console-update.sh
 # Env:   CONSOLE_BUILD_CMD  override the build command (run from the console
 #                           dir); default: pnpm install --frozen-lockfile, then
-#                           build.sh.
+#                           build.sh with no stamp variable set.
 set -euo pipefail
 
 CONSOLE_REL="pagespeed/system/console"
@@ -41,13 +44,14 @@ build_console() {
     (cd "$TOP/$CONSOLE_REL" && bash -c "$CONSOLE_BUILD_CMD")
   else
     command -v pnpm >/dev/null 2>&1 || { echo "pnpm not found; run 'corepack enable' first." >&2; return 1; }
-    (cd "$TOP/$CONSOLE_REL" && pnpm install --frozen-lockfile && bash ./build.sh)
+    # No stamp variable: a snapshot carries the default stamp "source".
+    (cd "$TOP/$CONSOLE_REL" && unset VITE_APP_VERSION CONSOLE_VERSION_STAMP \
+      && pnpm install --frozen-lockfile && bash ./build.sh)
   fi
 }
 
-# Rebuild on a clean tree and commit the bundle if it changed. The build stamps
-# "-dirty" while a merge is in progress, so this only runs after the merge
-# commit exists.
+# Rebuild and commit the bundle if it changed. Runs after the merge commit
+# exists, so the rebuilt files are committed on their own.
 rebuild_and_commit() {
   local merged
   merged="$(git rev-parse --short HEAD)"
@@ -66,6 +70,14 @@ rebuild_and_commit() {
 }
 
 git fetch origin master
+master="$(git rev-parse FETCH_HEAD)"
+
+# Decide before merging: does the branch itself change the snapshot relative
+# to master (merge base to HEAD)? Only such a branch, a snapshot refresh,
+# commits the bundle.
+refresh=0
+git diff --quiet "$master...HEAD" -- "$BUNDLE" "$SRCHASH" || refresh=1
+
 if ! git merge --no-edit FETCH_HEAD; then
   [ -f "$(git rev-parse --git-path MERGE_HEAD)" ] \
     || die "merge did not start; see git's message above."
@@ -75,29 +87,26 @@ if ! git merge --no-edit FETCH_HEAD; then
     echo "console-update: merge stopped with conflicts that need a manual resolution:" >&2
     printf '  %s\n' "$other" >&2
     echo "The merge is left in progress. Resolve them, 'git commit', then re-run this script" >&2
-    echo "(it rebuilds the bundle if needed)." >&2
+    echo "(on a snapshot refresh branch it rebuilds the bundle)." >&2
     exit 1
   fi
   echo "console-update: conflicts only in the generated console files; taking master's copies."
   git checkout --theirs -- "$BUNDLE" "$SRCHASH"
   git add -- "$BUNDLE" "$SRCHASH"
   git commit --no-edit -q
-  rebuild_and_commit
-else
-  # Clean merge, fast-forward or already up to date: rebuild only when the
-  # committed hash no longer matches the merged sources.
-  expected="$(cat "$SRCHASH")"
-  actual="$(bash "$CONSOLE_REL/console-srchash.sh")" || die "console-srchash.sh failed."
-  if [ "$expected" != "$actual" ]; then
-    echo "console-update: console sources changed; rebuilding."
-    rebuild_and_commit
-  else
-    echo "console-update: bundle matches the merged sources; not rebuilding."
-  fi
 fi
 
-echo "console-update: running the drift check."
-if bash "$CONSOLE_REL/check-no-drift.sh"; then
+if [ "$refresh" != 1 ]; then
+  echo "console-update: merged master. This branch does not change the console snapshot;"
+  echo "  feature branches do not commit the bundle (CI builds it from source). Not rebuilding."
+  exit 0
+fi
+
+echo "console-update: snapshot refresh branch; rebuilding the bundle."
+rebuild_and_commit
+
+echo "console-update: running the drift check (--require-fresh)."
+if bash "$CONSOLE_REL/check-no-drift.sh" --require-fresh; then
   echo "console-update: drift check PASSED."
   echo "Next: push the branch; this is a new head."
 else
