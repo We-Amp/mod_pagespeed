@@ -244,7 +244,7 @@ jobs:
             fi
             # The ASP.NET Core sidecar, the focal recipe of its native pair and
             # the gates that check the pair.
-            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
+            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/apt-robust\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
               sidecar=true
             fi
             # The ported servers' system tests: the port's sources and tests,
@@ -3212,7 +3212,7 @@ jobs:
         id: encrypt
         if: failure()
         run: |
-          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; } || true
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; } || true
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/fuzz-smoke-evidence/fuzz-smoke-evidence.tar.age" \
             "${GITHUB_WORKSPACE}/.fuzz-evidence" css-crashes html-crashes logs

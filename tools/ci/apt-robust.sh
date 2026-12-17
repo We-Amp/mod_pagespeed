@@ -49,18 +49,32 @@ apt_robust_sudo() {
   if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
 }
 
-# Output of an apt-get run that the archive itself caused and that a fresh
-# index can cure: a failed download (a 404 on a superseded package after the
-# archive published a newer one, a dropped connection), or an archive caught
+# Output of an apt-get run that a wait and a fresh index can cure: a failed
+# download (a 404 on a superseded package after the archive published a newer
+# one, a dropped connection, a name that did not resolve), an archive caught
 # mid-sync ("Hash Sum mismatch", "File has unexpected size", "Mirror sync in
-# progress?"). apt-get update can exit 0 or 100 with these.
-APT_ROBUST_TRANSIENT_RE='^(W|E): (Failed to fetch|Some index files failed|Unable to fetch some archives)|404 +Not Found|Hash Sum mismatch|File has unexpected size|Mirror sync in progress'
+# progress?"), or the apt/dpkg lock held by another apt run past
+# DPkg::Lock::Timeout. apt-get update can exit 0 or 100 with these. One
+# alternative per message, each covered by tools/ci/test_apt_robust.sh.
+APT_ROBUST_TRANSIENT_RE='^(W|E): Failed to fetch|^(W|E): Some index files failed|^(W|E): Unable to fetch some archives|404 +Not Found|Hash Sum mismatch|File has unexpected size|Mirror sync in progress|Temporary failure resolving|Could not get lock|Unable to acquire the dpkg frontend lock'
 
 apt_robust_delay() { # attempt (1-based) -> seconds before the next attempt
   local -a delays
   read -r -a delays <<<"${APT_RETRY_DELAY:-20}"
   [ "${#delays[@]}" -gt 0 ] || delays=(20)
   printf '%s' "${delays[$1 - 1]:-${delays[${#delays[@]} - 1]}}"
+}
+
+# apt_robust_run LOG CMD...: run CMD (through sudo when not root) with its
+# output shown as it comes and also written to LOG; returns CMD's exit status.
+# Safe under a caller's set -e and pipefail, and sets no shell option.
+apt_robust_run() {
+  local log="$1" rc
+  shift
+  { _apt_robust_rc=0; apt_robust_sudo "$@" 2>&1 || _apt_robust_rc=$?; echo "${_apt_robust_rc}" >"${log}.rc"; } \
+    | tee "${log}" || true
+  rc="$(cat "${log}.rc" 2>/dev/null)" || rc=1
+  return "${rc:-1}"
 }
 
 apt_robust_setup() {
@@ -86,62 +100,70 @@ apt_robust_setup() {
 # apt-get update exits 0 when an index fails to download and then the
 # install fails later with a misleading "Unable to locate package". Treat a
 # failed index, or an archive caught mid-sync, as a failure here, retry per
-# APT_RETRY_ATTEMPTS, and show what failed.
+# APT_RETRY_ATTEMPTS, and show what failed. The output streams as it comes.
 apt_update() {
-  local attempts="${APT_RETRY_ATTEMPTS:-2}" attempt out rc delay
+  local attempts="${APT_RETRY_ATTEMPTS:-2}" attempt rc delay tmp result=1
+  tmp="$(mktemp -d)" || return 1
   for ((attempt = 1; attempt <= attempts; attempt++)); do
     rc=0
-    out="$(apt_robust_sudo apt-get -qq -o DPkg::Lock::Timeout=120 update 2>&1)" || rc=$?
-    if [ "${rc}" -eq 0 ] && ! grep -qE "${APT_ROBUST_TRANSIENT_RE}" <<<"${out}"; then
-      [ -z "${out}" ] || printf '%s\n' "${out}"
-      return 0
+    apt_robust_run "${tmp}/out" apt-get -qq -o DPkg::Lock::Timeout=120 update || rc=$?
+    if [ "${rc}" -eq 0 ] && ! grep -qE "${APT_ROBUST_TRANSIENT_RE}" "${tmp}/out"; then
+      result=0
+      break
     fi
-    printf '%s\n' "${out}" | tail -n 12 >&2
+    tail -n 12 "${tmp}/out" >&2
     if [ "${attempt}" -lt "${attempts}" ]; then
       delay="$(apt_robust_delay "${attempt}")"
       echo "apt-robust: apt-get update failed (exit ${rc} or a failed index), attempt ${attempt}/${attempts}; retrying in ${delay}s" >&2
       sleep "${delay}"
     fi
   done
-  echo "::error::apt-get update failed after ${attempts} attempts: an index could not be downloaded (see above)" >&2
-  return 1
+  rm -rf "${tmp}"
+  [ "${result}" -eq 0 ] \
+    || echo "::error::apt-get update failed after ${attempts} attempts: an index could not be downloaded (see above)" >&2
+  return "${result}"
 }
 
 # apt_install [apt-get options...] <pkg>...: apt-get install -y
 # --no-install-recommends with the arguments as given. When a package file
 # cannot be fetched because the local index went stale between update and
 # install (the archive replaced the version it names, so the old .deb is a
-# 404) or the archive is mid-sync, wait, run apt_update and retry, up to
-# APT_RETRY_ATTEMPTS attempts. Any other failure ("Unable to locate package",
-# a dpkg error) fails at once.
+# 404), the archive is mid-sync or the dpkg lock stayed busy, wait, run
+# apt_update and retry, up to APT_RETRY_ATTEMPTS attempts. Any other failure
+# ("Unable to locate package", a dpkg error) fails at once. The output streams
+# as it comes; on a failure its last lines are repeated on stderr.
 apt_install() {
   if [ "$#" -eq 0 ]; then
     echo "apt-robust: install needs at least one package" >&2
     return 2
   fi
-  local attempts="${APT_RETRY_ATTEMPTS:-2}" attempt out rc delay
+  local attempts="${APT_RETRY_ATTEMPTS:-2}" attempt rc delay tmp result=1 why=exhausted
+  tmp="$(mktemp -d)" || return 1
   for ((attempt = 1; attempt <= attempts; attempt++)); do
     rc=0
-    out="$(apt_robust_sudo env DEBIAN_FRONTEND=noninteractive \
-      apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$@" 2>&1)" || rc=$?
+    apt_robust_run "${tmp}/out" env DEBIAN_FRONTEND=noninteractive \
+      apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "$@" || rc=$?
     if [ "${rc}" -eq 0 ]; then
-      [ -z "${out}" ] || printf '%s\n' "${out}"
-      return 0
+      result=0
+      break
     fi
-    printf '%s\n' "${out}" >&2
-    if ! grep -qE "${APT_ROBUST_TRANSIENT_RE}" <<<"${out}"; then
+    tail -n 12 "${tmp}/out" >&2
+    if ! grep -qE "${APT_ROBUST_TRANSIENT_RE}" "${tmp}/out"; then
       echo "::error::apt-get install failed (exit ${rc}) and the error is not a transient fetch failure; not retrying" >&2
-      return 1
+      why=permanent
+      break
     fi
     if [ "${attempt}" -lt "${attempts}" ]; then
       delay="$(apt_robust_delay "${attempt}")"
       echo "apt-robust: apt-get install could not fetch a package (exit ${rc}), attempt ${attempt}/${attempts}; refreshing the index and retrying in ${delay}s" >&2
       sleep "${delay}"
-      apt_update || return 1
+      apt_update || { why=update; break; }
     fi
   done
-  echo "::error::apt-get install failed after ${attempts} attempts: a package could not be fetched (see above)" >&2
-  return 1
+  rm -rf "${tmp}"
+  [ "${result}" -eq 0 ] || [ "${why}" != exhausted ] \
+    || echo "::error::apt-get install failed after ${attempts} attempts: a package could not be fetched (see above)" >&2
+  return "${result}"
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
