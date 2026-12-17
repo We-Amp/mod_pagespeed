@@ -196,9 +196,16 @@ jobs:
       # built for (fixtures, then the doc).
       - name: nginx.org version in the install docs
         run: tools/ci/test_check_nginx_doc_version.sh
-      # The -dirty stamp guard run by check-no-drift.sh (fixtures).
+      # The stamp guard run by check-no-drift.sh (fixtures).
       - name: Admin console bundle stamp guard fixtures
         run: bash pagespeed/system/console/check-bundle-stamp.sh --self-test
+      # The console snapshot drift check: advisory, --changed-from and
+      # --require-fresh (fixtures).
+      - name: Admin console snapshot drift check fixtures
+        run: bash pagespeed/system/console/check-no-drift.sh --self-test
+      # The step that puts the CI-built console bundle in place (fixtures).
+      - name: Admin console bundle apply fixtures
+        run: bash tools/ci/apply-console-bundle.sh --self-test
 
   ci-tooling-tests:
     permissions:
@@ -242,6 +249,8 @@ jobs:
         run: tools/ci/test_failing_targets.sh
       - name: Nightly red report
         run: tools/ci/test_nightly_red_report.sh
+      - name: Findings issue body size cap
+        run: tools/ci/test_post_findings_issue.sh
       - name: Rehearsal full-tier gate
         run: tools/ci/test_rehearsal_fulltier_gate.sh
       - name: Post-merge tests never reuse cached results

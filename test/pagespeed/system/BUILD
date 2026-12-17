@@ -1097,6 +1097,23 @@ pagespeed_cc_test(
     ],
 )
 
+# The HTML cache latency histograms: the fall-through reason table, the
+# record helper, the once-per-request slot and the bucket layout.
+pagespeed_cc_test(
+    name = "daemon_html_latency_test",
+    srcs = ["daemon_html_latency_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/rewriter",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/sharedmem",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_agent_class",
+        "//pagespeed/system:daemon_html_engine",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # Every notification the in-place arms send, through the one builder: never
 # HTML, flags exactly from-module, never an agent request, never the llms.txt
 # mask, always the request's site.

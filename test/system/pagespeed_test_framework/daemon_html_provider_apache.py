@@ -339,12 +339,18 @@ class ApacheProvider(conf.Provider):
     # every cache), then logs "... resuming normal operations" (AH00163 under
     # prefork) and starts the new generation's children. The load gets a cap
     # of its own; the probe budget starts at that line and covers only the
-    # new generation taking over. A reload that fails reports its own error
-    # within 80 s (the load cap plus the probe budget), and two configuration
-    # loads at the cap (a row may reload twice) fit under the 120 s per-test
-    # timeout in pytest.ini where pytest-timeout is installed.
+    # new generation taking over. The new generation normally answers in well
+    # under a second: the probe budget is sized to ride out a stall of the
+    # whole host, not to detect a slow reload. One reload waits at most 170 s
+    # (the load cap plus the probe budget) and a failing one reports its own
+    # error within that, under the 300 s row ceiling (ROW_TIMEOUT_S in
+    # test/system/system/test_daemon_html_conformance.py). A row may reload
+    # twice: two reloads that each use their whole budget come to 340 s, so
+    # in that worst case (the first succeeding only at the end of its budget,
+    # the second failing) pytest-timeout stops the row before the second
+    # reports.
     config_load_cap_s = 50.0
-    probe_budget_s = 30.0
+    probe_budget_s = 120.0
 
     def __init__(self, server_config) -> None:
         self.server_config = server_config
@@ -952,23 +958,36 @@ class ApacheProvider(conf.Provider):
         # previous generation answers from its own configuration, where the
         # row's host may sit on another listener, so its line may go to
         # another vhost's access log and never reach the row's.
-        deadline = time.monotonic() + self.probe_budget_s
+        start = time.monotonic()
+        deadline = start + self.probe_budget_s
         good = 0
+        last_status: Optional[int] = None
+        last_error: Optional[str] = None
         while time.monotonic() < deadline:
+            # What the most recent probe saw, and nothing an earlier one did.
+            last_status = last_error = None
             try:
                 r = self._send("GET", f"/__dhc_generation_{self.generation}", HOST, [],
                                count=False)
+                last_status = r.status
                 if r.status == 410:
                     self._count(self.last_port, f"410 GET /__dhc_generation_{self.generation}")
                     good += 1
                 else:
                     good = 0
-            except OSError:
+            except OSError as e:
+                last_error = repr(e)
                 good = 0
             if good >= 5:
                 return
             time.sleep(0.1)
-        raise AssertionError("the server never answered with the row's configuration")
+        load = conf.host_load_snapshot()
+        raise AssertionError(
+            f"the server never answered with the row's configuration (generation "
+            f"{self.generation}, after {time.monotonic() - start:.1f} s: "
+            + (f"last probe failed: {last_error})" if last_error
+               else f"last probe status {last_status})")
+            + (f"; host load: {load}" if load else ""))
 
     def _error_log_size(self) -> Optional[int]:
         """The server error log's size, read with the privileges the server
@@ -1371,6 +1390,18 @@ class ApacheProvider(conf.Provider):
             conn.close()
         from pagespeed_test_framework.stats import parse_statistics
         return {k: v for k, v in parse_statistics(text).items() if k.startswith("daemon_")}
+
+    def latency_histograms(self) -> Dict[str, int]:
+        # The row's virtual host's admin histograms page: the JSON the
+        # console reads, which leaves out a histogram with no samples. On
+        # Apache (UsePerVhostStatistics off by default, as on this lane) it
+        # holds the same statistics as counters() reads.
+        r = self._send("GET", "/pagespeed_admin/histograms", HOST, [])
+        if r.status != 200:
+            raise AssertionError(f"the admin histograms page answered {r.status}: "
+                                 f"{r.body[:200]!r}")
+        return {h["name"]: int(h["count"]) for h in json.loads(r.body)["histograms"]
+                if h["name"].startswith("daemon_html_latency_")}
 
     def origin_requests(self) -> List[HeaderLines]:
         if self.kind == "static":

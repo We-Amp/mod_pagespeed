@@ -10,18 +10,23 @@ import { mockAdmin, openConsole } from "./support/mock-admin";
 
 test.use({ locale: "en-US", timezoneId: "UTC" });
 
+// A build stamp: a release or `git describe` version, or the fixed "source"
+// stamp that pagespeed/system/console/build.sh uses by default.
+const STAMP = /^\s*(v\d+\.\d+\.\d+\S*|source)\s*$/;
+
 test.describe("About and Support", () => {
   test("About: the build stamp under its two labels, the optimizer version, the documentation", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/about");
     // The module and the console ship from one build: one stamp, shown once
     // per label (module build, console build), and nowhere else on the page.
+    // Counted as whole element texts: the fixed stamp of a build from source,
+    // "source", is also a word of the page's prose.
     const build = (await page.locator(".topbar-version").getAttribute("title"))?.trim() ?? "";
     expect(build).not.toBe("");
     await expect(page.getByTestId("about-console-version")).toHaveText(build);
     await expect(page.getByTestId("about-module-version")).toContainText(build);
-    const main = await page.locator("main").innerText();
-    expect(main.split(build).length - 1).toBe(2);
+    await expect(page.locator("main").getByText(build, { exact: true })).toHaveCount(2);
     await expect(page.getByTestId("about-optimizer-version")).toHaveText("2.0.41 (52344ff)");
     await expect(page.getByRole("link", { name: "Admin console documentation" })).toHaveAttribute(
       "href",
@@ -53,10 +58,12 @@ test.describe("About and Support", () => {
       "v1/daemon/health": F.HEALTH_OK,
     });
     await openConsole(page, "pagespeed_admin", "#/about");
-    await expect(page.getByTestId("about-module-version")).toContainText("v"); // the full module stamp, whatever this checkout's is
+    // The full module stamp, whatever this build's is: a version, or the
+    // fixed "source" stamp of a build from source (CI, the committed snapshot).
+    await expect(page.getByTestId("about-module-version")).toHaveText(STAMP);
     await expect(page.getByTestId("about-optimizer-version")).toContainText("2.0.41"); // the version F.HEALTH_OK serves
     await expect(page.getByTestId("about-optimizer-version")).toContainText("52344ff");
-    await expect(page.getByTestId("about-console-version")).toContainText("v");
+    await expect(page.getByTestId("about-console-version")).toHaveText(STAMP);
   });
 
   test("the shortcut dialog carries the same versions", async ({ page }) => {
@@ -85,7 +92,7 @@ test.describe("About and Support", () => {
     await openConsole(page, "pagespeed_admin", "#/about");
     const stamp = await page.locator(".topbar-version").getAttribute("title");
     expect(stamp).toBeTruthy();
-    await expect(page.locator(".topbar-version")).toHaveText(/^v\d+\.\d+\.\d+$/);
+    await expect(page.locator(".topbar-version")).toHaveText(/^(v\d+\.\d+\.\d+|source)$/);
   });
 
   test("the publisher is named on About, not in the top bar beside the connection state", async ({ page }) => {
@@ -136,7 +143,7 @@ test.describe("About and Support", () => {
     await expect(area).toHaveAttribute("readonly", "");
     await expect(area).toHaveValue(/^mod_pagespeed diagnostics\n/);
     const text = await area.inputValue();
-    expect(text).toMatch(/^Build: v\S+$/m);
+    expect(text).toMatch(/^Build: (v\S+|source)$/m);
     expect(text).toContain("Console: this host (www.example.test:80)\n");
     expect(text).toMatch(/^Browser: Mozilla\/5\.0 .+$/m);
     expect(text).toMatch(/^Web server: (not detected|(Apache|nginx|IIS) \(from the Server response header; a proxy in front of the web server sets its own\))$/m);
