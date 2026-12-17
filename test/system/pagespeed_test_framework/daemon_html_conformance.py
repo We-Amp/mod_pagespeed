@@ -328,6 +328,12 @@ EXPECT_KEYS = frozenset(
         # class counter moved by one around the request, the others by
         # nothing (daemon_html_m2_ops.agent_class_once_failures).
         "agent_class_once",
+        # The step's response was sampled once by the HTML cache latency
+        # histograms, in the one named (daemon_html_m2_ops.LATENCY_HISTOGRAMS),
+        # and the histograms gained as many samples as the agent-class
+        # counters counted pages around it (daemon_html_m2_ops.
+        # latency_once_failures). Read from the admin histograms page.
+        "latency_once",
         # The step's request, forced to a miss and then a hit {pairs} times,
         # held to the hit-versus-miss rule with a mask bounded by {max_spans,
         # max_span_bytes} (daemon_html_m2_ops.hit_vs_miss).
@@ -704,6 +710,12 @@ class Provider(abc.ABC):
         on, settle() does not wait for reads to finish."""
         raise ProviderUnsupported("cannot hold stored-page reads")
 
+    def latency_histograms(self) -> Dict[str, int]:
+        """The sample count of each daemon_html_latency_* histogram, by
+        name, from the admin histograms page; a histogram the page leaves
+        out (no samples yet) may be absent."""
+        raise ProviderUnsupported("cannot read the admin histograms page")
+
     def serve_reads_pending(self) -> int:
         """Stored-page reads started and not finished, summed over the
         server's processes (a positive signal: the server's own counters)."""
@@ -846,10 +858,10 @@ def live_rows(cases: dict, port: Optional[str] = None) -> List[dict]:
 # The live rows that run today and the ones held back, pinned so a row cannot
 # leave the run unnoticed: marking a row pending, or adding one, changes these
 # in the same change.
-LIVE_ROWS_THAT_RUN = 167
-LIVE_ROWS_PENDING = 214
+LIVE_ROWS_THAT_RUN = 168
+LIVE_ROWS_PENDING = 216
 # The same on a lane that serves cached HTML (CACHED_HTML_PORTS).
-LIVE_ROWS_THAT_RUN_CACHED_HTML = 375
+LIVE_ROWS_THAT_RUN_CACHED_HTML = 378
 LIVE_ROWS_PENDING_CACHED_HTML = 6
 
 
@@ -1317,6 +1329,9 @@ def _validate_m2_expect(rid: str, where: str, step: dict) -> List[str]:
     if "agent_class_once" in expect and expect["agent_class_once"] not in m2.AGENT_CLASS_COUNTERS:
         errors.append(f"{rid}: {where} agent_class_once is one of "
                       f"{', '.join(sorted(m2.AGENT_CLASS_COUNTERS))}")
+    if "latency_once" in expect and expect["latency_once"] not in m2.LATENCY_HISTOGRAMS:
+        errors.append(f"{rid}: {where} latency_once is one of "
+                      f"{', '.join(sorted(m2.LATENCY_HISTOGRAMS))}")
     hvm = expect.get("hit_vs_miss")
     if hvm is not None:
         if not isinstance(hvm, dict) or set(hvm) != HIT_VS_MISS_KEYS:
@@ -1828,7 +1843,10 @@ class RowRunner:
         self._step_start_ms = int(time.time() * 1000)
         # The class counters around the one request, after the pre ops.
         class_before = (m2.agent_class_counters(self.provider)
-                        if "agent_class_once" in expect else None)
+                        if "agent_class_once" in expect or "latency_once" in expect
+                        else None)
+        latency_before = (m2.latency_counts(self.provider)
+                          if "latency_once" in expect else None)
         # The hit is read around the request alone, after the pre ops: a pre
         # op that reloads the server may restart its counters.
         self._served_before = (self.provider.counters().get(SERVED_HTML_COUNTER, 0)
@@ -1863,9 +1881,16 @@ class RowRunner:
         if class_before is not None:
             self.provider.settle()
             after = m2.agent_class_counters(self.provider)
-            for f in m2.agent_class_once_failures(class_before, after,
-                                                  expect["agent_class_once"]):
-                self._fail(index, f)
+            if "agent_class_once" in expect:
+                for f in m2.agent_class_once_failures(class_before, after,
+                                                      expect["agent_class_once"]):
+                    self._fail(index, f)
+            if latency_before is not None:
+                latency_after = m2.latency_counts(self.provider)
+                for f in m2.latency_once_failures(latency_before, latency_after,
+                                                  class_before, after,
+                                                  expect["latency_once"]):
+                    self._fail(index, f)
 
     def _wait_reads_pending(self, index: int, want: int) -> bool:
         deadline = self.clock() + READ_PENDING_TIMEOUT_S

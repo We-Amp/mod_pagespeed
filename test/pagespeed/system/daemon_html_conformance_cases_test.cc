@@ -130,6 +130,7 @@ const StringSet kLiveExpectKeys = {"status",
                                    "header_equals_step",
                                    "origin_requests_delta",
                                    "agent_class_once",
+                                   "latency_once",
                                    "hit_vs_miss",
                                    "token_binding"};
 

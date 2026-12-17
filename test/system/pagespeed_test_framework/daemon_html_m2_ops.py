@@ -545,3 +545,45 @@ def agent_class_once_failures(before: Dict[str, int], after: Dict[str, int],
             out.append(f"{AGENT_CLASS_COUNTERS[name]} moved by {delta}, expected {expected} "
                        f"(classified once, as {want})")
     return out
+
+
+# ---------------------------------------------------------------------------
+# The HTML cache latency histograms of one request
+
+LATENCY_HISTOGRAMS = {
+    "served_agent": "daemon_html_latency_served_agent_us",
+    "served_browser": "daemon_html_latency_served_browser_us",
+    "miss_agent": "daemon_html_latency_miss_agent_us",
+    "miss_browser": "daemon_html_latency_miss_browser_us",
+    "ineligible": "daemon_html_latency_ineligible_us",
+    "uncached": "daemon_html_latency_uncached_us",
+    "markdown_served": "daemon_html_latency_markdown_served_us",
+}
+
+
+def latency_counts(provider) -> Dict[str, int]:
+    """The sample count of each latency histogram, read once
+    (provider.latency_histograms, the admin histograms page)."""
+    counts = provider.latency_histograms()
+    return {k: counts.get(v, 0) for k, v in LATENCY_HISTOGRAMS.items()}
+
+
+def latency_once_failures(before: Dict[str, int], after: Dict[str, int],
+                          class_before: Dict[str, int], class_after: Dict[str, int],
+                          want: str) -> List[str]:
+    """The request's response was sampled once, in `want`: that histogram
+    gained one sample, every other one none; and the histograms gained as
+    many samples as the agent-class counters counted pages (c1 + c3 + c4)."""
+    out = []
+    for name in LATENCY_HISTOGRAMS:
+        delta = after.get(name, 0) - before.get(name, 0)
+        expected = 1 if name == want else 0
+        if delta != expected:
+            out.append(f"{LATENCY_HISTOGRAMS[name]} gained {delta} samples, expected "
+                       f"{expected} (sampled once, in {want})")
+    samples = sum(after.get(n, 0) - before.get(n, 0) for n in LATENCY_HISTOGRAMS)
+    pages = sum(class_after.get(n, 0) - class_before.get(n, 0) for n in AGENT_CLASS_COUNTERS)
+    if samples != pages:
+        out.append(f"the latency histograms gained {samples} samples but the agent-class "
+                   f"counters counted {pages} pages")
+    return out

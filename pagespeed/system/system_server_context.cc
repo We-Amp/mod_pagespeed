@@ -408,6 +408,8 @@ void SystemServerContext::ChildInit(SystemRewriteDriverFactory* factory) {
     if (global_options()->agent_class_counters()) {
       agent_class_counters_ =
           std::make_unique<const DaemonHtmlAgentClassCounters>(statistics());
+      daemon_html_latency_histograms_ =
+          std::make_unique<const DaemonHtmlLatencyHistograms>(statistics());
     }
   }
 }

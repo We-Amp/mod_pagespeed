@@ -30,7 +30,9 @@
 #ifndef PAGESPEED_SYSTEM_DAEMON_HTML_AGENT_CLASS_H_
 #define PAGESPEED_SYSTEM_DAEMON_HTML_AGENT_CLASS_H_
 
+#include "pagespeed/kernel/base/basictypes.h"
 #include "pagespeed/kernel/base/string_util.h"
+#include "pagespeed/system/daemon_html_latency.h"
 
 namespace net_instaweb {
 
@@ -107,9 +109,34 @@ class DaemonHtmlAgentClassSlot {
   // later call counts nothing.  An unresolved slot counts nothing.
   void CountOnce(const DaemonHtmlAgentClassCounters* counters);
 
+  // The HTML cache latency histograms (daemon_html_latency.h).  The port's
+  // first request hook stamps the start; the first stamp is kept, so an
+  // internal redirect's second pass keeps the client request's.
+  void StampLatencyStart(int64 start_us) {
+    if (latency_start_us_ == 0) latency_start_us_ = start_us;
+  }
+  int64 latency_start_us() const { return latency_start_us_; }
+  // What the HTML cache did with the request; kUncached until the port
+  // stores the outcome of its lookup.
+  void set_latency_outcome(DaemonHtmlLatencyOutcome outcome) {
+    latency_outcome_ = outcome;
+  }
+  DaemonHtmlLatencyOutcome latency_outcome() const { return latency_outcome_; }
+
+  // Records the response's interval, start to `end_us`, once: only for a
+  // request CountOnce counted, so the histograms hold exactly the counted
+  // population.  Every later call records nothing.  Returns whether it
+  // recorded.
+  bool RecordLatencyOnce(const DaemonHtmlLatencyHistograms* histograms,
+                         int64 end_us);
+
  private:
   bool resolved_ = false;
   bool counted_ = false;
+  bool latency_recorded_ = false;
+  DaemonHtmlLatencyOutcome latency_outcome_ =
+      DaemonHtmlLatencyOutcome::kUncached;
+  int64 latency_start_us_ = 0;
   DaemonHtmlAgentClass result_;
 };
 

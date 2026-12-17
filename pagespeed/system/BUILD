@@ -321,11 +321,18 @@ cc_library(
     ],
 )
 
-# The agent class of a request for the HTML cache serve scope.
+# The agent class of a request for the HTML cache serve scope, and the HTML
+# cache latency histograms its once-per-request slot records.
 cc_library(
     name = "daemon_html_agent_class",
-    srcs = ["daemon_html_agent_class.cc"],
-    hdrs = ["daemon_html_agent_class.h"],
+    srcs = [
+        "daemon_html_agent_class.cc",
+        "daemon_html_latency.cc",
+    ],
+    hdrs = [
+        "daemon_html_agent_class.h",
+        "daemon_html_latency.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
