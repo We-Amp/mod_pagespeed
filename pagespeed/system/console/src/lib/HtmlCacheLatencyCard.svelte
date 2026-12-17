@@ -35,6 +35,9 @@
   let history: LatencySnapshot[] = [];
   const poll = usePolling(async () => {
     const response = await api.getHistograms();
+    // sinceMs comes from the panel's own statistics poll, so right after a
+    // restart it can lag this read by one refresh; the window then starts
+    // over on the bucket drop and once more on the new stamp, which is harmless.
     const at = Date.now();
     const current = latencySnapshot(response, at, sinceMs);
     const state = advanceWindow(history, current);
@@ -74,8 +77,9 @@
 
 {#if data}
   <div class="card latency-card" data-testid="html-cache-latency">
-    <h3 class="minor-title">{text.heading}</h3>
+    <h3 class="minor-title" id="html-cache-latency-heading">{text.heading}</h3>
     <p class="note">{text.intro}</p>
+    {#if poll.error}<p class="note" role="status" data-testid="html-cache-latency-stale">{text.stale}</p>{/if}
     <div class="control-group" role="group" aria-label={text.views}>
       <button type="button" class="btn btn-secondary btn-compact" aria-pressed={view === "all"} onclick={() => (view = "all")}>{text.viewAll}</button>
       <button type="button" class="btn btn-secondary btn-compact" aria-pressed={view === "window"} onclick={() => (view = "window")}>{text.viewWindow}</button>
@@ -93,7 +97,7 @@
     {/if}
     {#if rows}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="table-frame" role="region" aria-label={text.tableCaption} tabindex="0">
+      <div class="table-frame" role="region" aria-labelledby="html-cache-latency-heading" tabindex="0">
         <table class="data-inline latency-table" data-testid="html-cache-latency-table">
           <caption class="visually-hidden">{text.tableCaption}</caption>
           <thead>
@@ -128,7 +132,7 @@
         <table class="data-inline latency-chart" data-testid="html-cache-latency-chart">
           <caption>{text.chartCaption}: {selected.label}</caption>
           <thead>
-            <tr><th scope="col">{text.chartRange}</th><th scope="col" class="num">{text.chartCount}</th><th scope="col"><span class="visually-hidden">{text.chartCaption}</span></th></tr>
+            <tr><th scope="col">{text.chartRange}</th><th scope="col" class="num">{text.chartCount}</th><th scope="col"><span class="visually-hidden">{text.chartBar}</span></th></tr>
           </thead>
           <tbody>
             {#each selected.bins as bin (bin.label)}

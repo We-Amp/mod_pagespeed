@@ -76,6 +76,8 @@ export const HTML_CACHE_LATENCY_TEXT = {
   chartPick: "Show its distribution",
   chartRange: "Latency",
   chartCount: "Pages",
+  chartBar: "Share of the busiest range",
+  stale: "The latency histograms could not be read at the last refresh; the figures below are from the read before.",
   note: "Agents are requests whose User-Agent or signature identifies an AI agent; other visitors are everyone else. Percentiles are only as precise as the bucket they fall in.",
 } as const;
 

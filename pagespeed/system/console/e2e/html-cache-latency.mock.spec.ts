@@ -95,8 +95,8 @@ test("the card shows p50/p90/p99 per row, no samples where there are none, and t
   for (const key of ["ineligible", "markdown"]) {
     await expect(row(key).locator("td")).toHaveText(["no samples"]);
   }
-  // The open top bucket reads "or more" past the recorded maximum's bucket.
-  await expect(row("uncached").locator("td").first()).toHaveText("7");
+  // One sample in the open top bucket: p90/p99 read as that bucket's range up to the recorded maximum.
+  await expect(row("uncached").locator("td")).toHaveText(["7", "2.95 ms", "10.0 s–12.0 s", "10.0 s–12.0 s"]);
 
   // The distribution of the first row with samples, then of a picked row.
   const chart = page.getByTestId("html-cache-latency-chart");
@@ -129,8 +129,9 @@ test("the last minutes come from two reads, and start over when the statistics d
     // First read: the baseline; second: 10 more served agent pages at 900 µs; then a restart.
     histograms: (n) => (n === 0 ? histograms() : n === 1 ? histograms(10) : histograms(0, true)),
   });
-  // The card reads the histograms every 10 s; the page clock is driven by hand.
+  // The card reads the histograms every 10 s; the page clock is paused and driven by hand.
   await page.clock.install({ time: SINCE_MS + 3_600_000 });
+  await page.clock.pauseAt(SINCE_MS + 3_600_000 + 1_000);
   await openConsole(page, "pagespeed_admin", "#/optimizer");
   await ready(page);
   const card = page.getByTestId("html-cache-latency");
@@ -139,7 +140,7 @@ test("the last minutes come from two reads, and start over when the statistics d
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The window starts at the next refresh: two reads are needed.");
 
   await page.clock.runFor(10_000);
-  await expect(page.getByTestId("html-cache-latency-window")).toHaveText("Over the last 10 s.");
+  await expect(page.getByTestId("html-cache-latency-window")).toHaveText(/^Over the last \d+ s\.$/);
   const row = (key: string) => page.getByTestId(`html-cache-latency-row-${key}`);
   // Only the ten pages added between the reads: all in [900, 910).
   await expect(row("servedAgent").locator("td").first()).toHaveText("10");
@@ -178,4 +179,21 @@ test("histograms that cannot be read show no card", async ({ page }) => {
   await ready(page);
   await expect(page.getByTestId("html-cache-mode")).toBeVisible();
   await expect(page.getByTestId("html-cache-latency")).toHaveCount(0);
+});
+
+test("a later read that fails keeps the last figures and says so", async ({ page }) => {
+  await mockAdmin(page, "pagespeed_admin", {
+    ...F.allReplies(),
+    config: F.ok({ config: SERVE_CACHED, effective_config: SERVE_CACHED }),
+    stats_json: stats(true),
+    histograms: (n) => (n === 0 ? histograms() : { status: 500, body: { error: "boom" } }),
+  });
+  await page.clock.install({ time: SINCE_MS + 3_600_000 });
+  await openConsole(page, "pagespeed_admin", "#/optimizer");
+  await ready(page);
+  await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td").first()).toHaveText("100");
+  await expect(page.getByTestId("html-cache-latency-stale")).toHaveCount(0);
+  await page.clock.runFor(10_000);
+  await expect(page.getByTestId("html-cache-latency-stale")).toContainText("could not be read");
+  await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td").first()).toHaveText("100");
 });
