@@ -50,6 +50,7 @@
 #include "pagespeed/kernel/webbotauth/static_key_directory.h"
 #include "pagespeed/kernel/webbotauth/verifier.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/key_directory_fetch.h"
 
 namespace net_instaweb {
 
@@ -69,6 +70,7 @@ const char kWebBotAuthOtherSignatureRequests[] =
 void ps_webbotauth_init_stats(Statistics* statistics) {
   statistics->AddVariable(kWebBotAuthVerifiedSignedRequests);
   statistics->AddVariable(kWebBotAuthOtherSignatureRequests);
+  InitKeyDirectoryFetchStats(statistics);
 }
 
 namespace {
@@ -1055,6 +1057,31 @@ void WarnIfDirectoryHostIsFile(ngx_log_t* log, const char* host_directive,
 }
 
 }  // namespace
+
+void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
+                                   ngx_log_t* log) {
+  if (options == nullptr || log == nullptr) {
+    return;
+  }
+  const bool wba_remote =
+      options->web_bot_auth() &&
+      !options->web_bot_auth_directory_host().empty() &&
+      !options->web_bot_auth_key_directory_url().empty() &&
+      !options->web_bot_auth_key_directory_allowlist().empty();
+  const bool rsl_remote = options->rsl_cap_enforcement() &&
+                          !options->rsl_cap_directory_host().empty() &&
+                          !options->rsl_cap_key_directory_url().empty() &&
+                          !options->rsl_cap_key_directory_allowlist().empty();
+  if (!wba_remote && !rsl_remote) {
+    return;
+  }
+  const KeyDirectoryFetchCheck check = CheckKeyDirectoryFetch(
+      options->https_options(), options->fetcher_proxy(),
+      options->ssl_cert_file(), options->ssl_cert_directory());
+  for (const GoogleString& line : check.StartupLines()) {
+    ngx_log_error(NGX_LOG_WARN, log, 0, "pagespeed: %s", line.c_str());
+  }
+}
 
 void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
                                      ngx_log_t* log) {

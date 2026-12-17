@@ -347,6 +347,7 @@ void CurlTestServer::Run() {
 }
 
 void CurlTestServer::HandleConnection(int client_fd) {
+  ++connections_;
   if (scheme_ == kHttpProxy) {
     TunnelConnection(client_fd);
     return;

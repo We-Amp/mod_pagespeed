@@ -3,193 +3,214 @@
 
 #include "pagespeed/kernel/webbotauth/net_fetch_key_directory.h"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <netdb.h>
+#include <sys/socket.h>
+#endif
 
-#include <cstring>
+#include <algorithm>
+#include <optional>
+#include <string>
 
 #include "net/instaweb/http/public/async_fetch.h"
+#include "net/instaweb/http/public/sync_fetcher_adapter_callback.h"
+#include "pagespeed/kernel/base/abstract_mutex.h"
+#include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/thread_system.h"
+#include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/http/google_url.h"
 #include "pagespeed/kernel/http/http_names.h"
+#include "pagespeed/kernel/http/http_options.h"
 #include "pagespeed/kernel/http/response_headers.h"
+#include "pagespeed/kernel/net/ssrf_guard.h"
 #include "pagespeed/kernel/webbotauth/jwks.h"
+#include "pagespeed/opt/http/request_context.h"
 
 namespace net_instaweb {
 namespace webbotauth {
 
 namespace {
 
-// Lower-case ASCII copy.
-GoogleString Lower(StringPiece s) {
-  GoogleString out(s.data(), s.size());
-  for (char& c : out) {
-    if (c >= 'A' && c <= 'Z') c += 32;
+bool IsAscii(StringPiece s) {
+  for (char c : s) {
+    if (static_cast<unsigned char>(c) >= 0x80) return false;
   }
-  return out;
+  return true;
 }
 
-// Extract scheme://host[:port] (origin) from a URL, lower-cased. Returns false
-// if not http(s) or malformed.
-bool OriginOf(StringPiece url, GoogleString* origin, GoogleString* host) {
-  GoogleString u = Lower(url);
-  StringPiece scheme;
-  size_t scheme_end = u.find("://");
-  if (scheme_end == GoogleString::npos) return false;
-  scheme = StringPiece(u).substr(0, scheme_end);
-  size_t host_start = scheme_end + 3;
-  size_t path_start = u.find('/', host_start);
-  GoogleString hostport = (path_start == GoogleString::npos)
-                              ? u.substr(host_start)
-                              : u.substr(host_start, path_start - host_start);
-  *origin = StrCat(scheme, "://", hostport);
-  // Strip port for host.
-  size_t colon = hostport.rfind(':');
-  if (colon != GoogleString::npos && hostport.find(']') == GoogleString::npos) {
-    *host = hostport.substr(0, colon);
-  } else {
-    *host = hostport;
-  }
-  return scheme == "http" || scheme == "https";
+// The ASCII origin ("https://host[:port]") of `url`, or false.
+bool AsciiOrigin(StringPiece url, GoogleString* origin) {
+  GoogleString ascii;
+  if (!AsciiKeyDirectoryUrl(url, &ascii)) return false;
+  GoogleUrl gurl(ascii);
+  if (!gurl.IsWebValid()) return false;
+  gurl.Origin().CopyToString(origin);
+  return true;
 }
 
 }  // namespace
 
-bool IsGloballyRoutableIp(StringPiece ip_literal) {
-  GoogleString ip(ip_literal.data(), ip_literal.size());
-  // Try IPv4.
-  struct in_addr a4;
-  if (inet_pton(AF_INET, ip.c_str(), &a4) == 1) {
-    uint32_t h = ntohl(a4.s_addr);
-    uint8_t b0 = (h >> 24) & 0xFF;
-    uint8_t b1 = (h >> 16) & 0xFF;
-    // 0.0.0.0/8
-    if (b0 == 0) return false;
-    // 10.0.0.0/8
-    if (b0 == 10) return false;
-    // 127.0.0.0/8 loopback
-    if (b0 == 127) return false;
-    // 169.254.0.0/16 link-local (incl. 169.254.169.254 metadata)
-    if (b0 == 169 && b1 == 254) return false;
-    // 172.16.0.0/12
-    if (b0 == 172 && (b1 >= 16 && b1 <= 31)) return false;
-    // 192.168.0.0/16
-    if (b0 == 192 && b1 == 168) return false;
-    // 100.64.0.0/10 CGNAT
-    if (b0 == 100 && (b1 >= 64 && b1 <= 127)) return false;
-    // 192.0.0.0/24 and 192.0.2.0/24 (TEST-NET-1)
-    if (b0 == 192 && b1 == 0) return false;
-    // 198.18.0.0/15 benchmark
-    if (b0 == 198 && (b1 == 18 || b1 == 19)) return false;
-    // 198.51.100.0/24 TEST-NET-2, 203.0.113.0/24 TEST-NET-3
-    if (b0 == 198 && b1 == 51) return false;
-    if (b0 == 203 && b1 == 0) return false;
-    // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved
-    if (b0 >= 224) return false;
-    return true;
+KeyDirectoryResolver::~KeyDirectoryResolver() = default;
+KeyDirectoryTransport::~KeyDirectoryTransport() = default;
+
+bool SystemKeyDirectoryResolver::Resolve(const GoogleString& host,
+                                         std::vector<GoogleString>* addresses) {
+  struct addrinfo hints = {};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo* result = nullptr;
+  if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0) {
+    return false;
   }
-  // Try IPv6.
-  struct in6_addr a6;
-  if (inet_pton(AF_INET6, ip.c_str(), &a6) == 1) {
-    const uint8_t* b = a6.s6_addr;
-    // ::1 loopback and :: unspecified
-    bool all_zero = true;
-    for (int i = 0; i < 15; ++i) {
-      if (b[i] != 0) {
-        all_zero = false;
-        break;
-      }
+  bool found = false;
+  for (struct addrinfo* ai = result; ai != nullptr; ai = ai->ai_next) {
+    char text[NI_MAXHOST];
+    if (getnameinfo(ai->ai_addr, static_cast<socklen_t>(ai->ai_addrlen), text,
+                    sizeof(text), nullptr, 0, NI_NUMERICHOST) != 0) {
+      continue;
     }
-    if (all_zero && (b[15] == 0 || b[15] == 1)) return false;
-    // fe80::/10 link-local
-    if (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) return false;
-    // fc00::/7 unique-local
-    if ((b[0] & 0xFE) == 0xFC) return false;
-    // ff00::/8 multicast
-    if (b[0] == 0xFF) return false;
-    // ::ffff:0:0/96 IPv4-mapped -> reject (must be expressed as IPv4 + checked)
-    bool v4mapped = true;
-    for (int i = 0; i < 10; ++i) {
-      if (b[i] != 0) {
-        v4mapped = false;
-        break;
-      }
+    GoogleString address(text);
+    if (std::find(addresses->begin(), addresses->end(), address) ==
+        addresses->end()) {
+      addresses->push_back(address);
     }
-    if (v4mapped && b[10] == 0xFF && b[11] == 0xFF) return false;
-    return true;
+    found = true;
   }
-  // Not a parseable IP literal -> not safe.
-  return false;
+  freeaddrinfo(result);
+  return found;
+}
+
+bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii) {
+  GoogleUrl gurl(url);
+  if (!gurl.IsWebValid()) return false;
+  // The URL parser gives the host in punycode when it can convert it; a host
+  // it leaves non-ASCII is refused here, and the address policy refuses one
+  // too.
+  if (!IsAscii(gurl.Host())) return false;
+  gurl.Spec().CopyToString(ascii);
+  return IsAscii(*ascii);
 }
 
 bool IsAllowlistedHttpsUrl(StringPiece url,
                            const std::set<GoogleString>& allow) {
-  GoogleString origin, host;
-  if (!OriginOf(url, &origin, &host)) return false;
-  // https only.
-  if (origin.compare(0, 6, "https:") != 0) return false;
-  return allow.find(origin) != allow.end();
+  GoogleString origin;
+  if (!AsciiOrigin(url, &origin)) return false;
+  if (!StringCaseStartsWith(origin, "https://")) return false;
+  for (const GoogleString& entry : allow) {
+    GoogleString allowed;
+    if (AsciiOrigin(entry, &allowed) && StringCaseEqual(allowed, origin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool PrepareKeyDirectoryFetch(StringPiece url,
+                              const std::set<GoogleString>& allowlist,
+                              KeyDirectoryResolver* resolver,
+                              GoogleString* ascii_url, GoogleString* address) {
+  // An empty allowlist turns the feature off.
+  if (allowlist.empty() || resolver == nullptr) return false;
+  GoogleString ascii;
+  if (!AsciiKeyDirectoryUrl(url, &ascii)) return false;
+  if (!IsAllowlistedHttpsUrl(ascii, allowlist)) return false;
+
+  std::optional<pagespeed::UrlAuthority> authority =
+      pagespeed::ParseHttpUrl(ascii);
+  if (!authority.has_value() || authority->had_userinfo) return false;
+  // A host-name literal the policy blocks is refused without a lookup.
+  if (pagespeed::IsBlockedHostLiteral(authority->host)) return false;
+
+  std::vector<std::string> resolved;
+  if (!authority->host_is_ip_literal) {
+    std::vector<GoogleString> found;
+    if (!resolver->Resolve(authority->host, &found)) return false;
+    resolved.assign(found.begin(), found.end());
+  }
+  std::optional<pagespeed::ResolveSafeResult> safe =
+      pagespeed::ResolveSafe(ascii, resolved);
+  if (!safe.has_value() || safe->safe_addresses.empty()) return false;
+
+  *ascii_url = ascii;
+  *address = safe->safe_addresses.front();
+  return true;
+}
+
+bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
+                       int64_t timeout_ms, size_t max_response_bytes,
+                       const KeyDirectoryFetchContext& context,
+                       GoogleString* body) {
+  if (context.transport == nullptr || context.thread_system == nullptr ||
+      context.timer == nullptr) {
+    return false;
+  }
+  GoogleString ascii_url, address;
+  if (!PrepareKeyDirectoryFetch(url, allowlist, context.resolver, &ascii_url,
+                                &address)) {
+    return false;
+  }
+
+  HttpOptions http_options;
+  http_options.respect_vary = false;
+  RequestContextPtr request_ctx(new RequestContext(
+      http_options, context.thread_system->NewMutex(), context.timer));
+
+  GoogleString out;
+  StringWriter writer(&out);
+  // Released after the blocking wait; the callback owns the writer until
+  // then, so a late Done() (after the wait gave up) cannot write to freed
+  // memory.
+  SyncFetcherAdapterCallback* cb = new SyncFetcherAdapterCallback(
+      context.thread_system, &writer, request_ctx);
+  context.transport->FetchPinned(ascii_url, address, timeout_ms,
+                                 max_response_bytes, context.handler, cb);
+
+  bool done = false;
+  int status_code = 0;
+  if (cb->LockIfNotReleased()) {
+    int64_t now_ms = context.timer->NowMonotonicMs();
+    for (int64_t end_ms = now_ms + timeout_ms;
+         !cb->IsDoneLockHeld() && now_ms < end_ms;
+         now_ms = context.timer->NowMonotonicMs()) {
+      cb->TimedWait(std::max(static_cast<int64_t>(0), end_ms - now_ms));
+    }
+    done = cb->IsDoneLockHeld();
+    if (done) {
+      status_code = cb->response_headers()->status_code();
+    }
+    cb->Unlock();
+  }
+
+  // Only a 200 is a key directory: a redirect is never followed, and its
+  // target never fetched.
+  bool ok = false;
+  if (done && cb->success() && status_code == HttpStatus::kOK &&
+      out.size() <= max_response_bytes) {
+    *body = out;
+    ok = true;
+  }
+  cb->Release();
+  return ok;
 }
 
 KeyLookupResult NetFetchKeyDirectory::GetKey(StringPiece host,
                                              StringPiece keyid,
                                              int64_t /*now_unix_sec*/) {
-  // 0. Default-empty allowlist => feature disabled => fail closed.
-  if (options_.host_allowlist.empty()) {
-    return KeyLookupResult::Error();
-  }
-  // 1. Resolve the directory URL from operator config (NOT a request header).
-  GoogleString host_key(host.data(), host.size());
-  auto it = options_.host_to_directory_url.find(host_key);
+  // The directory URL comes from operator config, never a request header.
+  auto it = options_.host_to_directory_url.find(
+      GoogleString(host.data(), host.size()));
   if (it == options_.host_to_directory_url.end()) {
     return KeyLookupResult::Error();
   }
-  const GoogleString& url = it->second;
-
-  // 2. Allowlist + https check.
-  if (!IsAllowlistedHttpsUrl(url, options_.host_allowlist)) {
-    return KeyLookupResult::Error();
-  }
-
-  // NOTE on DNS-rebinding: the strongest control we can apply at this layer
-  // is the https-only + origin-allowlist policy, plus the 200-only response
-  // check below: the fetchers used here never follow redirects, so a redirect
-  // response can only surface unfollowed and be rejected there. A
-  // resolve->pin->connect check on the actually-connected IP requires the
-  // fetcher to expose its connected peer address; the engine serf fetcher does
-  // not surface that here, so DNS-rebinding to a private IP remains a DOCUMENTED
-  // RESIDUAL RISK that must be mitigated operationally (allowlist only hosts
-  // whose DNS the operator trusts; or front the fetch through an egress proxy
-  // that re-validates the IP). IsGloballyRoutableIp() is provided and unit-
-  // tested so a future fetcher that exposes the peer IP can enforce it.
-
-  // 3. Fetch. The wait is bounded by the fetcher's own blocking-fetch
-  // timeout; the response-size cap is applied below.
-  if (fetcher_ == nullptr) return KeyLookupResult::Error();
-
   GoogleString body;
-  StringAsyncFetch fetch(request_context_, &body);
-  fetcher_->Fetch(url, handler_, &fetch);
-
-  // The serf fetcher in the nginx context is driven by the event loop; in a
-  // blocking call site we rely on the fetcher's synchronous-wait behavior. If
-  // the fetch did not complete, fail closed.
-  if (!fetch.done() || !fetch.success()) {
+  if (!FetchKeyDirectory(it->second, options_.host_allowlist,
+                         options_.fetch_timeout_ms, options_.max_response_bytes,
+                         context_, &body)) {
     return KeyLookupResult::Error();
   }
-
-  // Only a 200 from the allowlisted origin is a key directory.  Any other
-  // status fails closed: a redirect response is never parsed as JWKS and its
-  // Location is never chased.
-  if (fetch.response_headers()->status_code() != HttpStatus::kOK) {
-    return KeyLookupResult::Error();
-  }
-
-  // 4. Response-size cap (post-hoc; a streaming cap would require a custom
-  //    AsyncFetch -- documented as a follow-up hardening).
-  if (body.size() > options_.max_response_bytes) {
-    return KeyLookupResult::Error();
-  }
-
-  // 5. Parse the JWKS and extract the Ed25519 key.
   GoogleString raw_key;
   if (!ExtractEd25519Key(body, keyid, &raw_key)) {
     return KeyLookupResult::NotFound();

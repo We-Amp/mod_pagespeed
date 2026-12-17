@@ -711,6 +711,25 @@ cc_library(
     ],
 )
 
+# Web Bot Auth / RSL-CAP key-directory fetches on the server side: the
+# dedicated curl transport and the startup check of the fetch settings.
+cc_library(
+    name = "key_directory_fetch",
+    srcs = ["key_directory_fetch.cc"],
+    hdrs = ["key_directory_fetch.h"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":curl_fetcher",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
+        "//bazel:curl",
+    ],
+)
+
 
 # The admin console's option allowlist and its secret-name pattern are a
 # build input of the offline config linter (//pagespeed/tools/cli), which
