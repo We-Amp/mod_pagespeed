@@ -8287,14 +8287,10 @@ void ps_exit_child_process(ngx_cycle_t* cycle) {
 
 // Parse the operator refresh-seconds string. Empty/invalid -> 3600; clamped to
 // a sane [60s, 86400s] window.
+// A setting above the longest safe interval is lowered to it; the master
+// logs that once (ps_webbotauth_check_key_fetch).
 int64_t ParseWarmRefreshSec(const GoogleString& s) {
-  int64_t v = 0;
-  if (s.empty() || !StringToInt64(s, &v) || v <= 0) {
-    v = 3600;
-  }
-  if (v < 60) v = 60;
-  if (v > 86400) v = 86400;
-  return v;
+  return webbotauth::KeyDirectoryWarmer::ParseRefreshSec(s, nullptr);
 }
 
 // Parse a comma-separated SSRF allowlist of https origins.
@@ -8378,7 +8374,8 @@ void MaybeStartKeyDirectoryWarmer(
   // latency) so keys written this cycle are still valid when the next cycle
   // refreshes them -- otherwise the cache-only path fails closed in the gap.
   // WarmKeyDirectoryCache clamps this to [kTtlMinSec, kTtlMaxSec].
-  warmer_config.positive_ttl_sec = warmer_config.refresh_sec * 2 + 300;
+  warmer_config.positive_ttl_sec =
+      webbotauth::KeyDirectoryWarmer::PositiveTtlSec(warmer_config.refresh_sec);
   // Per-worker jitter so workers don't stampede the directory simultaneously.
   warmer_config.jitter_sec = static_cast<int64_t>(ngx_pid) % 30;
 
@@ -8390,6 +8387,10 @@ void MaybeStartKeyDirectoryWarmer(
       new webbotauth::KeyDirectoryWarmer(
           warmer_config, transport.get(), &g_key_directory_resolver, cache,
           server_context->thread_system(), server_context->timer(), handler));
+  // Worker processes on this FileCachePath share one lease per directory,
+  // so only one of them fetches it per refresh interval. The lock manager is
+  // this server's cache path's, as the dedup key above.
+  warmer->set_lock_manager(factory->caches()->GetLockManager(opt));
   if (!warmer->Start()) {
     return;  // unique_ptrs clean up; never started so no Join needed
   }
