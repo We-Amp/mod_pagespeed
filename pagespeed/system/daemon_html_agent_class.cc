@@ -88,4 +88,13 @@ void DaemonHtmlAgentClassSlot::CountOnce(
   counted_ = true;
 }
 
+bool DaemonHtmlAgentClassSlot::RecordLatencyOnce(
+    const DaemonHtmlLatencyHistograms* histograms, int64 end_us) {
+  if (!counted_ || latency_recorded_) return false;
+  latency_recorded_ = true;
+  return RecordDaemonHtmlLatency(histograms, latency_outcome_,
+                                 result_.agent_class, latency_start_us_,
+                                 end_us);
+}
+
 }  // namespace net_instaweb

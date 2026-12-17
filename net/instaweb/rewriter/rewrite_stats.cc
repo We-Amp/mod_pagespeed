@@ -231,6 +231,10 @@ const char kBackendLatencyHistogram[] =
 // catcher bucket and still count towards the minimum.
 const int kMsHistogramMaxPowerOfTen = 6;
 const int kClsMilliHistogramMaxPowerOfTen = 6;
+// The HTML cache latency histograms, in microseconds: up to 10^7 (10 s), as
+// kDaemonHtmlLatencyMaxPowerOfTen (daemon_html_latency_test checks the
+// layout).
+const int kLatencyUsHistogramMaxPowerOfTen = 7;
 
 // TimedVariable names.
 const char kTotalFetchCount[] = "total_fetch_count";
@@ -288,6 +292,8 @@ const char RewriteStats::kIproDaemonServedJsOriginalBytes[] =
 const char RewriteStats::kIproDaemonServedJsOptimizedBytes[] =
     "ipro_daemon_served_js_optimized_bytes";
 const char RewriteStats::kProcessStartMs[] = "process_start_ms";
+const char RewriteStats::kDaemonHtmlLatencySinceMs[] =
+    "daemon_html_latency_since_ms";
 
 // In Apache, this is called in the root process to establish shared memory
 // boundaries prior to the primary initialization of RewriteDriverFactories.
@@ -650,6 +656,18 @@ void RewriteStats::InitStats(Statistics* statistics) {
   }
   statistics->AddHistogram(kBeaconClsMilliHistogram)
       ->SetTwoDigitBuckets(kClsMilliHistogramMaxPowerOfTen);
+  // The HTML cache latency histograms (pagespeed/system/daemon_html_latency.h,
+  // whose test checks these names): microseconds, up to 10^7 (10 s).
+  for (const char* name :
+       {"daemon_html_latency_served_agent_us",
+        "daemon_html_latency_served_browser_us",
+        "daemon_html_latency_miss_agent_us",
+        "daemon_html_latency_miss_browser_us",
+        "daemon_html_latency_ineligible_us", "daemon_html_latency_uncached_us",
+        "daemon_html_latency_markdown_served_us"}) {
+    statistics->AddHistogram(name)->SetTwoDigitBuckets(
+        kLatencyUsHistogramMaxPowerOfTen);
+  }
   statistics->AddVariable(kFallbackResponsesServed);
   statistics->AddVariable(kProactivelyFreshenUserFacingRequest);
   statistics->AddVariable(kFallbackResponsesServedWhileRevalidate);
@@ -704,6 +722,9 @@ void RewriteStats::InitStats(Statistics* statistics) {
   // A gauge, not a counter: the console reads it raw and never differences
   // it (it rides stats_json's gauges list).
   statistics->AddUpDownCounter(kProcessStartMs);
+  // When the HTML cache latency histograms started counting: set with
+  // process_start_ms, a gauge like it.
+  statistics->AddUpDownCounter(kDaemonHtmlLatencySinceMs);
   statistics->AddVariable(kIproDaemonFallbackNotified);
   statistics->AddVariable(kIproDaemonFallbackNotifyFailed);
   statistics->AddVariable(kIproDaemonRefreshNotified);

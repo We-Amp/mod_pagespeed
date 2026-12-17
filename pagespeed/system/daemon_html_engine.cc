@@ -984,6 +984,19 @@ bool DaemonHtmlAgentAnswerCounts(const DaemonHtmlServeResult& result) {
   return result.kind == DaemonHtmlServeResult::kFinal && result.status == 200;
 }
 
+DaemonHtmlLatencyOutcome DaemonHtmlLatencyOutcomeOf(
+    const DaemonHtmlServeResult& result) {
+  switch (result.kind) {
+    case DaemonHtmlServeResult::kAsOrigin:
+      return DaemonHtmlLatencyOutcome::kServed;
+    case DaemonHtmlServeResult::kFinal:
+      return DaemonHtmlLatencyOutcome::kMarkdownServed;
+    case DaemonHtmlServeResult::kFallThrough:
+      break;
+  }
+  return DaemonHtmlLatencyOutcomeOfFallThrough(result.reason);
+}
+
 bool DaemonHtmlHasCachingLine(const DaemonHtmlHeaderLines& lines) {
   for (const auto& line : lines) {
     if (DaemonHtmlIsCachingLine(line.first)) return true;
