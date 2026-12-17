@@ -1,0 +1,8 @@
+# The files in this directory are the canonical copy of a policy that other
+# projects vendor byte for byte, so they cannot carry NOLINT markers that the
+# other copies would not. bugprone-branch-clone flags the deliberate
+# one-branch-per-address-form layout in ssrf_guard.cc (each branch documents a
+# separate range rule); it is off here only.
+InheritParentConfig: true
+Checks: >
+  -bugprone-branch-clone
