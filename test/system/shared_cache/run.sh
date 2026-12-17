@@ -92,6 +92,7 @@ CTX=$(mktemp -d) || exit 2
 trap 'rm -rf "$CTX"; cleanup' EXIT
 mkdir "$CTX/pkgs"
 cp "$HERE/Dockerfile.$SERVER" "$CTX/"
+cp "$ROOT/tools/ci/apt-robust.sh" "$CTX/" || exit 2
 PACKAGES=published
 if [ -n "${PACKAGE_DIR:-}" ]; then
   PACKAGES=local
