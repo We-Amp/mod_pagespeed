@@ -200,7 +200,7 @@ TEST(WebBotAuthOptionsInertPinTest, SharedCodeBuildsTheServiceWhenSupported) {
   ASSERT_NE(GoogleString::npos, build);
   EXPECT_EQ(GoogleString::npos, src.find(kBuild, build + 1));
   // The build, and every web_bot_auth read, sit inside the gate's block.
-  const GoogleString::size_type block_end = src.find("}", build);
+  const GoogleString::size_type block_end = src.find('}', build);
   ASSERT_NE(GoogleString::npos, block_end);
   EXPECT_LT(gate, build);
   for (GoogleString::size_type at = src.find("web_bot_auth");
