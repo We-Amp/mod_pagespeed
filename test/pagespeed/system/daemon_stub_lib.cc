@@ -2106,6 +2106,64 @@ int ps_vary_varies_accept(const char* vary) {
 }
 #endif  // PS_STUB_OMIT_VARIES_ACCEPT
 
+namespace {
+
+// RFC 9110 tchar, as the peer's list scanner reads it.
+bool IsStubTchar(char c) {
+  if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9')) {
+    return true;
+  }
+  return c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != nullptr;
+}
+
+// Whether one comma-split element has the peer's list-element shape,
+// `token [OWS "=" OWS (token / quoted-string)]` with optional whitespace
+// around it.  The peer's strict scan refuses to verify a `no-cache` on a line
+// with any element outside that grammar (`max-age=600 x`, say), so the model
+// refuses too.
+bool StubElementWellFormed(const char* p, size_t n) {
+  size_t i = 0;
+  auto skip_ows = [&] {
+    while (i < n && (p[i] == ' ' || p[i] == '\t')) ++i;
+  };
+  skip_ows();
+  const size_t name = i;
+  while (i < n && IsStubTchar(p[i])) ++i;
+  if (i == name) return false;
+  skip_ows();
+  if (i < n && p[i] == '=') {
+    ++i;
+    skip_ows();
+    if (i < n && p[i] == '"') {
+      ++i;
+      bool closed = false;
+      while (i < n) {
+        if (p[i] == '"') {
+          ++i;
+          closed = true;
+          break;
+        }
+        if (p[i] == '\\') {
+          if (i + 1 >= n) return false;
+          i += 2;
+          continue;
+        }
+        ++i;
+      }
+      if (!closed) return false;
+    } else {
+      const size_t token = i;
+      while (i < n && IsStubTchar(p[i])) ++i;
+      if (i == token) return false;
+    }
+    skip_ows();
+  }
+  return i == n;
+}
+
+}  // namespace
+
 int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
   if (header_value == nullptr || out == nullptr) {
     return kErrInvalidArg;
@@ -2123,6 +2181,23 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
   // the same question as "is max-age zero".
   full.cc_flags |= 0x0200u;  // header present
 
+  // THE PEER'S 1.18 QUALIFIED no-cache RULE, per line.  The line is marked
+  // Verified (0x8000) only when EVERY `no-cache` on it names only Set-Cookie
+  // or Set-Cookie2; any other qualified `no-cache` on the line sets the bare
+  // bit instead, so the entry stays blanket.  This splitter is not
+  // quote-aware, so the model is the conservative subset of the peer's
+  // strict scan: an occurrence is safe only when its argument is ONE such
+  // name (quoted or not), and a line is never Verified when any element
+  // carries an odd number of quotes -- a quoted-string the comma split cut
+  // in two -- or otherwise falls outside the peer's list-element grammar
+  // (`max-age=600 x`).  It can under-verify (a quoted multi-name list), never
+  // over-verify.
+  size_t no_cache_seen = 0;
+  size_t no_cache_qualified_seen = 0;
+  size_t no_cache_safe = 0;
+  bool quote_split = false;
+  bool malformed = false;
+
   const size_t len = strlen(header_value);
   size_t pos = 0;
   while (pos <= len) {
@@ -2135,6 +2210,15 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
     while (start < end && header_value[start] == ' ') ++start;
     while (end > start && header_value[end - 1] == ' ') --end;
     if (end > start) {
+      size_t quotes = 0;
+      for (size_t i = start; i < end; ++i) {
+        if (header_value[i] == '"') ++quotes;
+      }
+      if ((quotes % 2) != 0) {
+        quote_split = true;
+      } else if (!StubElementWellFormed(header_value + start, end - start)) {
+        malformed = true;
+      }
       size_t eq = start;
       while (eq < end && header_value[eq] != '=') ++eq;
       const bool has_argument = eq < end;
@@ -2163,6 +2247,26 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
             full.cc_flags |= has_argument ? 0x0400u : 0x0800u;
           } else if (row.flag == 0x0001u) {
             full.cc_flags |= has_argument ? 0x1000u : 0x2000u;
+            ++no_cache_seen;
+            if (has_argument) {
+              ++no_cache_qualified_seen;
+              size_t a = eq + 1;
+              size_t b = end;
+              while (a < b && header_value[a] == ' ') ++a;
+              if (b - a >= 2 && header_value[a] == '"' &&
+                  header_value[b - 1] == '"') {
+                ++a;
+                --b;
+                while (a < b && header_value[a] == ' ') ++a;
+                while (b > a && header_value[b - 1] == ' ') --b;
+              }
+              if (AsciiEqualsIgnoreCase(header_value + a, b - a,
+                                        "set-cookie") ||
+                  AsciiEqualsIgnoreCase(header_value + a, b - a,
+                                        "set-cookie2")) {
+                ++no_cache_safe;
+              }
+            }
           }
           matched = true;
           break;
@@ -2210,6 +2314,14 @@ int ps_parse_cache_control(const char* header_value, StubCacheControl* out) {
       break;
     }
     pos = comma + 1;
+  }
+
+  if (no_cache_seen > 0) {
+    if (!quote_split && !malformed && no_cache_safe == no_cache_seen) {
+      full.cc_flags |= 0x8000u;  // no-cache verified: Set-Cookie only
+    } else if (no_cache_qualified_seen > 0) {
+      full.cc_flags |= 0x2000u;  // any other qualified no-cache is blanket
+    }
   }
 
   full.struct_size = caller < sizeof(full) ? caller : sizeof(full);
@@ -2650,9 +2762,38 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
       out->struct_size == 0) {
     return kErrInvalidArg;
   }
-  const uint32_t age = input->now_seconds > input->cache_inserted_at
-                           ? input->now_seconds - input->cache_inserted_at
-                           : 0;
+  // THE PEER'S AGE CLAMP (ClampAge): an insert time more than 60 s in the
+  // future is a corrupted stamp and fails toward stale -- the maximum age --
+  // while a smaller skew reads as age 0.
+  uint32_t age = 0;
+  if (input->cache_inserted_at > input->now_seconds + 60u) {
+    age = 0xFFFFFFFFu;
+  } else if (input->now_seconds > input->cache_inserted_at) {
+    age = input->now_seconds - input->cache_inserted_at;
+  }
+  // A TEST HOOK, not a model of the peer: force the verdict the arm sees, so
+  // a suite can pin what the arm does with a verdict this model never
+  // returns (the retired value, or one from a newer peer).
+  const long forced_verdict = EnvOr("PS_STUB_FRESHNESS_VERDICT", -1);
+  // THE PEER'S STEP 2: an entry carrying `no-store`, or `private` in a
+  // shared cache, should never have been stored; the peer answers
+  // SERVE_NO_CACHE with no lifetime, stale, and not an age expiry -- before
+  // it looks at the lifetime or at a client reload.  Any scope other than
+  // private (1) is shared, as on the peer.
+  const uint16_t cc = input->origin_cc_flags;
+  if ((cc & (0x0004u | 0x0008u)) != 0 &&
+      (input->cache_scope != 1 || (cc & 0x0004u) != 0)) {
+    out->verdict = 2;  // SERVE_NO_CACHE
+    out->age_seconds = age;
+    out->effective_max_age = 0;
+    out->remaining_ttl = 0;
+    out->is_stale = 1;
+    out->expired_by_age = 0;
+    if (forced_verdict >= 0) {
+      out->verdict = static_cast<int>(forced_verdict);
+    }
+    return kOk;
+  }
   uint32_t effective = input->origin_max_age;
   if ((input->origin_cc_flags & 0x0040u) != 0) {  // s-maxage present
     effective = input->origin_s_maxage;           // shared cache prefers it
@@ -2678,38 +2819,42 @@ int ps_evaluate_freshness(const StubFreshnessInput* input,
   }
   out->age_seconds = age;
   out->effective_max_age = effective;
-  out->remaining_ttl = age < effective ? effective - age : 0;
-  // STRICTLY GREATER, matching the peer's boundary: an entry exactly at its
-  // lifetime is still fresh (the peer computes is_stale as age > effective,
-  // and expired_by_age with the same comparison), so the model uses the same
-  // one or the boundary case would diverge from the library being stood in
-  // for.
-  out->is_stale = age > effective ? 1 : 0;
-  out->expired_by_age = out->is_stale;
-  if ((input->origin_cc_flags & 0x0001u) != 0) {  // no-cache, either form
-    // THE PEER'S OWN RULE, reproduced because the module now relies on it:
-    // no-cache content is permanently "stale" BY DEFINITION -- every use
-    // revalidates -- and that must NOT count as expiry, or no-cache origins
-    // (a very common CMS default) would churn the worker's
-    // purge -> re-optimize cycle on every request.  The peer's evaluator
-    // computes expired_by_age = !no_cache && (age > lifetime, strictly);
-    // the bit tested here is its kCCOriginNoCache, which its parser sets
-    // for the bare and the qualified form alike.  The verdict path below
-    // keeps the model's existing dialect (a FRESH no-cache entry is served
-    // with the directive relayed); what changes is only that a stale
-    // no-cache entry no longer reports an expiry the peer would not report.
-    out->expired_by_age = 0;
-  }
+  // AT OR PAST ITS LIFETIME, matching the peer's boundary: an entry whose
+  // age equals its lifetime is already stale (the peer computes is_stale as
+  // age >= effective, and expired_by_age with the same comparison; RFC 9111
+  // section 4.2 calls a response fresh only while its age is below its
+  // lifetime), so the model uses the same one or the boundary case would
+  // diverge from the library being stood in for.
+  const bool aged_out = age >= effective;
+  // THE PEER'S no-cache RULE (1.18), reproduced because the module relies on
+  // it.  Any `no-cache` -- bare or qualified -- means "revalidate before each
+  // use" and makes the entry permanently stale, EXCEPT a qualified one the
+  // parser verified to name only Set-Cookie (qualified 0x1000 + verified
+  // 0x8000, bare 0x2000 clear): that restricts a field which is never stored,
+  // so such an entry is judged on its lifetime like any other.  Flags written
+  // before 1.18 never carry the verified bit and so stay blanket.  The peer's
+  // NoCacheIsBlanket, bit for bit.
+  const bool no_cache_blanket =
+      (cc & 0x0001u) != 0 &&
+      !((cc & 0x1000u) != 0 && (cc & 0x8000u) != 0 && (cc & 0x2000u) == 0);
+  out->is_stale = (no_cache_blanket || aged_out) ? 1 : 0;
+  out->remaining_ttl = out->is_stale != 0 ? 0 : effective - age;
+  // No-cache content is "stale" by definition, and that must NOT count as
+  // expiry, or no-cache origins (a very common CMS default) would churn the
+  // worker's purge -> re-optimize cycle on every request.  The peer computes
+  // expired_by_age = !no_cache && aged out, with the same blanket test.
+  out->expired_by_age = (!no_cache_blanket && aged_out) ? 1 : 0;
   if (input->force_revalidate != 0) {
     // The CLIENT asked; that says nothing about whether the bytes are old.
     out->expired_by_age = 0;
     out->verdict = 3;  // REVALIDATE
   } else if (out->is_stale != 0) {
-    out->verdict = 3;
-  } else if ((input->origin_cc_flags & 0x2000u) != 0) {  // no-cache, bare
-    out->verdict = 2;                                    // SERVE_NO_CACHE
+    out->verdict = 3;  // REVALIDATE
   } else {
     out->verdict = 0;  // FRESH
+  }
+  if (forced_verdict >= 0) {
+    out->verdict = static_cast<int>(forced_verdict);
   }
   return kOk;
 }
@@ -2739,8 +2884,14 @@ int ps_build_cache_control(const StubCacheControlInput* input, char* buf,
   }
   n += snprintf(scratch + n, sizeof(scratch) - n, "max-age=%u",
                 static_cast<unsigned>(input->effective_max_age));
-  if (input->relay_origin_no_cache != 0 &&
-      (input->origin_cc_flags & 0x2000u) != 0) {
+  // Relayed as the plain directive whenever the origin's `no-cache` is
+  // blanket -- bare or qualified alike -- and never for one verified to name
+  // only Set-Cookie, which no cache hit carries (the peer's NoCacheIsBlanket).
+  const uint16_t cc = input->origin_cc_flags;
+  const bool no_cache_blanket =
+      (cc & 0x0001u) != 0 &&
+      !((cc & 0x1000u) != 0 && (cc & 0x8000u) != 0 && (cc & 0x2000u) == 0);
+  if (input->relay_origin_no_cache != 0 && no_cache_blanket) {
     n += snprintf(scratch + n, sizeof(scratch) - n, ", no-cache");
   }
   if (input->synthesize_swr != 0 && input->mode == 1) {

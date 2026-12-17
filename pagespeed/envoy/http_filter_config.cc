@@ -173,6 +173,10 @@ EnvoyCacheConfig protoToCacheConfig(const pagespeed::Decoder& proto_config) {
     config.fetch_https_options = proto_config.fetch_https_options();
   }
 
+  // Circuit breaker for resource fetching.
+  config.circuit_breaker =
+      Envoy::Http::CircuitBreakerConfigFromProto(proto_config);
+
   return config;
 }
 
@@ -360,20 +364,6 @@ EnvoyProcessContext& getProcessContext(const pagespeed::Decoder& proto_config) {
                      g_process_context->driver_factory()->thread_system(),
                      g_process_context->message_handler());
 
-    // Configure circuit breaker for resource fetching reliability.
-    EnvoyRewriteDriverFactory* factory = g_process_context->driver_factory();
-    if (proto_config.has_circuit_breaker()) {
-      const auto& cb = proto_config.circuit_breaker();
-      // Presence-aware default: when the breaker is configured but 'enabled'
-      // is left unset, honor the proto's documented Default: true.
-      bool enabled = !cb.has_enabled() || cb.enabled();
-      factory->SetCircuitBreakerConfig(enabled, cb.failure_threshold(),
-                                       cb.success_threshold(), cb.timeout_ms());
-    } else {
-      // Circuit breaker disabled by default if not configured.
-      factory->SetCircuitBreakerConfig(false, 0, 0, 0);
-    }
-
     // Remember the config that initialized the singleton so createFilter can
     // detect a later filter instance that carries a different proto. This runs
     // once, at first-init; the per-request path below stays serialization-free.
@@ -392,6 +382,12 @@ void initializeDispatcher(FactoryContext& context,
     // This eliminates the need for a separate SchedulerThread.
     process_ctx.InitializeEnvoyDispatcher(
         &context.serverFactoryContext().mainThreadDispatcher());
+    // Stop PageSpeed's threads at exit once the workers have stopped, while
+    // their dispatchers still exist: nothing may complete afterwards and
+    // post to a dispatcher that is gone.
+    CallOnMainThreadExit(context.serverFactoryContext().threadLocal(),
+                         context.serverFactoryContext().mainThreadDispatcher(),
+                         []() { g_process_context->ShutDown(); });
   }
 }
 

@@ -71,9 +71,11 @@ docker run --rm --init "${EXTRA_DOCKER[@]}" \
       --test_output=errors --nocache_test_results \
       -- //pagespeed/envoy:envoy_pagespeed \
       //pagespeed/envoy:pagespeed_filter.so \
+      //test/pagespeed/envoy:envoy_circuit_breaker_test \
       //test/pagespeed/envoy:envoy_vhost_config_test \
       //test/pagespeed/envoy:envoy_html_rewriter_test \
       //test/pagespeed/envoy:envoy_server_context_test \
+      //test/pagespeed/envoy:envoy_process_context_test \
       //test/pagespeed/envoy:http_filter_test
     if [ -n "${ENVOY_FILTER_DEPS_OUT}" ]; then
       # The build flags of the test above.

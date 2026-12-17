@@ -62,7 +62,11 @@
 #include <string>
 #include <thread>
 
+#include "net/instaweb/http/public/async_fetch.h"
+#include "pagespeed/kernel/base/message_handler.h"
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/thread/win_thread_system.h"
+#include "pagespeed/opt/http/request_context.h"
 #include "gtest/gtest.h"
 
 namespace net_instaweb {
@@ -240,6 +244,106 @@ TEST(WinHttpTeardownTest, RequestThatCannotStartCompletesAndTearsDown) {
   ASSERT_TRUE(ReturnsWithin(10000, [client]() { delete client; }));
   EXPECT_EQ(1, handler->completions);
   delete handler;
+}
+
+// FetchHttps on IIS has the curl fetcher's meaning. allow_self_signed (and
+// allow_unknown_certificate_authority) accept a self-signed or untrusted
+// certificate but never one that names a different host, and "disable"
+// (or a directive without "enable") turns https fetching off.
+
+TEST(WinHttpTlsPolicyTest, RelaxedFlagsStillVerifyTheHostName) {
+  DWORD flags = WinHttpClient::RelaxedTlsSecurityFlags();
+  EXPECT_EQ(0u, flags & SECURITY_FLAG_IGNORE_CERT_CN_INVALID);
+  EXPECT_NE(0u, flags & SECURITY_FLAG_IGNORE_UNKNOWN_CA);
+  EXPECT_NE(0u, flags & SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
+  EXPECT_NE(0u, flags & SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE);
+}
+
+class CountingMessageHandler : public MessageHandler {
+ public:
+  int count(MessageType type) const { return counts_[type]; }
+
+ protected:
+  void MessageSImpl(MessageType type, const GoogleString&) override {
+    ++counts_[type];
+  }
+  void FileMessageSImpl(MessageType type, const char*, int,
+                        const GoogleString&) override {
+    ++counts_[type];
+  }
+
+ private:
+  int counts_[kFatal + 1] = {};
+};
+
+struct HttpsOptionsCase {
+  const char* directive;
+  bool parses;
+  bool supports_https;
+  bool allow_self_signed;
+};
+
+TEST(IisAsyncUrlFetcherHttpsOptionsTest, AppliesDirectiveLikeCurlFetcher) {
+  const HttpsOptionsCase kCases[] = {
+      {"enable", true, true, false},
+      {"disable", true, false, false},
+      {"", true, false, false},
+      {"enable,allow_self_signed", true, true, true},
+      {" Enable , Allow_Self_Signed ", true, true, true},
+      {"enable,allow_unknown_certificate_authority", true, true, true},
+      {"allow_self_signed", true, false, true},
+      {"enable,disable,allow_self_signed", true, false, true},
+      // Whole tokens only: a keyword inside another word is not that keyword.
+      {"enable,allow_self_signed_x", false, false, false},
+      {"enable,not_allow_self_signed", false, false, false},
+  };
+  for (const HttpsOptionsCase& c : kCases) {
+    IisAsyncUrlFetcher fetcher;
+    CountingMessageHandler handler;
+    EXPECT_EQ(c.parses, fetcher.SetHttpsOptions(c.directive, &handler))
+        << c.directive;
+    EXPECT_EQ(c.supports_https, fetcher.SupportsHttps()) << c.directive;
+    EXPECT_EQ(c.allow_self_signed, fetcher.allow_self_signed()) << c.directive;
+    EXPECT_EQ(c.parses ? 0 : 1, handler.count(kError)) << c.directive;
+  }
+}
+
+TEST(IisAsyncUrlFetcherHttpsOptionsTest, NotYetValidAloneIsReportedIgnored) {
+  {
+    IisAsyncUrlFetcher fetcher;
+    CountingMessageHandler handler;
+    EXPECT_TRUE(fetcher.SetHttpsOptions(
+        "enable,allow_certificate_not_yet_valid", &handler));
+    EXPECT_TRUE(fetcher.SupportsHttps());
+    EXPECT_FALSE(fetcher.allow_self_signed());
+    EXPECT_EQ(1, handler.count(kWarning));
+  }
+  {
+    // Covered (dates are not checked) when self-signed is allowed.
+    IisAsyncUrlFetcher fetcher;
+    CountingMessageHandler handler;
+    EXPECT_TRUE(fetcher.SetHttpsOptions(
+        "enable,allow_self_signed,allow_certificate_not_yet_valid", &handler));
+    EXPECT_EQ(0, handler.count(kWarning));
+  }
+}
+
+TEST(IisAsyncUrlFetcherHttpsOptionsTest, DisabledFetcherRefusesHttpsUrls) {
+  WinThreadSystem thread_system;
+  CountingMessageHandler handler;
+  IisAsyncUrlFetcher fetcher;
+  ASSERT_TRUE(fetcher.SetHttpsOptions("disable", &handler));
+  const char* kUrls[] = {"https://127.0.0.1:1/a.css",
+                         "HTTPS://127.0.0.1:1/b.css"};
+  for (const char* url : kUrls) {
+    StringAsyncFetch fetch(
+        RequestContext::NewTestRequestContext(&thread_system));
+    fetcher.Fetch(url, &handler, &fetch);
+    // Refused synchronously, before any WinHTTP request is made.
+    EXPECT_TRUE(fetch.done()) << url;
+    EXPECT_FALSE(fetch.success()) << url;
+  }
+  EXPECT_EQ(2, handler.count(kWarning));
 }
 
 }  // namespace

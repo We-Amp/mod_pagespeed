@@ -244,7 +244,7 @@ jobs:
             fi
             # The ASP.NET Core sidecar, the focal recipe of its native pair and
             # the gates that check the pair.
-            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
+            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/apt-robust\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
               sidecar=true
             fi
             # The ported servers' system tests: the port's sources and tests,
@@ -782,6 +782,9 @@ jobs:
 
       - name: Download retry helper - self-test
         run: bash tools/ci/test_fetch_retry.sh
+
+      - name: apt retry helper - self-test
+        run: bash tools/ci/test_apt_robust.sh
 
       # dep-scan.sh hard-fails a blocking run on an unpinned syft or grype,
       # so this step is load-bearing.
@@ -3044,6 +3047,7 @@ jobs:
                 //third_party/css_parser:parser_fuzz \
                 //third_party/css_parser:parser_fuzz_corpus_test \
                 //pagespeed/kernel/html:html_fuzz \
+                //pagespeed/kernel/image:gif_decode_fuzz \
                 //pagespeed/kernel/packs:pack_loader_fuzz \
                 //pagespeed/kernel/packs:rule_pack_filter_fuzz \
                 //pagespeed/system:daemon_html_path_rules_fuzz \
@@ -3052,6 +3056,7 @@ jobs:
               mkdir -p "$B"
               cp -L bazel-bin/third_party/css_parser/parser_fuzz "$B/parser_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/html/html_fuzz "$B/html_fuzz_replay"
+              cp -L bazel-bin/pagespeed/kernel/image/gif_decode_fuzz "$B/gif_decode_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/pack_loader_fuzz "$B/pack_loader_fuzz_replay"
               cp -L bazel-bin/pagespeed/kernel/packs/rule_pack_filter_fuzz "$B/rule_pack_filter_fuzz_replay"
               cp -L bazel-bin/pagespeed/system/daemon_html_path_rules_fuzz "$B/path_rules_fuzz_replay"
@@ -3102,6 +3107,8 @@ jobs:
               export ASAN_OPTIONS="handle_abort=1:allow_addr2line=true:detect_odr_violation=1:detect_leaks=0"
               export UBSAN_OPTIONS="halt_on_error=true:print_stacktrace=1"
               "$B/html_fuzz_replay" tools/html-parse-corpus/seeds/*
+              "$B/gif_decode_fuzz_replay" test/pagespeed/kernel/image/testdata/gif/*.gif \
+                test/pagespeed/kernel/image/testdata/pngsuite/gif/*.gif
               "$B/pack_loader_fuzz_replay" tools/pack-loader-corpus/seeds/* \
                 test/pagespeed/kernel/packs/testdata/edge-seo/pack.example.json
               "$B/rule_pack_filter_fuzz_replay" tools/rule-pack-filter-corpus/seeds/*
@@ -3205,7 +3212,7 @@ jobs:
         id: encrypt
         if: failure()
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; } || true
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; } || true
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/fuzz-smoke-evidence/fuzz-smoke-evidence.tar.age" \
             "${GITHUB_WORKSPACE}/.fuzz-evidence" css-crashes html-crashes logs

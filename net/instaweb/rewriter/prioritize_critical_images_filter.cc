@@ -58,6 +58,16 @@ void PrioritizeCriticalImagesFilter::InitStats(Statistics* statistics) {
   statistics->AddVariable(kPrioritizeCriticalImagesApplied);
 }
 
+bool PrioritizeCriticalImagesFilter::AddsSaveDataVary(
+    const RewriteDriver* driver) {
+  if (!driver->options()->SupportSaveData()) {
+    return false;
+  }
+  CriticalImagesFinder* finder =
+      driver->server_context()->critical_images_finder();
+  return finder != nullptr && !finder->DisabledByConfiguration(driver);
+}
+
 void PrioritizeCriticalImagesFilter::DetermineEnabled(
     GoogleString* disabled_reason) {
   RewriterHtmlApplication::Status status = RewriterHtmlApplication::ACTIVE;
@@ -72,14 +82,16 @@ void PrioritizeCriticalImagesFilter::DetermineEnabled(
   // alone and never of beacon or property-cache state: emitting it only once
   // beacon data is present flipped the header on the same URL between a
   // cold and a warm cache, keying shared caches inconsistently (#27). It is
-  // therefore added whenever the Save-Data qualities are in effect and the
-  // finder is not kDisabled (critical-image reporting turned off in
-  // configuration), whatever the cache state and the request's own Save-Data
-  // header; the beacon data below still decides whether the filter acts.
-  // DetermineEnabled runs before the first flush, so the response headers
-  // are still mutable; they may be unwired entirely for non-HTML rewrites.
-  if (availability != CriticalImagesFinder::kDisabled &&
-      driver()->options()->SupportSaveData()) {
+  // therefore added whenever the Save-Data qualities are in effect and
+  // critical-image reporting is not turned off in configuration, whatever the
+  // cache state and the request's own Save-Data header; the beacon data below
+  // still decides whether the filter acts. AddsSaveDataVary is that decision,
+  // shared with HtmlVaryFilter::AddVaryTokens, which adds the token before
+  // the parse. DetermineEnabled runs before the first flush, so the response
+  // headers are still mutable; they may be unwired entirely for non-HTML
+  // rewrites.
+  const bool adds_save_data_vary = AddsSaveDataVary(driver());
+  if (adds_save_data_vary) {
     ResponseHeaders* headers = driver()->mutable_response_headers();
     if (headers != nullptr &&
         !headers->HasValueCaseInsensitive(HttpAttributes::kVary,
