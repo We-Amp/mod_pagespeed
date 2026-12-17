@@ -460,6 +460,25 @@ class StoredEntry:
     sidecar: Optional[HeaderLines] = None
 
 
+# Host load at the moment a reload wait gives up (Linux only).
+HOST_LOAD_FILES = ("/proc/loadavg", "/proc/pressure/cpu", "/proc/pressure/io")
+
+
+def host_load_snapshot(paths: Iterable[str] = HOST_LOAD_FILES) -> str:
+    """The contents of the host load files that exist, one "name: text" per
+    file, for a timeout message. Best-effort: never raises, and returns ""
+    where none can be read (not Linux, no pressure stall information)."""
+    parts = []
+    for path in paths:
+        try:
+            with open(path) as f:
+                text = " | ".join(line.strip() for line in f.read().splitlines() if line.strip())
+        except (OSError, ValueError):
+            continue
+        parts.append(f"{path}: {text}")
+    return "; ".join(parts)
+
+
 class ProviderUnsupported(Exception):
     """A provider cannot do what a row asks. The row fails; it is never
     skipped."""

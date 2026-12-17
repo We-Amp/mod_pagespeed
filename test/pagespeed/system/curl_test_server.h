@@ -33,6 +33,7 @@
 //   GET  /gzip         -> 200, gzip-encoded JSON body ("{...}")
 //   GET  /status/204   -> 204, no body
 //   GET  /get          -> 200, small JSON body
+//   GET  /redirect     -> 302 to https://169.254.169.254/latest/
 //   GET  /delay/<n>    -> sleeps long enough to outlast the fetcher timeout
 //                         (used by the timeout test), then 200
 //   GET  /interim/<n>  -> an interim "<n>" response (n in 100..199, with a
