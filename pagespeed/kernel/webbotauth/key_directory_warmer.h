@@ -54,9 +54,9 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
     GoogleString host;   // cache-key host identity (directory_host)
     GoogleString url;    // JWKS fetch URL
     std::set<GoogleString> allowlist;  // https-origin allowlist (empty=off)
-    int64_t refresh_sec = 3600;       // base refresh interval
-    int64_t jitter_sec = 0;           // per-worker spread added to each wait
-    int64_t fetch_timeout_ms = 2000;  // bounded blocking-fetch wait
+    int64_t refresh_sec = 3600;        // base refresh interval
+    int64_t jitter_sec = 0;            // per-worker spread added to each wait
+    int64_t fetch_timeout_ms = 2000;   // bounded blocking-fetch wait
     size_t max_response_bytes = size_t{256} * 1024;
     int64_t positive_ttl_sec = 3600;  // cache entry lifetime (clamped in core)
   };
@@ -98,10 +98,10 @@ class KeyDirectoryWarmer : public ThreadSystem::Thread {
   Config config_;
   KeyDirectoryTransport* transport_;  // not owned
   KeyDirectoryResolver* resolver_;    // not owned
-  CacheInterface* cache_;        // not owned (blocking)
-  ThreadSystem* thread_system_;  // not owned
-  Timer* timer_;                 // not owned
-  MessageHandler* handler_;      // not owned
+  CacheInterface* cache_;             // not owned (blocking)
+  ThreadSystem* thread_system_;       // not owned
+  Timer* timer_;                      // not owned
+  MessageHandler* handler_;           // not owned
 
   // Kids written in the previous successful refresh, so a refresh that observes a
   // key's removal can promptly evict it (rather than waiting out its TTL). Only
