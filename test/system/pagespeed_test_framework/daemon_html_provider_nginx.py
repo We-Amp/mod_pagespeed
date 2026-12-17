@@ -112,7 +112,33 @@ ADMIN_BREAKER = "/pagespeed_admin/html_cache_breaker"
 HTPASSWD_USER = ("lane", "lane-password")
 
 SETTLE_TIMEOUT_S = 90.0
-RELOAD_TIMEOUT_S = 30.0
+# A healthy reload serves the new generation in well under a second. The
+# budget is sized to ride out a stall of the whole host (every process held
+# for a minute or more on a loaded machine), not to detect a slow reload: a
+# reload that never serves the new generation still fails, and says what the
+# probe last saw and how loaded the host was.
+RELOAD_TIMEOUT_S = 120.0
+
+
+def generation_timeout_message(name: str, generation: int, elapsed_s: float,
+                               last_gen: Optional[str], accepting: Optional[int],
+                               last_error: Optional[str], host_load: str) -> str:
+    """The error of a reload wait that ran out: which instance and
+    generation, how long it waited, what the probe last saw (the generation
+    it answered with, how many workers accepted, the last probe error) and
+    the host load read when it gave up. Starts "nginx <name> did not serve
+    generation <n>" so log searches for that text keep matching."""
+    seen = "no probe answered" if last_gen is None \
+        else f"last generation seen {last_gen or '(none)'}"
+    workers = "accepting workers not counted" if accepting is None \
+        else f"{accepting} accepting worker(s)"
+    error = f"last probe error {last_error}" if last_error else "no probe error"
+    msg = (f"nginx {name} did not serve generation {generation} "
+           f"(after {elapsed_s:.1f} s: {seen}, {workers}, {error})")
+    if host_load:
+        msg += f"; host load: {host_load}"
+    return msg
+
 
 # The C API's exact-id alternates (pagespeed/system/daemon_abi.h).
 ORIGINAL_ID = 0x0C
@@ -972,8 +998,11 @@ class NginxProvider(conf.Provider):
         return n
 
     def _wait_generation(self, inst: _Instance) -> None:
-        deadline = time.monotonic() + RELOAD_TIMEOUT_S
-        last = ""
+        start = time.monotonic()
+        deadline = start + RELOAD_TIMEOUT_S
+        last_gen: Optional[str] = None
+        accepting: Optional[int] = None
+        last_error: Optional[str] = None
         while time.monotonic() < deadline:
             try:
                 conn = http.client.HTTPConnection("127.0.0.1", inst.ports["probe"], timeout=5)
@@ -981,20 +1010,23 @@ class NginxProvider(conf.Provider):
                 r = conn.getresponse()
                 r.read()
                 conn.close()
-                last = r.getheader("X-Dhc-Gen", "")
+                last_gen = r.getheader("X-Dhc-Gen", "")
                 # The new generation answers, but a worker of an older one
                 # keeps accepting on the shared listeners until it starts to
                 # exit (closes them and retitles itself "... is shutting
                 # down"); a row request it took would run the previous row's
                 # configuration. So the new generation counts only once it is
                 # the one accepting worker left.
-                if last == str(inst.generation) and self._accepting_workers(inst) == 1:
-                    return
+                if last_gen == str(inst.generation):
+                    accepting = self._accepting_workers(inst)
+                    if accepting == 1:
+                        return
             except OSError as e:
-                last = repr(e)
+                last_error = repr(e)
             time.sleep(0.05)
-        raise conf.ProviderUnsupported(
-            f"nginx {inst.name} did not serve generation {inst.generation} ({last})")
+        raise conf.ProviderUnsupported(generation_timeout_message(
+            inst.name, inst.generation, time.monotonic() - start, last_gen, accepting,
+            last_error, conf.host_load_snapshot()))
 
     def _reload(self) -> None:
         self._write_configs(self.row)

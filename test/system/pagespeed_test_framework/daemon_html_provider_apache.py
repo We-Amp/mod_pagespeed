@@ -339,12 +339,15 @@ class ApacheProvider(conf.Provider):
     # every cache), then logs "... resuming normal operations" (AH00163 under
     # prefork) and starts the new generation's children. The load gets a cap
     # of its own; the probe budget starts at that line and covers only the
-    # new generation taking over. A reload that fails reports its own error
-    # within 80 s (the load cap plus the probe budget), and two configuration
-    # loads at the cap (a row may reload twice) fit under the 120 s per-test
-    # timeout in pytest.ini where pytest-timeout is installed.
+    # new generation taking over. The new generation normally answers in well
+    # under a second: the probe budget is sized to ride out a stall of the
+    # whole host, not to detect a slow reload. A reload that fails reports its
+    # own error within 170 s (the load cap plus the probe budget), and two
+    # configuration loads at the cap (a row may reload twice) plus a failing
+    # probe wait fit under the row ceiling (ROW_TIMEOUT_S in
+    # test/system/system/test_daemon_html_conformance.py).
     config_load_cap_s = 50.0
-    probe_budget_s = 30.0
+    probe_budget_s = 120.0
 
     def __init__(self, server_config) -> None:
         self.server_config = server_config
@@ -952,23 +955,33 @@ class ApacheProvider(conf.Provider):
         # previous generation answers from its own configuration, where the
         # row's host may sit on another listener, so its line may go to
         # another vhost's access log and never reach the row's.
-        deadline = time.monotonic() + self.probe_budget_s
+        start = time.monotonic()
+        deadline = start + self.probe_budget_s
         good = 0
+        last_status: Optional[int] = None
+        last_error: Optional[str] = None
         while time.monotonic() < deadline:
             try:
                 r = self._send("GET", f"/__dhc_generation_{self.generation}", HOST, [],
                                count=False)
+                last_status = r.status
                 if r.status == 410:
                     self._count(self.last_port, f"410 GET /__dhc_generation_{self.generation}")
                     good += 1
                 else:
                     good = 0
-            except OSError:
+            except OSError as e:
+                last_error = repr(e)
                 good = 0
             if good >= 5:
                 return
             time.sleep(0.1)
-        raise AssertionError("the server never answered with the row's configuration")
+        load = conf.host_load_snapshot()
+        raise AssertionError(
+            f"the server never answered with the row's configuration (generation "
+            f"{self.generation}, after {time.monotonic() - start:.1f} s: last probe status "
+            f"{last_status}, last probe error {last_error})"
+            + (f"; host load: {load}" if load else ""))
 
     def _error_log_size(self) -> Optional[int]:
         """The server error log's size, read with the privileges the server

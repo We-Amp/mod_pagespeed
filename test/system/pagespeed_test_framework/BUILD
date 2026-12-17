@@ -94,6 +94,14 @@ py_test(
     python_version = "PY3",
 )
 
+# The nginx provider's reload wait diagnostics, without a server.
+py_test(
+    name = "test_daemon_html_provider_nginx",
+    srcs = ["test_daemon_html_provider_nginx.py"],
+    deps = [":pagespeed_test_framework"],
+    python_version = "PY3",
+)
+
 # Unit tests for the framework itself
 # These tests don't require a running server
 py_test(

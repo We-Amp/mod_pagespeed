@@ -336,11 +336,12 @@ def test_a_configuration_load_past_the_cap_fails_with_its_own_message(
 
 def test_the_probe_budget_starts_at_ah00163_not_at_the_signal(
         log_path, error_log, monkeypatch):
-    # The configuration load takes 31 s, longer than the whole 30 s probe
-    # budget; the new generation then answers at once. Counted from the
-    # signal the budget would be spent before the first probe.
+    # The configuration load takes 31 s, longer than the whole (here 30 s)
+    # probe budget; the new generation then answers at once. Counted from
+    # the signal the budget would be spent before the first probe.
     p = _reloading_provider(log_path, [NEW] * 5, monkeypatch, error_log,
                             load_s=0.1, load_skew_s=31)
+    p.probe_budget_s = 30.0
     p._graceful("shape")
     assert sum(p.answered.values()) == 5
 
