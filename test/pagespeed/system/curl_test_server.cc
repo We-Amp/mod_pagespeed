@@ -281,8 +281,8 @@ void CurlTestServer::Run() {
     } else {
       memset(&addr, 0, sizeof(addr));
       addr.sin_family = AF_INET;
-      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      addr.sin_port = 0;  // ephemeral
+      addr.sin_addr.s_addr = htonl(ipv4_address_);
+      addr.sin_port = htons(static_cast<uint16_t>(fixed_port_));
       listening = bind(fd, reinterpret_cast<struct sockaddr*>(&addr),
                        sizeof(addr)) == 0 &&
                   listen(fd, 32) == 0;

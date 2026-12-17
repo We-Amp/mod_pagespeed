@@ -12,13 +12,21 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "net/instaweb/http/public/async_fetch.h"
 #include "net/instaweb/http/public/sync_fetcher_adapter_callback.h"
 #include "pagespeed/kernel/base/abstract_mutex.h"
 #include "pagespeed/kernel/base/string_writer.h"
+#include "pagespeed/kernel/base/thread.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/google_url.h"
@@ -56,6 +64,12 @@ bool AsciiOrigin(StringPiece url, GoogleString* origin) {
 KeyDirectoryResolver::~KeyDirectoryResolver() = default;
 KeyDirectoryTransport::~KeyDirectoryTransport() = default;
 
+bool KeyDirectoryResolver::ResolveWithin(const GoogleString& host,
+                                         int64_t /*timeout_ms*/,
+                                         std::vector<GoogleString>* addresses) {
+  return Resolve(host, addresses);
+}
+
 bool SystemKeyDirectoryResolver::Resolve(const GoogleString& host,
                                          std::vector<GoogleString>* addresses) {
   struct addrinfo hints = {};
@@ -81,6 +95,138 @@ bool SystemKeyDirectoryResolver::Resolve(const GoogleString& host,
   }
   freeaddrinfo(result);
   return found;
+}
+
+// Shared by the resolver and its helper threads; outlives both.
+struct BoundedKeyDirectoryResolver::State {
+  std::mutex mutex;
+  std::condition_variable changed;
+  // A helper thread is running a lookup.
+  bool busy = false;
+  // The running lookup outlived a caller and that was logged.
+  bool still_running_logged = false;
+};
+
+// One lookup's answer, shared by its caller and its helper thread; guarded
+// by State::mutex.
+struct BoundedKeyDirectoryResolver::Lookup {
+  bool done = false;
+  bool ok = false;
+  std::vector<GoogleString> addresses;
+};
+
+// Runs one lookup, records its answer, and deletes itself. Touches only what
+// it shares with the resolver through shared pointers, so it may outlive
+// both its caller and the resolver.
+class BoundedKeyDirectoryResolver::LookupThread : public ThreadSystem::Thread {
+ public:
+  LookupThread(ThreadSystem* thread_system,
+               std::shared_ptr<KeyDirectoryResolver> blocking,
+               std::shared_ptr<State> state, std::shared_ptr<Lookup> lookup,
+               GoogleString host)
+      : Thread(thread_system, "wba-lookup", ThreadSystem::kDetached),
+        blocking_(std::move(blocking)),
+        state_(std::move(state)),
+        lookup_(std::move(lookup)),
+        host_(std::move(host)) {}
+
+  void Run() override {
+    std::vector<GoogleString> found;
+    const bool ok = blocking_->Resolve(host_, &found);
+    std::shared_ptr<State> state = state_;
+    {
+      std::lock_guard<std::mutex> lock(state->mutex);
+      lookup_->ok = ok;
+      lookup_->addresses.swap(found);
+      lookup_->done = true;
+      state->busy = false;
+      state->still_running_logged = false;
+    }
+    state->changed.notify_all();
+    delete this;
+  }
+
+ private:
+  std::shared_ptr<KeyDirectoryResolver> blocking_;
+  std::shared_ptr<State> state_;
+  std::shared_ptr<Lookup> lookup_;
+  GoogleString host_;
+};
+
+BoundedKeyDirectoryResolver::BoundedKeyDirectoryResolver(
+    std::shared_ptr<KeyDirectoryResolver> blocking, ThreadSystem* thread_system,
+    MessageHandler* handler, int64_t timeout_ms)
+    : blocking_(std::move(blocking)),
+      thread_system_(thread_system),
+      handler_(handler),
+      timeout_ms_(timeout_ms),
+      state_(std::make_shared<State>()) {}
+
+BoundedKeyDirectoryResolver::~BoundedKeyDirectoryResolver() = default;
+
+bool BoundedKeyDirectoryResolver::Resolve(
+    const GoogleString& host, std::vector<GoogleString>* addresses) {
+  return ResolveWithin(host, timeout_ms_, addresses);
+}
+
+bool BoundedKeyDirectoryResolver::ResolveWithin(
+    const GoogleString& host, int64_t timeout_ms,
+    std::vector<GoogleString>* addresses) {
+  if (blocking_ == nullptr || thread_system_ == nullptr || timeout_ms <= 0) {
+    return false;
+  }
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+  auto lookup = std::make_shared<Lookup>();
+  {
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    // One lookup at a time: wait for a running one to end.
+    if (!state_->changed.wait_until(lock, deadline,
+                                    [this] { return !state_->busy; })) {
+      lock.unlock();
+      LogStillRunning(timeout_ms);
+      return false;
+    }
+    state_->busy = true;
+  }
+  auto* thread =
+      new LookupThread(thread_system_, blocking_, state_, lookup, host);
+  if (!thread->Start()) {
+    delete thread;
+    {
+      std::lock_guard<std::mutex> lock(state_->mutex);
+      state_->busy = false;
+    }
+    state_->changed.notify_all();
+    return false;
+  }
+  std::unique_lock<std::mutex> lock(state_->mutex);
+  if (!state_->changed.wait_until(lock, deadline,
+                                  [&lookup] { return lookup->done; })) {
+    // The helper thread keeps the lookup; its answer is dropped.
+    lock.unlock();
+    LogStillRunning(timeout_ms);
+    return false;
+  }
+  if (!lookup->ok) return false;
+  addresses->insert(addresses->end(), lookup->addresses.begin(),
+                    lookup->addresses.end());
+  return true;
+}
+
+void BoundedKeyDirectoryResolver::LogStillRunning(int64_t timeout_ms) {
+  {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    if (!state_->busy || state_->still_running_logged) return;
+    state_->still_running_logged = true;
+  }
+  if (handler_ != nullptr) {
+    handler_->Message(kWarning,
+                      "Web Bot Auth: a key-directory host name lookup is "
+                      "still running after %d ms; key-directory fetches fail "
+                      "until it ends.",
+                      static_cast<int>(timeout_ms));
+  }
 }
 
 bool AsciiKeyDirectoryUrl(StringPiece url, GoogleString* ascii) {
@@ -111,7 +257,8 @@ bool IsAllowlistedHttpsUrl(StringPiece url,
 bool PrepareKeyDirectoryFetch(StringPiece url,
                               const std::set<GoogleString>& allowlist,
                               KeyDirectoryResolver* resolver,
-                              GoogleString* ascii_url, GoogleString* address) {
+                              int64_t timeout_ms, GoogleString* ascii_url,
+                              std::vector<GoogleString>* addresses) {
   // An empty allowlist turns the feature off.
   if (allowlist.empty() || resolver == nullptr) return false;
   GoogleString ascii;
@@ -127,7 +274,9 @@ bool PrepareKeyDirectoryFetch(StringPiece url,
   std::vector<std::string> resolved;
   if (!authority->host_is_ip_literal) {
     std::vector<GoogleString> found;
-    if (!resolver->Resolve(authority->host, &found)) return false;
+    if (!resolver->ResolveWithin(authority->host, timeout_ms, &found)) {
+      return false;
+    }
     resolved.assign(found.begin(), found.end());
   }
   std::optional<pagespeed::ResolveSafeResult> safe =
@@ -135,24 +284,24 @@ bool PrepareKeyDirectoryFetch(StringPiece url,
   if (!safe.has_value() || safe->safe_addresses.empty()) return false;
 
   *ascii_url = ascii;
-  *address = safe->safe_addresses.front();
+  addresses->assign(safe->safe_addresses.begin(), safe->safe_addresses.end());
   return true;
 }
 
-bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
-                       int64_t timeout_ms, size_t max_response_bytes,
-                       const KeyDirectoryFetchContext& context,
-                       GoogleString* body) {
-  if (context.transport == nullptr || context.thread_system == nullptr ||
-      context.timer == nullptr) {
-    return false;
-  }
-  GoogleString ascii_url, address;
-  if (!PrepareKeyDirectoryFetch(url, allowlist, context.resolver, &ascii_url,
-                                &address)) {
-    return false;
-  }
+namespace {
 
+// The outcome of one pinned fetch.
+enum class AttemptResult {
+  kOk,          // a 200 within the size cap; *body is set
+  kResponse,    // the server answered, with anything else
+  kNoResponse,  // no verified response: try the next address
+};
+
+AttemptResult FetchFrom(const GoogleString& ascii_url,
+                        const GoogleString& address, int64_t timeout_ms,
+                        size_t max_response_bytes,
+                        const KeyDirectoryFetchContext& context,
+                        GoogleString* body) {
   HttpOptions http_options;
   http_options.respect_vary = false;
   RequestContextPtr request_ctx(new RequestContext(
@@ -184,16 +333,55 @@ bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
     cb->Unlock();
   }
 
-  // Only a 200 is a key directory: a redirect is never followed, and its
-  // target never fetched.
-  bool ok = false;
-  if (done && cb->success() && status_code == HttpStatus::kOK &&
-      out.size() <= max_response_bytes) {
-    *body = out;
-    ok = true;
+  // A transfer that did not complete (no connection, a failed certificate
+  // or host-name check, a timeout) carries no response from the server.
+  AttemptResult result = AttemptResult::kNoResponse;
+  if (done && cb->success()) {
+    // Only a 200 is a key directory: a redirect is never followed, and its
+    // target never fetched.
+    result = AttemptResult::kResponse;
+    if (status_code == HttpStatus::kOK && out.size() <= max_response_bytes) {
+      *body = out;
+      result = AttemptResult::kOk;
+    }
   }
   cb->Release();
-  return ok;
+  return result;
+}
+
+}  // namespace
+
+bool FetchKeyDirectory(StringPiece url, const std::set<GoogleString>& allowlist,
+                       int64_t timeout_ms, size_t max_response_bytes,
+                       const KeyDirectoryFetchContext& context,
+                       GoogleString* body) {
+  if (context.transport == nullptr || context.thread_system == nullptr ||
+      context.timer == nullptr) {
+    return false;
+  }
+  const int64_t end_ms = context.timer->NowMonotonicMs() + timeout_ms;
+  GoogleString ascii_url;
+  std::vector<GoogleString> addresses;
+  if (!PrepareKeyDirectoryFetch(url, allowlist, context.resolver, timeout_ms,
+                                &ascii_url, &addresses)) {
+    return false;
+  }
+  // Every address passed the address policy; each is tried with the same
+  // checks, within what is left of the time budget.
+  for (const GoogleString& address : addresses) {
+    const int64_t left_ms = end_ms - context.timer->NowMonotonicMs();
+    if (left_ms <= 0) break;
+    switch (FetchFrom(ascii_url, address, left_ms, max_response_bytes, context,
+                      body)) {
+      case AttemptResult::kOk:
+        return true;
+      case AttemptResult::kResponse:
+        return false;
+      case AttemptResult::kNoResponse:
+        break;
+    }
+  }
+  return false;
 }
 
 KeyLookupResult NetFetchKeyDirectory::GetKey(StringPiece host,

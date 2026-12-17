@@ -29,7 +29,8 @@
 #   4. OFF: a server whose FetchHttps carries an allow_* token gets no
 #      key-directory fetch at all (the stub sees no request), the verdict stays
 #      "unknown", one line says so at startup, and the statistic
-#      web_bot_auth_key_directory_fetch_disabled is 1 (0 in scenario 1).
+#      web_bot_auth_key_directory_fetch_disabled is 1 (0 in scenario 1); a
+#      reload without the token sets it back to 0.
 #   5. ONE FETCH PER CACHE PATH: with several workers on one FileCachePath and
 #      shared-memory locks on, one worker fetches the directory per refresh;
 #      the others read the keys it cached (the stub sees one fetch, not one
@@ -485,6 +486,14 @@ else
   fail=1
 fi
 expect_stat "fetches off" web_bot_auth_key_directory_fetch_disabled 1
+# A reload with the allow_* token removed turns fetches back on, and the
+# statistic follows the configuration now loaded.
+sed -i 's/FetchHttps "enable,allow_self_signed"/FetchHttps "enable"/' \
+  "$BASE/nginx.conf"
+"$NGINX" -t -c "$BASE/nginx.conf" -p "$BASE"
+"$NGINX" -c "$BASE/nginx.conf" -p "$BASE" -s reload
+sleep "${RELOAD_WAIT_S:-3}"
+expect_stat "fetches on after a reload" web_bot_auth_key_directory_fetch_disabled 0
 stop_nginx
 
 echo "=== Scenario 5: ONE FETCH PER CACHE PATH (several workers) ==="

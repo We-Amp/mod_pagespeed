@@ -8150,8 +8150,11 @@ std::vector<std::unique_ptr<webbotauth::KeyDirectoryWarmer>>
 // down after the warmers are stopped.
 std::vector<std::unique_ptr<CurlKeyDirectoryTransport>>
     g_key_directory_transports;
-// Stateless; shared by every warmer of this worker.
-webbotauth::SystemKeyDirectoryResolver g_key_directory_resolver;
+// Shared by every warmer of this worker, created with the first one. Name
+// lookups run on a helper thread with a time limit, so stopping a warmer
+// never waits on a slow name server.
+std::unique_ptr<webbotauth::BoundedKeyDirectoryResolver>
+    g_key_directory_resolver;
 
 void ps_exit_child_process(ngx_cycle_t* cycle) {
   ps_main_conf_t* cfg_m = static_cast<ps_main_conf_t*>(
@@ -8163,6 +8166,8 @@ void ps_exit_child_process(ngx_cycle_t* cycle) {
   }
   g_key_directory_warmers.clear();
   g_key_directory_transports.clear();
+  // A lookup still running keeps what it needs on its own thread.
+  g_key_directory_resolver.reset();
   // The serve reads first: the one running read finishes, the queued ones
   // are cancelled, and a read handed back from here on resumes nothing (the
   // event loop is over).  Before the event channel closes and before the
@@ -8383,9 +8388,16 @@ void MaybeStartKeyDirectoryWarmer(
       new CurlKeyDirectoryTransport(
           server_context->thread_system(), server_context->timer(), handler,
           opt->ssl_cert_file(), opt->ssl_cert_directory()));
+  if (g_key_directory_resolver == nullptr) {
+    g_key_directory_resolver =
+        std::make_unique<webbotauth::BoundedKeyDirectoryResolver>(
+            std::make_shared<webbotauth::SystemKeyDirectoryResolver>(),
+            server_context->thread_system(), handler,
+            warmer_config.fetch_timeout_ms);
+  }
   std::unique_ptr<webbotauth::KeyDirectoryWarmer> warmer(
       new webbotauth::KeyDirectoryWarmer(
-          warmer_config, transport.get(), &g_key_directory_resolver, cache,
+          warmer_config, transport.get(), g_key_directory_resolver.get(), cache,
           server_context->thread_system(), server_context->timer(), handler));
   // Worker processes on this FileCachePath share one lease per directory,
   // so only one of them fetches it per refresh interval. The lock manager is

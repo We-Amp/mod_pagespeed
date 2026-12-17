@@ -8,8 +8,10 @@
 #include "pagespeed/system/key_directory_fetch.h"
 
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "net/instaweb/http/public/async_fetch.h"
@@ -374,6 +376,130 @@ TEST_F(CurlKeyDirectoryTransportTest, LoopbackAnswerIsRefusedBeforeConnecting) {
   EXPECT_EQ(0, server.connections());
   transport.ShutDown();
   server.ShutDown();
+}
+
+// Connects to a loopback address in place of each public address the
+// resolver gave, so the whole flow, address checks included, runs against
+// local test servers.
+class LoopbackMappingTransport : public webbotauth::KeyDirectoryTransport {
+ public:
+  LoopbackMappingTransport(webbotauth::KeyDirectoryTransport* real,
+                           std::map<GoogleString, GoogleString> loopback)
+      : real_(real), loopback_(std::move(loopback)) {}
+
+  void FetchPinned(const GoogleString& url, const GoogleString& address,
+                   int64_t timeout_ms, size_t max_response_bytes,
+                   MessageHandler* handler, AsyncFetch* fetch) override {
+    asked_.push_back(address);
+    real_->FetchPinned(url, loopback_[address], timeout_ms, max_response_bytes,
+                       handler, fetch);
+  }
+
+  const std::vector<GoogleString>& asked() const { return asked_; }
+
+ private:
+  webbotauth::KeyDirectoryTransport* real_;
+  std::map<GoogleString, GoogleString> loopback_;
+  std::vector<GoogleString> asked_;
+};
+
+class TwoAddressResolver : public webbotauth::KeyDirectoryResolver {
+ public:
+  explicit TwoAddressResolver(std::vector<GoogleString> answer)
+      : answer_(std::move(answer)) {}
+  bool Resolve(const GoogleString& /*host*/,
+               std::vector<GoogleString>* addresses) override {
+    addresses->insert(addresses->end(), answer_.begin(), answer_.end());
+    return true;
+  }
+
+ private:
+  std::vector<GoogleString> answer_;
+};
+
+class KeyDirectoryAddressOrderTest : public CurlKeyDirectoryTransportTest {
+ protected:
+  // Runs the whole flow for https://pagespeed.test:<port>/html with
+  // `answer` as the resolver's answer, each address mapped as `loopback`
+  // says, trusting the host-name test certificate.
+  bool FetchFlow(int port, std::vector<GoogleString> answer,
+                 std::map<GoogleString, GoogleString> loopback,
+                 std::vector<GoogleString>* asked, GoogleString* body) {
+    GoogleString ca_file = WriteTempFile("kdf_order.pem", kTestHostNameCertPem);
+    CurlKeyDirectoryTransport real(thread_system_.get(), &timer_, &handler_,
+                                   ca_file, "");
+    LoopbackMappingTransport transport(&real, std::move(loopback));
+    TwoAddressResolver resolver(std::move(answer));
+    webbotauth::KeyDirectoryFetchContext context;
+    context.transport = &transport;
+    context.resolver = &resolver;
+    context.thread_system = thread_system_.get();
+    context.timer = &timer_;
+    context.handler = &handler_;
+    const GoogleString origin =
+        StrCat("https://pagespeed.test:", IntegerToString(port));
+    std::set<GoogleString> allow = {origin};
+    bool ok = webbotauth::FetchKeyDirectory(
+        StrCat(origin, "/html"), allow, 5000, size_t{64} * 1024, context, body);
+    *asked = transport.asked();
+    real.ShutDown();
+    return ok;
+  }
+};
+
+const char kFirst[] = "93.184.215.14";
+const char kSecond[] = "93.184.215.15";
+
+// The first address refuses the connection (nothing listens on 127.0.0.2);
+// the second serves.
+TEST_F(KeyDirectoryAddressOrderTest, RefusedAddressIsPassedOver) {
+  NoEnvironmentProxy no_proxy;
+  CurlTestServer server(CurlTestServer::kHttps, CurlTestServer::kHostName,
+                        thread_system_.get());
+  ASSERT_TRUE(server.StartAndWait());
+  std::vector<GoogleString> asked;
+  GoogleString body;
+  EXPECT_TRUE(FetchFlow(server.port(), {kFirst, kSecond},
+                        {{kFirst, "127.0.0.2"}, {kSecond, "127.0.0.1"}}, &asked,
+                        &body));
+  EXPECT_EQ(0, body.compare(0, 15, "<!DOCTYPE html>"));
+  EXPECT_EQ(std::vector<GoogleString>({kFirst, kSecond}), asked);
+  EXPECT_EQ(1, server.connections());
+  server.ShutDown();
+}
+
+// The first address presents a certificate that does not verify: it is
+// passed over, and nothing it sent is used.
+TEST_F(KeyDirectoryAddressOrderTest, WrongCertificateIsPassedOver) {
+  NoEnvironmentProxy no_proxy;
+  CurlTestServer good(CurlTestServer::kHttps, CurlTestServer::kHostName,
+                      thread_system_.get());
+  ASSERT_TRUE(good.StartAndWait());
+  CurlTestServer wrong(CurlTestServer::kHttps, CurlTestServer::kSelfSigned,
+                       thread_system_.get());
+  wrong.set_ipv4_listen(0x7f000002, good.port());  // 127.0.0.2, same port
+  ASSERT_TRUE(wrong.StartAndWait());
+
+  std::vector<GoogleString> asked;
+  GoogleString body;
+  EXPECT_TRUE(FetchFlow(good.port(), {kFirst, kSecond},
+                        {{kFirst, "127.0.0.2"}, {kSecond, "127.0.0.1"}}, &asked,
+                        &body));
+  EXPECT_EQ(0, body.compare(0, 15, "<!DOCTYPE html>"));
+  EXPECT_EQ(std::vector<GoogleString>({kFirst, kSecond}), asked);
+  EXPECT_EQ(1, wrong.connections());
+  EXPECT_EQ(1, good.connections());
+
+  // With only the address whose certificate does not verify, the fetch
+  // fails.
+  body.clear();
+  EXPECT_FALSE(
+      FetchFlow(good.port(), {kFirst}, {{kFirst, "127.0.0.2"}}, &asked, &body));
+  EXPECT_TRUE(body.empty());
+  EXPECT_EQ(2, wrong.connections());
+  EXPECT_EQ(1, good.connections());
+  wrong.ShutDown();
+  good.ShutDown();
 }
 
 }  // namespace
