@@ -2099,7 +2099,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (css-fuzz-corpus)
@@ -2375,7 +2375,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (html-fuzz-corpus)
@@ -2666,7 +2666,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (pack-fuzz-corpus)
@@ -3037,7 +3037,7 @@ jobs:
       # age encrypts the evidence before upload (see "Encrypt the evidence").
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus
@@ -3233,7 +3233,7 @@ jobs:
       # age encrypts the evidence before upload (see "Encrypt the evidence").
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       # The four harness builds, as in fuzz-url. The modes are defines on the
@@ -3492,7 +3492,7 @@ jobs:
       # age encrypts the evidence before upload (tools/ci/fuzz-evidence.sh).
       - name: Ensure age
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; }
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update && bash tools/ci/apt-robust.sh install -qq age; }
           age --version
 
       - name: Restore the persisted corpus (js-fuzz-corpus)
