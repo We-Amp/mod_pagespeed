@@ -153,7 +153,8 @@ export function percentileFromBuckets(sample: LatencySample, perc: number): numb
   const hasMax = max !== null && max < bucket.limit;
   const lo = hasMin ? min : bucket.start;
   const hi = hasMax ? max : bucket.limit;
-  if (!Number.isFinite(lo)) return Number.isFinite(hi) ? hi : null;
+  // The below-range catcher without a recorded minimum: no value can be read.
+  if (!Number.isFinite(lo)) return null;
   // The open top bucket without a recorded maximum: only its start is known.
   if (!Number.isFinite(hi)) return lo;
   if (hi <= lo) return clamp(lo, min, max);
@@ -260,10 +261,12 @@ export function advanceWindow(history: readonly LatencySnapshot[], current: Late
 /** A latency in microseconds, in the unit that reads best: "850 µs", "1.20 ms", "2.50 s". */
 export function formatMicros(us: number): string {
   if (!Number.isFinite(us)) return "—";
-  const abs = Math.abs(us);
-  if (abs < 1_000) return `${formatSig(us)} µs`;
-  if (abs < 1_000_000) return `${formatSig(us / 1_000)} ms`;
-  return `${formatSig(us / 1_000_000)} s`;
+  // The unit is picked after rounding to three digits, so 999.7 µs reads "1.00 ms".
+  const v = Number(us.toPrecision(3));
+  const abs = Math.abs(v);
+  if (abs < 1_000) return `${formatSig(v)} µs`;
+  if (abs < 1_000_000) return `${formatSig(v / 1_000)} ms`;
+  return `${formatSig(v / 1_000_000)} s`;
 }
 
 /** A bin edge as a label: whole numbers in the largest unit that fits ("20 µs", "5 ms", "1 s"). */

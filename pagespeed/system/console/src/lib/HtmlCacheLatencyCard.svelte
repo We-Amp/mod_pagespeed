@@ -47,7 +47,8 @@
       since: latencySinceText(sinceMs, at),
       sinceIso: sinceMs === null ? null : formatIsoTitle(sinceMs),
       all: latencyRows(latencySamples(response)),
-      window: state.base === null ? null : latencyRows(windowSamples(state.base, current) ?? new Map()),
+      // After a restart the window is empty: every row reads "no samples" until the next read.
+      window: state.reset ? latencyRows(new Map()) : state.base === null ? null : latencyRows(windowSamples(state.base, current) ?? new Map()),
       windowSpanS: state.base === null ? 0 : (at - state.base.at) / 1000,
       reset: state.reset,
     };

@@ -72,7 +72,7 @@ describe("percentileFromBuckets", () => {
   });
 
   it("does not fail on an underflow bucket without a start", () => {
-    expect(percentileFromBuckets(sample([{ start: -Infinity, limit: 0, count: 5 }]), 50)).toBe(0);
+    expect(percentileFromBuckets(sample([{ start: -Infinity, limit: 0, count: 5 }]), 50)).toBeNull();
   });
 
   it("matches the module's arithmetic on a mixed distribution", () => {
@@ -212,6 +212,8 @@ describe("rows, bins and labels", () => {
   it("formats microseconds in the unit that reads best", () => {
     expect(formatMicros(850)).toBe("850 µs");
     expect(formatMicros(1200)).toBe("1.20 ms");
+    expect(formatMicros(999.7)).toBe("1.00 ms");
+    expect(formatMicros(999_800)).toBe("1.00 s");
     expect(formatMicros(2_500_000)).toBe("2.50 s");
     expect(formatMicros(Number.NaN)).toBe("—");
   });

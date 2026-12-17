@@ -153,6 +153,7 @@ test("the last minutes come from two reads, and start over when the statistics d
   await card.getByRole("button", { name: "Last 5 minutes" }).click();
   await page.clock.runFor(10_000);
   await expect(page.getByTestId("html-cache-latency-window")).toHaveText("The statistics started over; the window starts again.");
+  await expect(page.getByTestId("html-cache-latency-row-servedAgent").locator("td")).toHaveText(["no samples"]);
 });
 
 test("a module without the latency histograms shows no card and never reads them for it", async ({ page }) => {
