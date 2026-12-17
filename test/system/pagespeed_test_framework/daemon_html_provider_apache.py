@@ -1374,7 +1374,9 @@ class ApacheProvider(conf.Provider):
 
     def latency_histograms(self) -> Dict[str, int]:
         # The row's virtual host's admin histograms page: the JSON the
-        # console reads, which leaves out a histogram with no samples.
+        # console reads, which leaves out a histogram with no samples. On
+        # Apache (UsePerVhostStatistics off by default, as on this lane) it
+        # holds the same statistics as counters() reads.
         r = self._send("GET", "/pagespeed_admin/histograms", HOST, [])
         if r.status != 200:
             raise AssertionError(f"the admin histograms page answered {r.status}: "

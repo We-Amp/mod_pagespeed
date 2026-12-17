@@ -461,7 +461,9 @@ void ApacheDaemonHtmlLatencyAfterServe(
       slot->set_latency_outcome(DaemonHtmlLatencyOutcomeOf(result));
       break;
     case DaemonHtmlServeResult::kFinal:
-      // A Markdown answer: recorded only when it counted as a page.
+      // A Markdown answer: recorded only when it counted as a page, with
+      // the end stamped before it was handed over (this runs after, still
+      // before the request's log line).
       slot->set_latency_outcome(DaemonHtmlLatencyOutcome::kMarkdownServed);
       slot->RecordLatencyOnce(histograms, answer_end_us);
       break;

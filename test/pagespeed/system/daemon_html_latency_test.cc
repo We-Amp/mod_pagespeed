@@ -256,10 +256,12 @@ TEST_F(DaemonHtmlLatencyTest, RecordDropsMissingStartsAndBackwardClocks) {
   EXPECT_FALSE(RecordDaemonHtmlLatency(histograms_.get(), Outcome::kServed, 3,
                                        -40, 500));
   EXPECT_FALSE(RecordDaemonHtmlLatency(histograms_.get(), Outcome::kServed, 3,
-                                       500, 500));
-  EXPECT_FALSE(RecordDaemonHtmlLatency(histograms_.get(), Outcome::kServed, 3,
                                        500, 499));
   EXPECT_EQ(0, Total());
+  // A response within the clock's resolution is a sample of 0 us.
+  EXPECT_TRUE(RecordDaemonHtmlLatency(histograms_.get(), Outcome::kServed, 3,
+                                      500, 500));
+  EXPECT_EQ(1, Total());
 }
 
 TEST_F(DaemonHtmlLatencyTest, NowIsMonotonicMicroseconds) {

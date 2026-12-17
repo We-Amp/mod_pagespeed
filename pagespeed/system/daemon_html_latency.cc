@@ -157,7 +157,7 @@ Histogram* DaemonHtmlLatencyHistogramFor(
 bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
                              DaemonHtmlLatencyOutcome outcome, int agent_class,
                              int64 start_us, int64 end_us) {
-  if (start_us <= 0 || end_us <= start_us) return false;
+  if (start_us <= 0 || end_us < start_us) return false;
   Histogram* histogram =
       DaemonHtmlLatencyHistogramFor(histograms, outcome, agent_class);
   if (histogram == nullptr) return false;

@@ -9,9 +9,11 @@
 // the network write is not part of it, so a slow client does not show up as
 // a slow server.  An aborted response is not recorded.
 //
-// The population is exactly the one the agent-class counters count
-// (daemon_html_agent_class.h: c1 + c3 + c4), once per client request, so
-// the seven histograms together hold one sample per counted response.  Each
+// The population is the one the agent-class counters count
+// (daemon_html_agent_class.h: c1 + c3 + c4), once per client request, on a
+// server whose HTML cache is on in any mode (the port stamps the start where
+// the cache engine reads the class), so there the seven histograms together
+// hold one sample per counted response that ran to its end.  Each
 // sample goes to one histogram by what the HTML cache did with the request
 // (DaemonHtmlLatencyOutcome) and, for a served page and a miss, by whether
 // the request came from an identified agent (class 1 or 3) or not (class 0):
@@ -95,8 +97,8 @@ Histogram* DaemonHtmlLatencyHistogramFor(
     DaemonHtmlLatencyOutcome outcome, int agent_class);
 
 // Adds end_us - start_us to the outcome's histogram.  Records nothing, and
-// returns false, without a start (start_us <= 0), for an interval that is
-// not positive (a clock that went backwards), or with no histogram.
+// returns false, without a start (start_us <= 0), for a negative interval (a
+// clock that went backwards), or with no histogram.
 bool RecordDaemonHtmlLatency(const DaemonHtmlLatencyHistograms* histograms,
                              DaemonHtmlLatencyOutcome outcome, int agent_class,
                              int64 start_us, int64 end_us);
