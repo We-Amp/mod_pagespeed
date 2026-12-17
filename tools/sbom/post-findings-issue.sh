@@ -21,6 +21,13 @@
 #   [resolve-hint] 4th arg — trailer telling the reader how to resolve.
 #   LABEL_DESC  env — description used when the marker label is created.
 #   CLEAN_NOTE  env — phrase used in the auto-close comment.
+#   FINDINGS_ARTIFACT env — name of the run artifact that holds the complete
+#               findings; named in the body when the findings are shortened.
+#   FINDINGS_BODY_LIMIT env — most characters the issue body may have
+#               (default 60000; GitHub refuses a body over 65536).
+# A body over FINDINGS_BODY_LIMIT characters is shortened, never refused:
+# see shorten_body below. The shortened body is a pure function of the
+# findings file, so an unchanged oversize report posts the same text every run.
 set -uo pipefail
 
 LABEL="${1:?label}"; TITLE="${2:?title}"; BODY_FILE="${3:?findings md file}"
@@ -28,8 +35,94 @@ HINT="${4:-Fix the dep or record a justified suppression (\`sbom/*.vex.json\` / 
 REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY unset}"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${GITHUB_RUN_ID:-}"
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+LIMIT="${FINDINGS_BODY_LIMIT:-60000}"
 
 gh_() { if [ "${DRY_RUN:-0}" = "1" ]; then echo "DRY: gh $*" >&2; else gh "$@"; fi; }
+
+# nchars <text>: its length in characters, as GitHub counts the body. Uses
+# the first UTF-8 locale that counts the three-byte check mark as one
+# character; with none available it counts bytes, which is never fewer.
+nchars() {
+  local l
+  for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
+    if [ "$(printf '\342\234\205' | LC_ALL="$l" wc -m 2>/dev/null | tr -d ' ')" = 1 ]; then
+      printf '%s' "$1" | LC_ALL="$l" wc -m | tr -d ' '
+      return
+    fi
+  done
+  printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '
+}
+
+# shorten_body <file> <budget> <chars>: a body of at most <budget> bytes (so
+# at most <budget> characters, in any count) that stands in for the findings
+# in <file> (<chars> characters in full). It opens with a note that the list
+# was shortened, its size, and where the complete findings are (the run, and
+# the artifact when FINDINGS_ARTIFACT names one), and ends with a
+# "… N more lines omitted" line. Whole-line HTML comments (state markers such
+# as `<!-- clean-nights: N -->`) are always kept, at the end.
+#   - Scan format (`### ` section headings and `- … fix: <ver|none>` lines):
+#     every section heading, with its count, as a summary; then the findings
+#     with a fix (a `fix:` other than `none`) under their headings; then the
+#     rest; cut at a whole line once the budget is spent.
+#   - Any other markdown: the lines in order, cut at a whole line.
+shorten_body() {
+  SB_BUDGET="$2" SB_CHARS="$3" SB_RUN="$RUN_URL" SB_ART="${FINDINGS_ARTIFACT:-}" \
+    LC_ALL=C awk '
+    function emit(s) {
+      if (full || used + length(s) + 1 > cap) { full = 1; return 0 }
+      out = out s "\n"; used += length(s) + 1; return 1
+    }
+    function marker(s) { return s ~ /^[[:space:]]*<!--.*-->[[:space:]]*$/ }
+    function fixline(s) { return s ~ /^- .*fix: / && s !~ /fix: none([^[:alnum:]]|$)/ }
+    { L[++n] = $0 }
+    END {
+      where = "[workflow run](" ENVIRON["SB_RUN"] ")"
+      if (ENVIRON["SB_ART"] != "") where = where ", artifact `" ENVIRON["SB_ART"] "`"
+      for (i = 1; i <= n; i++) {
+        if (marker(L[i])) { marks = marks "\n" L[i]; continue }
+        total++
+        if (L[i] ~ /^### /) heads++
+        else if (L[i] ~ /^- /) { items++; if (L[i] ~ /^- .*fix: /) scan++ }
+        else if (L[i] !~ /[^[:space:]]/) blanks++
+      }
+      fmt = (heads > 0 && scan > 0)
+      tail = "\n_… " n " more lines omitted. The complete findings: " where "._"
+      cap = ENVIRON["SB_BUDGET"] - length(tail) - length(marks) - 1
+      emit("> **The complete findings did not fit in one issue body** (" n " lines, " \
+        items " findings, " ENVIRON["SB_CHARS"] " characters). " \
+        (fmt ? "Below: every section with its count, then the findings with a fix available, then the rest" \
+             : "Below: the first lines") \
+        ", cut at a whole line. The complete findings: " where ".")
+      emit("")
+      if (fmt) {
+        total -= heads + blanks
+        emit("**Sections:**")
+        for (i = 1; i <= n; i++) if (L[i] ~ /^### /) emit("- " substr(L[i], 5))
+        for (pass = 1; pass <= 2; pass++) {
+          emit("")
+          emit(pass == 1 ? "#### Findings with a fix available" : "#### The rest")
+          h = ""
+          for (i = 1; i <= n && !full; i++) {
+            if (L[i] ~ /^### /) { h = L[i]; continue }
+            if (marker(L[i]) || L[i] !~ /[^[:space:]]/) continue
+            if ((pass == 1) != fixline(L[i])) continue
+            if (h != "") { if (!emit(h)) break; h = "" }
+            if (emit(L[i])) shown++
+          }
+        }
+      } else {
+        for (i = 1; i <= n && !full; i++) {
+          if (marker(L[i])) continue
+          if (emit(L[i])) shown++
+        }
+      }
+      if (total - shown > 0) {
+        tail = "\n_… " (total - shown) " more lines omitted. The complete findings: " where "._"
+        out = out tail "\n"
+      }
+      printf "%s%s\n", out, marks
+    }' "$1"
+}
 
 # Ensure the marker label exists (idempotent); harmless if it already does.
 gh_ label create "$LABEL" --repo "$REPO" --color B60205 \
@@ -43,10 +136,17 @@ has_findings=0
 [ -s "$BODY_FILE" ] && grep -q '[^[:space:]]' "$BODY_FILE" && has_findings=1
 
 if [ "$has_findings" = "1" ]; then
-  body="$(cat "$BODY_FILE")
+  footer="
 
 ---
 _Automated by \`${GITHUB_WORKFLOW:-dep-scan}\` at ${NOW} — [run](${RUN_URL}). ${HINT}_"
+  body="$(cat "$BODY_FILE")${footer}"
+  chars="$(nchars "$body")"
+  if [ "$chars" -gt "$LIMIT" ]; then
+    budget=$((LIMIT - $(printf '%s' "$footer" | LC_ALL=C wc -c)))
+    body="$(shorten_body "$BODY_FILE" "$budget" "$chars")${footer}"
+    echo "::notice::the findings body is ${chars} characters, over the ${LIMIT} limit; posting a shortened body ($(nchars "$body") characters)" >&2
+  fi
   if [ -n "$existing" ]; then
     gh_ issue edit "$existing" --repo "$REPO" --body "$body"
     echo "updated issue #$existing" >&2
