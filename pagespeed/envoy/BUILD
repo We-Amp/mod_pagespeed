@@ -116,6 +116,7 @@ envoy_cc_library(
         # Minimal Envoy deps - use filter_config_interface instead of main_common_lib
         # to avoid pulling in QUIC, HTTP/3, gRPC implementations (reduces from 137 to 52 packages)
         "@envoy//envoy/server:filter_config_interface",
+        "@envoy//envoy/thread_local:thread_local_interface",
         "@envoy//source/common/common:minimal_logger_lib_with_external_headers",
         # For admin authentication with CIDR range parsing
         "@envoy//source/common/network:cidr_range_lib",

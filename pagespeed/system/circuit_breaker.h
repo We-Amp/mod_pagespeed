@@ -26,6 +26,7 @@
 
 namespace net_instaweb {
 
+class MessageHandler;
 class Timer;
 
 // CircuitBreaker implements the circuit breaker pattern for resource fetching.
@@ -33,13 +34,17 @@ class Timer;
 // The circuit breaker has three states:
 //   - CLOSED: Normal operation. Requests are allowed through.
 //   - OPEN: Circuit is tripped. Requests are blocked to allow recovery.
-//   - HALF_OPEN: Testing recovery. Limited requests are allowed through.
+//   - HALF_OPEN: Testing recovery. Every request is allowed through, and
+//     their results decide whether the circuit closes or opens again.
 //
 // State transitions:
 //   CLOSED -> OPEN: After failure_threshold consecutive failures.
 //   OPEN -> HALF_OPEN: After timeout_ms has elapsed.
 //   HALF_OPEN -> CLOSED: After success_threshold consecutive successes.
 //   HALF_OPEN -> OPEN: After 1 failure.
+//
+// Each state change is logged once, to the handler given at construction
+// (if any); single requests and results are not logged.
 //
 // Thread-safety: All public methods are thread-safe using atomic operations.
 class CircuitBreaker {
@@ -59,8 +64,10 @@ class CircuitBreaker {
 
   // Creates a circuit breaker with the given configuration.
   // timer is used to track time for the OPEN -> HALF_OPEN transition.
-  // timer must outlive the CircuitBreaker.
-  explicit CircuitBreaker(const Config& config, Timer* timer);
+  // timer must outlive the CircuitBreaker.  handler, if not null, receives
+  // one line per state change and must outlive the CircuitBreaker too.
+  CircuitBreaker(const Config& config, Timer* timer,
+                 MessageHandler* handler = nullptr);
 
   // Returns true if a request should be allowed through.
   // In CLOSED state, always returns true.
@@ -99,15 +106,13 @@ class CircuitBreaker {
   // Atomically transitions to CLOSED state and resets counters.
   void TransitionToClosed();
 
-  // Atomically transitions to HALF_OPEN state and resets success counter.
-  void TransitionToHalfOpen();
-
   std::atomic<State> state_{State::CLOSED};
   std::atomic<int> failure_count_{0};
   std::atomic<int> success_count_{0};
   std::atomic<int64> open_time_ms_{0};
   Config config_;
   Timer* timer_;
+  MessageHandler* handler_;  // Not owned; may be null.
 
   CircuitBreaker(const CircuitBreaker&) = delete;
   CircuitBreaker& operator=(const CircuitBreaker&) = delete;

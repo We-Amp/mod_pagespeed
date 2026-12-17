@@ -77,6 +77,18 @@ envoy_cc_test(
 )
 
 envoy_cc_test(
+    name = "envoy_process_context_test",
+    srcs = ["envoy_process_context_test.cc"],
+    copts = _PAGESPEED_TEST_COPTS,
+    tags = ["manual"],
+    deps = [
+        "//pagespeed/envoy:http_filter_lib",
+        "@envoy//source/common/thread_local:thread_local_lib",
+        "@envoy//test/test_common:utility_lib",
+    ],
+)
+
+envoy_cc_test(
     name = "http_filter_test",
     srcs = ["http_filter_test.cc"],
     copts = _PAGESPEED_TEST_COPTS,
@@ -86,5 +98,18 @@ envoy_cc_test(
         "//pagespeed/envoy:http_filter_lib",
         "//test/pagespeed/kernel/base:kernel_test_util",
         "@envoy//source/common/stats:isolated_store_lib",
+    ],
+)
+
+# The circuit_breaker setting: read from the proto, and wrapping the fetcher
+# the process context makes.
+envoy_cc_test(
+    name = "envoy_circuit_breaker_test",
+    srcs = ["envoy_circuit_breaker_test.cc"],
+    copts = _PAGESPEED_TEST_COPTS,
+    tags = ["manual"],
+    deps = [
+        "//pagespeed/envoy:http_filter_lib",
+        "//pagespeed/system:circuit_breaker",
     ],
 )

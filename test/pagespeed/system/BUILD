@@ -190,6 +190,24 @@ pagespeed_cc_test(
     ],
 )
 
+# The circuit-breaker fetcher wrapper: what it passes through to the fetcher
+# it wraps (shutdown, timeout, HTTPS support), and its open/half-open/closed
+# cycle.
+pagespeed_cc_test(
+    name = "circuit_breaker_fetcher_test",
+    srcs = ["circuit_breaker_fetcher_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//net/instaweb/http",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/http",
+        "//pagespeed/opt/http",
+        "//pagespeed/system:circuit_breaker",
+        "//pagespeed/system:circuit_breaker_fetcher",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # Redis cache tests only - requires Redis server
 pagespeed_cc_test(
     name = "redis_cache_test",
@@ -1244,6 +1262,18 @@ pagespeed_cc_test(
     shard_count = 1,
     deps = [
         "//pagespeed/system:optimization_thread_policy",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
+# FetchHttps keyword parsing shared by every fetcher, IIS included.
+pagespeed_cc_test(
+    name = "https_fetch_options_test",
+    srcs = ["https_fetch_options_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:https_fetch_options",
         "//test/pagespeed/kernel/base:kernel_test_util",
     ],
 )
