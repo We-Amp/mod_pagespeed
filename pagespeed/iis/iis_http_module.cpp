@@ -36,6 +36,7 @@
 #include "pagespeed/system/daemon_ipro_recorder.h"
 #include "pagespeed/system/in_place_resource_recorder.h"
 #include "pagespeed/system/ipro_record_gate.h"
+#include "pagespeed/system/loopback_route_fetcher.h"
 #include "pagespeed/system/serve_host_names.h"
 #include "pagespeed/system/module_entity_tags.h"
 #include "pagespeed/system/site_cache_fragment.h"
@@ -2029,6 +2030,24 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 				}
 				ctx->base_fetch()->request_headers()->set_method(
 					RequestHeaders::MethodFromString(pHttpContext->GetRequest()->GetHttpMethod()));
+				// From the server itself: the peer's socket address is
+				// loopback (::1, 127/8 or ::ffff:127.x) or the server's own
+				// address, and there is no forwarding header. Never the site's
+				// TreatProxiedRequestsAsLocal: a relayed request is not local
+				// here.
+				IHttpRequest* admin_request = pHttpContext->GetRequest();
+				SOCKADDR* admin_peer = admin_request->GetRemoteAddress();
+				const GoogleString admin_peer_ip = GetIPString(admin_peer);
+				const bool admin_peer_is_server =
+					(admin_peer != nullptr &&
+					 LoopbackRouteFetcher::IsLoopbackAddr(admin_peer)) ||
+					(!admin_peer_ip.empty() &&
+					 admin_peer_ip ==
+						 GetIPString(admin_request->GetLocalAddress()));
+				const bool admin_request_is_local =
+					admin_peer_is_server &&
+					IsLocalRequest(pHttpContext, /*options=*/nullptr,
+						/*assume_proxied_opt_in=*/false);
 				server_context->AdminPage(
 					response_category == RequestRouting::kGlobalAdmin,
 					*ctx->GetInnerContext()->gurl(),
@@ -2038,12 +2057,7 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					ctx->base_fetch(),
 					request_body,
 					StringPiece() /* own_serve_host */,
-					// From the server itself: its loopback or its own address,
-					// with no forwarding header. Never the site's
-					// TreatProxiedRequestsAsLocal: a relayed request is not
-					// local here.
-					IsLocalRequest(pHttpContext, /*options=*/nullptr,
-						/*assume_proxied_opt_in=*/false));
+					admin_request_is_local);
 			}
 			else if (response_category == RequestRouting::kCachePurge) {
 				AdminSite* admin_site = server_context->admin_site();

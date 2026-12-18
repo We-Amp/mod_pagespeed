@@ -3,16 +3,20 @@
 
 #include "pagespeed/apache/apache_admin_local_request.h"
 
-#include "apr_tables.h"  // NOLINT
+#include "apr_network_io.h"  // NOLINT
+#include "apr_tables.h"      // NOLINT
 #include "pagespeed/system/admin_local_request.h"
-#include "pagespeed/system/admin_site.h"
+#include "pagespeed/system/loopback_route_fetcher.h"
 
 namespace net_instaweb {
 
 namespace {
 
-bool IsLoopbackText(const char* ip) {
-  return ip != nullptr && IsLoopbackClientIp(ip);
+// ::1, 127.0.0.0/8 and ::ffff:127.x.y.z, judged on the address itself.
+bool IsLoopbackSockaddr(const apr_sockaddr_t* addr) {
+  return addr != nullptr &&
+         LoopbackRouteFetcher::IsLoopbackAddr(
+             reinterpret_cast<const struct sockaddr*>(&addr->sa));
 }
 
 }  // namespace
@@ -30,8 +34,8 @@ bool ApacheAdminRequestIsLocal(const request_rec* r) {
       break;
     }
   }
-  return AdminRequestIsLocal(IsLoopbackText(r->connection->client_ip),
-                             IsLoopbackText(r->useragent_ip), relayed);
+  return AdminRequestIsLocal(IsLoopbackSockaddr(r->connection->client_addr),
+                             IsLoopbackSockaddr(r->useragent_addr), relayed);
 }
 
 }  // namespace net_instaweb

@@ -14,10 +14,11 @@
 namespace net_instaweb {
 
 // True when `r` can only have been made on the server itself: the
-// connection's peer (`c->client_ip`, which mod_remoteip does not rewrite) and
-// the request's client address (`r->useragent_ip`, as mod_remoteip and the
-// module's self-fetch relabel left it) are both loopback, and the request
-// carries none of the headers a proxy adds when it forwards a request.
+// connection's peer (`c->client_addr`, which mod_remoteip does not rewrite)
+// and the request's client address (`r->useragent_addr`, as mod_remoteip and
+// the module's self-fetch relabel left it) are both loopback addresses (::1,
+// 127.0.0.0/8 or ::ffff:127.x.y.z), and the request carries none of the
+// headers a proxy adds when it forwards a request.
 bool ApacheAdminRequestIsLocal(const request_rec* r);
 
 }  // namespace net_instaweb
