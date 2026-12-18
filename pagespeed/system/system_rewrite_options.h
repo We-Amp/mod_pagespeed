@@ -272,8 +272,9 @@ class SystemRewriteOptions : public RewriteOptions {
   // the caller, never the client-controlled Host header.  See AllowDomain().
   bool strict_admin_access() const { return strict_admin_access_.value(); }
   // OPT-IN, DEFAULT FALSE.  The operator declares the admin pages public on
-  // purpose.  Only changes what is logged and what the console reports about
-  // non-loopback admin requests; no access check consults it.
+  // purpose.  Changes what is logged and what the console reports about
+  // non-loopback admin requests.  When on, HTML cache breaker re-arm requests
+  // are accepted from the server itself only.
   bool public_admin_access() const { return public_admin_access_.value(); }
   bool fetch_with_gzip() const { return fetch_with_gzip_.value(); }
 

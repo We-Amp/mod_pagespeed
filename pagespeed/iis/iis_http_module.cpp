@@ -2036,7 +2036,14 @@ static bool ServeFromIisDaemonSubstrate(IHttpContext* http_context,
 					custom_options == nullptr ? server_context->config()
 					: custom_options.get(),
 					ctx->base_fetch(),
-					request_body);
+					request_body,
+					StringPiece() /* own_serve_host */,
+					// From the server itself: its loopback or its own address,
+					// with no forwarding header. Never the site's
+					// TreatProxiedRequestsAsLocal: a relayed request is not
+					// local here.
+					IsLocalRequest(pHttpContext, /*options=*/nullptr,
+						/*assume_proxied_opt_in=*/false));
 			}
 			else if (response_category == RequestRouting::kCachePurge) {
 				AdminSite* admin_site = server_context->admin_site();

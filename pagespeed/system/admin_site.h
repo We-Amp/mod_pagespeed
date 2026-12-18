@@ -208,6 +208,10 @@ class AdminSite {
   // `own_serve_host` is the host this request's own site records its serves
   // under (VouchedServeHost, supplied by the port; "" when it has none): a
   // per-virtual-host console's daemon answers are narrowed to it.
+  // `request_is_local`: the port found that the request can only have been
+  // made on the server itself (AdminRequestIsLocal).  While PublicAdminAccess
+  // is on, an HTML cache breaker re-arm, and a purge that carries one, is
+  // refused unless it is; the default counts the request as not local.
   void AdminPage(bool is_global, const GoogleUrl& stripped_gurl,
                  const QueryParams& query_params, const RewriteOptions* options,
                  SystemCachePath* cache_path, AsyncFetch* fetch,
@@ -219,7 +223,8 @@ class AdminSite {
                  Statistics* stats,
                  SystemRewriteOptions* global_system_rewrite_options,
                  StringPiece request_body = StringPiece(),
-                 StringPiece own_serve_host = StringPiece());
+                 StringPiece own_serve_host = StringPiece(),
+                 bool request_is_local = false);
 
   // Handle a request for the legacy /*_pagespeed_statistics page, which also
   // serves as a launching point for a subset of the admin pages.
@@ -287,7 +292,9 @@ class AdminSite {
   // the request arrived on -- purging "*" or naming a URL on another host is
   // refused -- backend cache server status (memcached/redis) is included
   // only when `is_global` is true; a per-vhost response includes statistics
-  // for the vhost's own cache path when one is available.
+  // for the vhost's own cache path when one is available.  A purge that also
+  // re-arms the HTML cache breaker is refused as a whole while
+  // `public_admin_access` is on, unless `request_is_local`.
   void PrintCaches(bool is_global, AdminSource source,
                    const GoogleUrl& stripped_gurl,
                    const QueryParams& query_params,
@@ -296,17 +303,21 @@ class AdminSite {
                    CacheInterface* filesystem_metadata_cache,
                    HTTPCache* http_cache, CacheInterface* metadata_cache,
                    PropertyCache* page_property_cache,
-                   ServerContext* server_context);
+                   ServerContext* server_context, bool public_admin_access,
+                   bool request_is_local);
 
   // The HTML cache circuit breaker of this site (daemon_html_breaker.h) as
   // JSON: its state, the mode it runs at, the record (generation, counter,
   // trip time) and a trip not yet written.  With rearm=<generation>:<trip
   // time> (POST with X-Requested-With, as a purge) it re-arms instead:
   // compare-and-clear, so a trip newer than the one named is refused.
+  // While `public_admin_access` is on, the re-arm is accepted only when
+  // `request_is_local`; reading the state is not affected.
   // `control` may be null (no engine).
   void HtmlCacheBreakerPage(const QueryParams& query_params,
                             DaemonHtmlBreakerControl* control,
-                            AsyncFetch* fetch);
+                            AsyncFetch* fetch, bool public_admin_access,
+                            bool request_is_local);
 
   // Print histograms showing the dynamics of server activity as JSON.
   void PrintHistograms(AdminSource source, AsyncFetch* fetch,

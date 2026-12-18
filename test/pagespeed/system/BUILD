@@ -1310,6 +1310,18 @@ pagespeed_cc_test(
     ],
 )
 
+# The admin local-request decision and the shared forwarding-header list.
+pagespeed_cc_test(
+    name = "admin_local_request_test",
+    srcs = ["admin_local_request_test.cc"],
+    shard_count = 1,
+    deps = [
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/system:admin_local_request",
+        "//test/pagespeed/kernel/base:kernel_test_util",
+    ],
+)
+
 # FetchHttps keyword parsing shared by every fetcher, IIS included.
 pagespeed_cc_test(
     name = "https_fetch_options_test",

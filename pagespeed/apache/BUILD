@@ -101,6 +101,7 @@ cc_library(
     name = "apache_core",
     target_compatible_with = ["@platforms//os:linux"],
     srcs = [
+        "apache_admin_local_request.cc",
         "apache_conditional_stash.cc",
         "apache_daemon_html.cc",
         "apache_fetch.cc",
@@ -127,6 +128,7 @@ cc_library(
         "streaming_pagespeed_resource_fetch.cc",
     ],
     hdrs = [
+        "apache_admin_local_request.h",
         "apache_conditional_stash.h",
         "apache_daemon_html.h",
         "apache_fetch.h",
@@ -175,6 +177,7 @@ cc_library(
         "//pagespeed/kernel/thread:event_scheduler",
         "//pagespeed/kernel/thread:libevent_dispatcher",
         "//pagespeed/system:system_apache",
+        "//pagespeed/system:admin_local_request",
         # The startup check runs here, so THIS is where the daemon library
         # binding (and its -ldl) enters the build -- not in the system library
         # every port links.

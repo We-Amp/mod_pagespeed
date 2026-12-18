@@ -703,6 +703,17 @@ pagespeed_system_library(name = "system")
 pagespeed_system_library(name = "system_apache")
 
 
+# Whether an admin request can only have been made on the server itself, and
+# the request headers a proxy adds when it forwards one.  No web-server types,
+# so every port builds it, IIS included.
+cc_library(
+    name = "admin_local_request",
+    srcs = ["admin_local_request.cc"],
+    hdrs = ["admin_local_request.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//pagespeed/kernel/base:pagespeed_base"],
+)
+
 # FetchHttps keyword parsing shared by every fetcher (curl, the nginx native
 # fetcher, the IIS WinHTTP fetcher).  No curl and no platform headers, so it
 # builds on every platform.

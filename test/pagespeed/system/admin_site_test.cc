@@ -1136,8 +1136,8 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
         is_global, AdminSite::kPageSpeedAdmin, gurl, params,
         rewrite_driver()->options(), nullptr /* cache_path */, &fetch,
         nullptr /* system_caches */, nullptr /* filesystem_metadata_cache */,
-        http_cache(), lru_cache(), page_property_cache(),
-        server_context_.get());
+        http_cache(), lru_cache(), page_property_cache(), server_context_.get(),
+        false /* public_admin_access */, false /* request_is_local */);
     answer.status = fetch.response_headers()->status_code();
     return answer;
   }
@@ -1153,7 +1153,8 @@ class AdminSiteExpensiveReadsTest : public AdminSiteTest {
         true, AdminSite::kPageSpeedAdmin, gurl, params,
         rewrite_driver()->options(), nullptr /* cache_path */, fetch,
         nullptr /* system_caches */, nullptr /* filesystem_metadata_cache */,
-        http_cache(), lru_cache(), page_property_cache(), server_context());
+        http_cache(), lru_cache(), page_property_cache(), server_context(),
+        false /* public_admin_access */, false /* request_is_local */);
   }
 
   void ExpectBusy(const Answer& answer) {
@@ -5086,6 +5087,44 @@ class AdminSiteBreakerTest : public AdminSiteDaemonTest {
         ->set_breaker_control(nullptr);
     AdminSiteDaemonTest::TearDown();
   }
+  // Declares the admin pages public (PublicAdminAccess on).
+  void MakePublic() {
+    GoogleString msg;
+    ASSERT_EQ(RewriteOptions::kOptionOk,
+              static_cast<SystemServerContext*>(server_context_.get())
+                  ->global_system_rewrite_options()
+                  ->ParseAndSetOptionFromName1("PublicAdminAccess", "on", &msg,
+                                               message_handler()));
+  }
+  // A console POST of `url` (with the console's header) through AdminPage,
+  // as a port makes it after it judged whether the request is local.
+  std::unique_ptr<StringAsyncFetch> PostAdmin(AdminSite* site,
+                                              const GoogleString& url,
+                                              const RewriteOptions* options,
+                                              bool is_global,
+                                              bool request_is_local,
+                                              GoogleString* body) {
+    std::unique_ptr<StringAsyncFetch> fetch(
+        new StringAsyncFetch(rewrite_driver()->request_context(), body));
+    fetch->request_headers()->set_method(RequestHeaders::kPost);
+    fetch->request_headers()->Add("X-Requested-With", "XMLHttpRequest");
+    GoogleUrl gurl(url);
+    QueryParams query_params;
+    query_params.ParseFromUrl(gurl);
+    SystemServerContext* ssc =
+        static_cast<SystemServerContext*>(server_context_.get());
+    site->AdminPage(is_global, gurl, query_params, options,
+                    nullptr /* cache_path */, fetch.get(), nullptr, nullptr,
+                    nullptr, nullptr, nullptr, ssc, factory()->statistics(),
+                    factory()->statistics(),
+                    ssc->global_system_rewrite_options(), "" /* request_body */,
+                    StringPiece(), request_is_local);
+    return fetch;
+  }
+  GoogleString RearmParam(const DaemonHtmlTripRecord& r) {
+    return StrCat(absl::StrCat(r.generation), ":",
+                  Integer64ToString(r.trip_time_s));
+  }
   GoogleString RearmUrl(const DaemonHtmlTripRecord& r, int64 time_delta = 0) {
     return StrCat(
         "http://example.com/pagespeed_admin/html_cache_breaker?rearm=",
@@ -5255,6 +5294,176 @@ TEST_F(AdminSiteBreakerTest, APurgeWithTheReArmParameterReArmsFirst) {
   body.clear();
   purge("nonsense", &body);
   EXPECT_EQ(1, site.num_purges_);
+}
+
+
+TEST_F(AdminSiteBreakerTest, ReArmFromARemoteClientOnAPublicAdminIsRefused) {
+  Attach();
+  MakePublic();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  GoogleString body;
+  auto refused = PostAdmin(daemon_site_.get(), RearmUrl(shown),
+                           rewrite_driver()->options(), false /* vhost */,
+                           false /* request_is_local */, &body);
+  ASSERT_TRUE(refused->done());
+  EXPECT_EQ(HttpStatus::kForbidden, refused->response_headers()->status_code());
+  EXPECT_EQ(
+      "{\"success\":false,\"error\":\"Re-arm is accepted from the server "
+      "itself only while PublicAdminAccess is on.\"}",
+      body);
+  EXPECT_EQ(0, control_->rearm_calls);
+  EXPECT_EQ(DaemonHtmlBreakerState::kHitPath, control_->breaker_.state());
+
+  // The method and header check still comes first.
+  body.clear();
+  auto get = FetchAdminPage(daemon_site_.get(), RearmUrl(shown),
+                            RequestHeaders::kGet, &body, false);
+  EXPECT_EQ(405, get->response_headers()->status_code());
+  // So does nothing else: a malformed re-arm is refused the same way.
+  body.clear();
+  auto bad = PostAdmin(
+      daemon_site_.get(),
+      "http://example.com/pagespeed_admin/html_cache_breaker?rearm=x:1",
+      rewrite_driver()->options(), false, false, &body);
+  EXPECT_EQ(HttpStatus::kForbidden, bad->response_headers()->status_code());
+  EXPECT_EQ(0, control_->rearm_calls);
+}
+
+TEST_F(AdminSiteBreakerTest, ReArmFromTheServerItselfOnAPublicAdminIsAccepted) {
+  Attach();
+  MakePublic();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  GoogleString body;
+  auto ok = PostAdmin(daemon_site_.get(), RearmUrl(shown),
+                      rewrite_driver()->options(), false /* vhost */,
+                      true /* request_is_local */, &body);
+  ASSERT_TRUE(ok->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"rearmed\""));
+  EXPECT_EQ(1, control_->rearm_calls);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+TEST_F(AdminSiteBreakerTest, ReArmFromARemoteClientIsAcceptedWhenNotPublic) {
+  Attach();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  GoogleString body;
+  auto ok = PostAdmin(daemon_site_.get(), RearmUrl(shown),
+                      rewrite_driver()->options(), false /* vhost */,
+                      false /* request_is_local */, &body);
+  ASSERT_TRUE(ok->done());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"outcome\":\"rearmed\""));
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+// A caller that does not say whether the request is local is refused on a
+// public admin.
+TEST_F(AdminSiteBreakerTest, ReArmWithoutTheLocalFlagOnAPublicAdminIsRefused) {
+  Attach();
+  MakePublic();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  GoogleString body;
+  auto refused =
+      FetchAdminPage(daemon_site_.get(), RearmUrl(shown), RequestHeaders::kPost,
+                     &body, false /* vhost */, "XMLHttpRequest");
+  ASSERT_TRUE(refused->done());
+  EXPECT_EQ(HttpStatus::kForbidden, refused->response_headers()->status_code());
+  EXPECT_EQ(0, control_->rearm_calls);
+}
+
+TEST_F(AdminSiteBreakerTest, BreakerStateStaysReadableOnAPublicAdmin) {
+  Attach();
+  MakePublic();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  GoogleString body;
+  auto fetch =
+      FetchAdminPage(daemon_site_.get(),
+                     "http://example.com/pagespeed_admin/html_cache_breaker",
+                     RequestHeaders::kGet, &body, false /* vhost */);
+  ASSERT_TRUE(fetch->done());
+  EXPECT_EQ(HttpStatus::kOK, fetch->response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::HasSubstr("\"available\":true"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"state\":\"hit-path\""));
+}
+
+TEST_F(AdminSiteBreakerTest, PurgeWithReArmFromARemoteClientOnAPublicAdmin) {
+  Attach();
+  MakePublic();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  std::unique_ptr<RewriteOptions> options(rewrite_driver()->options()->Clone());
+  options->set_enable_cache_purge(true);
+  const GoogleString purge_set_before = options->PurgeSetString();
+  PurgeRecordingAdminSite site(timer(), message_handler());
+  const GoogleString purge_url = StrCat(
+      "http://example.com/pagespeed_admin/cache?purge=http://example.com/"
+      "x.css&rearm=",
+      RearmParam(shown));
+
+  // Refused as a whole: nothing purged, nothing re-armed.
+  GoogleString body;
+  auto refused = PostAdmin(&site, purge_url, options.get(), false /* vhost */,
+                           false /* request_is_local */, &body);
+  ASSERT_TRUE(refused->done());
+  EXPECT_EQ(HttpStatus::kForbidden, refused->response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::HasSubstr("server itself only"));
+  EXPECT_EQ(0, site.num_purges_);
+  EXPECT_EQ(0, control_->rearm_calls);
+  EXPECT_EQ(purge_set_before, options->PurgeSetString());
+  EXPECT_EQ(DaemonHtmlBreakerState::kHitPath, control_->breaker_.state());
+
+  // Ahead of the per-host scope checks: the answer is the same for a URL of
+  // another host.
+  body.clear();
+  auto other_host = PostAdmin(
+      &site,
+      StrCat("http://example.com/pagespeed_admin/cache?purge=http://other.test/"
+             "x.css&rearm=",
+             RearmParam(shown)),
+      options.get(), false, false, &body);
+  EXPECT_EQ(HttpStatus::kForbidden,
+            other_host->response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::HasSubstr("server itself only"));
+  EXPECT_EQ(0, site.num_purges_);
+
+  // A purge without the re-arm parameter is not affected.
+  body.clear();
+  auto plain = PostAdmin(
+      &site,
+      "http://example.com/pagespeed_admin/cache?purge=http://example.com/x.css",
+      options.get(), false, false, &body);
+  ASSERT_TRUE(plain->done());
+  EXPECT_EQ(1, site.num_purges_);
+
+  // From the server itself: re-armed, then purged.
+  body.clear();
+  auto local = PostAdmin(&site, purge_url, options.get(), false,
+                         true /* request_is_local */, &body);
+  ASSERT_TRUE(local->done());
+  EXPECT_EQ(2, site.num_purges_);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
+}
+
+TEST_F(AdminSiteBreakerTest, PurgeWithReArmFromARemoteClientWhenNotPublic) {
+  Attach();
+  control_->Trip(DaemonHtmlInvariant::kHitRecorded);
+  const DaemonHtmlTripRecord shown = control_->BreakerStatus().record;
+  std::unique_ptr<RewriteOptions> options(rewrite_driver()->options()->Clone());
+  options->set_enable_cache_purge(true);
+  PurgeRecordingAdminSite site(timer(), message_handler());
+  GoogleString body;
+  auto ok = PostAdmin(
+      &site,
+      StrCat("http://example.com/pagespeed_admin/cache?purge=http://"
+             "example.com/x.css&rearm=",
+             RearmParam(shown)),
+      options.get(), false /* vhost */, false /* request_is_local */, &body);
+  ASSERT_TRUE(ok->done());
+  EXPECT_EQ(1, site.num_purges_);
+  EXPECT_EQ(DaemonHtmlBreakerState::kArmed, control_->breaker_.state());
 }
 
 }  // namespace

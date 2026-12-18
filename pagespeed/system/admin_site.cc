@@ -132,6 +132,24 @@ bool GateCacheAction(AsyncFetch* fetch, MessageHandler* handler) {
   return true;
 }
 
+const char kRearmRefusedReason[] =
+    "Re-arm is accepted from the server itself only while PublicAdminAccess "
+    "is on.";
+
+// An HTML cache breaker re-arm is accepted from anyone the admin pages
+// accept, except on a server whose admin pages are public by configuration:
+// there only from the server itself.  `request_is_local` is not read when the
+// admin pages are not public.  Returns true when the re-arm may go on;
+// otherwise the response is already written.
+bool GateRearm(bool public_admin_access, bool request_is_local,
+               AsyncFetch* fetch, MessageHandler* handler) {
+  if (!public_admin_access || request_is_local) {
+    return true;
+  }
+  WriteJsonError(fetch, HttpStatus::kForbidden, kRearmRefusedReason, handler);
+  return false;
+}
+
 // rearm=<generation>:<trip time>, both decimal.
 bool ParseBreakerRearm(StringPiece value, uint64* generation,
                        int64* trip_time_s) {
@@ -777,7 +795,8 @@ void AdminSite::PrintCaches(
     SystemCachePath* cache_path, AsyncFetch* fetch, SystemCaches* system_caches,
     CacheInterface* filesystem_metadata_cache, HTTPCache* http_cache,
     CacheInterface* metadata_cache, PropertyCache* page_property_cache,
-    ServerContext* server_context) {
+    ServerContext* server_context, bool public_admin_access,
+    bool request_is_local) {
   GoogleString url;
   if ((source == kPageSpeedAdmin) &&
       query_params.Lookup1Unescaped("url", &url)) {
@@ -837,6 +856,14 @@ void AdminSite::PrintCaches(
   } else if ((source == kPageSpeedAdmin) &&
              query_params.Lookup1Unescaped("purge", &url)) {
     if (!GateCacheAction(fetch, message_handler_)) {
+      return;
+    }
+    // A purge that also re-arms the breaker is refused as a whole when the
+    // re-arm is, before anything else is judged or purged.
+    GoogleString rearm;
+    const bool has_rearm = query_params.Lookup1Unescaped("rearm", &rearm);
+    if (has_rearm && !GateRearm(public_admin_access, request_is_local, fetch,
+                                message_handler_)) {
       return;
     }
     // A per-vhost console is scoped to its own host: a whole-cache purge is
@@ -910,8 +937,7 @@ void AdminSite::PrintCaches(
     // (rearm=<generation>:<trip time>, as the console shows them): the
     // re-arm runs first, and the purge only when it cleared the trip or
     // there was none to clear.
-    GoogleString rearm;
-    if (query_params.Lookup1Unescaped("rearm", &rearm)) {
+    if (has_rearm) {
       uint64 generation = 0;
       int64 trip_time_s = 0;
       DaemonHtmlBreakerControl* control =
@@ -1377,7 +1403,8 @@ void AdminSite::AdminPage(
     CacheInterface* metadata_cache, PropertyCache* page_property_cache,
     ServerContext* server_context, Statistics* statistics, Statistics* stats,
     SystemRewriteOptions* global_system_rewrite_options,
-    StringPiece request_body, StringPiece own_serve_host) {
+    StringPiece request_body, StringPiece own_serve_host,
+    bool request_is_local) {
   // The handler is "pagespeed_admin", so we must dispatch off of
   // the remainder of the URL.
   StringPiece path = stripped_gurl.PathSansQuery();  // "/pagespeed_admin/foo"
@@ -1492,14 +1519,18 @@ void AdminSite::AdminPage(
       PrintCaches(is_global, kPageSpeedAdmin, stripped_gurl, query_params,
                   options, cache_path, fetch, system_caches,
                   filesystem_metadata_cache, http_cache, metadata_cache,
-                  page_property_cache, server_context);
+                  page_property_cache, server_context,
+                  global_system_rewrite_options->public_admin_access(),
+                  request_is_local);
     } else if (leaf == "histograms") {
       PrintHistograms(kPageSpeedAdmin, fetch, stats);
     } else if (leaf == "html_cache_breaker") {
       HtmlCacheBreakerPage(query_params,
                            static_cast<SystemServerContext*>(server_context)
                                ->daemon_html_breaker_control(),
-                           fetch);
+                           fetch,
+                           global_system_rewrite_options->public_admin_access(),
+                           request_is_local);
     } else {
       WriteJsonError(fetch, HttpStatus::kNotFound,
                      StrCat("Unknown admin page: ", leaf), message_handler_);
@@ -1530,7 +1561,9 @@ void AdminSite::StatisticsPage(
     PrintCaches(is_global, kStatistics, empty_url, query_params, options,
                 nullptr,  // cache_path is not available from statistics page.
                 fetch, system_caches, filesystem_metadata_cache, http_cache,
-                metadata_cache, page_property_cache, server_context);
+                metadata_cache, page_property_cache, server_context,
+                global_system_rewrite_options->public_admin_access(),
+                false /* request_is_local */);
   } else {
     StatisticsHandler(
         *options, kStatistics, fetch, stats, is_global,
@@ -1540,11 +1573,17 @@ void AdminSite::StatisticsPage(
 
 void AdminSite::HtmlCacheBreakerPage(const QueryParams& query_params,
                                      DaemonHtmlBreakerControl* control,
-                                     AsyncFetch* fetch) {
+                                     AsyncFetch* fetch,
+                                     bool public_admin_access,
+                                     bool request_is_local) {
   GoogleString rearm;
   if (query_params.Lookup1Unescaped("rearm", &rearm)) {
     // A state change: POST from the console only, as a purge is.
     if (!GateCacheAction(fetch, message_handler_)) return;
+    if (!GateRearm(public_admin_access, request_is_local, fetch,
+                   message_handler_)) {
+      return;
+    }
     uint64 generation = 0;
     int64 trip_time_s = 0;
     if (!ParseBreakerRearm(rearm, &generation, &trip_time_s)) {

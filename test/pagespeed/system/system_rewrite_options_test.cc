@@ -352,7 +352,8 @@ TEST_F(SystemRewriteOptionsTest, StrictAdminAccessDefaultsOff) {
 }
 
 // Process scope (like StrictAdminAccess) is what makes the option agree with
-// the process-wide warning latch; pin it so it cannot drift to server scope.
+// the process-wide warning latch, and gives the server one value for the
+// re-arm rule; pin it so it cannot drift to server scope.
 TEST_F(SystemRewriteOptionsTest, PublicAdminAccessIsProcessScope) {
   const RewriteOptions::PropertyBase* property =
       RewriteOptions::LookupOptionByName("PublicAdminAccess");
@@ -364,8 +365,8 @@ TEST_F(SystemRewriteOptionsTest, PublicAdminAccessIsProcessScope) {
   EXPECT_EQ(strict->scope(), property->scope());
 }
 
-// PublicAdminAccess (opt-in, default off) only declares intent; it parses
-// and round-trips, and leaves every access check as it was.
+// PublicAdminAccess (opt-in, default off) parses and round-trips, and leaves
+// the admin pages' access checks as they were.
 TEST_F(SystemRewriteOptionsTest, PublicAdminAccessDefaultsOff) {
   EXPECT_FALSE(options_.public_admin_access());
 
