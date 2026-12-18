@@ -111,6 +111,19 @@ describe("what is holding savings back, on the Overview", () => {
     expect(holdingBack(steady({ [DUE_TO_LOAD]: 1 }), AT)!.text).toBe("1 image skipped under load.");
   });
 
+  it("words the not-safe count for every cause it counts, not for caching headers alone", () => {
+    // The counter rises for a failed fetch, expired or uncacheable content, no-transform, a
+    // sendfile header, an empty body or a body that could not be inflated.
+    const pick = holdingBack(steady({ num_cache_control_not_rewritable_resources: 500, num_resource_fetch_failures: 400 }), AT)!;
+    expect(pick.reason.id).toBe("not-safe");
+    expect(pick.text).toBe(
+      "500 resources skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).",
+    );
+    expect(holdingBack(steady({ num_cache_control_not_rewritable_resources: 1 }), AT)!.text).toBe(
+      "1 resource skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).",
+    );
+  });
+
   it("never names an HTML cache refusal: those are the safe default, counted per request", () => {
     const refusals = Object.fromEntries(NAMES.filter((n) => n.startsWith("daemon_html_refused")).map((n) => [n, 1_000_000]));
     expect(Object.keys(refusals).length).toBeGreaterThan(0);

@@ -110,8 +110,8 @@ export const HOLDING_BACK_CANDIDATES: readonly { counter: string; line: (n: numb
     counter: "num_cache_control_not_rewritable_resources",
     line: (n) =>
       n === 1
-        ? "1 resource skipped: its caching headers do not allow storing it."
-        : `${fmt(n)} resources skipped: their caching headers do not allow storing them.`,
+        ? "1 resource skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch)."
+        : `${fmt(n)} resources skipped: not safe to optimize (for example caching headers that do not allow storing, or a failed fetch).`,
   },
   {
     counter: "css_filter_parse_failures",
