@@ -69,7 +69,7 @@
     servedOptimizedText,
     splitSummaryText,
   } from "$lib/utils/savings";
-  import { COLUMNS, DEFINITIONS, REWRITE_TIME_NOTE, TERMS } from "$lib/data/terms";
+  import { COLUMNS, DEFINITIONS, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
   import { LEAD_QUALIFIER, leadSavings, SAVINGS_QUALIFIER, serveSavingsView, togetherText, unsplitText, UNSPLIT_SHOWN_BYTES } from "$lib/utils/serve-savings";
   import { SPLIT_TEXT } from "$lib/data/split-text";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
@@ -423,7 +423,7 @@
                 <div class="table-scroll" role="region" aria-label="Sizes, {family.label}" tabindex="0">
                 <table class="data-inline breakdown reads-across" data-testid="savings-delivered-{family.key}-table" aria-label="{family.label}, by type">
                   <thead>
-                    <tr><th scope="col">Type</th><th scope="col">Original</th><th scope="col">Sent</th><th scope="col">Saved</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
+                    <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.sent}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
                   </thead>
                   <tbody>
                     {#each family.rows as row (row.key)}
@@ -532,7 +532,7 @@
             {/if}
             <table class="data-inline breakdown reads-across" data-testid="savings-module-table" aria-label="{TERMS.rewriteTimeSavings}, by type">
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
@@ -694,7 +694,7 @@
                 <div class="figure">
                   <dt class="metric-label" title={servedOptimizedText(hitRate.mode).tooltip}>{TERMS.servedOptimized}</dt>
                   <dd class="metric-value num" data-testid="savings-hit-rate">
-                    {#if moduleSince?.warming}<span class="too-early">Too early for figures</span>{:else}{formatPercent(hitRate.percent, hitRate.served)}{/if}
+                    {#if moduleSince?.warming}<span class="too-early">{capitalize(TERMS.tooEarly)}</span>{:else}{formatPercent(hitRate.percent, hitRate.served)}{/if}
                     <span class="detail metric-context"
                       >{formatCount(hitRate.served)} of {formatCount(hitRate.total)} {servedOptimizedText(hitRate.mode).of}</span
                     >
@@ -726,7 +726,7 @@
             <h3 class="minor-title muted window-heading" data-testid="window-heading-optimizer-types">Optimizer counters by type (since the optimizer started)</h3>
             <table class="data-inline breakdown reads-across" data-testid="savings-optimizer-table" aria-label="{TERMS.countedByOptimizer}, by type">
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each serveView.served as row (row.key)}
@@ -835,7 +835,7 @@
           <div class="table-scroll" role="region" aria-label="Savings by host" tabindex="0">
             <table class="data-inline breakdown reads-across" data-testid="savings-by-host" aria-labelledby="savings-by-host-heading">
               <thead>
-                <tr><th scope="col">Host</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">Host</th><th scope="col">{COLUMNS.responses}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each hostTable.hosts as row (row.host)}

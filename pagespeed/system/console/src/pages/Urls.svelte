@@ -21,7 +21,7 @@
   import { onDestroy } from "svelte";
   import { usePolling } from "$lib/api/polling.svelte";
   import { activeLensHost } from "$lib/host-lens.svelte";
-  import { TERMS } from "$lib/data/terms";
+  import { TERMS, capitalize } from "$lib/data/terms";
   import { isBusyAnswer } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
   import { ApiError, isUnavailable } from "$lib/api/client";
@@ -300,14 +300,14 @@
       </p>
       <!-- A table that may scroll sideways is a named region that takes keyboard focus (WCAG 2.1.1). -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="table-frame reads-across-container" role="region" aria-label="URL index" tabindex="0">
+      <div class="table-frame reads-across-container" role="region" aria-label={TERMS.urlIndex} tabindex="0">
         <table data-testid="urls-table" class="data card-table reads-across">
           <thead>
             <tr>
               <SortableHeader label="URL" active={sort.key === "url"} ascending={sort.asc} onsort={() => onsort("url")} />
               <SortableHeader label="Host" active={sort.key === "host"} ascending={sort.asc} onsort={() => onsort("host")} />
               <SortableHeader label="Stored entries" active={sort.key === "variants"} ascending={sort.asc} onsort={() => onsort("variants")} align="right" />
-              <th scope="col">On hold</th>
+              <th scope="col">{capitalize(TERMS.onHold)}</th>
             </tr>
           </thead>
           <tbody>
@@ -323,9 +323,9 @@
                 </th>
                 <td data-label="Host">{row.host}</td>
                 <td class="num" data-label="Stored entries">{formatCount(row.variants)}</td>
-                <td data-label="On hold">
+                <td data-label={capitalize(TERMS.onHold)}>
                   {#if row.cooldown}
-                    <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? "On hold"}</span>
+                    <span class="badge badge-tint-warning">{cooldownReasonLabel(row.cooldown.reason) ?? capitalize(TERMS.onHold)}</span>
                   {:else}
                     —
                   {/if}

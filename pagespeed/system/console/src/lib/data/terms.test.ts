@@ -33,7 +33,7 @@ import { optimizerAbsenceText, type OptimizerAbsence } from "$lib/utils/daemon";
 import { CURATED_CHARTS } from "$lib/utils/graphs-curated";
 import { DOCS, DOCS_BASE, DOCS_URL, WEBSITE } from "./product-facts-console";
 import { SPLIT_TEXT } from "./split-text";
-import { COLUMNS, TERMS, UNUSABLE_RESOURCES } from "./terms";
+import { COLUMNS, TERMS, UNUSABLE_RESOURCES, capitalize } from "./terms";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -111,19 +111,110 @@ const COPY_MODULES = [
   "lib/utils/url-inspect.ts",
 ];
 
-const LITERAL = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-
 /** A regular expression literal, which may hold a quote of its own. */
 const REGEX_LITERAL = /(?<=[=(,:!&|?;]\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\n])*\]|[^/\\\n[])+\/[dgimsuy]*/g;
 
-/** The string literals of some code, without their quotes. Import paths are not copy. */
+/**
+ * The string literals of some code, without their quotes. A template
+ * literal is its text with each `${…}` as a space; the literals inside an
+ * interpolation are read on their own. Import paths are not copy.
+ */
 function literals(code: string): string[] {
-  return (code.replace(REGEX_LITERAL, "").match(LITERAL) ?? [])
-    .map((s) => s.slice(1, -1))
-    .filter((s) => !s.startsWith("$lib/") && !s.startsWith("./"));
+  const out: string[] = [];
+  const text = code.replace(REGEX_LITERAL, "");
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c !== '"' && c !== "'" && c !== "`") continue;
+    const end = stringEnd(text, i);
+    if (c !== "`") {
+      out.push(text.slice(i + 1, end));
+    } else {
+      let words = "";
+      for (let j = i + 1; j < end; j++) {
+        if (text[j] === "\\") {
+          words += text.slice(j, j + 2);
+          j++;
+        } else if (text[j] === "$" && text[j + 1] === "{") {
+          const close = braceEnd(text, j + 1);
+          out.push(...literals(text.slice(j + 2, close)));
+          words += " ";
+          j = close;
+        } else {
+          words += text[j];
+        }
+      }
+      out.push(words);
+    }
+    i = end;
+  }
+  return out.filter((s) => !s.startsWith("$lib/") && !s.startsWith("./"));
 }
 
-/** What of a file can reach a reader: see the header. */
+/** The index of the quote that closes the string opening at `start`; a template's `${…}` is skipped whole. */
+function stringEnd(text: string, start: number): number {
+  const quote = text[start];
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\") i++;
+    else if (quote === "`" && c === "$" && text[i + 1] === "{") i = braceEnd(text, i + 1);
+    else if (c === quote || (c === "\n" && quote !== "`")) return i;
+  }
+  return text.length - 1;
+}
+
+/** The index of the "}" that closes the expression opening at `start` (a "{"), past strings and nested braces. */
+function braceEnd(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"' || c === "'" || c === "`") i = stringEnd(text, i);
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+  }
+  return text.length - 1;
+}
+
+/** The index of the ">" that closes the tag opening at `start`, past quoted values and `{…}` expressions. */
+function tagEnd(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i];
+    if (c === "{") i = braceEnd(text, i);
+    else if (c === '"' || c === "'") {
+      // A quoted attribute value; it may hold expressions of its own.
+      for (i++; i < text.length && text[i] !== c; i++) if (text[i] === "{") i = braceEnd(text, i);
+    } else if (c === ">") return i;
+  }
+  return text.length - 1;
+}
+
+/** A run of template text: its words with each `{…}` as a space, then the literals inside the expressions. */
+function words(fragment: string): string[] {
+  const out: string[] = [];
+  let plain = "";
+  for (let i = 0; i < fragment.length; i++) {
+    if (fragment[i] === "{") {
+      const end = braceEnd(fragment, i);
+      out.push(...literals(fragment.slice(i + 1, end)));
+      plain += " ";
+      i = end;
+    } else {
+      plain += fragment[i];
+    }
+  }
+  plain = plain.replace(/\s+/g, " ").trim();
+  return plain === "" ? out : [plain, ...out];
+}
+
+/** Attributes a reader sees or hears. */
+const READER_ATTRIBUTES = "aria-label|title|placeholder|alt|label|detail";
+
+/**
+ * What of a file can reach a reader: see the header. A template is walked,
+ * not cut with a pattern: code inside a tag (`onclick={() => …}`) and inside
+ * an expression (nested braces, template literals) is never read as text;
+ * only the string literals of an expression in the text, or in a reader-facing
+ * attribute, are.
+ */
 function readerText(name: string, code: string): string[] {
   if (!name.endsWith(".svelte")) return literals(code);
   const out: string[] = [];
@@ -133,12 +224,25 @@ function readerText(name: string, code: string): string[] {
       return "";
     })
     .replace(/<style[\s\S]*?<\/style>/g, "");
-  for (const m of markup.matchAll(/\b(?:aria-label|title|placeholder|alt|label|detail)="([^"]*)"/g)) out.push(m[1]);
-  for (const segment of markup.replace(/<[^>]*>/g, "\n").split("\n")) {
-    const plain = segment.replace(/\{[^}]*\}/g, " ").replace(/\s+/g, " ").trim();
-    if (plain !== "") out.push(plain);
-    for (const expression of segment.match(/\{[^}]*\}/g) ?? []) out.push(...literals(expression));
+  let start = 0;
+  for (let i = 0; i < markup.length; i++) {
+    const c = markup[i];
+    if (c === "{") {
+      i = braceEnd(markup, i);
+    } else if (c === "<" && /[A-Za-z/!]/.test(markup[i + 1] ?? "")) {
+      out.push(...words(markup.slice(start, i)));
+      const end = tagEnd(markup, i);
+      const tag = markup.slice(i, end + 1);
+      for (const m of tag.matchAll(new RegExp(`(?<![\\w-])(?:${READER_ATTRIBUTES})="([^"]*)"`, "g"))) out.push(...words(m[1]));
+      for (const m of tag.matchAll(new RegExp(`(?<![\\w-])(?:${READER_ATTRIBUTES})=\\{`, "g"))) {
+        const open = (m.index ?? 0) + m[0].length - 1;
+        out.push(...literals(tag.slice(open + 1, braceEnd(tag, open))));
+      }
+      i = end;
+      start = end + 1;
+    }
   }
+  out.push(...words(markup.slice(start)));
   return out;
 }
 
@@ -209,6 +313,24 @@ describe("the console's vocabulary", () => {
     // About is read like every page; only its map of the old page names is left out.
     expect(readFileSync(join(SRC, "pages/About.svelte"), "utf8")).toMatch(OLD_PAGE_NAMES);
     expect(says(/^What this console shows$/)).toContain("pages/About.svelte: What this console shows");
+  });
+
+  it("reads a template's words, not the code in its tags and expressions", () => {
+    const template = [
+      '<script lang="ts">const label = "Script word";</script>',
+      '<button onclick={() => flush()} aria-label="Named button" title={busy ? "Busy title" : "Idle title"}>Press {n > 1 ? "them" : "it"}</button>',
+      "<p>{`Sent ${count === 1 ? \"one\" : `${count} {braced}`}`} then text</p>",
+      '<li class={x ? "on-class" : ""} data-testid="row-{id}">Row</li>',
+    ].join("\n");
+    const text = readerText("x.svelte", template);
+    expect(text).toEqual(expect.arrayContaining(["Script word", "Named button", "Busy title", "Idle title", "Press", "them", "it", "then text", "Row"]));
+    expect(text.some((t) => t.includes("one"))).toBe(true);
+    for (const code of ["flush", "=>", "on-class", "row-", "braced}`}"]) {
+      expect(text.filter((t) => t.includes(code)), code).toEqual([]);
+    }
+    // Over every template: no piece of copy is a handler or other code from inside a tag.
+    const templates = COPY.filter((f) => f.name.endsWith(".svelte"));
+    expect(templates.flatMap((f) => f.text.filter((t) => /=>/.test(t)).map((t) => `${f.name}: ${t}`))).toEqual([]);
   });
 
   for (const { use, banned } of RETIRED) {
@@ -287,6 +409,19 @@ describe("the console's vocabulary", () => {
 
   it("writes every table of sizes with one column set", () => {
     expect(Object.values(COLUMNS)).toEqual(["Type", "Responses", "Original", "Sent", "Saved", "Saved %"]);
+    // A size table's headers come from COLUMNS, so a renamed column moves every table.
+    const spelled = /<th scope="col"(?: class="num")?>(Type|Responses|Original|Sent|Saved|Saved %)<\/th>|data-label="(Responses|Original|Sent|Saved|Saved %)"/;
+    // URL detail's variant table is not a table of sizes: its "Type" is the MIME type.
+    expect(uses(spelled, ["pages/UrlDetail.svelte"])).toEqual([]);
+  });
+
+  it("takes a label that is a whole glossary term from the glossary", () => {
+    // A page imports the term, so renaming it in terms.ts renames it everywhere.
+    const labels = [TERMS.loading, TERMS.tryAgain, TERMS.refresh, TERMS.notConnected, TERMS.urlIndex, capitalize(TERMS.onHold), capitalize(TERMS.tooEarly)];
+    for (const label of labels) {
+      const exact = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+      expect(says(exact, ["lib/data/terms.ts"]), label).toEqual([]);
+    }
   });
 
   it("says host filter, never lens, in what a reader sees", () => {

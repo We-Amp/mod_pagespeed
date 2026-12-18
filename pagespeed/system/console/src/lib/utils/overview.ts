@@ -12,6 +12,7 @@ import { ApiError } from "$lib/api/client";
 import type { DaemonHealthResponse, DaemonStatsResponse, StatsResponse } from "$lib/api/types";
 import type { AlertSnapshot, DaemonAvailability, HealthSummary } from "$lib/alerts";
 import { DOCS } from "$lib/data/product-facts-console";
+import { TERMS, capitalize } from "$lib/data/terms";
 import { PER_HOST_STATISTICS_OFF, type ConfigScope } from "$lib/utils/config-scope";
 import { errorCode, NO_OPTIMIZER_CONFIGURED, OPTIMIZER_NOT_ANSWERING } from "$lib/utils/daemon";
 import { MESSAGE_WINDOW_MS, MESSAGE_WINDOW_SECONDS, toMessageDigest, type MessageDigest } from "$lib/utils/message-groups";
@@ -679,8 +680,8 @@ function sampleVerdict(
     const whose = input.wholeServer ? "Counters" : "This host's counters";
     return {
       state: "warming",
-      word: "Too early for figures",
-      text: `Too early for figures. ${whose} restarted ${agoText(latest, input.at)}; percentages show once 15 min have passed.${optimizerNote()}`,
+      word: capitalize(TERMS.tooEarly),
+      text: `${capitalize(TERMS.tooEarly)}. ${whose} restarted ${agoText(latest, input.at)}; percentages show once 15 min have passed.${optimizerNote()}`,
       lead,
     };
   }

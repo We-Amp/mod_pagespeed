@@ -9,6 +9,7 @@
   // longer the outage lasts; paused, nothing retries until asked. "Try
   // again" asks every open panel again at once.
   import { onMount } from "svelte";
+  import { TERMS } from "$lib/data/terms";
   import { connection, type ConnectionView } from "$lib/api/connection";
   import { pollers } from "$lib/api/poller";
   import { useConsole } from "$lib/api/context";
@@ -56,7 +57,7 @@
       {autoOn ? "Retrying automatically." : "Auto-refresh is paused, so nothing retries."}{#if view.lastAnsweredAt !== null}{" "}Figures below are from {new Date(view.lastAnsweredAt).toLocaleTimeString()}.{/if}
     </p>
     <button type="button" class="btn btn-primary" onclick={retryNow} disabled={retrying}>
-      {retrying ? "Trying again…" : "Try again"}
+      {retrying ? "Trying again…" : TERMS.tryAgain}
     </button>
   </div>
 {/if}

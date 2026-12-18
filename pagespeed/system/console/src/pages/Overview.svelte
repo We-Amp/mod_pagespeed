@@ -612,15 +612,15 @@
             <table class="data-inline breakdown reads-across card-table" data-testid="module-by-type">
               <caption>{TERMS.rewriteTimeSavings}, by type</caption>
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each rows as row (row.key)}
                   <tr>
-                    <th scope="row" data-label="Type">{row.label}</th>
-                    <td class="num" data-label="Saved">{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
+                    <th scope="row" data-label={COLUMNS.type}>{row.label}</th>
+                    <td class="num" data-label={COLUMNS.saved}>{formatBytes(row.saved)}{#if row.regressed} <span class="note">(no net savings)</span>{/if}</td>
                     <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{moduleBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
+                    <td class="num" data-label={COLUMNS.savedPercent}>{moduleBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -719,16 +719,16 @@
             <table class="data-inline breakdown reads-across card-table" data-testid="optimizer-by-type">
               <caption>{TERMS.countedByOptimizer}, by type</caption>
               <thead>
-                <tr><th scope="col">Type</th><th scope="col">Responses</th><th scope="col">Saved</th><th scope="col">{COLUMNS.original}</th><th scope="col">Saved %</th></tr>
+                <tr><th scope="col">{COLUMNS.type}</th><th scope="col">{COLUMNS.responses}</th><th scope="col">{COLUMNS.saved}</th><th scope="col">{COLUMNS.original}</th><th scope="col">{COLUMNS.savedPercent}</th></tr>
               </thead>
               <tbody>
                 {#each serveRows as row (row.key)}
                   <tr>
-                    <th scope="row" data-label="Type">{row.label}</th>
-                    <td class="num" data-label="Responses">{formatCount(row.hits)}</td>
-                    <td class="num" data-label="Saved">{formatSignedBytes(row.saved)}</td>
+                    <th scope="row" data-label={COLUMNS.type}>{row.label}</th>
+                    <td class="num" data-label={COLUMNS.responses}>{formatCount(row.hits)}</td>
+                    <td class="num" data-label={COLUMNS.saved}>{formatSignedBytes(row.saved)}</td>
                     <td class="num" data-label={COLUMNS.original}>{formatBytes(row.original)}</td>
-                    <td class="num" data-label="Saved %">{optimizerBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
+                    <td class="num" data-label={COLUMNS.savedPercent}>{optimizerBase.warming ? "too early" : formatPercent(row.percent, row.saved)}</td>
                   </tr>
                 {/each}
               </tbody>

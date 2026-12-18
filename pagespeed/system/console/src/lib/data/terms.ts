@@ -43,6 +43,11 @@ export const TERMS = {
   notConnected: "Not connected",
 } as const;
 
+/** A term at the start of a sentence or a label: its first letter in capitals ("On hold"). */
+export function capitalize(term: string): string {
+  return term.charAt(0).toUpperCase() + term.slice(1);
+}
+
 /** One column set for every table of sizes. */
 export const COLUMNS = {
   type: "Type",

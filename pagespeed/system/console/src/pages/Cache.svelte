@@ -4,6 +4,7 @@
 -->
 
 <script lang="ts">
+  import { TERMS } from "$lib/data/terms";
   import { backendStatValue, isBackendStatNote } from "$lib/utils/backend-stats-text";
   import { usePolling } from "$lib/api/polling.svelte";
   import LoadError from "$lib/LoadError.svelte";
@@ -445,7 +446,7 @@
           <div class="section-header">
             <h2 class="card-title" id="purged-title">Purged URLs</h2>
             <button class="btn btn-secondary btn-compact" onclick={fetchPurgeSet} disabled={purgeSetLoading}>
-              {purgeSetLoading ? "Loading…" : "Refresh"}
+              {purgeSetLoading ? TERMS.loading : TERMS.refresh}
             </button>
           </div>
           {#if purgeSetError}

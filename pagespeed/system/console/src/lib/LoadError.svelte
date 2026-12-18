@@ -10,6 +10,7 @@
   // away. A failed refresh above data already on screen is RefreshNotice's
   // job (polite).
   import { tick } from "svelte";
+  import { TERMS } from "$lib/data/terms";
   import { DOCS_URL } from "$lib/data/product-facts-console";
   import { markProgrammaticFocus } from "$lib/utils/programmatic-focus";
   import { describeLoadError } from "$lib/utils/load-error";
@@ -66,7 +67,7 @@
   <p class="load-error-actions">
     {#if onretry !== null}
       <button bind:this={button} type="button" class="btn btn-secondary" aria-disabled={trying} onclick={retry}>
-        {trying ? "Trying again…" : "Try again"}
+        {trying ? "Trying again…" : TERMS.tryAgain}
       </button>
     {/if}
     <a href={DOCS_URL}>About the admin console</a>

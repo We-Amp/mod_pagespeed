@@ -42,7 +42,7 @@
   import { SAVINGS_QUALIFIER, serveSavingsView, splitCells } from "$lib/utils/serve-savings";
   import SavingsSplitLine from "$lib/SavingsSplitLine.svelte";
   import { SPLIT_TEXT } from "$lib/data/split-text";
-  import { TERMS } from "$lib/data/terms";
+  import { COLUMNS, TERMS } from "$lib/data/terms";
   import { hostSavingsView } from "$lib/utils/host-savings";
 
   const { api, lens } = useConsole();
@@ -359,10 +359,10 @@
               <thead>
                 <tr>
                   <th scope="col">Content</th>
-                  <th scope="col" class="num">Responses</th>
-                  <th scope="col" class="num">Original</th>
-                  <th scope="col" class="num">Sent</th>
-                  <th scope="col" class="num">Saved</th>
+                  <th scope="col" class="num">{COLUMNS.responses}</th>
+                  <th scope="col" class="num">{COLUMNS.original}</th>
+                  <th scope="col" class="num">{COLUMNS.sent}</th>
+                  <th scope="col" class="num">{COLUMNS.saved}</th>
                   {#if savings.total?.split?.available}
                     <th scope="col" class="num">{SPLIT_TEXT.encodingLabel}</th>
                     <th scope="col" class="num">{SPLIT_TEXT.rewriteLabel}</th>

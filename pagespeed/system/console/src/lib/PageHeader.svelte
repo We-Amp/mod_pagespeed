@@ -6,6 +6,7 @@
   import { setAutoRefresh } from "./api/auto-refresh";
   import { pollers, type RefreshOutcome } from "./api/poller";
   import CopyText from "./CopyText.svelte";
+  import { TERMS } from "./data/terms";
   import { clock } from "./now.svelte";
   import { formatIsoTitle } from "./utils/format";
   import { REFRESH_RESULT_MS, pageOutcome, refreshResultText, updatedText } from "./utils/page-header";
@@ -106,7 +107,7 @@
         <button
           type="button"
           class="btn btn-icon"
-          aria-label="Refresh"
+          aria-label={TERMS.refresh}
           aria-busy={busy}
           title="Refresh now"
           onclick={refreshNow}
