@@ -8,7 +8,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SERIES_TOKENS } from "./utils/chart-style";
+import { SERIES_DASHES, SERIES_TOKENS } from "./utils/chart-style";
 import { SPLIT_PART } from "./utils/savings";
 import { colorDistance, contrastRatio, themeTokens, type Vision } from "./utils/contrast";
 
@@ -328,6 +328,13 @@ describe("chart palette", () => {
           expect(colorDistance(t[a], t[b], vision), `${a} and ${b}, ${vision}`).toBeGreaterThanOrEqual(SERIES_APART);
         }
       }
+    });
+    // Slot 4 is apart from slot 1 for normal vision, not for red-green colour-blind readers:
+    // a fourth line is told from the first by its dash pattern.
+    it(`${scheme}: the fourth series stays apart from the first for normal vision, and its dash differs`, () => {
+      expect(colorDistance(t["--ps-chart-1"], t["--ps-chart-4"], "normal")).toBeGreaterThanOrEqual(SERIES_APART);
+      expect(SERIES_DASHES[3]).not.toEqual(SERIES_DASHES[0]);
+      expect(SERIES_DASHES[3].length).toBeGreaterThan(0);
     });
     it(`${scheme}: the first series stays apart from the compression green`, () => {
       for (const vision of VISIONS) {
@@ -657,6 +664,8 @@ describe("savings split bar", () => {
     expect(new Set(parts).size).toBe(4);
     const bands = ["band-fast", "band-ok", "band-slow", "band-vslow"].map((band) => /background:([^;]*)/.exec(ruleFor(band))?.[1].trim());
     expect(new Set(bands).size).toBe(4);
+    // The bands take the parts' patterns in the same order.
+    expect(bands).toEqual(parts);
   });
 });
 
