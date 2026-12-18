@@ -75,6 +75,10 @@ class RewriteStats {
   // on every headline number.  A deployment without shared statistics
   // leaves it at zero, which reads as "since restart".
   static const char kProcessStartMs[];
+  // When the HTML cache latency histograms
+  // (pagespeed/system/daemon_html_latency.h) started counting, in epoch
+  // milliseconds: set with kProcessStartMs, by the same root process.
+  static const char kDaemonHtmlLatencySinceMs[];
 
   RewriteStats(bool has_waveforms, Statistics* stats,
                ThreadSystem* thread_system, Timer* timer);

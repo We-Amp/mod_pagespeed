@@ -134,6 +134,14 @@ its `VERSION.txt`); record its tag, commit and the hash of its `SHA256SUMS`
 in `install/debian/optimizer-pin.json` and bump `%global mps_version` in
 `packaging/cpanel`; then tag the module.
 
+**The console snapshot at the freeze.** The release-readiness audit runs
+`bash pagespeed/system/console/check-no-drift.sh --require-fresh` on the
+freeze commit. When it fails, a `chore(console): refresh bundle snapshot`
+pull request (`pagespeed/system/console/build.sh` with no stamp variable
+set, then the bundle and its srchash committed) lands before the tag is cut:
+the lane's `vendor` job refuses a tag whose snapshot is stale or carries a
+version stamp, a candidate run and a dry run of the tag included.
+
 ### Module-only releases
 
 A module-only release, one that changes only the module, does not
@@ -650,7 +658,7 @@ hosted `-ready` job joins them for the jobs that depend on the pair.
 | `ref-guard` | hosted | enforces the ref guard (tag glob `module-v*`) |
 | `version` | hosted | derives version, package version, pin tag, `dry_run`, `candidate`, `rehearsal` and `build_profile` from the tag (or, in a rehearsal, makes the tag up), and `pair_unpaired` from the pin at the commit (a module-only release) |
 | `adopt` | hosted | reads the candidate trailers of the tag and, in a real run that names a candidate, verifies it and copies its artifacts into the run (see "Adopting a candidate run"); `adopted` is false in every other run |
-| `vendor` | fleet-heavy, pair | vendors dependencies, stamps the module version, rebuilds the admin console with it, makes the `tree` artifact and the source tarball |
+| `vendor` | fleet-heavy, pair | vendors dependencies, stamps the module version, checks that the committed admin console snapshot at the tag is fresh (`pagespeed/system/console/check-no-drift.sh --require-fresh`; a rehearsal only warns, see `docs/ci/pipelines.md`, "Admin console bundle"), rebuilds the admin console with the release version, makes the `tree` artifact and the source tarball |
 | `security-gates` | hosted | generates the SBOM for the stamped tree, then notices, VEX, grype with VEX applied on that SBOM; makes the versioned SBOM and VEX files |
 | `optimizer-fetch` | hosted | fetches the pinned optimizer release and verifies it (see below); outputs the hash of the verified `SHA256SUMS`; in an adopting run compares the packages with the adopted `asset-optimizer` |
 | `systest-gate` | hosted | requires a green Apache and Nginx system test of the CI run of the release commit |

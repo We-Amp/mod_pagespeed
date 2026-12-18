@@ -244,7 +244,7 @@ jobs:
             fi
             # The ASP.NET Core sidecar, the focal recipe of its native pair and
             # the gates that check the pair.
-            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
+            if grep -qE "^(aspnetcore/|install/nginx/build_module_in_container\.sh|install/nginx/pagespeed-nginx-launch\.c|install/nginx/assert_symbol_hygiene\.sh|tools/ci/assert_module_symbols\.sh|test/package-test/check-sidecar-pair\.sh|tools/ci/release_sidecar\.sh|tools/ci/apt-robust\.sh|tools/ci/docker_pull_retry\.sh|tools/ci/toolchain_image\.sh|install/nginx/toolchain-images\.lock|${wf})" "${changed}"; then
               sidecar=true
             fi
             # The ported servers' system tests: the port's sources and tests,
@@ -638,11 +638,21 @@ jobs:
           test -f "${RUNNER_TEMP}/product-facts/shared/product-facts.mjs"
           echo "MODPAGESPEED2_DIR=${RUNNER_TEMP}/product-facts" >> "$GITHUB_ENV"
 
-      # Pure-bash source-hash check (no node, no build): fails when the
-      # committed admin_console.html is stale relative to its source.
-      - name: Admin console bundle is in sync with its source
+      # Pure-bash source-hash check (no node, no build) of the committed
+      # console snapshot. Advisory: CI builds the bundle from source (the
+      # console-bundle job) and the snapshot is refreshed at the release
+      # freeze, so a lagging snapshot is a warning, and so is a pull request
+      # that edits the bundle or its srchash. A "-dirty" stamp and drifted
+      # product facts still fail. The release lane runs it with
+      # --require-fresh.
+      - name: Admin console snapshot is in sync with its source (advisory)
         if: ${{ !cancelled() }}
-        run: bash pagespeed/system/console/check-no-drift.sh
+        run: |
+          args=()
+          if [ -f "${RUNNER_TEMP}/pr-files.txt" ]; then
+            args=(--changed-from "${RUNNER_TEMP}/pr-files.txt")
+          fi
+          bash pagespeed/system/console/check-no-drift.sh ${args[@]+"${args[@]}"}
 
       # pagespeed-doctor carries copies of the option names, the removed and
       # deprecated options and the deprecated filters; they must match the
@@ -782,6 +792,9 @@ jobs:
 
       - name: Download retry helper - self-test
         run: bash tools/ci/test_fetch_retry.sh
+
+      - name: apt retry helper - self-test
+        run: bash tools/ci/test_apt_robust.sh
 
       # dep-scan.sh hard-fails a blocking run on an unpinned syft or grype,
       # so this step is load-bearing.
@@ -943,13 +956,80 @@ jobs:
       - name: Fail on drift
         run: git diff --exit-code net/instaweb/rewriter/generated/
 
+  # The admin console bundle, built from source for this run with the fixed
+  # "source" stamp (pagespeed/system/console/build.sh). Every job that embeds
+  # the console in a build, or loads it in a browser, downloads the artifact
+  # and puts it in place of the committed snapshot first
+  # (tools/ci/apply-console-bundle.sh); the snapshot only serves builds from a
+  # git checkout. Hosted, no secrets: the same for a fork pull request. Sparse
+  # checkout: the build needs the console directory only.
+  console-bundle:
+    permissions:
+      contents: read
+    name: Console bundle (built from source)
+    # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          sparse-checkout: |
+            pagespeed/system/console
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: pagespeed/system/console/.nvmrc
+      # The build checks the console's synced product facts against the
+      # canonical file (the same materialization as the guards job).
+      - name: Materialize canonical product facts
+        run: |
+          set -euo pipefail
+          rm -rf "${RUNNER_TEMP}/product-facts"
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/We-Amp/pagespeed-optimizer.git "${RUNNER_TEMP}/product-facts"
+          git -C "${RUNNER_TEMP}/product-facts" sparse-checkout set --no-cone /shared/product-facts.mjs
+          test -f "${RUNNER_TEMP}/product-facts/shared/product-facts.mjs"
+          echo "MODPAGESPEED2_DIR=${RUNNER_TEMP}/product-facts" >> "$GITHUB_ENV"
+      # The release lane's console step with the fixed stamp: corepack
+      # provides the pnpm version of the packageManager field, build.sh
+      # installs with --frozen-lockfile.
+      - name: Build the admin console with the fixed stamp
+        env:
+          CONSOLE_VERSION_STAMP: source
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          command -v pnpm >/dev/null 2>&1 || corepack enable
+          bash pagespeed/system/console/build.sh
+          # What --require-fresh demands of a release snapshot holds for this
+          # build too: the source hash matches and the stamp is the fixed one.
+          bash pagespeed/system/console/check-no-drift.sh --require-fresh
+      - name: Stage the bundle
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/console-bundle"
+          rm -rf "${out}"; mkdir -p "${out}"
+          cp pagespeed/system/console/admin_console.html pagespeed/system/console/admin_console.html.srchash "${out}/"
+          # The commit the bundle was built from, for consumers without bash.
+          echo "${GITHUB_SHA}" > "${out}/commit"
+          ls -l "${out}"
+      - name: Upload the bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle/
+          if-no-files-found: error
+          retention-days: 3
+
   # Admin console tests: unit tests, type check, and the browser tests that
-  # load the committed console bundle with mocked admin endpoints (no server,
-  # no build).
+  # load this run's console bundle (the console-bundle job) with mocked admin
+  # endpoints (no server).
   console-tests:
     permissions:
       contents: read
     name: Console SPA tests
+    needs: console-bundle
     # pinned until Playwright supports Ubuntu 26.04; see https://github.com/We-Amp/mod_pagespeed/issues/669
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -969,7 +1049,15 @@ jobs:
             pagespeed/system/system_rewrite_options.cc
             pagespeed/system/daemon_html_serve_gaps.h
             pagespeed/system/daemon_html_serve_gaps.cc
+            tools/ci/apply-console-bundle.sh
           sparse-checkout-cone-mode: false
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: pagespeed/system/console/.nvmrc
@@ -1595,7 +1683,7 @@ jobs:
     permissions:
       contents: read
     name: Linux Build
-    needs: [changes, vendor]
+    needs: [changes, vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
@@ -1638,6 +1726,17 @@ jobs:
             echo "::error::[vendor-tarball-unavailable] stale or missing GIT_COMMIT stamp in the extracted workspace; re-run the full workflow, not only the failed jobs"
             exit 1
           }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -1800,7 +1899,7 @@ jobs:
     # No linux-build in needs: this job uses nothing the build job produces
     # (no artifact, no output) and builds its own test tree, so it runs beside
     # the build instead of after it. Both read the same remote cache.
-    needs: [changes, vendor]
+    needs: [changes, vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
@@ -1843,6 +1942,17 @@ jobs:
             echo "::error::[vendor-tarball-unavailable] stale or missing GIT_COMMIT stamp in the extracted workspace; re-run the full workflow, not only the failed jobs"
             exit 1
           }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -2028,7 +2138,7 @@ jobs:
       contents: read
     name: Linux Unit Tests (googleurl URL parser)
     # Like linux-unit-tests, it builds its own test tree beside the build.
-    needs: [changes, vendor]
+    needs: [changes, vendor, console-bundle]
     # pinned to 24.04: ubuntu-latest is 26.04 since 2026-11-07; migrate via https://github.com/We-Amp/mod_pagespeed/issues/671
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'ubuntu-24.04' || (github.event_name == 'merge_group' && 'fleet-heavy-mq' || 'fleet-heavy') }}
     timeout-minutes: 120
@@ -2071,6 +2181,17 @@ jobs:
             echo "::error::[vendor-tarball-unavailable] stale or missing GIT_COMMIT stamp in the extracted workspace; re-run the full workflow, not only the failed jobs"
             exit 1
           }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle").
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        run: bash tools/ci/apply-console-bundle.sh "${RUNNER_TEMP}/console-bundle"
 
       - name: Ensure the dev image
         run: |
@@ -3209,7 +3330,7 @@ jobs:
         id: encrypt
         if: failure()
         run: |
-          command -v age >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq age; } || true
+          command -v age >/dev/null 2>&1 || { bash tools/ci/apt-robust.sh update || echo "::warning::apt index refresh failed; trying the install anyway"; bash tools/ci/apt-robust.sh install -qq age; } || true
           bash tools/ci/fuzz-evidence.sh encrypt \
             "${RUNNER_TEMP}/fuzz-smoke-evidence/fuzz-smoke-evidence.tar.age" \
             "${GITHUB_WORKSPACE}/.fuzz-evidence" css-crashes html-crashes logs
@@ -3237,7 +3358,7 @@ jobs:
     permissions:
       contents: read
     name: Windows Build
-    needs: [changes, vendor]
+    needs: [changes, vendor, console-bundle]
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'windows-2022' || 'fleet-windows' }}
     timeout-minutes: 120
     defaults:
@@ -3406,6 +3527,37 @@ jobs:
             Write-Host "::error::[vendor-tarball-unavailable] stale GIT_COMMIT stamp in the extracted workspace; re-run the full workflow, not only the failed jobs"
             exit 1
           }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle"). The
+      # artifact carries the commit it was built from.
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $art = Join-Path $env:RUNNER_TEMP 'console-bundle'
+          foreach ($f in @('admin_console.html', 'admin_console.html.srchash', 'commit')) {
+            $p = Join-Path $art $f
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
+              Write-Host "::error::the console-bundle artifact has no $f; the console-bundle job must succeed first"
+              exit 1
+            }
+          }
+          $built = (Get-Content -LiteralPath (Join-Path $art 'commit') -Raw).Trim()
+          if ($built -ne $env:GITHUB_SHA) {
+            Write-Host "::error::the console-bundle artifact was built from commit $built, this run is at $($env:GITHUB_SHA)"
+            exit 1
+          }
+          $console = Join-Path $env:GITHUB_WORKSPACE 'pagespeed\system\console'
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html') -Destination $console -Force
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html.srchash') -Destination $console -Force
+          Write-Host "admin console bundle from this run's console-bundle job in place"
 
       # Age-guarded prune of the vendor download directory (a 2 hour window on
       # top of the host's own housekeeping), so an interrupted fetch or
@@ -3557,7 +3709,7 @@ jobs:
     permissions:
       contents: read
     name: Windows Unit Tests
-    needs: [changes, vendor, windows-build]
+    needs: [changes, vendor, windows-build, console-bundle]
     runs-on: ${{ (vars.FLEET_ENABLED == 'false' || (github.event_name == 'pull_request' && (github.event.pull_request.head.repo.fork == true || github.actor == 'dependabot[bot]')) || needs.changes.outputs.route != 'fleet') && 'windows-2022' || 'fleet-windows' }}
     timeout-minutes: 120
     defaults:
@@ -3726,6 +3878,37 @@ jobs:
             Write-Host "::error::[vendor-tarball-unavailable] stale GIT_COMMIT stamp in the extracted workspace; re-run the full workflow, not only the failed jobs"
             exit 1
           }
+
+      # This run's admin console bundle, built from source by the
+      # console-bundle job, in place of the committed snapshot before Bazel
+      # embeds it (docs/ci/pipelines.md, "Admin console bundle"). The
+      # artifact carries the commit it was built from.
+      - name: Download the console bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: console-bundle
+          path: ${{ runner.temp }}/console-bundle
+      - name: Use the console bundle built from source
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $art = Join-Path $env:RUNNER_TEMP 'console-bundle'
+          foreach ($f in @('admin_console.html', 'admin_console.html.srchash', 'commit')) {
+            $p = Join-Path $art $f
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -eq 0) {
+              Write-Host "::error::the console-bundle artifact has no $f; the console-bundle job must succeed first"
+              exit 1
+            }
+          }
+          $built = (Get-Content -LiteralPath (Join-Path $art 'commit') -Raw).Trim()
+          if ($built -ne $env:GITHUB_SHA) {
+            Write-Host "::error::the console-bundle artifact was built from commit $built, this run is at $($env:GITHUB_SHA)"
+            exit 1
+          }
+          $console = Join-Path $env:GITHUB_WORKSPACE 'pagespeed\system\console'
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html') -Destination $console -Force
+          Copy-Item -LiteralPath (Join-Path $art 'admin_console.html.srchash') -Destination $console -Force
+          Write-Host "admin console bundle from this run's console-bundle job in place"
 
       # Age-guarded prune of the vendor download directory (a 2 hour window on
       # top of the host's own housekeeping), so an interrupted fetch or

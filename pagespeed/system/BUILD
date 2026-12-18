@@ -4,8 +4,10 @@ load(":system.bzl", "pagespeed_system_library", "SYSTEM_CORE_SRCS", "SYSTEM_GENE
 # =============================================================================
 # Admin Console SPA embedding
 # =============================================================================
-# The Svelte 5 SPA is built outside Bazel (pagespeed/system/console/build.sh)
-# and the output admin_console.html is checked in for hermetic builds.
+# The Svelte 5 SPA is built outside Bazel (pagespeed/system/console/build.sh),
+# so no node runs inside Bazel. CI builds it from source on every run and puts
+# admin_console.html in place before Bazel runs; the checked-in copy is a
+# snapshot for builds from a git checkout, refreshed at each release freeze.
 # This genrule converts it to a C++ string constant via data2c.
 genrule(
     name = "html_admin_console",
@@ -321,11 +323,18 @@ cc_library(
     ],
 )
 
-# The agent class of a request for the HTML cache serve scope.
+# The agent class of a request for the HTML cache serve scope, and the HTML
+# cache latency histograms its once-per-request slot records.
 cc_library(
     name = "daemon_html_agent_class",
-    srcs = ["daemon_html_agent_class.cc"],
-    hdrs = ["daemon_html_agent_class.h"],
+    srcs = [
+        "daemon_html_agent_class.cc",
+        "daemon_html_latency.cc",
+    ],
+    hdrs = [
+        "daemon_html_agent_class.h",
+        "daemon_html_latency.h",
+    ],
     visibility = ["//visibility:public"],
     deps = [
         "//pagespeed/kernel/base:pagespeed_base",
