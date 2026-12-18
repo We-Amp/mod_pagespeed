@@ -103,6 +103,7 @@ test.describe("Overview", () => {
     await expect(page.getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     await expect(page.getByTestId("optimizer-state")).toHaveText("Not answering");
     await expect(page.getByTestId("optimizer-card")).toContainText("configured but not answering");
+    await expect(page.getByTestId("optimizer-empty")).toContainText("Retrying on every refresh.");
     await expectNoJunk(page);
     expect(errors).toEqual([]);
   });
@@ -371,7 +372,7 @@ test.describe("Overview verdict and tiles", () => {
     await expect(page.getByTestId("overview-tiles").locator(".stat-tile")).toHaveCount(3);
     await expect(page.getByTestId("tile-optimizer").getByTestId("optimizer-state")).toHaveText("Not configured");
     const add = page.getByTestId("add-optimizer");
-    await expect(add).toHaveText("Add the optimizer");
+    await expect(add).toHaveText("Set up the optimizer");
     await expect(add).toHaveAttribute("href", "https://modpagespeed.com/docs/configuration/#area-optimizer-worker");
     await expect(add).toHaveAttribute("rel", "noopener noreferrer");
   });
@@ -960,7 +961,7 @@ test("a console marked public says what it is in one line under the tiles, links
   const intro = page.getByTestId("public-intro");
   await expect(intro.getByTestId("public-intro-links")).toHaveText(
     "Public console of a live web server. Figures are real. Most restart from zero when the web server restarts. " +
-      "Start with Savings or Optimizer status.",
+      "Start with Savings or Optimizer status. What this console shows",
   );
   await expect(intro).not.toContainText("purging");
   // The verdict comes first: the line sits under the tiles.
@@ -971,6 +972,8 @@ test("a console marked public says what it is in one line under the tiles, links
   await expect(intro.getByRole("link", { name: "Savings" })).toHaveAttribute("href", "#/savings");
   await expect(intro.getByRole("link", { name: "Graphs" })).toHaveCount(0);
   await expect(intro.getByRole("link", { name: "Optimizer status" })).toHaveAttribute("href", "#/optimizer");
+  // The sentences that say what the module and the optimizer are live on About.
+  await expect(intro.getByRole("link", { name: "What this console shows" })).toHaveAttribute("href", "#/about");
   await intro.getByTestId("public-intro-hide").click();
   await expect(page.getByTestId("public-intro")).toHaveCount(0);
   await page.reload();

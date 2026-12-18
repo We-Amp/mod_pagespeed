@@ -34,6 +34,18 @@ test.describe("About and Support", () => {
     );
   });
 
+  test("About: what this console shows, the module and the optimizer in two sentences", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const section = page.getByTestId("about-console");
+    await expect(section.getByRole("heading", { level: 2 })).toHaveText("What this console shows");
+    await expect(section.locator("p")).toHaveText(
+      "The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate " +
+        "service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the " +
+        "optimizer cache.",
+    );
+  });
+
   test("About: where the pages of the old console went", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/about");

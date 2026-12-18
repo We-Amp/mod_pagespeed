@@ -77,6 +77,15 @@
     </dl>
   </section>
 
+  <section class="about-section" aria-labelledby="about-console" data-testid="about-console">
+    <h2 class="section-title" id="about-console">What this console shows</h2>
+    <p>
+      The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate
+      service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the
+      optimizer cache.
+    </p>
+  </section>
+
   <section class="about-section" aria-labelledby="about-docs">
     <h2 class="section-title" id="about-docs">Documentation</h2>
     <p><a href={DOCS_URL} target="_blank" rel="noopener noreferrer" class="legal-link">Admin console documentation</a></p>

@@ -34,6 +34,7 @@
     <p data-testid="public-intro-links">
       Public console of a live web server. Figures are real. Most restart from zero when the web server restarts.
       Start with {#each links as link, i (link.href)}{i > 0 ? (i === links.length - 1 ? " or " : ", ") : ""}<a href={link.href}>{link.label}</a>{/each}.
+      <a href="#/about" data-testid="public-intro-about">What this console shows</a>
     </p>
     <button type="button" class="btn btn-secondary btn-compact" data-testid="public-intro-hide" onclick={hide}>Hide</button>
   </section>

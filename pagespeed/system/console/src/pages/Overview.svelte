@@ -753,14 +753,14 @@
             <EmptyState
               testid="optimizer-empty"
               title={availability.detail}
-              detail="This page asks again on every refresh."
+              detail="Retrying on every refresh."
             />
           {:else}
             <p class="note">{availability.detail}</p>
             {#if daemonView?.daemon === "not-configured"}
               <p class="more">
                 <a href={OPTIMIZER_SETUP_DOC} target="_blank" rel="noopener noreferrer" data-testid="add-optimizer"
-                  >Add the optimizer</a
+                  >Set up the optimizer</a
                 >
               </p>
             {/if}
