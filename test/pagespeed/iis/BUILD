@@ -720,14 +720,18 @@ pagespeed_cc_test(
 )
 
 # DaemonHtmlCache serve-variants on IIS: the one spelling of a path the HTML
-# cache keeps, and the plan the final-view registration follows to finalise
-# a pending Markdown answer.  Free of the IIS headers, any platform.
+# cache keeps, the plan the final-view registration follows to finalise
+# a pending Markdown answer, and the HTML cache latency sample it takes at
+# the send that ends a response.  Free of the IIS headers, any platform.
 pagespeed_cc_test(
     name = "iis_daemon_html_serve_test",
     srcs = ["iis_daemon_html_serve_test.cc"],
     shard_count = 1,
     deps = [
         "//pagespeed/iis:iis_daemon_html_serve",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/util",
+        "//pagespeed/system:daemon_html_agent_class",
     ],
 )
 
