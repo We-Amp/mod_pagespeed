@@ -4639,14 +4639,59 @@ TEST_F(AdminSiteDaemonTest, HistogramsLeafIsStructuredJson) {
   GoogleString bucket_body;
   StringAsyncFetch bucket_fetch(rewrite_driver()->request_context(),
                                 &bucket_body);
-  daemon_site_->PrintHistograms(AdminSite::kPageSpeedAdmin, &bucket_fetch,
-                                &bucketed_stats);
+  QueryParams no_params;
+  daemon_site_->PrintHistograms(AdminSite::kPageSpeedAdmin, no_params,
+                                &bucket_fetch, &bucketed_stats);
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":10,\"limit\":20,\"count\":1}"));
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":20,\"limit\":30,\"count\":1}"));
   EXPECT_THAT(bucket_body,
               ::testing::HasSubstr("{\"start\":30,\"limit\":40,\"count\":1}"));
+}
+
+TEST_F(AdminSiteDaemonTest, HistogramsLeafNamesParameterSelectsHistograms) {
+  factory()->statistics()->AddHistogram("names_a_us")->Add(1);
+  factory()->statistics()->AddHistogram("names_b_us")->Add(2);
+  factory()->statistics()->AddHistogram("names_c_us")->Add(3);
+  const char kLeaf[] = "http://example.com/pagespeed_global_admin/histograms";
+
+  // A subset: only the histograms named, in the leaf's usual shape.
+  GoogleString body;
+  auto fetch = FetchAdminPage(daemon_site_.get(),
+                              StrCat(kLeaf, "?names=names_a_us,names_c_us"),
+                              RequestHeaders::kGet, &body);
+  EXPECT_EQ(200, fetch->response_headers()->status_code());
+  EXPECT_THAT(body, ::testing::StartsWith("{\"histograms\":[{\"name\":"));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"name\":\"names_a_us\""));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"name\":\"names_c_us\""));
+  EXPECT_THAT(body, ::testing::Not(::testing::HasSubstr("names_b_us")));
+  EXPECT_THAT(body, ::testing::HasSubstr("\"buckets\":["));
+
+  // An unknown name is skipped; the known one is still answered.
+  GoogleString unknown_body;
+  FetchAdminPage(daemon_site_.get(),
+                 StrCat(kLeaf, "?names=no_such_histogram,names_b_us"),
+                 RequestHeaders::kGet, &unknown_body);
+  EXPECT_THAT(unknown_body, ::testing::HasSubstr("\"name\":\"names_b_us\""));
+  EXPECT_THAT(unknown_body,
+              ::testing::Not(::testing::HasSubstr("no_such_histogram")));
+  EXPECT_THAT(unknown_body, ::testing::Not(::testing::HasSubstr("names_a_us")));
+
+  // An empty value names no histogram, so none is answered.
+  GoogleString empty_body;
+  auto empty_fetch =
+      FetchAdminPage(daemon_site_.get(), StrCat(kLeaf, "?names="),
+                     RequestHeaders::kGet, &empty_body);
+  EXPECT_EQ(200, empty_fetch->response_headers()->status_code());
+  EXPECT_EQ("{\"histograms\":[]}", empty_body);
+
+  // Without the parameter every histogram is answered, as before.
+  GoogleString all_body;
+  FetchAdminPage(daemon_site_.get(), kLeaf, RequestHeaders::kGet, &all_body);
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_a_us\""));
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_b_us\""));
+  EXPECT_THAT(all_body, ::testing::HasSubstr("\"name\":\"names_c_us\""));
 }
 
 // =============================================================================

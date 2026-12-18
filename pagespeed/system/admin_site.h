@@ -319,9 +319,11 @@ class AdminSite {
                             AsyncFetch* fetch, bool public_admin_access,
                             bool request_is_local);
 
-  // Print histograms showing the dynamics of server activity as JSON.
-  void PrintHistograms(AdminSource source, AsyncFetch* fetch,
-                       Statistics* stats);
+  // Print histograms showing the dynamics of server activity as JSON. With
+  // names=<comma-separated names> only those histograms are printed (unknown
+  // names are skipped; an empty value prints none).
+  void PrintHistograms(AdminSource source, const QueryParams& query_params,
+                       AsyncFetch* fetch, Statistics* stats);
 
   // Purges url, or the whole cache when url ends in '*', with the rights of
   // the whole server (the PURGE method, the global console).

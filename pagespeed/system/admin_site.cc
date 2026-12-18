@@ -745,12 +745,28 @@ void AdminSite::ConsoleJsonHandler(const QueryParams& params, AsyncFetch* fetch,
   fetch->Done(true);
 }
 
-void AdminSite::PrintHistograms(AdminSource source, AsyncFetch* fetch,
-                                Statistics* stats) {
+void AdminSite::PrintHistograms(AdminSource source,
+                                const QueryParams& query_params,
+                                AsyncFetch* fetch, Statistics* stats) {
+  // names=a,b,c answers only the histograms named; an unknown name is
+  // skipped. Without names= every histogram is answered.
+  std::set<GoogleString> wanted;
+  GoogleString names_param;
+  const bool filter = query_params.Lookup1Unescaped("names", &names_param);
+  if (filter) {
+    StringPieceVector pieces;
+    SplitStringPieceToVector(names_param, ",", &pieces,
+                             true /* omit_empty_strings */);
+    for (StringPiece piece : pieces) {
+      TrimWhitespace(&piece);
+      if (!piece.empty()) wanted.emplace(piece.data(), piece.size());
+    }
+  }
   GoogleString json = "{\"histograms\":[";
   const char* separator = "";
   const StringVector& names = stats->HistogramNames();
   for (const GoogleString& name : names) {
+    if (filter && wanted.count(name) == 0) continue;
     Histogram* hist = stats->FindHistogram(name);
     if (hist == nullptr || hist->Count() == 0) continue;
     StrAppend(&json, separator, "{\"name\":\"", JsonEscape(name), "\"");
@@ -1523,7 +1539,7 @@ void AdminSite::AdminPage(
                   global_system_rewrite_options->public_admin_access(),
                   request_is_local);
     } else if (leaf == "histograms") {
-      PrintHistograms(kPageSpeedAdmin, fetch, stats);
+      PrintHistograms(kPageSpeedAdmin, query_params, fetch, stats);
     } else if (leaf == "html_cache_breaker") {
       HtmlCacheBreakerPage(query_params,
                            static_cast<SystemServerContext*>(server_context)
@@ -1553,7 +1569,7 @@ void AdminSite::StatisticsPage(
         kStatistics, fetch, *global_system_rewrite_options, *options, is_global,
         static_cast<SystemServerContext*>(server_context)->display_host());
   } else if (query_params.Has("histograms")) {
-    PrintHistograms(kStatistics, fetch, stats);
+    PrintHistograms(kStatistics, query_params, fetch, stats);
   } else if (query_params.Has("graphs")) {
     GraphsHandler(*options, kStatistics, query_params, fetch, statistics);
   } else if (query_params.Has("cache")) {

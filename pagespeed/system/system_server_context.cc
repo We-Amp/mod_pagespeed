@@ -45,6 +45,7 @@
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
 #include "pagespeed/kernel/http/google_url.h"
+#include "pagespeed/kernel/http/query_params.h"
 #include "pagespeed/kernel/sharedmem/shared_mem_statistics.h"
 #include "pagespeed/kernel/util/statistics_logger.h"
 #include "pagespeed/system/add_headers_fetcher.h"
@@ -505,7 +506,8 @@ void SystemServerContext::PrintHistograms(bool is_global_request,
                                           AsyncFetch* fetch) {
   Statistics* stats =
       is_global_request ? factory()->statistics() : statistics();
-  admin_site_->PrintHistograms(source, fetch, stats);
+  QueryParams no_params;
+  admin_site_->PrintHistograms(source, no_params, fetch, stats);
 }
 
 void SystemServerContext::PrintCaches(bool is_global,
