@@ -193,10 +193,14 @@ cc_library(
         "//pagespeed/system:optimization_thread_policy",
         "//pagespeed/system:serve_host_names",
         "//pagespeed/system:site_cache_fragment",
-        # Web Bot Auth: the shared service and the verifier's verdicts
-        # (apache_webbotauth.cc).
+        # Web Bot Auth: the shared service, the verifier's verdicts and the
+        # key-directory warmers (apache_webbotauth.cc).
+        "//pagespeed/kernel/webbotauth:key_directory_list",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
+        "//pagespeed/kernel/webbotauth:webbotauth_warmer",
+        "//pagespeed/system:key_directory_fetch",
+        "//pagespeed/system:key_directory_warmers",
         "//pagespeed/system:webbotauth_service",
         # @aprutil supplies the bucket-brigade glue (apr_brigade_create in
         # instaweb_context.cc) and the httpd util_filter API; it is no longer

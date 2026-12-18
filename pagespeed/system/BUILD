@@ -354,6 +354,7 @@ cc_library(
         ":daemon_html_agent_class",
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
+        "//pagespeed/kernel/webbotauth:key_directory_list",
         "//pagespeed/kernel/webbotauth:webbotauth_core",
         "//pagespeed/kernel/webbotauth:webbotauth_counter",
     ],
@@ -560,6 +561,7 @@ cc_library(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/http",
         "//pagespeed/kernel/util",
+        "//pagespeed/kernel/webbotauth:key_directory_list",
     ],
 )
 
@@ -753,6 +755,27 @@ cc_library(
         "//pagespeed/kernel/base:pagespeed_base",
         "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
         "//bazel:curl",
+    ],
+)
+
+# The background key-directory warmers of one serving process, shared by the
+# ports: one warmer per fetched key directory and cache path.
+cc_library(
+    name = "key_directory_warmers",
+    srcs = ["key_directory_warmers.cc"],
+    hdrs = ["key_directory_warmers.h"],
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    visibility = ["//visibility:public"],
+    deps = [
+        ":key_directory_fetch",
+        "//pagespeed/kernel/base:pagespeed_base",
+        "//pagespeed/kernel/webbotauth:key_directory_list",
+        "//pagespeed/kernel/webbotauth:webbotauth_core",
+        "//pagespeed/kernel/webbotauth:webbotauth_netfetch",
+        "//pagespeed/kernel/webbotauth:webbotauth_warmer",
     ],
 )
 

@@ -103,5 +103,52 @@ bool NormalizeAuthority(StringPiece raw, GoogleString* out) {
   return true;
 }
 
+namespace {
+
+// The scheme and authority of an absolute-form target ("scheme://authority"
+// up to the path, query or fragment), as [authority_begin, authority_end)
+// offsets. False for any other form.
+bool AbsoluteFormAuthority(StringPiece target, size_t* begin, size_t* end) {
+  if (target.empty() || target[0] == '/' || target[0] == '*') return false;
+  const size_t separator = target.find("://");
+  if (separator == StringPiece::npos || separator == 0) return false;
+  for (size_t i = 0; i < separator; ++i) {
+    const char c = target[i];
+    const bool scheme_char =
+        IsAlpha(c) || IsDigit(c) || c == '+' || c == '-' || c == '.';
+    if (!scheme_char) return false;
+  }
+  *begin = separator + 3;
+  *end = target.find_first_of("/?#", *begin);
+  if (*end == StringPiece::npos) *end = target.size();
+  return true;
+}
+
+}  // namespace
+
+bool SplitRequestTarget(StringPiece target, StringPiece* authority,
+                        StringPiece* wire_path) {
+  size_t begin = 0;
+  size_t end = 0;
+  if (!AbsoluteFormAuthority(target, &begin, &end)) {
+    *authority = StringPiece();
+    *wire_path = target;
+    return false;
+  }
+  StringPiece named = target.substr(begin, end - begin);
+  const size_t at = named.rfind('@');
+  if (at != StringPiece::npos) named.remove_prefix(at + 1);
+  *authority = named;
+  *wire_path = target.substr(end);
+  return true;
+}
+
+StringPiece RawRequestAuthority(StringPiece target, StringPiece host) {
+  StringPiece authority;
+  StringPiece wire_path;
+  if (SplitRequestTarget(target, &authority, &wire_path)) return authority;
+  return host;
+}
+
 }  // namespace webbotauth
 }  // namespace net_instaweb

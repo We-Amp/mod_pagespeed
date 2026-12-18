@@ -255,6 +255,29 @@ KeyLookupResult ChainedKeyDirectoryProvider::GetKey(StringPiece host,
   return any_not_found ? KeyLookupResult::NotFound() : KeyLookupResult::Error();
 }
 
+KeyLookupResult MultiSourceKeyDirectoryProvider::GetKey(StringPiece /*host*/,
+                                                        StringPiece keyid,
+                                                        int64_t now_unix_sec) {
+  KeyLookupResult found = KeyLookupResult::Error();
+  bool any_not_found = false;
+  for (const GoogleString& source : sources_) {
+    KeyLookupResult r = inner_->GetKey(source, keyid, now_unix_sec);
+    if (r.status == KeyLookupResult::kFound) {
+      if (r.source.empty()) r.source = source;
+      if (found.status != KeyLookupResult::kFound) {
+        found = std::move(r);
+      } else if (r.raw_key_32 == found.raw_key_32) {
+        // The same key in another directory: the key is that one's too.
+        found.other_sources.push_back(r.source);
+      }
+    } else if (r.status == KeyLookupResult::kNotFound) {
+      any_not_found = true;
+    }
+  }
+  if (found.status == KeyLookupResult::kFound) return found;
+  return any_not_found ? KeyLookupResult::NotFound() : KeyLookupResult::Error();
+}
+
 KeyLookupResult LocalFirstKeyDirectoryProvider::GetKey(StringPiece host,
                                                        StringPiece keyid,
                                                        int64_t now_unix_sec) {
@@ -275,6 +298,12 @@ KeyLookupResult LocalFirstKeyDirectoryProvider::GetKey(StringPiece host,
     // 1. The keyid names a key in the local file.
     if (same_key && !fetched.source.empty()) {
       local.other_sources.push_back(fetched.source);
+    }
+    if (same_key) {
+      // Further fetched directories that hold the same key.
+      for (const GoogleString& other : fetched.other_sources) {
+        local.other_sources.push_back(other);
+      }
     }
     return local;
   }

@@ -7,11 +7,11 @@
 // detection (see ngx_webbotauth_handler.h). This is the FREE verifier -- no
 // 401/402, no enforcement, no RSL-CAP, no metering beyond an opt-in counter.
 //
-// Signer keys come from up to two key sources, both resolved SYNCHRONOUSLY on
-// the request path: an operator-LOCAL JWKS file (WebBotAuthKeyDirectoryFile,
-// source name "file") and the cache a background warmer fills from a fetched
-// directory (WebBotAuthKeyDirectoryUrl, source name = WebBotAuthDirectoryHost).
-// The request path never fetches. With both configured the local file takes
+// Signer keys come from an operator-LOCAL JWKS file (WebBotAuthKeyDirectoryFile,
+// source name "file") and from the cache background warmers fill from one or
+// more fetched directories (WebBotAuthKeyDirectoryUrl, each named by its host
+// or, for a single directory, by WebBotAuthDirectoryHost), all resolved
+// SYNCHRONOUSLY on the request path, which never fetches. The local file takes
 // precedence for every keyid that names one of its keys (see
 // LocalFirstKeyDirectoryProvider), and a verified-bot name is applied only to
 // the key or the source its map entry is bound to (see ClassifyVerified).
@@ -43,6 +43,7 @@
 #include "pagespeed/kernel/webbotauth/rsl_cap_validator.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "pagespeed/system/key_directory_fetch.h"
+#include "pagespeed/system/key_directory_warmers.h"
 #include "pagespeed/system/webbotauth_service.h"
 
 namespace net_instaweb {
@@ -437,7 +438,6 @@ void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
   }
   const bool wba_remote =
       options->web_bot_auth() &&
-      !options->web_bot_auth_directory_host().empty() &&
       !options->web_bot_auth_key_directory_url().empty() &&
       !options->web_bot_auth_key_directory_allowlist().empty();
   const bool rsl_remote = options->rsl_cap_enforcement() &&
@@ -446,6 +446,22 @@ void ps_webbotauth_check_key_fetch(const NgxRewriteOptions* options,
                           !options->rsl_cap_key_directory_allowlist().empty();
   if (!wba_remote && !rsl_remote) {
     return;
+  }
+  std::vector<GoogleString> list_lines;
+  if (wba_remote) {
+    CheckKeyDirectoryList(
+        "WebBotAuthKeyDirectoryUrl", options->web_bot_auth_key_directory_url(),
+        options->web_bot_auth_directory_host(),
+        options->web_bot_auth_key_directory_allowlist(), &list_lines);
+  }
+  if (rsl_remote) {
+    CheckKeyDirectoryList(
+        "RslCapKeyDirectoryUrl", options->rsl_cap_key_directory_url(),
+        options->rsl_cap_directory_host(),
+        options->rsl_cap_key_directory_allowlist(), &list_lines);
+  }
+  for (const GoogleString& line : list_lines) {
+    ngx_log_error(NGX_LOG_WARN, log, 0, "pagespeed: %s", line.c_str());
   }
   const KeyDirectoryFetchCheck check = CheckKeyDirectoryFetch(
       options->https_options(), options->fetcher_proxy(),
@@ -484,6 +500,14 @@ void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
   }
   if (options->web_bot_auth()) {
     const std::vector<GoogleString> sources = WebBotAuthKeySources(options);
+    // A fetched directory's source name for the hints below.
+    const std::vector<GoogleString> fetched =
+        WebBotAuthService::FetchedKeySources(
+            options->web_bot_auth_key_directory_url(),
+            options->web_bot_auth_key_directory_allowlist(),
+            options->web_bot_auth_directory_host());
+    const GoogleString directory_hint =
+        fetched.empty() ? GoogleString("<directory host>") : fetched.front();
     WarnIfDirectoryHostIsFile(log, "WebBotAuthDirectoryHost",
                               "WebBotAuthKeyDirectoryFile", sources);
     webbotauth::VerifiedBotRegistry registry;
@@ -500,13 +524,13 @@ void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
       ngx_log_error(
           NGX_LOG_WARN, log, 0,
           "pagespeed: WebBotAuthVerifiedBots entry \"%s\" is not a key "
-          "thumbprint and names no key source; with both "
-          "WebBotAuthKeyDirectoryFile and WebBotAuthKeyDirectoryUrl "
-          "configured its name is not applied and requests signed with it "
-          "classify as signed-agent. Use the key's JWK thumbprint as the "
-          "key id, or name the source: \"%s@file=...\" or \"%s@%s=...\"",
-          entry.c_str(), entry.c_str(), entry.c_str(),
-          options->web_bot_auth_directory_host().c_str());
+          "thumbprint and names no key source; with more than one key "
+          "source configured (WebBotAuthKeyDirectoryFile, and each "
+          "directory of WebBotAuthKeyDirectoryUrl) its name is not applied "
+          "and requests signed with it classify as signed-agent. Use the "
+          "key's JWK thumbprint as the key id, or name the source: "
+          "\"%s@file=...\" or \"%s@%s=...\"",
+          entry.c_str(), entry.c_str(), entry.c_str(), directory_hint.c_str());
     }
     for (const GoogleString& entry : diag.shared_source) {
       ngx_log_error(NGX_LOG_WARN, log, 0,
@@ -523,8 +547,7 @@ void ps_webbotauth_check_key_sources(const NgxRewriteOptions* options,
           "id and the key source after the last \"@\". If that whole text "
           "is the key id, name its key source as well: \"%s@file=...\" or "
           "\"%s@%s=...\"",
-          entry.c_str(), entry.c_str(), entry.c_str(),
-          options->web_bot_auth_directory_host().c_str());
+          entry.c_str(), entry.c_str(), entry.c_str(), directory_hint.c_str());
     }
     for (const GoogleString& entry : diag.file_suffix_without_file) {
       ngx_log_error(

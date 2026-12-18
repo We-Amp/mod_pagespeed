@@ -15,13 +15,16 @@
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/cache/lru_cache.h"
 #include "pagespeed/kernel/util/simple_stats.h"
+#include "pagespeed/kernel/webbotauth/key_directory.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 #include "test/pagespeed/kernel/base/mem_file_system.h"
 #include "test/pagespeed/kernel/base/mock_timer.h"
 #include "test/pagespeed/kernel/base/null_thread_system.h"
 #include "test/pagespeed/system/webbotauth_conformance.h"
+#include "test/pagespeed/system/webbotauth_test_signer.h"
 
 namespace net_instaweb {
 namespace {
@@ -167,13 +170,155 @@ TEST(WebBotAuthServiceKeySourcesTest, ConfiguredKeySources) {
   EXPECT_TRUE(WebBotAuthService::ConfiguredKeySources("", "", "", "").empty());
   EXPECT_EQ(std::vector<GoogleString>({"file"}),
             WebBotAuthService::ConfiguredKeySources("/k.json", "", "", ""));
-  // A fetched directory counts only when fully configured.
+  // A fetched directory counts only with an allowlist.
   EXPECT_EQ(std::vector<GoogleString>({"file"}),
             WebBotAuthService::ConfiguredKeySources("/k.json", "https://h/", "",
                                                     "h"));
   EXPECT_EQ(std::vector<GoogleString>({"file", "h"}),
             WebBotAuthService::ConfiguredKeySources("/k.json", "https://h/",
                                                     "h", "h"));
+  // Without a host override a directory is named by its URL's host.
+  EXPECT_EQ(std::vector<GoogleString>({"file", "keys.test"}),
+            WebBotAuthService::ConfiguredKeySources(
+                "/k.json", "https://Keys.test/jwks", "https://keys.test", ""));
+}
+
+TEST(WebBotAuthServiceKeySourcesTest, AListOfDirectories) {
+  EXPECT_EQ(std::vector<GoogleString>({"a.test", "b.test"}),
+            WebBotAuthService::ConfiguredKeySources(
+                "", "https://a.test/d, https://b.test:8443/d",
+                "https://a.test,https://b.test:8443", ""));
+  EXPECT_EQ(std::vector<GoogleString>({"a.test", "b.test"}),
+            WebBotAuthService::FetchedKeySources(
+                "https://a.test/d,https://b.test/d", "https://a.test", ""));
+  // A list that does not parse adds no source: a host override with two
+  // directories, two directories on one host.
+  EXPECT_EQ(std::vector<GoogleString>({"file"}),
+            WebBotAuthService::ConfiguredKeySources(
+                "/k.json", "https://a.test/d,https://b.test/d",
+                "https://a.test", "a.test"));
+  EXPECT_TRUE(WebBotAuthService::FetchedKeySources(
+                  "https://a.test/d,https://a.test/e", "https://a.test", "")
+                  .empty());
+}
+
+// Keys from several fetched directories, read cache-only from the metadata
+// cache the warmers fill: each directory under its own source name, merged
+// for lookup.
+class WebBotAuthServiceFetchedTest : public testing::Test {
+ protected:
+  static constexpr int64_t kNow = 1765000000;
+  static constexpr char kAuthority[] = "site.test";
+
+  WebBotAuthServiceFetchedTest()
+      : timer_(thread_system_.NewMutex(), kNow * Timer::kSecondMs),
+        file_system_(&thread_system_, &timer_),
+        cache_(1 << 16),
+        signer_a_(0x11),
+        signer_b_(0x22) {}
+
+  // Directory a.test publishes signer A under kid "ka"; b.test publishes
+  // signer B without a kid.
+  void Warm() {
+    webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "a.test",
+                                      signer_a_.Jwks("ka"), kNow, 3600);
+    webbotauth::WarmKeyDirectoryCache(&cache_, "wba", "b.test",
+                                      signer_b_.Jwks(""), kNow, 3600);
+  }
+
+  std::unique_ptr<WebBotAuthService> NewService(StringPiece verified_bots,
+                                                CacheInterface* cache) {
+    WebBotAuthServiceConfig config;
+    config.verified_bots = GoogleString(verified_bots);
+    config.key_directory_url = "https://a.test/d,https://b.test/d";
+    config.key_directory_allowlist = "https://a.test,https://b.test";
+    return std::make_unique<WebBotAuthService>(config, &file_system_, &timer_,
+                                               &handler_, cache, nullptr);
+  }
+
+  WbaOutcome Classify(const WebBotAuthService& service,
+                      const WbaTestSigner& signer, StringPiece keyid) {
+    GoogleString signature_input;
+    GoogleString signature;
+    signer.Sign(kAuthority, keyid, timer_.NowMs() / Timer::kSecondMs - 5,
+                &signature_input, &signature);
+    lines_ = {{"Host", kAuthority},
+              {"Signature-Input", signature_input},
+              {"Signature", signature}};
+    LinesHeaderView headers(&lines_);
+    WbaRequest request;
+    request.method = "GET";
+    request.authority = kAuthority;
+    request.wire_path = "/";
+    request.headers = &headers;
+    return service.Classify(request);
+  }
+
+  NullThreadSystem thread_system_;
+  MockTimer timer_;
+  MemFileSystem file_system_;
+  NullMessageHandler handler_;
+  LRUCache cache_;
+  WbaTestSigner signer_a_;
+  WbaTestSigner signer_b_;
+  std::vector<std::pair<GoogleString, GoogleString>> lines_;
+};
+
+TEST_F(WebBotAuthServiceFetchedTest, VerifiesKeysFromEveryDirectory) {
+  Warm();
+  std::unique_ptr<WebBotAuthService> service = NewService(
+      StrCat("ka@a.test=BotA,", signer_b_.Thumbprint(), "=BotB"), &cache_);
+  WbaOutcome a = Classify(*service, signer_a_, "ka");
+  EXPECT_EQ(Verdict::kVerifiedBot, a.verdict) << a.reason;
+  EXPECT_EQ("BotA", a.bot_name);
+  // A kid-less key, named by its thumbprint.
+  WbaOutcome b = Classify(*service, signer_b_, signer_b_.Thumbprint());
+  EXPECT_EQ(Verdict::kVerifiedBot, b.verdict) << b.reason;
+  EXPECT_EQ("BotB", b.bot_name);
+  // Signer A's key under its thumbprint verifies too, but no entry names it.
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(*service, signer_a_, signer_a_.Thumbprint()).verdict);
+  // A keyid no directory has.
+  WbaOutcome missing = Classify(*service, signer_b_, "kb");
+  EXPECT_EQ(Verdict::kUnknown, missing.verdict);
+  EXPECT_EQ("key-not-found", missing.reason);
+}
+
+TEST_F(WebBotAuthServiceFetchedTest, VerifiedBotsPerSource) {
+  Warm();
+  // With two directories a kid-only entry names no key; an entry that names
+  // the other directory does not apply; one that names the key's own does.
+  std::unique_ptr<WebBotAuthService> kid_only = NewService("ka=BotA", &cache_);
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(*kid_only, signer_a_, "ka").verdict);
+  std::unique_ptr<WebBotAuthService> other =
+      NewService("ka@b.test=BotA", &cache_);
+  EXPECT_EQ(Verdict::kSignedAgent, Classify(*other, signer_a_, "ka").verdict);
+  std::unique_ptr<WebBotAuthService> own =
+      NewService("ka@A.TEST=BotA", &cache_);
+  WbaOutcome outcome = Classify(*own, signer_a_, "ka");
+  EXPECT_EQ(Verdict::kVerifiedBot, outcome.verdict);
+  EXPECT_EQ("BotA", outcome.bot_name);
+  // The thumbprint form also works qualified with the source.
+  std::unique_ptr<WebBotAuthService> thumb =
+      NewService(StrCat(signer_b_.Thumbprint(), "@b.test=BotB"), &cache_);
+  EXPECT_EQ(Verdict::kVerifiedBot,
+            Classify(*thumb, signer_b_, signer_b_.Thumbprint()).verdict);
+}
+
+TEST_F(WebBotAuthServiceFetchedTest, NothingWarmedOrNoCacheIsUnknown) {
+  std::unique_ptr<WebBotAuthService> cold = NewService("ka@a.test=A", &cache_);
+  EXPECT_EQ(Verdict::kUnknown, Classify(*cold, signer_a_, "ka").verdict);
+  Warm();
+  std::unique_ptr<WebBotAuthService> no_cache =
+      NewService("ka@a.test=A", nullptr);
+  EXPECT_EQ(Verdict::kUnknown, Classify(*no_cache, signer_a_, "ka").verdict);
+  // Keys expire on their own lifetime: the warmers' refresh keeps them.
+  timer_.SetTimeMs((kNow + 3601) * Timer::kSecondMs);
+  std::unique_ptr<WebBotAuthService> later = NewService("ka@a.test=A", &cache_);
+  WbaOutcome expired = Classify(*later, signer_a_, "ka");
+  EXPECT_EQ(Verdict::kUnknown, expired.verdict);
+  EXPECT_EQ("key-not-found", expired.reason);
 }
 
 // Record() is the one writer: the opt-in counter store always, the

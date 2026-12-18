@@ -22,6 +22,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
@@ -1233,21 +1234,30 @@ void pagespeed_child_init(apr_pool_t* pool, server_rec* server_list) {
   // Create PageSpeed context used by instaweb rewrite-driver.  This is
   // per-process, so we initialize all the server's context by iterating the
   // server lists in server->next.
-  bool need_init = true;
+  ApacheRewriteDriverFactory* factory = nullptr;
+  std::vector<ApacheServerContext*> contexts;
   for (server_rec* server = server_list; server != nullptr;
        server = server->next) {
     ApacheServerContext* server_context =
         InstawebContext::ServerContextFromServerRec(server);
     if (!server_context->global_config()->unplugged()) {
-      if (need_init) {
-        ApacheRewriteDriverFactory* factory =
-            apache_process_context.factory(server_list);
+      if (factory == nullptr) {
+        factory = apache_process_context.factory(server_list);
         factory->ChildInit();
-        need_init = false;
       }
       DCHECK(server_context != nullptr);
       DCHECK(server_context->initialized());
+      if (std::find(contexts.begin(), contexts.end(), server_context) ==
+          contexts.end()) {
+        contexts.push_back(server_context);
+      }
     }
+  }
+  // The Web Bot Auth key-directory warmers of this child, now that its
+  // caches exist: background threads of a serving process, never of the
+  // root process. They stop when `pool`, the child's, is destroyed.
+  if (factory != nullptr) {
+    ApacheWebBotAuthStartWarmers(factory, contexts, pool);
   }
 }
 
@@ -1547,17 +1557,19 @@ int pagespeed_post_config(apr_pool_t* pool, apr_pool_t* plog, apr_pool_t* ptemp,
 
   factory->RootInit();
 
-  // The opt-in Web Bot Auth counter, mapped here in the parent so every
-  // child shares it, and only when some server turns Web Bot Auth or its
-  // counter endpoint on. A parent running as root gives the file to the
-  // children's user, as it does the cache volumes.
+  // Web Bot Auth in the parent: the startup check of fetched key
+  // directories (the children fetch them, pagespeed_child_init), and the
+  // opt-in counter, mapped here so every child shares it, and only when some
+  // server turns Web Bot Auth or its counter endpoint on. A parent running
+  // as root gives the counter file to the children's user, as it does the
+  // cache volumes.
   {
     std::vector<const SystemRewriteOptions*> options;
     options.reserve(server_contexts.size());
     for (SystemServerContext* context : server_contexts) {
       options.push_back(context->global_system_rewrite_options());
     }
-    ApacheWebBotAuthWarnUnsupported(options, factory->message_handler());
+    ApacheWebBotAuthCheckKeyFetch(options, factory->message_handler());
     const GoogleString counter_path = ApacheWebBotAuthCounterPath(options);
     if (!counter_path.empty() &&
         ApacheWebBotAuthMapCounter(counter_path, factory->message_handler()) &&

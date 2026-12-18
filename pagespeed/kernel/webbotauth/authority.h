@@ -28,6 +28,21 @@ namespace webbotauth {
 // 0-65535 in digits, or a character outside RFC 3986 host syntax.
 bool NormalizeAuthority(StringPiece raw, GoogleString* out);
 
+// Splits a request target as sent. For an absolute-form target
+// ("scheme://authority" followed by the path, query or fragment, if any),
+// *authority is the authority with any user information dropped and
+// *wire_path is what follows it; the result is true. For any other form
+// (origin-form, asterisk-form, or a path that only looks like a scheme)
+// *authority is empty, *wire_path is the whole target and the result is
+// false. Both point into `target`.
+bool SplitRequestTarget(StringPiece target, StringPiece* authority,
+                        StringPiece* wire_path);
+
+// The authority a request named, as received: the authority of an
+// absolute-form `target` (see SplitRequestTarget), else `host`, the Host
+// header as sent, port included. Points into `target` or `host`.
+StringPiece RawRequestAuthority(StringPiece target, StringPiece host);
+
 }  // namespace webbotauth
 }  // namespace net_instaweb
 

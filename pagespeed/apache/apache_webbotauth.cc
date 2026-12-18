@@ -3,14 +3,29 @@
 
 #include "pagespeed/apache/apache_webbotauth.h"
 
+#include <unistd.h>
+
+#include <cstdint>
 #include <cstdlib>
 #include <new>
+#include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "net/instaweb/rewriter/public/rewrite_driver.h"
+#include "pagespeed/apache/apache_config.h"
+#include "pagespeed/apache/apache_rewrite_driver_factory.h"
+#include "pagespeed/apache/apache_server_context.h"
 #include "pagespeed/kernel/base/message_handler.h"
+#include "pagespeed/kernel/webbotauth/authority.h"
 #include "pagespeed/kernel/webbotauth/classifier.h"
+#include "pagespeed/kernel/webbotauth/key_directory_list.h"
+#include "pagespeed/kernel/webbotauth/key_directory_warmer.h"
 #include "pagespeed/kernel/webbotauth/webbotauth_counter_store.h"
+#include "pagespeed/system/key_directory_fetch.h"
+#include "pagespeed/system/key_directory_warmers.h"
+#include "pagespeed/system/system_caches.h"
 #include "pagespeed/system/system_rewrite_options.h"
 // httpd after the module's own headers (see apache_httpd_includes.h).
 #include "apr_pools.h"   // NOLINT
@@ -94,52 +109,6 @@ void ApacheWebBotAuthHeaderView::Collect(StringPiece name,
   });
 }
 
-namespace {
-
-// The scheme and authority of an absolute-form target ("scheme://authority"
-// up to the path, query or fragment), as [authority_begin, authority_end)
-// offsets. False for any other form.
-bool AbsoluteFormAuthority(StringPiece target, size_t* begin, size_t* end) {
-  if (target.empty() || target[0] == '/' || target[0] == '*') return false;
-  const size_t separator = target.find("://");
-  if (separator == StringPiece::npos || separator == 0) return false;
-  for (size_t i = 0; i < separator; ++i) {
-    const char c = target[i];
-    const bool scheme_char = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                             (c >= '0' && c <= '9') || c == '+' || c == '-' ||
-                             c == '.';
-    if (!scheme_char) return false;
-  }
-  *begin = separator + 3;
-  *end = target.find_first_of("/?#", *begin);
-  if (*end == StringPiece::npos) *end = target.size();
-  return true;
-}
-
-}  // namespace
-
-StringPiece ApacheWebBotAuthRawAuthority(StringPiece unparsed_uri,
-                                         const char* host) {
-  size_t begin = 0;
-  size_t end = 0;
-  if (AbsoluteFormAuthority(unparsed_uri, &begin, &end)) {
-    StringPiece authority = unparsed_uri.substr(begin, end - begin);
-    const size_t at = authority.rfind('@');
-    if (at != StringPiece::npos) authority.remove_prefix(at + 1);
-    return authority;
-  }
-  return host == nullptr ? StringPiece() : StringPiece(host);
-}
-
-StringPiece ApacheWebBotAuthWirePath(StringPiece unparsed_uri) {
-  size_t begin = 0;
-  size_t end = 0;
-  if (AbsoluteFormAuthority(unparsed_uri, &begin, &end)) {
-    return unparsed_uri.substr(end);
-  }
-  return unparsed_uri;
-}
-
 const webbotauth::WbaOutcome* ApacheWebBotAuthOutcome(const request_rec* r) {
   if (r == nullptr) return nullptr;
   const request_rec* client = ClientRequest(r);
@@ -165,11 +134,19 @@ void ApacheWebBotAuthClassify(request_rec* r,
     request.method = r->method == nullptr ? StringPiece() : r->method;
     const StringPiece target =
         r->unparsed_uri == nullptr ? StringPiece() : r->unparsed_uri;
-    request.authority = ApacheWebBotAuthRawAuthority(
-        target, r->headers_in == nullptr
-                    ? nullptr
-                    : apr_table_get(r->headers_in, "Host"));
-    request.wire_path = ApacheWebBotAuthWirePath(target);
+    // The authority as received, port included: httpd's r->hostname has
+    // lost the port.
+    const char* host = r->headers_in == nullptr
+                           ? nullptr
+                           : apr_table_get(r->headers_in, "Host");
+    StringPiece target_authority;
+    StringPiece wire_path;
+    if (webbotauth::SplitRequestTarget(target, &target_authority, &wire_path)) {
+      request.authority = target_authority;
+    } else if (host != nullptr) {
+      request.authority = host;
+    }
+    request.wire_path = wire_path;
     request.headers = &headers;
     void* memory = apr_palloc(r->pool, sizeof(webbotauth::WbaOutcome));
     if (memory == nullptr) return;
@@ -259,19 +236,109 @@ bool ApacheWebBotAuthCounterResponse(const request_rec* r,
       *registry, now_ms, headers, body);
 }
 
-void ApacheWebBotAuthWarnUnsupported(
+void ApacheWebBotAuthCheckKeyFetch(
     const std::vector<const SystemRewriteOptions*>& options,
     MessageHandler* handler) {
+  std::vector<GoogleString> lines;
   for (const SystemRewriteOptions* opt : options) {
     if (opt == nullptr || !opt->web_bot_auth() ||
-        opt->web_bot_auth_key_directory_url().empty()) {
+        opt->web_bot_auth_key_directory_url().empty() ||
+        opt->web_bot_auth_key_directory_allowlist().empty()) {
       continue;
     }
-    handler->Message(kWarning,
-                     "WebBotAuthKeyDirectoryUrl %s is not fetched on Apache "
-                     "yet; only WebBotAuthKeyDirectoryFile supplies keys",
-                     opt->web_bot_auth_key_directory_url().c_str());
+    CheckKeyDirectoryList("WebBotAuthKeyDirectoryUrl",
+                          opt->web_bot_auth_key_directory_url(),
+                          opt->web_bot_auth_directory_host(),
+                          opt->web_bot_auth_key_directory_allowlist(), &lines);
+    const KeyDirectoryFetchCheck check =
+        CheckKeyDirectoryFetch(opt->https_options(), opt->fetcher_proxy(),
+                               opt->ssl_cert_file(), opt->ssl_cert_directory());
+    for (GoogleString& line : check.StartupLines()) {
+      lines.push_back(std::move(line));
+    }
+    bool above_max = false;
+    const int64_t sec = webbotauth::KeyDirectoryWarmer::ParseRefreshSec(
+        opt->web_bot_auth_key_directory_refresh_sec(), &above_max);
+    if (above_max) {
+      lines.push_back(StrCat("WebBotAuthKeyDirectoryRefreshSec ",
+                             opt->web_bot_auth_key_directory_refresh_sec(),
+                             " is above the longest supported interval; "
+                             "using ",
+                             Integer64ToString(sec), " seconds"));
+    }
   }
+  // Servers that share a configuration would repeat the same line.
+  std::set<GoogleString> logged;
+  for (const GoogleString& line : lines) {
+    if (logged.insert(line).second) {
+      handler->Message(kWarning, "%s", line.c_str());
+    }
+  }
+}
+
+namespace {
+
+// This child process's warmers; null until the first starts.
+KeyDirectoryWarmers* g_key_directory_warmers = nullptr;
+
+apr_status_t StopKeyDirectoryWarmers(void* /*data*/) {
+  delete g_key_directory_warmers;
+  g_key_directory_warmers = nullptr;
+  return APR_SUCCESS;
+}
+
+}  // namespace
+
+void ApacheWebBotAuthStartWarmers(
+    ApacheRewriteDriverFactory* factory,
+    const std::vector<ApacheServerContext*>& contexts, apr_pool_t* child_pool) {
+  if (factory == nullptr || child_pool == nullptr) return;
+  for (ApacheServerContext* context : contexts) {
+    if (context == nullptr) continue;
+    ApacheConfig* opt = context->global_config();
+    if (opt == nullptr || opt->unplugged() || !opt->web_bot_auth() ||
+        opt->web_bot_auth_key_directory_url().empty() ||
+        opt->web_bot_auth_key_directory_allowlist().empty()) {
+      continue;
+    }
+    std::vector<webbotauth::KeyDirectoryEntry> directories;
+    GoogleString error;
+    if (!webbotauth::ParseKeyDirectoryList(
+            opt->web_bot_auth_key_directory_url(),
+            opt->web_bot_auth_directory_host(), &directories, &error)) {
+      continue;  // the parent logged it (ApacheWebBotAuthCheckKeyFetch)
+    }
+    KeyDirectoryWarmerSite site;
+    site.cache = context->metadata_cache();
+    // Children on this FileCachePath share one lease per directory.
+    site.lock_manager = factory->caches()->GetLockManager(opt);
+    site.statistics = context->statistics();
+    site.thread_system = context->thread_system();
+    site.timer = context->timer();
+    site.handler = factory->message_handler();
+    site.fetch_https = opt->https_options();
+    site.fetcher_proxy = opt->fetcher_proxy();
+    site.ssl_cert_file = opt->ssl_cert_file();
+    site.ssl_cert_dir = opt->ssl_cert_directory();
+    site.cache_path = opt->file_cache_path();
+    if (g_key_directory_warmers == nullptr) {
+      g_key_directory_warmers = new KeyDirectoryWarmers;
+      // Child exit destroys the child pool before the factory goes, so the
+      // warmers are joined while the caches they write into still exist.
+      apr_pool_cleanup_register(child_pool, nullptr, StopKeyDirectoryWarmers,
+                                apr_pool_cleanup_null);
+    }
+    // Spread the children's fetches over the first half minute.
+    g_key_directory_warmers->Start(
+        site, "wba", directories, opt->web_bot_auth_key_directory_allowlist(),
+        opt->web_bot_auth_key_directory_refresh_sec(),
+        static_cast<int64_t>(getpid()) % 30);
+  }
+}
+
+size_t ApacheWebBotAuthWarmerCount() {
+  return g_key_directory_warmers == nullptr ? 0
+                                            : g_key_directory_warmers->size();
 }
 
 bool ApacheWebBotAuthMapCounter(const GoogleString& path,

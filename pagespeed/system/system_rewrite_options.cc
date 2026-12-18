@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <vector>
 
 #include "base/logging.h"
 //#include "strings/stringpiece_utils.h"
@@ -29,6 +30,7 @@
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/thread_system.h"
 #include "pagespeed/kernel/base/timer.h"
+#include "pagespeed/kernel/webbotauth/key_directory_list.h"
 
 namespace net_instaweb {
 
@@ -474,20 +476,22 @@ void SystemRewriteOptions::AddProperties() {
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_directory_host_, "wbadh",
       kWebBotAuthDirectoryHost, kServerScope,
-      "The signer directory's host identity: the warm-fetch cache key, "
-      "paired with WebBotAuthKeyDirectoryUrl, and the name of that key "
-      "source in WebBotAuthVerifiedBots (keyid@host=name). Ignored by the "
-      "local-file static provider. Never request-derived. Default empty.",
+      "Overrides the name of a single fetched key directory: the "
+      "warm-fetch cache key and the name of that key source in "
+      "WebBotAuthVerifiedBots (keyid@host=name). Without it each directory "
+      "in WebBotAuthKeyDirectoryUrl is named by its URL's host. Valid only "
+      "with a single directory. Never request-derived. Default empty.",
       false);
   NotForSignature(system_properties_);
   AddSystemProperty("", &SystemRewriteOptions::web_bot_auth_verified_bots_,
                     "wbavb", kWebBotAuthVerifiedBots, kServerScope,
                     "Verified-bot registry: comma-separated keyid=name pairs. "
-                    "With both WebBotAuthKeyDirectoryFile and "
-                    "WebBotAuthKeyDirectoryUrl configured, a name is applied "
-                    "only when keyid is the key's JWK thumbprint or the entry "
-                    "names its key source: keyid@file=name or "
-                    "keyid@<WebBotAuthDirectoryHost>=name.",
+                    "With more than one key source configured (the "
+                    "WebBotAuthKeyDirectoryFile and each directory of "
+                    "WebBotAuthKeyDirectoryUrl), a name is applied only when "
+                    "keyid is the key's JWK thumbprint or the entry names its "
+                    "key source: keyid@file=name or keyid@<directory "
+                    "host>=name.",
                     false);
   NotForSignature(system_properties_);
   AddSystemProperty(
@@ -504,10 +508,12 @@ void SystemRewriteOptions::AddProperties() {
   AddSystemProperty(
       "", &SystemRewriteOptions::web_bot_auth_key_directory_url_, "wbakdu",
       kWebBotAuthKeyDirectoryUrl, kServerScope,
-      "HTTPS URL of the signer's JWKS directory, fetched off-request by a "
-      "background thread and cached; the request path reads cache-only and "
-      "never fetches. Requires WebBotAuthKeyDirectoryAllowlist and "
-      "WebBotAuthDirectoryHost. Default empty (no network fetch).",
+      "HTTPS URLs of signer JWKS directories, comma-separated; repeating "
+      "the directive adds to the list (at most 16, one per host). Each is "
+      "fetched off-request by a background thread and cached under its "
+      "host; the request path reads cache-only and never fetches. Requires "
+      "WebBotAuthKeyDirectoryAllowlist, which must list each URL's origin. "
+      "Default empty (no network fetch).",
       false);
   NotForSignature(system_properties_);
   AddSystemProperty(
@@ -595,6 +601,28 @@ SystemRewriteOptions::ParseAndSetOptionFromName1(StringPiece name,
     GoogleString warning;
     DeprecatedOptionMessage(name, &warning);
     handler->MessageS(kWarning, warning);
+  }
+  // WebBotAuthKeyDirectoryUrl takes a comma-separated list of URLs, and
+  // repeating it in one configuration block adds to that block's list. A
+  // block that sets it replaces the list it would inherit. The list is
+  // checked as a whole, so a bad entry is reported where it was written.
+  if (StringCaseEqual(name, kWebBotAuthKeyDirectoryUrl)) {
+    StringPiece added = arg;
+    TrimWhitespace(&added);
+    GoogleString urls(added.data(), added.size());
+    if (web_bot_auth_key_directory_url_.was_set() &&
+        !web_bot_auth_key_directory_url_.value().empty() && !urls.empty()) {
+      urls = StrCat(web_bot_auth_key_directory_url_.value(), ",", urls);
+    } else if (web_bot_auth_key_directory_url_.was_set() && urls.empty()) {
+      urls = web_bot_auth_key_directory_url_.value();
+    }
+    std::vector<webbotauth::KeyDirectoryEntry> directories;
+    GoogleString error;
+    if (!webbotauth::ParseKeyDirectoryList(urls, "", &directories, &error)) {
+      *msg = StrCat(kWebBotAuthKeyDirectoryUrl, " ", error);
+      return RewriteOptions::kOptionValueInvalid;
+    }
+    return RewriteOptions::ParseAndSetOptionFromName1(name, urls, msg, handler);
   }
   return RewriteOptions::ParseAndSetOptionFromName1(name, arg, msg, handler);
 }
