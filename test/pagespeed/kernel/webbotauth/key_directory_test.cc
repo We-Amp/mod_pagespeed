@@ -77,7 +77,7 @@ class CountingProvider : public KeyDirectoryProvider {
 // ---- ExtractAllEd25519Keys -------------------------------------------------
 
 TEST(ExtractAllEd25519KeysTest, EnumeratesEveryThumbprintThenEveryKid) {
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(4u, ExtractAllEd25519Keys(TwoKeyDoc(), &out));
   ASSERT_EQ(4u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -96,7 +96,7 @@ TEST(ExtractAllEd25519KeysTest, KidlessArrayEntryIsKeyedByThumbprint) {
              "\"},",  // no kid
              "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k2\",\"x\":\"",
              kX2, "\"}]}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(3u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(3u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -109,7 +109,7 @@ TEST(ExtractAllEd25519KeysTest, SingleJwkWithKidIsEnumerated) {
   GoogleString doc =
       StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"solo\",\"x\":\"",
              kX, "\"}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(2u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(2u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -121,14 +121,14 @@ TEST(ExtractAllEd25519KeysTest, SingleJwkWithKidIsEnumerated) {
 TEST(ExtractAllEd25519KeysTest, KidlessSingleJwkIsKeyedByThumbprintOnly) {
   GoogleString doc =
       StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX, "\"}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(1u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(1u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
 }
 
 TEST(ExtractAllEd25519KeysTest, MalformedAndEmptyYieldNothing) {
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(0u, ExtractAllEd25519Keys("not json", &out));
   EXPECT_EQ(0u, ExtractAllEd25519Keys("{\"keys\":[]}", &out));
   EXPECT_EQ(0u, ExtractAllEd25519Keys("", &out));

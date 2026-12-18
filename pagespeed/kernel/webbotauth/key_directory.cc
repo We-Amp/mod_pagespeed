@@ -161,7 +161,7 @@ int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
 
   std::vector<webbotauth::DirectoryKey> keys;
   webbotauth::ParseEd25519Keys(jwks_body, &keys);
-  std::vector<std::pair<GoogleString, GoogleString> > entries;
+  std::vector<std::pair<GoogleString, GoogleString>> entries;
   webbotauth::AppendKeyIdPairs(keys, &entries);
 
   for (const auto& entry : entries) {
