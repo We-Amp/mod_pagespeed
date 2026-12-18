@@ -375,6 +375,23 @@ test.describe("Overview verdict and tiles", () => {
     await expect(module).toHaveAttribute("data-source", "module");
     // The served share prints its base: optimized copies, by their original URL.
     await expect(page.getByTestId("tile-served").getByTestId("served-base")).toHaveText(/^[\d,]+ of [\d,]+ requests by their original URL$/);
+    // Above the fold: two saved totals, both since the web server started.
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const saved = page.getByTestId("overview-tiles").locator(".stat-tile").filter({ has: page.getByRole("heading", { name: /^Saved by/ }) });
+    await expect(saved).toHaveCount(2);
+    for (const tile of await saved.all()) {
+      await expect(tile).toContainText("since the web server started 1 d ago");
+      const box = (await tile.boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual(900);
+    }
+  });
+
+  test("too early: the served tile counts requests so far, and the line ends there", async ({ page }) => {
+    await open(page, "pagespeed_global_admin", steady({ stats_json: F.statsDelivered(5 * 60_000) }));
+    await expect(page.getByTestId("health-summary")).toContainText("Percentages show after 15 min.");
+    const share = page.getByTestId("tile-served").getByTestId("served-share");
+    await expect(share).toHaveText(/^of [\d,]+ requests of every type so far\s*$/);
+    await expect(page.getByTestId("tile-served").getByTestId("served-base")).toHaveCount(0);
   });
 
   test("in reading order: verdict, tiles, findings, one table by type, then Inspect a URL", async ({ page }) => {
@@ -396,12 +413,22 @@ test.describe("Overview verdict and tiles", () => {
     await expect(table.locator("caption")).toHaveText("Saved by the module, by type, since the web server started 1 d ago");
     await expect(table.locator("thead th")).toHaveText(["Type", "Original", "Sent", "Saved", "Smaller by"]);
     await expect(table.locator("tbody")).toContainText("75%");
-    // The findings count sits at the right of the sentence, on one line.
+    // The findings count sits at the strip's right edge, on one line. The sentence beside it keeps
+    // the reading measure: at 1440 px this one takes two lines.
+    await page.setViewportSize({ width: 1440, height: 900 });
     const findings = page.locator(".verdict-findings");
     expect(await findings.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe("nowrap");
-    const sentence = (await page.getByTestId("health-summary").boundingBox())!;
+    const edge = await page.getByTestId("health-strip").evaluate((el) => {
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return box.right - parseFloat(style.borderRightWidth) - parseFloat(style.paddingRight);
+    });
     const count = (await findings.boundingBox())!;
-    expect(Math.abs(count.x + count.width - (sentence.x + sentence.width))).toBeLessThanOrEqual(1);
+    expect(Math.abs(count.x + count.width - edge)).toBeLessThanOrEqual(1);
+    const lines = await page.locator(".verdict-text").evaluate(
+      (el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight),
+    );
+    expect(lines).toBeLessThan(2.5);
   });
 
   test("one reason holding savings back, under the findings, with a link to its fix", async ({ page }) => {
@@ -436,8 +463,8 @@ test.describe("Overview verdict and tiles", () => {
       "v1/daemon/health": F.NOT_CONFIGURED,
       "v1/daemon/stats": F.NOT_CONFIGURED,
     }));
-    await expect(page.getByTestId("health-summary")).toContainText(
-      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Nothing needs action",
+    await expect(page.getByTestId("health-summary")).toHaveText(
+      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Nothing needs action.",
     );
     await expect(page.getByTestId("overview-lead-figure")).toHaveText("12.3 MB");
     await expect(page.getByTestId("tile-cache")).toHaveCount(0);
@@ -463,8 +490,8 @@ test.describe("Overview verdict and tiles", () => {
   test("warm-up applies per source: a restarted optimizer does not hide the module's figure", async ({ page }) => {
     await open(page, "pagespeed_global_admin", steady({ "v1/daemon/stats": optimizerStarted(4 * 60_000) }));
     // The optimizer's own figure waits for its warm-up: the module's figure leads the sentence.
-    await expect(page.getByTestId("health-summary")).toContainText(
-      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Nothing needs action",
+    await expect(page.getByTestId("health-summary")).toHaveText(
+      "Working. 12.3 MB saved by rewriting since the web server started 1 d ago. Nothing needs action · 1 note.",
     );
     // No share is printed for the warming source, and no bare dash stands in for it.
     const savings = page.getByTestId("optimizer-savings");

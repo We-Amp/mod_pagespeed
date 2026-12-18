@@ -381,15 +381,15 @@
       class:health-strip-error={level === "error"}
       data-testid="health-strip"
     >
-      <p class="verdict" data-testid="health-summary">
-        <span class="verdict-text"><span
+      <div class="verdict" data-testid="health-summary">
+        <p class="verdict-text"><span
           class="status-dot"
           class:status-dot-ok={level === "ok"}
           class:status-dot-info={level === "info"}
           class:status-dot-warning={level === "warning"}
           class:status-dot-error={level === "error"}
           data-testid="health-dot"
-        ></span><strong class="verdict-word">{verdict.word}</strong>{verdict.text.slice(verdict.word.length)}</span
+        ></span><strong class="verdict-word">{verdict.word}</strong>{verdict.text.slice(verdict.word.length)}</p
         >{#if !serverDown && !findingsSaid}{" "}<span class="verdict-findings">{#if mark}<span
                 class="level-badge level-badge-{mark.level}"
                 data-testid="findings-mark">{mark.word}</span
@@ -398,7 +398,7 @@
                 >{:else}{findings.text}{/if}</span
             >.</span
           >{/if}
-      </p>
+      </div>
     </div>
     {#if sinceVisit}
       <p class="note since-visit" data-testid="since-last-visit" title={sinceVisit.iso}>{sinceVisit.text}</p>
@@ -577,7 +577,7 @@
           >
             <div data-testid="served-share" title={words.tooltip}>
               <p class="stat-tile-context">
-                {moduleBase.warming ? `of ${formatCount(cacheRate.total)} ${words.of} so far,` : `of ${words.of}`}
+                {moduleBase.warming ? `of ${formatCount(cacheRate.total)} ${words.of} so far` : `of ${words.of}`}
               </p>
               {#if !moduleBase.warming}
                 <p class="stat-tile-context" data-testid="served-base">{servedBaseText(cacheRate)}</p>
@@ -799,19 +799,20 @@
 <style>
 
   /* The verdict is one sentence at the reading size; its first word is the
-     state. The findings count sits at the right, on one line; on a narrow
-     screen it moves under the sentence whole. */
+     state. The row spans the strip, so the findings count sits at the strip's
+     right edge, on one line; the sentence keeps the reading measure. On a
+     narrow screen the count moves under the sentence whole. */
   .verdict {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     column-gap: var(--ps-space-md);
-    margin: 0;
   }
 
   .verdict-text {
     flex: 1 1 20rem;
     min-width: 0;
+    margin: 0;
   }
 
   .verdict-findings {
