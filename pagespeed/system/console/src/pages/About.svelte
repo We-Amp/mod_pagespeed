@@ -82,7 +82,7 @@
     <p>
       The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate
       service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the
-      optimizer cache.
+      optimizer's cache.
     </p>
   </section>
 

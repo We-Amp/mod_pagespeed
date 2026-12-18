@@ -41,7 +41,7 @@ export const DIAGNOSTICS_MESSAGES = 50;
 /**
  * The module counters the bundle lists: the ones a support reply asks for
  * first (traffic, the optimizer's serves and fall-throughs, fetches,
- * rewrites, the module cache).
+ * rewrites, the module's cache).
  */
 export const KEY_COUNTERS: readonly string[] = [
   "page_load_count",
@@ -58,7 +58,7 @@ export const KEY_COUNTERS: readonly string[] = [
   "cache_misses",
 ];
 
-/** At most this many lines of the module cache's own statistics. */
+/** At most this many lines of the statistics of the module's cache. */
 const CACHE_BACKEND_LINES = 20;
 /** One cache summary is cut at this many characters. */
 const CACHE_SUMMARY_CHARS = 300;

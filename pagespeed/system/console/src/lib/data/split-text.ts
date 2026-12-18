@@ -3,7 +3,7 @@
 
 /**
  * Every string the savings split shows, in one place. The split divides the
- * bytes saved by the optimizer cache into what compression saved and what
+ * bytes saved by the optimizer's cache into what compression saved and what
  * optimization saved; the notes are whole sentences that name both parts.
  */
 export const SPLIT_TEXT = {

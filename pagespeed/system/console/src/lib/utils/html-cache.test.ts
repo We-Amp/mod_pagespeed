@@ -230,7 +230,7 @@ describe("serve-variants", () => {
     expect(htmlCacheView(stats, "report-only", 1).servingUnavailableTotal).toBe(0);
   });
 
-  it("names the causes, including the optimizer cache and the module's AgentOptimize", () => {
+  it("names the causes, including the optimizer's cache and the module's AgentOptimize", () => {
     expect(HTML_CACHE_TEXT.degradedCauses).toEqual([
       "optimizer library below 1.15",
       "worker not in a markdown mode",

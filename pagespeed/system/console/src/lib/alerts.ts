@@ -395,7 +395,7 @@ function counterRise(cur: CounterSample, prev: CounterSample, name: string): num
 
 /**
  * CSS/JS/image fall-throughs over the last VOLUME_WINDOW_MS when nothing at
- * all was served from the optimizer cache in that time; 0 when something
+ * all was served from the optimizer's cache in that time; 0 when something
  * was served; undefined unless the optimizer answers, BOTH the optimizer and
  * the module process started at least WARMUP_MS ago (each side falls through
  * legitimately while it warms up), a sample at least VOLUME_WINDOW_MS old
@@ -466,12 +466,12 @@ export const ALERT_RULES: readonly AlertRule[] = [
         "optimized variant",
         "optimized variants",
       )} (${fmt(num(cur.daemonStats, "alternates.write_failures") ?? 0)} since it started).`,
-    fix: "Check the free disk space and the permissions of the optimizer cache directory.",
+    fix: "Check the free disk space and the permissions of the optimizer's cache directory.",
     doc: DOC_DIAGNOSE,
   },
   {
     id: "volume-not-opened",
-    label: "Optimizer cache not in use",
+    label: "Optimizer's cache not in use",
     severity: "error",
     kind: "rate",
     link: "#/logs?source=module&level=warning",
@@ -488,7 +488,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     message: (cur, _prev, history) => {
       if ((loggedGroups(cur, isGenerationRefusal) ?? []).length > 0) {
         return (
-          "The web server is not using the optimizer cache: the module logged that the module and optimizer " +
+          "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
           "packages use different cache layouts, so it opened nothing."
         );
       }
@@ -500,7 +500,7 @@ export const ALERT_RULES: readonly AlertRule[] = [
     // The module's own line, as logged, behind the written sentence.
     details: (cur) => (loggedGroups(cur, isGenerationRefusal) ?? []).slice(0, 1).map((g) => capText(g.template, 400)),
     // The path fix fits the counters; a logged refusal names the packages, and so does its fix.
-    fix: "Point the web server's DaemonVolumePath at the optimizer cache directory (--cache-dir) followed by /cache.",
+    fix: "Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     // The packaged default. Apache and nginx only: this cause is found while the
     // optimizer answers through the module, which the IIS module does not offer.
     snippets: {

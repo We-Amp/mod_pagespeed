@@ -13,11 +13,11 @@ export const TERMS = {
   rewriteTimeSavings: "Rewrite-time savings",
   /** What visitors received from the module's own rewriting: original bytes minus bytes sent, over the optimized responses sent. */
   savedByModule: "Saved by the module",
-  /** What visitors received from responses the module answered from the optimizer cache, counted by the module. */
-  savedByOptimizerCache: "Saved by the optimizer cache",
+  /** What visitors received from responses the module answered from the optimizer's cache, counted by the module. */
+  savedByOptimizerCache: "Saved by the optimizer's cache",
   /** The optimizer's own figure: transfer bytes saved on responses served from its cache, counted by the optimizer. */
   countedByOptimizer: "Counted by the optimizer",
-  /** The share of requests answered with an optimized copy from the optimizer cache. */
+  /** The share of requests answered with an optimized copy from the optimizer's cache. */
   servedOptimized: "Served optimized",
   /** The share of HTML cache lookups that found a page to serve, and only that share. */
   htmlCacheHitRate: "HTML cache hit rate",
@@ -26,7 +26,7 @@ export const TERMS = {
   /** The whole-server console's control that narrows pages to one host (`lens=` in the address). */
   hostFilter: "Host filter",
   /** Where the optimizer keeps its optimized copies. */
-  optimizerCache: "optimizer cache",
+  optimizerCache: "the optimizer's cache",
   /** The optimizer's list of the URLs it holds copies for. */
   urlIndex: "URL index",
   /** The state of a figure whose window is younger than WARMUP_MS. */
@@ -61,7 +61,7 @@ export const COLUMNS = {
 /** What each savings figure counts, in one sentence or two. */
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",
-  savedByOptimizerCache: "Bytes not sent because the response came from the optimizer cache. Counted on every response.",
+  savedByOptimizerCache: "Bytes not sent because the response came from the optimizer's cache. Counted on every response.",
 } as const;
 
 /**

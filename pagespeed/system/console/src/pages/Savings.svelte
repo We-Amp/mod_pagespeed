@@ -293,10 +293,10 @@
   const NOTHING_SENT: Record<DeliveredFamilyKey, string> = {
     module:
       "No optimized image, stylesheet or script sent yet. These counters start again from zero when the web server restarts or reloads, and grow with the first optimized responses sent.",
-    "optimizer-cache": "Nothing sent from the optimizer cache yet.",
+    "optimizer-cache": "Nothing sent from the optimizer's cache yet.",
   };
   // Without an optimizer nothing is ever answered from its cache: "yet" would promise something.
-  const NO_OPTIMIZER = "No optimizer is connected to this server, so nothing is answered from an optimizer cache and this stays empty.";
+  const NO_OPTIMIZER = "No optimizer is configured on this server, so nothing is answered from the optimizer's cache and this stays empty.";
   let nothingSent = $derived<Record<DeliveredFamilyKey, string>>({
     ...NOTHING_SENT,
     "optimizer-cache":
@@ -574,7 +574,7 @@
             <div class="onboarding" data-testid="savings-empty">
               <p class="onboarding-title">No traffic yet.</p>
               <p>Once this web server serves pages, this page shows what the module's
-                rewriting and the optimizer cache save.</p>
+                rewriting and the optimizer's cache save.</p>
             </div>
           {/if}
         {:else if moduleError}
@@ -824,7 +824,7 @@
             {availability.word}. {availability.detail}
           </p>
         {/if}
-        <p class="more"><a href="#/optimizer?section=cache">Optimizer cache</a></p>
+        <p class="more"><a href="#/optimizer?section=cache">The optimizer's cache</a></p>
       </section>
 
       <!-- Last in the document, so the totals come before their breakdown;

@@ -458,31 +458,31 @@ export const STAT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ipro_daemon_fallthrough:
     "In-place requests the optimizer declined (nothing cached, or only a stale variant) or could not be asked because this process had no usable handle on its cache volume; the ordinary path serves them.",
   ipro_daemon_served_css:
-    "In-place CSS requests served from the optimizer cache since the web server started.",
+    "In-place CSS requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_js:
-    "In-place JavaScript requests served from the optimizer cache since the web server started.",
+    "In-place JavaScript requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_image:
-    "In-place image requests served from the optimizer cache since the web server started.",
+    "In-place image requests served from the optimizer's cache since the web server started.",
   ipro_daemon_served_image_original_bytes:
-    "Bytes of the originals behind the optimized images served from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized images served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_image_optimized_bytes:
-    "Bytes of the optimized images served from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
+    "Bytes of the optimized images served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_css_original_bytes:
-    "Bytes of the originals behind the optimized stylesheets served from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized stylesheets served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_css_optimized_bytes:
-    "Bytes of the optimized stylesheets served from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
+    "Bytes of the optimized stylesheets served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_js_original_bytes:
-    "Bytes of the originals behind the optimized scripts served from the optimizer cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
+    "Bytes of the originals behind the optimized scripts served from the optimizer's cache, per response sent. For a stored compressed copy: the original's approximate size in that compression. HEAD and range requests and 304 responses are not counted.",
   ipro_daemon_served_js_optimized_bytes:
-    "Bytes of the optimized scripts served from the optimizer cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
+    "Bytes of the optimized scripts served from the optimizer's cache, as sent, per response sent. Subtract it from the original bytes for the saving in delivery, which can be negative. Counted apart from what the module optimized itself.",
   ipro_daemon_served_other:
-    "In-place requests of other optimizable types served from the optimizer cache since the web server started.",
+    "In-place requests of other optimizable types served from the optimizer's cache since the web server started.",
   ipro_daemon_fallthrough_css:
-    "CSS requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "CSS requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_js:
-    "JavaScript requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "JavaScript requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   ipro_daemon_fallthrough_image:
-    "Image requests the optimizer cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
+    "Image requests the optimizer's cache declined; counted per class once the origin response names the type, so a decline whose type is never learned stays only in the total.",
   process_start_ms:
     "When the module's shared statistics started counting, in milliseconds since the epoch: the window every module-side number on the console covers.",
   daemon_html_latency_since_ms:

@@ -265,13 +265,14 @@ function says(pattern: RegExp, skip: readonly string[] = []): string[] {
 const RETIRED: readonly { use: string; banned: readonly RegExp[] }[] = [
   { use: "the module", banned: [/\bPageSpeed\b/, /\bthis server's (figure|optimized)\b/] },
   { use: "the web server", banned: [/\bthe server process\b/i] },
-  { use: "optimizer cache", banned: [/\boptimizer's cache\b/i] },
+  { use: TERMS.optimizerCache, banned: [/\b(optimizer|module) cache\b/i] },
+  { use: "No optimizer is configured", banned: [/no optimizer is connected/i] },
   { use: "URL index", banned: [/\bcached-URL index\b/i, /\bURL list\b/] },
   {
     use: TERMS.savedByModule,
     banned: [/Saved by this server/i, /Saved in delivery/i, /Delivered savings/i, /Optimized by this server/i],
   },
-  { use: TERMS.savedByOptimizerCache, banned: [/Optimizer cache serves/i, /Answered from the optimizer cache/i, /Saved by the optimizer's cache/i] },
+  { use: TERMS.savedByOptimizerCache, banned: [/Optimizer cache serves/i, /Answered from the optimizer cache/i, /Saved by the optimizer cache/i] },
   { use: TERMS.rewriteTimeSavings, banned: [/Saved at rewrite time/i] },
   { use: TERMS.servedOptimized, banned: [/Optimized and served/i] },
   { use: UNUSABLE_RESOURCES, banned: [/Resources not usable for optimization/i] },
@@ -340,7 +341,7 @@ describe("the console's vocabulary", () => {
   }
 
   it("lists the retired names it holds", () => {
-    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(50);
+    expect(RETIRED.flatMap((r) => r.banned)).toHaveLength(51);
   });
 
   it("calls the optimizer by one name", () => {
@@ -368,7 +369,7 @@ describe("the console's vocabulary", () => {
   it("names each savings figure one way, spelled out in the glossary only", () => {
     expect(TERMS.rewriteTimeSavings).toBe("Rewrite-time savings");
     expect(TERMS.savedByModule).toBe("Saved by the module");
-    expect(TERMS.savedByOptimizerCache).toBe("Saved by the optimizer cache");
+    expect(TERMS.savedByOptimizerCache).toBe("Saved by the optimizer's cache");
     expect(TERMS.countedByOptimizer).toBe("Counted by the optimizer");
     for (const term of [TERMS.rewriteTimeSavings, TERMS.savedByModule, TERMS.savedByOptimizerCache, TERMS.countedByOptimizer]) {
       expect(uses(new RegExp(term)), term).toEqual([`lib/data/terms.ts: ${term}`]);
@@ -378,7 +379,7 @@ describe("the console's vocabulary", () => {
     }
     for (const retired of [
       /saved on served responses/i,
-      /saved on optimizer cache serves/i,
+      /saved on serves from the optimizer's cache/i,
       /saved on responses served/i,
       /optimizer cache savings/i,
       /optimizer serve savings/i,

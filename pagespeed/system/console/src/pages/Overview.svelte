@@ -237,7 +237,7 @@
   let serveSavings = $derived(daemonServeSavings(daemonView?.daemonStats ?? null));
   // What the optimizer's figure leads with: optimization where it splits its savings.
   let serveLead = $derived(leadSavings(serveSavings));
-  // A per-host console: what the optimizer cache served for this site (its per-host figures).
+  // A per-host console: what the optimizer's cache served for this site (its per-host figures).
   let siteServes = $derived.by(() => {
     if (scope.isGlobal || daemonView?.daemon !== "ok") return null;
     const view = hostSavingsView(daemonView.daemonStats?.serve_savings_by_host);
@@ -416,7 +416,7 @@
       {/if}
     {/snippet}
 
-    <!-- What the module counted as served from the optimizer cache, with its share. -->
+    <!-- What the module counted as served from the optimizer's cache, with its share. -->
     {#snippet servedShare(hero: boolean)}
       {#if summary}
         <div data-testid="module-served">
@@ -486,7 +486,7 @@
         <section class="card stat-tile" data-testid="tile-rewriting" aria-labelledby="tile-rewriting-label">
           {#if summary.delivered !== null}
             <!-- What visitors received from this server's own rewriting: the sizes of the optimized responses sent,
-                 from the cache as well. Responses answered from the optimizer cache are not in it. -->
+                 from the cache as well. Responses answered from the optimizer's cache are not in it. -->
             <h2 class="stat-tile-label" id="tile-rewriting-label">{TERMS.savedByModule}</h2>
             <div data-testid="module-bytes-saved">
               <p class="stat-tile-value" data-testid={optimizerLeads ? undefined : "overview-lead-figure"}>
@@ -529,7 +529,7 @@
               {@render optimizerSavings(true)}
               <p class="stat-tile-context" data-testid="savings-relation">{SAVINGS_RELATION}</p>
             {:else if siteServes !== null}
-              <!-- A per-host console: what the optimizer cache saved for this site. Its
+              <!-- A per-host console: what the optimizer's cache saved for this site. Its
                    per-host figures do not split compression out, so the label says so. -->
               <h2 class="stat-tile-label" id="tile-cache-label">{TERMS.countedByOptimizer}</h2>
               <div data-testid="site-optimizer-savings">

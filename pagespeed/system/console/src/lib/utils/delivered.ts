@@ -9,7 +9,7 @@
  * - "module": responses this server optimized itself
  *   (`image_served_*_bytes`, `css_served_*_bytes`, `javascript_served_*_bytes`),
  *   in sizes before compression;
- * - "optimizer-cache": responses answered from the optimizer cache
+ * - "optimizer-cache": responses answered from the optimizer's cache
  *   (`ipro_daemon_served_{image,css,js}_*_bytes`), which are sizes after
  *   compression where a stored compressed copy was sent.
  *
@@ -176,7 +176,7 @@ function familyOf(def: DeliveredFamilyDef, vars: unknown): DeliveredFamily {
   };
 }
 
-/** The two families, in page order: this server's own, then the optimizer cache's. */
+/** The two families, in page order: this server's own, then the family of the optimizer's cache. */
 export function deliveredFamilies(vars: unknown): DeliveredFamily[] {
   return DELIVERED_FAMILIES.map((def) => familyOf(def, vars));
 }

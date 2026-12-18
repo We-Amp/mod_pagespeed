@@ -273,7 +273,7 @@ test("shows the served share on the optimizer card with the excluded rest", asyn
     "requests not optimizable or not recorded",
   );
   // The module card no longer owns the rate.
-  await expect(page.getByTestId("savings-module-card")).not.toContainText("Optimizer cache hit rate");
+  await expect(page.getByTestId("savings-module-card")).not.toContainText(/hit rate/i);
   await expect(page.getByTestId("savings-module-card").getByTestId("savings-hit-rate")).toHaveCount(0);
 });
 
@@ -995,16 +995,16 @@ test("delivered savings: per type, original, sent and how much smaller, for this
   );
 });
 
-test("delivered savings: the optimizer cache's responses are a family of their own, with their own basis", async ({ page }) => {
+test("delivered savings: responses from the optimizer's cache are a family of their own, with their own basis", async ({ page }) => {
   await mockAdmin(page, "pagespeed_global_admin", DELIVERED);
   await openConsole(page, "pagespeed_global_admin", "#/savings");
 
   const cache = page.getByTestId("savings-delivered-optimizer-cache");
-  await expect(cache.getByRole("heading")).toHaveText("Saved by the optimizer cache");
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-definition")).toContainText("came from the optimizer cache");
+  await expect(cache.getByRole("heading")).toHaveText("Saved by the optimizer's cache");
+  await expect(page.getByTestId("savings-delivered-optimizer-cache-definition")).toContainText("came from the optimizer's cache");
   await expect(page.getByTestId("savings-delivered-optimizer-cache-total")).toContainText("4.08 MB");
   await expect(page.getByTestId("savings-delivered-optimizer-cache-total")).toContainText("64% smaller · 6.39 MB → 2.31 MB");
-  const table = page.getByRole("table", { name: "Saved by the optimizer cache, by type" });
+  const table = page.getByRole("table", { name: "Saved by the optimizer's cache, by type" });
   await expect(table.getByRole("row", { name: /Images/ }).getByRole("cell")).toHaveText(["6.00 MB", "1.98 MB", "4.02 MB", "67% smaller"]);
   // A type with nothing sent is said in words: no zeros, no percentage.
   await expect(table.getByRole("row", { name: /JavaScript/ }).getByRole("cell")).toHaveText(["—", "—", "—", "none sent yet"]);
@@ -1051,7 +1051,7 @@ test("right after a restart: empty counters read as nothing sent yet, never as 0
   const card = page.getByTestId("savings-delivered-card");
   await expect(page.getByTestId("savings-delivered-module-empty")).toContainText("No optimized image, stylesheet or script sent yet.");
   await expect(page.getByTestId("savings-delivered-module-empty")).toContainText("start again from zero when the web server restarts or reloads");
-  await expect(page.getByTestId("savings-delivered-optimizer-cache-empty")).toHaveText("Nothing sent from the optimizer cache yet.");
+  await expect(page.getByTestId("savings-delivered-optimizer-cache-empty")).toHaveText("Nothing sent from the optimizer's cache yet.");
   await expect(card.getByRole("table")).toHaveCount(0);
   await expect(page.getByTestId("savings-delivered-module-total")).toHaveCount(0);
   await expect(card).not.toContainText("%");
@@ -1127,7 +1127,7 @@ test("with a statistics log: the figures over the history it holds, across a res
     "Saved by the module: CSS 25% smaller (488 KB → 366 KB) · Images 75% smaller (3.05 MB → 781 KB)",
   );
   await expect(page.getByTestId("savings-delivered-window-optimizer-cache")).toHaveText(
-    "Saved by the optimizer cache: Images 67% smaller (586 KB → 195 KB)",
+    "Saved by the optimizer's cache: Images 67% smaller (586 KB → 195 KB)",
   );
   await expect(page.getByTestId("savings-delivered-no-log")).toHaveCount(0);
 });
@@ -1171,7 +1171,7 @@ test("a busy history read is no answer yet: no failure line, and the next poll r
 /**
  * A log whose history covers the types counted since the restart (as a log
  * that runs through the restart does): JavaScript for this server, CSS for
- * the optimizer cache, on top of graphsDeliveredHistory's.
+ * the optimizer's cache, on top of graphsDeliveredHistory's.
  */
 const historyOfTheSameTypes = (): Reply => {
   const reply = F.graphsDeliveredHistory();
@@ -1329,7 +1329,7 @@ test("no optimizer connected: the optimizer-cache family says it stays empty, no
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const empty = page.getByTestId("savings-delivered-optimizer-cache-empty");
   await expect(empty).toHaveText(
-    "No optimizer is connected to this server, so nothing is answered from an optimizer cache and this stays empty.",
+    "No optimizer is configured on this server, so nothing is answered from the optimizer's cache and this stays empty.",
   );
   await expect(empty).not.toContainText("yet");
   // The server's own family is unaffected.

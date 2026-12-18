@@ -338,7 +338,7 @@ export function unusableResourcesText(
 
 export type ServeSavings = ServeSavingsTotal;
 
-/** Bytes saved on the responses served from the optimizer cache, over all classes. */
+/** Bytes saved on the responses served from the optimizer's cache, over all classes. */
 export function daemonServeSavings(stats: DaemonStatsResponse | null): ServeSavings | null {
   return serveSavingsView(stats?.serve_savings)?.total ?? null;
 }
@@ -650,12 +650,12 @@ function sampleVerdict(
     const restarted = optimizer.warming && optimizer.ago !== null ? `, restarted ${optimizer.ago}` : "";
     return ` Optimizer (whole server): ${state}${restarted}.`;
   };
-  // A per-host console names what the optimizer cache saved for this site,
+  // A per-host console names what the optimizer's cache saved for this site,
   // labelled as including compression: its per-host figures are not split.
   const siteServes = (): string => {
     const s = input.optimizer.site;
     if (input.wholeServer || !answers || s === null || s === undefined || s.hits <= 0 || s.saved <= 0) return "";
-    return ` The optimizer cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
+    return ` The optimizer's cache saved ${formatBytes(s.saved)} more on ${formatCount(s.hits)} ${s.hits === 1 ? "response" : "responses"} for ${s.host} ${optimizerSince} (transfer bytes, compression included).`;
   };
   const optimizerNote = (): string => {
     if (!input.wholeServer) return `${siteServes()}${optimizerState()}`;
@@ -725,25 +725,25 @@ function sampleVerdict(
   return working(`${served}${webServer}`);
 }
 
-/** The share of requests the optimizer cache answered, below which the tile says how to read it. */
+/** The share of requests the optimizer's cache answered, below which the tile says how to read it. */
 export const LOW_SERVE_SHARE_PERCENT = 10;
 
 /**
- * How to read a low share of serves from the optimizer cache, once the
+ * How to read a low share of serves from the optimizer's cache, once the
  * counters are past their warm-up; null when the share needs no comment or
  * is not known. Over all in-place requests a low share is ordinary (pages
- * are requests too, and the optimizer cache answers CSS, JavaScript and
+ * are requests too, and the optimizer's cache answers CSS, JavaScript and
  * images); over the cacheable requests alone it is worth a look.
  */
 export function serveShareJudgement(rate: OptimizedCopyHitRate | null, warming: boolean): string | null {
   if (rate === null || rate.percent === null || warming || rate.percent >= LOW_SERVE_SHARE_PERCENT) return null;
   return rate.mode === "all-in-place"
-    ? "Normal when most requests are pages: the optimizer cache answers CSS, JavaScript and images."
+    ? "Normal when most requests are pages: the optimizer's cache answers CSS, JavaScript and images."
     : "A low share for CSS, JavaScript and images; Savings shows what was not served from the cache.";
 }
 
 /**
- * Why the module's count of serves from the optimizer cache is higher
+ * Why the module's count of serves from the optimizer's cache is higher
  * than the optimizer's own (the verdict's): the module also counts its
  * answers to conditional requests, and serves whose saving is not known.
  */
@@ -752,7 +752,7 @@ export const SERVED_COUNTS_RELATION =
 
 /** The one line that relates the two savings figures, which are never added up. */
 export const SAVINGS_RELATION =
-  "Separate from the module's figure: these are responses served from the optimizer cache.";
+  "Separate from the module's figure: these are responses served from the optimizer's cache.";
 
 /** The colour of the strip's rule and dot: "neutral" has none. */
 export type VerdictLevel = "ok" | "info" | "warning" | "error" | "neutral";

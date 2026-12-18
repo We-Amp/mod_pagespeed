@@ -9,7 +9,7 @@
  *   *_total_original_bytes counter families (bytes the module's filters
  *   saved while rewriting responses).
  * - Counted by the optimizer: the daemon's serve_savings block (bytes saved
- *   on responses served from the optimizer cache).
+ *   on responses served from the optimizer's cache).
  *
  * Both endpoints are untrusted: every counter is read through num(), byte
  * counts are clamped to >= 0, and percentages are rounded and clamped to
@@ -158,7 +158,7 @@ export function moduleSavedRaw(vars: Record<string, unknown>): number {
 }
 
 /**
- * Bytes saved on optimizer cache serves, summed over the served classes
+ * Bytes saved on serves from the optimizer's cache, summed over the served classes
  * without clamping: a negative result is a net regression. Null when no
  * class has served (or the block is unusable) -- "no data", not "zero".
  */
@@ -179,7 +179,7 @@ export interface OptimizedCopyHitRate {
 }
 
 /** The share of optimizable in-place requests (CSS, JavaScript, images)
- * served from the optimizer cache — the question "is the optimizer
+ * served from the optimizer's cache — the question "is the optimizer
  * working?" actually asks. Falls back to the all-requests rate, labelled as
  * such, when the per-class counters are absent (an older module).
  *
@@ -232,13 +232,13 @@ export function servedOptimizedText(mode: OptimizedCopyHitRate["mode"]): ServedO
     ? {
         of: "requests for CSS, JavaScript and images",
         tooltip:
-          "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer cache. " +
+          "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer's cache. " +
           "Conditional and HEAD requests count as served.",
       }
     : {
         of: "requests of every type",
         tooltip:
-          "Requests answered with an optimized copy from the optimizer cache, as a share of every request the module " +
+          "Requests answered with an optimized copy from the optimizer's cache, as a share of every request the module " +
           "looked up there, pages included. This module version does not count CSS, JavaScript and images separately.",
       };
 }

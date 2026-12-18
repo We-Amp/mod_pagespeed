@@ -78,7 +78,7 @@ test.describe("Overview findings", () => {
     expect(errors).toEqual([]);
   });
 
-  test("the optimizer cache not in use is an error and ranks first", async ({ page }) => {
+  test("the optimizer's cache not in use is an error and ranks first", async ({ page }) => {
     await open(page, { message_history: F.messageGroups([aclRow(), volumeRow()]) });
     const findings = page.getByTestId("alerts").locator('[data-testid^="alert-"]');
     // The recent refusal is this finding's evidence, not a warning listed a second time.
@@ -127,7 +127,7 @@ test.describe("Overview findings", () => {
     expect(folded.outside).not.toContain("Slow origin response");
     const cache = page.getByTestId("alert-volume-not-opened");
     await expect(cache.locator(".alert-message")).toHaveText(
-      "The web server is not using the optimizer cache: the module logged that the module and optimizer " +
+      "The web server is not using the optimizer's cache: the module logged that the module and optimizer " +
         "packages use different cache layouts, so it opened nothing.",
     );
     // The line itself is one activation away, by pointer or keyboard.
@@ -357,7 +357,7 @@ test.describe("Overview findings", () => {
     await page.setViewportSize(PHONE);
     await open(page, { message_history: F.messageGroups([aclRow(), volumeRow()]) });
     await expect(page.getByTestId("alert-volume-not-opened")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Acknowledge Optimizer cache not in use" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Acknowledge Optimizer's cache not in use" })).toBeVisible();
     expect(
       await page.evaluate(() => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1),
     ).toBe(true);
@@ -477,7 +477,7 @@ test.describe("Overview findings: a setting to paste", () => {
     const volume = page.getByTestId("alert-volume-not-opened");
     const finding = page.getByTestId("alert-admin-exposed");
     await expect(volume.getByTestId("finding-fix")).toHaveText(
-      "Fix: Point the web server's DaemonVolumePath at the optimizer cache directory (--cache-dir) followed by /cache.",
+      "Fix: Point the web server's DaemonVolumePath at the optimizer's cache directory (--cache-dir) followed by /cache.",
     );
     await expect(volume.getByRole("tab")).toHaveText(["Apache", "nginx"]);
     await expect(volume.getByTestId("snippet-code")).toHaveText(APACHE_VOLUME);

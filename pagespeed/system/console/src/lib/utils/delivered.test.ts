@@ -55,9 +55,9 @@ describe("deliveredFamilies", () => {
     expect(sizesText(module.total)).toBe("4.96 MB → 1.67 MB");
   });
 
-  it("keeps the optimizer cache's responses in a family of their own, never added to the first", () => {
+  it("keeps responses from the optimizer's cache in a family of their own, never added to the first", () => {
     const [module, cache] = deliveredFamilies({ ...MODULE, ...OPTIMIZER_CACHE });
-    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Saved by the optimizer cache", reported: true });
+    expect(cache).toMatchObject({ key: "optimizer-cache", label: "Saved by the optimizer's cache", reported: true });
     expect(cache.total).toMatchObject({ original: 950_000, sent: 340_000, saved: 610_000 });
     // Neither total holds the other's bytes.
     expect(module.total.original + cache.total.original).toBe(6_150_000);

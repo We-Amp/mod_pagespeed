@@ -116,7 +116,7 @@ describe("moduleSavedRaw", () => {
 });
 
 describe("cacheHitRate", () => {
-  it("is the share of in-place requests served from the optimizer cache", () => {
+  it("is the share of in-place requests served from the optimizer's cache", () => {
     const rate = cacheHitRate(GLOBAL);
     expect(rate.served).toBe(3122);
     expect(rate.total).toBe(12006);

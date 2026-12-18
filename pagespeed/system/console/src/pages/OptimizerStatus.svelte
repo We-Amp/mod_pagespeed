@@ -330,7 +330,7 @@
   <section class="daemon-section" id="optimizer-cache" aria-labelledby="optimizer-cache-heading">
     <h2 class="section-title" id="optimizer-cache-heading" data-page-focus={section === "cache" ? "" : undefined}>Cache</h2>
     {#if poll.loading}
-      <p class="loading">Loading the optimizer cache statistics…</p>
+      <p class="loading">Loading the statistics of the optimizer's cache…</p>
     {:else if view.stats}
       <div class="info-grid card">
         <div class="info-item">
@@ -346,7 +346,7 @@
       <h3 class="card-title" id="serve-savings-heading">{TERMS.countedByOptimizer}</h3>
       <p class="note" data-testid="serve-savings-source">
         The optimizer's own tally. The module adds to it each time it serves an
-        optimized response from the optimizer cache. {SAVINGS_QUALIFIER}
+        optimized response from the optimizer's cache. {SAVINGS_QUALIFIER}
       </p>
       {#if savings === null}
         <p class="muted" data-testid="serve-savings-absent">This optimizer version does not report what its cache saved.</p>
@@ -419,11 +419,11 @@
           {/if}
         {:else}
           <p class="muted" data-testid="serve-savings-none">
-            No optimized responses have been served from the optimizer cache yet.
+            No optimized responses have been served from the optimizer's cache yet.
           </p>
         {/if}
         {#if savings.notServed.length > 0}
-          <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer cache on this server so far: {savings.notServed.join(", ")}.</p>
+          <p class="note" data-testid="serve-savings-not-served">Not served from the optimizer's cache on this server so far: {savings.notServed.join(", ")}.</p>
         {/if}
         <details class="raw" data-testid="serve-savings-raw">
           <summary>Raw counters</summary>

@@ -265,7 +265,7 @@ test.describe("Overview verdict and tiles", () => {
     );
     // The two figures are related in words, never added up.
     await expect(page.getByTestId("savings-relation")).toHaveText(
-      "Separate from the module's figure: these are responses served from the optimizer cache.",
+      "Separate from the module's figure: these are responses served from the optimizer's cache.",
     );
     await expect(page.getByTestId("tile-rewriting").getByTestId("module-bytes-saved")).toContainText("12.3 MB");
     const main = await page.locator("main").innerText();
@@ -323,10 +323,10 @@ test.describe("Overview verdict and tiles", () => {
     await expect(card).toHaveClass(/card-muted/);
     await expect(card.getByTestId("optimizer-savings")).toContainText("673 KB");
     await expect(card.getByTestId("optimizer-scope-note")).toContainText("The optimizer serves all hosts, so these are whole-server figures.");
-    // This site's own count of serves from the optimizer cache is a tile, with how to read a low share.
+    // This site's own count of serves from the optimizer's cache is a tile, with how to read a low share.
     await expect(page.getByTestId("tile-cache").getByTestId("module-served")).toContainText("of 1,651 requests of every type");
     await expect(page.getByTestId("serve-share-judgement")).toHaveText(
-      "Normal when most requests are pages: the optimizer cache answers CSS, JavaScript and images.",
+      "Normal when most requests are pages: the optimizer's cache answers CSS, JavaScript and images.",
     );
     await expect(page.getByTestId("tile-optimizer").locator(".scope-chip")).toHaveText("whole server");
   });
@@ -590,7 +590,7 @@ test.describe("Overview time bases and scope", () => {
     await expect(served).not.toContainText(/cacheable|in-place|HEAD/);
     await expect(served.locator("[title]")).toHaveAttribute(
       "title",
-      "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer cache. " +
+      "Requests for CSS, JavaScript and images that were answered with an optimized copy from the optimizer's cache. " +
         "Conditional and HEAD requests count as served.",
     );
     await expect(served.getByRole("link")).toHaveCount(0);
@@ -1020,7 +1020,7 @@ test("a private console shows no public intro", async ({ page }) => {
   await expect(page.getByTestId("public-intro")).toHaveCount(0);
 });
 
-test("a per-site console shows what the optimizer cache saved for its site, labelled as including compression", async ({ page }) => {
+test("a per-site console shows what the optimizer's cache saved for its site, labelled as including compression", async ({ page }) => {
   const daemon = F.OPT_STATS_PAGE.body as Record<string, unknown>;
   const byHost = daemon.serve_savings_by_host as Record<string, unknown>;
   await mockAdmin(page, "pagespeed_admin", {
@@ -1033,7 +1033,7 @@ test("a per-site console shows what the optimizer cache saved for its site, labe
   await expect(site).toContainText("2 responses for static.example.com, compression included");
   await expect(page.getByTestId("tile-cache").getByRole("heading")).toHaveText("Counted by the optimizer");
   await expect(page.getByTestId("health-summary")).toContainText(
-    "The optimizer cache saved 391 KB more on 2 responses for static.example.com",
+    "The optimizer's cache saved 391 KB more on 2 responses for static.example.com",
   );
 });
 
