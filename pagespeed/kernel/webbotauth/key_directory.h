@@ -16,8 +16,11 @@
 #ifndef PAGESPEED_KERNEL_WEBBOTAUTH_KEY_DIRECTORY_H_
 #define PAGESPEED_KERNEL_WEBBOTAUTH_KEY_DIRECTORY_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <utility>
 #include <vector>
@@ -138,10 +141,36 @@ bool DeserializeCacheEntry(StringPiece blob, KeyLookupResult::Status* status,
 // If `written_kids` is non-null it is filled with the set of keyids (kids and
 // thumbprints) written, so a caller (the warmer) can prune keyids that have
 // vanished from the directory since the previous refresh.
+// When it writes any key it also writes the directory's manifest (every
+// keyid with its key and their common expiry, under
+// KeyDirectoryManifestCacheKey), which replaces the previous one; a
+// KeyDirectoryIndex reads it. A document whose key set is explicitly empty
+// ({"keys":[]}) writes an empty manifest, so the index drops the
+// directory's keys; a document that does not parse leaves the manifest as
+// it was.
 int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
                           StringPiece host, StringPiece jwks_body,
                           int64_t now_unix_sec, int64_t ttl_sec,
                           std::set<GoogleString>* written_kids = nullptr);
+
+// A directory's manifest: the keyids it published at its last successful
+// refresh, each with its raw key, and the fetch and expiry times they share.
+struct KeyDirectoryManifest {
+  int64_t fetched_at = 0;
+  int64_t expires_at = 0;
+  std::vector<std::pair<GoogleString, GoogleString>> keys;  // keyid, raw key
+};
+
+// The cache key of directory `host`'s manifest in `realm`. Distinct from
+// every per-key entry (CachedKeyDirectoryProvider::CacheKey).
+GoogleString KeyDirectoryManifestCacheKey(StringPiece realm, StringPiece host);
+
+// The manifest codec, exposed for unit tests. Parsing returns false on a
+// malformed blob.
+GoogleString SerializeKeyDirectoryManifest(
+    const KeyDirectoryManifest& manifest);
+bool ParseKeyDirectoryManifest(StringPiece blob,
+                               KeyDirectoryManifest* manifest);
 
 // Memoizing provider. Wraps an inner provider and a CacheInterface (Cyclone).
 // `cache_ttl_hint_sec` is the directory's HTTP cache hint (or 0 if none);
@@ -235,6 +264,49 @@ class MultiSourceKeyDirectoryProvider : public KeyDirectoryProvider {
  private:
   KeyDirectoryProvider* inner_;  // not owned
   std::vector<GoogleString> sources_;
+};
+
+// Answers like a MultiSourceKeyDirectoryProvider over a cache-only
+// CachedKeyDirectoryProvider (same sources, same order, same results), but
+// from an in-memory index of the directories' manifests instead of one
+// cache read per source per lookup: a lookup reads no cache entry, whatever
+// the keyid. The index is rebuilt from the manifests (one cache read per
+// source) by Reread(), and by GetKey() once kRereadSec have passed since the
+// last read, so every process follows what the warmers wrote, whichever
+// process wrote it. A key whose entry expired is not returned, and a key a
+// directory no longer lists is gone after the next read. When a source's
+// manifest is missing or does not parse, the source keeps the keys it had
+// (they still expire); before the first read, nothing is found.
+//
+// Thread-safe: lookups use an immutable snapshot, which a read replaces
+// under a mutex; only one GetKey() at a time does the read. `cache` is not
+// owned and must be blocking (a non-blocking cache is never read).
+class KeyDirectoryIndex : public KeyDirectoryProvider {
+ public:
+  static constexpr int64_t kRereadSec = 5;
+
+  KeyDirectoryIndex(CacheInterface* cache, StringPiece realm,
+                    std::vector<GoogleString> sources);
+  ~KeyDirectoryIndex() override;
+
+  // Reads every source's manifest and swaps in the index built from them.
+  void Reread(int64_t now_unix_sec);
+
+  KeyLookupResult GetKey(StringPiece host, StringPiece keyid,
+                         int64_t now_unix_sec) override;
+
+ private:
+  struct Snapshot;
+
+  std::shared_ptr<const Snapshot> Current() const;
+
+  CacheInterface* const cache_;  // not owned
+  const GoogleString realm_;
+  const std::vector<GoogleString> sources_;
+  // When GetKey() next reads the manifests (unix seconds).
+  std::atomic<int64_t> next_read_sec_{0};
+  mutable std::mutex mutex_;
+  std::shared_ptr<const Snapshot> snapshot_;  // guarded by mutex_
 };
 
 // Layers the operator-local key file over a fetched key directory with a

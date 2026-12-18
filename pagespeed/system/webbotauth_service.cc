@@ -238,20 +238,10 @@ std::string BuildCounterDoc(bool exact,
     unknown = CounterLoad(s->unknown_signer_total);
     unknown_no_host = CounterLoad(s->unknown_signer_no_claimed_host);
     unknown_other_hosts = CounterLoad(s->unknown_signer_other_hosts);
-    for (auto& slot : s->claimed_hosts) {
-      // A slot whose writer has not published the host yet, or that a new
-      // host is taking over (its bytes do not hash to its hash), is skipped.
-      const uint64_t hash = std::atomic_ref<uint64_t>(slot.host_hash)
-                                .load(std::memory_order_acquire);
-      const uint64_t len = std::atomic_ref<uint64_t>(slot.host_len)
-                               .load(std::memory_order_acquire);
-      if (hash == 0 || len == 0 ||
-          len > webbotauth::WebBotAuthCounterStats::kClaimedHostBytes) {
-        continue;
-      }
-      std::string host(slot.host, len);
-      if (webbotauth::HashWebBotAuthKeyid(host) != hash) continue;
-      claimed_hosts.push_back({std::move(host), CounterLoad(slot.count)});
+    // A slot whose writer has not published its host yet, or that a new
+    // host is taking over, is skipped.
+    for (auto& claimed : webbotauth::ReadClaimedHosts(s)) {
+      claimed_hosts.push_back({std::move(claimed.first), claimed.second});
     }
   }
 
@@ -439,6 +429,14 @@ WebBotAuthService::WebBotAuthService(const WebBotAuthServiceConfig& config,
       fetched_sources_(FetchedKeySources(config.key_directory_url,
                                          config.key_directory_allowlist,
                                          config.directory_host)) {
+  // The fetched directories' keys, indexed from their manifests: read here
+  // once, at child init, and again as Classify() finds them due.
+  // A non-blocking cache is never read; nothing is found in it, as before.
+  if (!fetched_sources_.empty() && metadata_cache_ != nullptr) {
+    fetched_index_ = std::make_unique<webbotauth::KeyDirectoryIndex>(
+        metadata_cache_, /*realm=*/"wba", fetched_sources_);
+    fetched_index_->Reread(timer_->NowMs() / Timer::kSecondMs);
+  }
   // The configured directories' hosts: their source names, and, when a
   // directory host renames a single directory, its URL's host too.
   for (const std::vector<GoogleString>& names :
@@ -584,22 +582,19 @@ webbotauth::WbaOutcome WebBotAuthService::Classify(
       key_file_cache(), file_system_, timer_, handler_,
       config_.key_directory_file);
 
-  // With fetched key directories configured, keys are also read cache-only
-  // from the blocking metadata cache the background warmers fill; this read
-  // never fetches. Each directory's keys are cached under its source name,
-  // and the directories are merged in list order (see
-  // MultiSourceKeyDirectoryProvider). Precedence: a keyid that names a key
-  // in the local file (by kid or thumbprint), then the fetched directories,
-  // then the local file's single key without a kid (see
-  // LocalFirstKeyDirectoryProvider).
+  // With fetched key directories configured, keys are also looked up in the
+  // index of what the background warmers cached in the blocking metadata
+  // cache; the lookup never fetches and reads no cache entry (the index
+  // re-reads the directories' manifests on its own schedule). The
+  // directories are merged in list order (see KeyDirectoryIndex).
+  // Precedence: a keyid that names a key in the local file (by kid or
+  // thumbprint), then the fetched directories, then the local file's single
+  // key without a kid (see LocalFirstKeyDirectoryProvider).
   webbotauth::KeyDirectoryProvider* provider = &local_provider;
-  webbotauth::CachedKeyDirectoryProvider cache_only(
-      nullptr, metadata_cache_, /*realm=*/"wba", /*read_through=*/false);
-  webbotauth::MultiSourceKeyDirectoryProvider fetched(&cache_only,
-                                                      fetched_sources_);
   webbotauth::LocalFirstKeyDirectoryProvider layered(
-      config_.key_directory_file.empty() ? nullptr : &local_provider, &fetched);
-  if (!fetched_sources_.empty() && metadata_cache_ != nullptr) {
+      config_.key_directory_file.empty() ? nullptr : &local_provider,
+      fetched_index_.get());
+  if (fetched_index_ != nullptr) {
     // The source names, not this host, select the cache entries; it is
     // only passed along.
     req.directory_host = fetched_sources_.front();

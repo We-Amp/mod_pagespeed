@@ -4,6 +4,12 @@
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 
 #include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -66,6 +72,28 @@ class SyncCollector : public CacheInterface::Callback {
     done = true;
   }
 };
+
+// True only for a JWKS document whose key set is explicitly empty,
+// {"keys":[]} give or take whitespace: a directory that publishes no keys.
+// Anything else without keys (a document that does not parse) is not.
+bool IsEmptyKeySet(StringPiece jwks_body) {
+  // JSON whitespace counts only outside strings: "ke ys" is not "keys".
+  GoogleString compact;
+  bool in_string = false;
+  bool escaped = false;
+  for (const char c : jwks_body) {
+    if (in_string) {
+      in_string = escaped || c != '"';
+      escaped = !escaped && c == '\\';
+    } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      continue;
+    } else {
+      in_string = c == '"';
+    }
+    compact.push_back(c);
+  }
+  return compact == "{\"keys\":[]}";
+}
 
 // A simple textual codec for the cache entry:
 //   "<status>\n<fetched_at>\n<expires_at>\n<keylen>\n<raw_key_bytes>"
@@ -133,7 +161,7 @@ int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
 
   std::vector<webbotauth::DirectoryKey> keys;
   webbotauth::ParseEd25519Keys(jwks_body, &keys);
-  std::vector<std::pair<GoogleString, GoogleString> > entries;
+  std::vector<std::pair<GoogleString, GoogleString>> entries;
   webbotauth::AppendKeyIdPairs(keys, &entries);
 
   for (const auto& entry : entries) {
@@ -147,7 +175,91 @@ int WarmKeyDirectoryCache(CacheInterface* cache, StringPiece realm,
       written_kids->insert(keyid);
     }
   }
+  if (!entries.empty() || IsEmptyKeySet(jwks_body)) {
+    KeyDirectoryManifest manifest;
+    manifest.fetched_at = now_unix_sec;
+    manifest.expires_at = now_unix_sec + ttl_sec;
+    manifest.keys = std::move(entries);
+    SharedString sv(SerializeKeyDirectoryManifest(manifest));
+    cache->Put(KeyDirectoryManifestCacheKey(realm, host), sv);
+  }
   return static_cast<int>(keys.size());
+}
+
+GoogleString KeyDirectoryManifestCacheKey(StringPiece realm, StringPiece host) {
+  // "wba:dir:" names the per-key entries; this prefix cannot be one of them.
+  return StrCat("wba:manifest:", realm, ":", host);
+}
+
+// The manifest codec:
+//   "m1\n<fetched_at>\n<expires_at>\n<count>\n"
+// then per key "<keyid length>:<key length>\n<keyid bytes><key bytes>".
+// Binary-safe because every field is length-prefixed.
+GoogleString SerializeKeyDirectoryManifest(
+    const KeyDirectoryManifest& manifest) {
+  GoogleString out = StrCat(
+      "m1\n", Integer64ToString(manifest.fetched_at), "\n",
+      Integer64ToString(manifest.expires_at), "\n",
+      Integer64ToString(static_cast<int64_t>(manifest.keys.size())), "\n");
+  for (const auto& key : manifest.keys) {
+    StrAppend(&out, Integer64ToString(static_cast<int64_t>(key.first.size())),
+              ":", Integer64ToString(static_cast<int64_t>(key.second.size())),
+              "\n");
+    out.append(key.first);
+    out.append(key.second);
+  }
+  return out;
+}
+
+bool ParseKeyDirectoryManifest(StringPiece blob,
+                               KeyDirectoryManifest* manifest) {
+  auto read_line = [](StringPiece* s, StringPiece* line) -> bool {
+    const size_t nl = s->find('\n');
+    if (nl == StringPiece::npos) return false;
+    *line = s->substr(0, nl);
+    *s = s->substr(nl + 1);
+    return true;
+  };
+  StringPiece s = blob;
+  StringPiece version, fetched_s, expires_s, count_s;
+  if (!read_line(&s, &version) || version != "m1") return false;
+  if (!read_line(&s, &fetched_s) || !read_line(&s, &expires_s) ||
+      !read_line(&s, &count_s)) {
+    return false;
+  }
+  int64_t fetched = 0, expires = 0, count = 0;
+  if (!StringToInt64(fetched_s, &fetched) ||
+      !StringToInt64(expires_s, &expires) || !StringToInt64(count_s, &count) ||
+      count < 0 || static_cast<uint64_t>(count) > s.size()) {
+    return false;
+  }
+  std::vector<std::pair<GoogleString, GoogleString>> keys;
+  keys.reserve(static_cast<size_t>(count));
+  for (int64_t i = 0; i < count; ++i) {
+    StringPiece lengths;
+    if (!read_line(&s, &lengths)) return false;
+    const size_t colon = lengths.find(':');
+    if (colon == StringPiece::npos) return false;
+    int64_t id_len64 = 0, key_len64 = 0;
+    if (!StringToInt64(lengths.substr(0, colon), &id_len64) ||
+        !StringToInt64(lengths.substr(colon + 1), &key_len64) || id_len64 < 0 ||
+        key_len64 < 0) {
+      return false;
+    }
+    const size_t id_len = static_cast<size_t>(id_len64);
+    const size_t key_len = static_cast<size_t>(key_len64);
+    if (id_len > s.size() || key_len > s.size() - id_len) return false;
+    StringPiece id = s.substr(0, id_len);
+    StringPiece key = s.substr(id_len, key_len);
+    keys.emplace_back(GoogleString(id.data(), id.size()),
+                      GoogleString(key.data(), key.size()));
+    s = s.substr(id_len + key_len);
+  }
+  if (!s.empty()) return false;
+  manifest->fetched_at = fetched;
+  manifest->expires_at = expires;
+  manifest->keys = std::move(keys);
+  return true;
 }
 
 GoogleString CachedKeyDirectoryProvider::CacheKey(StringPiece realm,
@@ -276,6 +388,104 @@ KeyLookupResult MultiSourceKeyDirectoryProvider::GetKey(StringPiece /*host*/,
   }
   if (found.status == KeyLookupResult::kFound) return found;
   return any_not_found ? KeyLookupResult::NotFound() : KeyLookupResult::Error();
+}
+
+// One index generation: every key of every source, by keyid. Immutable once
+// published.
+struct KeyDirectoryIndex::Snapshot {
+  struct Entry {
+    size_t source;  // index into sources_
+    GoogleString raw_key;
+    int64_t expires_at;
+  };
+  // Each source name's manifest as last read; absent before the first one.
+  std::map<GoogleString, std::shared_ptr<const KeyDirectoryManifest>> manifests;
+  // A keyid's keys in the order of sources_, one per source that lists it.
+  std::map<GoogleString, std::vector<Entry>, std::less<>> by_keyid;
+};
+
+KeyDirectoryIndex::KeyDirectoryIndex(CacheInterface* cache, StringPiece realm,
+                                     std::vector<GoogleString> sources)
+    : cache_(cache),
+      realm_(realm.data(), realm.size()),
+      sources_(std::move(sources)) {}
+
+KeyDirectoryIndex::~KeyDirectoryIndex() = default;
+
+std::shared_ptr<const KeyDirectoryIndex::Snapshot> KeyDirectoryIndex::Current()
+    const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return snapshot_;
+}
+
+void KeyDirectoryIndex::Reread(int64_t now_unix_sec) {
+  next_read_sec_.store(now_unix_sec + kRereadSec, std::memory_order_relaxed);
+  const std::shared_ptr<const Snapshot> previous = Current();
+  auto next = std::make_shared<Snapshot>();
+  // One read per distinct source name; the reads happen outside the lock,
+  // so lookups go on with the previous snapshot meanwhile.
+  std::set<GoogleString> read;
+  const bool readable = cache_ != nullptr && cache_->IsBlocking();
+  for (const GoogleString& source : sources_) {
+    if (!readable || !read.insert(source).second) continue;
+    SyncCollector collector;
+    cache_->Get(KeyDirectoryManifestCacheKey(realm_, source), &collector);
+    KeyDirectoryManifest parsed;
+    if (collector.done && collector.state == CacheInterface::kAvailable &&
+        ParseKeyDirectoryManifest(collector.data, &parsed)) {
+      next->manifests[source] =
+          std::make_shared<const KeyDirectoryManifest>(std::move(parsed));
+    } else if (previous != nullptr) {
+      // Missing or unreadable: keep what this source had; it still expires.
+      auto it = previous->manifests.find(source);
+      if (it != previous->manifests.end()) {
+        next->manifests[source] = it->second;
+      }
+    }
+  }
+  for (size_t i = 0; i < sources_.size(); ++i) {
+    auto it = next->manifests.find(sources_[i]);
+    if (it == next->manifests.end()) continue;
+    const KeyDirectoryManifest& manifest = *it->second;
+    for (const auto& key : manifest.keys) {
+      next->by_keyid[key.first].push_back(
+          Snapshot::Entry{i, key.second, manifest.expires_at});
+    }
+  }
+  std::shared_ptr<const Snapshot> published = std::move(next);
+  std::lock_guard<std::mutex> lock(mutex_);
+  snapshot_.swap(published);
+}
+
+KeyLookupResult KeyDirectoryIndex::GetKey(StringPiece /*host*/,
+                                          StringPiece keyid,
+                                          int64_t now_unix_sec) {
+  // Time decides when the manifests are read again, never the keyid. A
+  // clock that went back reads them at once.
+  int64_t due = next_read_sec_.load(std::memory_order_relaxed);
+  if ((now_unix_sec >= due || due - now_unix_sec > kRereadSec + 1) &&
+      next_read_sec_.compare_exchange_strong(due, now_unix_sec + kRereadSec,
+                                             std::memory_order_relaxed)) {
+    Reread(now_unix_sec);
+  }
+  if (sources_.empty()) return KeyLookupResult::Error();
+  const std::shared_ptr<const Snapshot> snapshot = Current();
+  if (snapshot == nullptr) return KeyLookupResult::NotFound();
+  auto it =
+      snapshot->by_keyid.find(std::string_view(keyid.data(), keyid.size()));
+  if (it == snapshot->by_keyid.end()) return KeyLookupResult::NotFound();
+  // As MultiSourceKeyDirectoryProvider: the first source in list order
+  // answers; later ones with the same key bytes share it.
+  KeyLookupResult found = KeyLookupResult::NotFound();
+  for (const Snapshot::Entry& entry : it->second) {
+    if (now_unix_sec >= entry.expires_at) continue;
+    if (found.status != KeyLookupResult::kFound) {
+      found = KeyLookupResult::Found(entry.raw_key, sources_[entry.source]);
+    } else if (entry.raw_key == found.raw_key_32) {
+      found.other_sources.push_back(sources_[entry.source]);
+    }
+  }
+  return found;
 }
 
 KeyLookupResult LocalFirstKeyDirectoryProvider::GetKey(StringPiece host,

@@ -9,11 +9,16 @@
 
 #include "pagespeed/kernel/webbotauth/key_directory.h"
 
+#include <atomic>
+#include <mutex>
 #include <set>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "gtest/gtest.h"
+#include "pagespeed/kernel/base/cache_interface.h"
+#include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/cache/lru_cache.h"
@@ -72,7 +77,7 @@ class CountingProvider : public KeyDirectoryProvider {
 // ---- ExtractAllEd25519Keys -------------------------------------------------
 
 TEST(ExtractAllEd25519KeysTest, EnumeratesEveryThumbprintThenEveryKid) {
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(4u, ExtractAllEd25519Keys(TwoKeyDoc(), &out));
   ASSERT_EQ(4u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -91,7 +96,7 @@ TEST(ExtractAllEd25519KeysTest, KidlessArrayEntryIsKeyedByThumbprint) {
              "\"},",  // no kid
              "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"k2\",\"x\":\"",
              kX2, "\"}]}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(3u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(3u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -104,7 +109,7 @@ TEST(ExtractAllEd25519KeysTest, SingleJwkWithKidIsEnumerated) {
   GoogleString doc =
       StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"solo\",\"x\":\"",
              kX, "\"}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(2u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(2u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
@@ -116,14 +121,14 @@ TEST(ExtractAllEd25519KeysTest, SingleJwkWithKidIsEnumerated) {
 TEST(ExtractAllEd25519KeysTest, KidlessSingleJwkIsKeyedByThumbprintOnly) {
   GoogleString doc =
       StrCat("{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"x\":\"", kX, "\"}");
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(1u, ExtractAllEd25519Keys(doc, &out));
   ASSERT_EQ(1u, out.size());
   EXPECT_EQ(Ed25519JwkThumbprint(kX), out[0].first);
 }
 
 TEST(ExtractAllEd25519KeysTest, MalformedAndEmptyYieldNothing) {
-  std::vector<std::pair<GoogleString, GoogleString> > out;
+  std::vector<std::pair<GoogleString, GoogleString>> out;
   EXPECT_EQ(0u, ExtractAllEd25519Keys("not json", &out));
   EXPECT_EQ(0u, ExtractAllEd25519Keys("{\"keys\":[]}", &out));
   EXPECT_EQ(0u, ExtractAllEd25519Keys("", &out));
@@ -628,6 +633,276 @@ TEST(MultiSourceKeyDirectoryProviderTest, ListOrderAndSharedKeys) {
   ASSERT_EQ(KeyLookupResult::kFound, r.status);
   EXPECT_EQ(GoogleString(kKeySourceFile), r.source);
   EXPECT_EQ(std::vector<GoogleString>({"a.test", "c.test"}), r.other_sources);
+}
+
+// ---- KeyDirectoryIndex -----------------------------------------------------
+
+// A blocking in-memory cache that counts its reads; safe across threads.
+class CountingCache : public CacheInterface {
+ public:
+  CountingCache() : lru_(1 << 16) {}
+  void Get(const GoogleString& key, Callback* callback) override {
+    gets_.fetch_add(1);
+    std::lock_guard<std::mutex> lock(mutex_);
+    lru_.Get(key, callback);
+  }
+  void Put(const GoogleString& key, const SharedString& value) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lru_.Put(key, value);
+  }
+  void Delete(const GoogleString& key) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lru_.Delete(key);
+  }
+  GoogleString Name() const override { return "CountingCache"; }
+  bool IsBlocking() const override { return true; }
+  bool IsHealthy() const override { return true; }
+  void ShutDown() override {}
+
+  int gets() const { return gets_.load(); }
+  void ResetGets() { gets_.store(0); }
+
+ private:
+  std::mutex mutex_;
+  LRUCache lru_;
+  std::atomic<int> gets_{0};
+};
+
+GoogleString KeyDoc(const char* kid, const char* x) {
+  return StrCat("{\"keys\":[{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"",
+                kid, "\",\"x\":\"", x, "\"}]}");
+}
+
+const char kX3[] = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+TEST(KeyDirectoryManifestTest, RoundTripsAndRejectsDamage) {
+  KeyDirectoryManifest manifest;
+  manifest.fetched_at = 1000;
+  manifest.expires_at = 4600;
+  manifest.keys = {{"k1", Raw(kX)}, {GoogleString("a\nb:c", 5), Raw(kX2)}};
+  const GoogleString blob = SerializeKeyDirectoryManifest(manifest);
+  KeyDirectoryManifest parsed;
+  ASSERT_TRUE(ParseKeyDirectoryManifest(blob, &parsed));
+  EXPECT_EQ(1000, parsed.fetched_at);
+  EXPECT_EQ(4600, parsed.expires_at);
+  EXPECT_EQ(manifest.keys, parsed.keys);
+  for (size_t cut = 0; cut < blob.size(); ++cut) {
+    EXPECT_FALSE(ParseKeyDirectoryManifest(blob.substr(0, cut), &parsed))
+        << cut;
+  }
+  EXPECT_FALSE(ParseKeyDirectoryManifest(StrCat(blob, "x"), &parsed));
+  EXPECT_FALSE(
+      ParseKeyDirectoryManifest(StrCat("m2", blob.substr(2)), &parsed));
+  // A directory that publishes no keys any more writes an empty manifest:
+  // its keys are gone at the next read. A document that does not parse
+  // leaves the manifest as it was.
+  CountingCache cache;
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", TwoKeyDoc(), 1000, 3600);
+  KeyDirectoryIndex index(&cache, "wba", {"a.test"});
+  index.Reread(1000);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1000).status);
+  EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test", "not json", 1001,
+                                     3600));
+  index.Reread(1001);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1001).status);
+  // Whitespace inside a string is part of it: this names no "keys" member.
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", "{\"ke ys\":[]}", 1001, 3600);
+  index.Reread(1001);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1001).status);
+  EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test",
+                                     " { \"keys\" : [ ] }\n", 1002, 3600));
+  index.Reread(1002);
+  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "k1", 1002).status);
+}
+
+// The cost of a lookup: an index lookup reads no cache entry, for a keyid
+// no directory has as for one that resolves. The manifests are read once per
+// source per kRereadSec, however many lookups there are.
+TEST(KeyDirectoryIndexTest, LookupsReadNoCacheEntry) {
+  CountingCache cache;
+  const int64_t now = 1000;
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", TwoKeyDoc(), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "b.test", KeyDoc("b1", kX3), now, 3600);
+  const std::vector<GoogleString> sources = {"a.test", "b.test"};
+
+  // For comparison: the per-source cache read costs one read per source,
+  // also for a keyid nobody has.
+  CachedKeyDirectoryProvider cache_only(nullptr, &cache, "wba",
+                                        /*read_through=*/false);
+  MultiSourceKeyDirectoryProvider per_source(&cache_only, sources);
+  cache.ResetGets();
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            per_source.GetKey("", "nope", now).status);
+  EXPECT_EQ(2, cache.gets());
+
+  KeyDirectoryIndex index(&cache, "wba", sources);
+  cache.ResetGets();
+  index.Reread(now);
+  EXPECT_EQ(2, cache.gets());  // one manifest per source
+
+  cache.ResetGets();
+  for (int i = 0; i < 1000; ++i) {
+    EXPECT_EQ(
+        KeyLookupResult::kNotFound,
+        index.GetKey("", StrCat("nope-", IntegerToString(i)), now).status);
+  }
+  EXPECT_EQ(0, cache.gets());
+  KeyLookupResult k2 = index.GetKey("", "k2", now);
+  ASSERT_EQ(KeyLookupResult::kFound, k2.status);
+  EXPECT_EQ(Raw(kX2), k2.raw_key_32);
+  EXPECT_EQ("a.test", k2.source);
+  KeyLookupResult b1 = index.GetKey("", Ed25519JwkThumbprint(kX3), now);
+  ASSERT_EQ(KeyLookupResult::kFound, b1.status);
+  EXPECT_EQ("b.test", b1.source);
+  EXPECT_EQ(0, cache.gets());
+
+  // Due again: the first lookup reads the manifests, the rest read nothing.
+  for (int i = 0; i < 100; ++i) {
+    index.GetKey("", "nope", now + KeyDirectoryIndex::kRereadSec);
+  }
+  EXPECT_EQ(2, cache.gets());
+}
+
+// A changed manifest replaces the source's keys at the next read: a new
+// key appears, a key the directory no longer lists disappears, and keys
+// expire on their own lifetime. A manifest that went missing keeps what
+// the source had.
+TEST(KeyDirectoryIndexTest, FollowsManifestChanges) {
+  CountingCache cache;
+  const int64_t now = 1000;
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", KeyDoc("old", kX), now, 600);
+  KeyDirectoryIndex index(&cache, "wba", {"a.test"});
+  index.Reread(now);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "old", now).status);
+
+  // The directory rotates. Until the index reads again, it answers as before.
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", KeyDoc("new", kX2), now + 1,
+                        600);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "old", now + 1).status);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            index.GetKey("", "new", now + 1).status);
+  const int64_t later = now + KeyDirectoryIndex::kRereadSec;
+  KeyLookupResult rotated = index.GetKey("", "new", later);
+  ASSERT_EQ(KeyLookupResult::kFound, rotated.status);
+  EXPECT_EQ(Raw(kX2), rotated.raw_key_32);
+  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "old", later).status);
+
+  // The manifest is gone (evicted): the keys stay until they expire.
+  cache.Delete(KeyDirectoryManifestCacheKey("wba", "a.test"));
+  index.Reread(later + 1);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "new", later + 1).status);
+  EXPECT_EQ(KeyLookupResult::kNotFound,
+            index.GetKey("", "new", now + 1 + 600).status);
+}
+
+// Before the first manifest is read, nothing is found, as with a cold
+// cache; with no source the result is an error, as for the per-source read.
+TEST(KeyDirectoryIndexTest, ColdStart) {
+  CountingCache cache;
+  const int64_t now = 1000;
+  KeyDirectoryIndex index(&cache, "wba", {"a.test"});
+  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "k1", now).status);
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", TwoKeyDoc(), now, 3600);
+  // Read at the first lookup above; the next read is due kRereadSec later.
+  EXPECT_EQ(KeyLookupResult::kNotFound, index.GetKey("", "k1", now + 1).status);
+  EXPECT_EQ(KeyLookupResult::kFound,
+            index.GetKey("", "k1", now + KeyDirectoryIndex::kRereadSec).status);
+
+  KeyDirectoryIndex none(&cache, "wba", {});
+  EXPECT_EQ(KeyLookupResult::kError, none.GetKey("", "k1", now).status);
+  KeyDirectoryIndex no_cache(nullptr, "wba", {"a.test"});
+  EXPECT_EQ(KeyLookupResult::kNotFound, no_cache.GetKey("", "k1", now).status);
+}
+
+// The index answers exactly as the per-source read does: the first listed
+// source that has the keyid answers, later ones with the same key bytes
+// share it, a later one with other key bytes is not used, whatever order
+// the directories were warmed in.
+TEST(KeyDirectoryIndexTest, AnswersAsThePerSourceRead) {
+  CountingCache cache;
+  const int64_t now = 1000;
+  WarmKeyDirectoryCache(&cache, "wba", "c.test", KeyDoc("k", kX), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "b.test", KeyDoc("k", kX2), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", KeyDoc("k", kX), now, 3600);
+  WarmKeyDirectoryCache(&cache, "wba", "d.test", KeyDoc("d", kX3), now, 600);
+  CachedKeyDirectoryProvider cache_only(nullptr, &cache, "wba",
+                                        /*read_through=*/false);
+  const std::vector<std::vector<GoogleString>> orders = {
+      {"a.test", "b.test", "c.test"},
+      {"b.test", "a.test"},
+      {"c.test", "a.test", "d.test", "a.test"},
+      {"d.test"},
+      {"x.test"}};
+  const std::vector<GoogleString> keyids = {"k",
+                                            "d",
+                                            "nope",
+                                            Ed25519JwkThumbprint(kX),
+                                            Ed25519JwkThumbprint(kX2),
+                                            Ed25519JwkThumbprint(kX3)};
+  for (const auto& sources : orders) {
+    MultiSourceKeyDirectoryProvider per_source(&cache_only, sources);
+    KeyDirectoryIndex index(&cache, "wba", sources);
+    for (int64_t at : {now, now + 599, now + 600, now + 3600}) {
+      index.Reread(at);
+      for (const GoogleString& keyid : keyids) {
+        const KeyLookupResult want = per_source.GetKey("", keyid, at);
+        const KeyLookupResult got = index.GetKey("", keyid, at);
+        SCOPED_TRACE(
+            StrCat(sources[0], " ", keyid, " ", Integer64ToString(at)));
+        EXPECT_EQ(want.status, got.status);
+        EXPECT_EQ(want.raw_key_32, got.raw_key_32);
+        EXPECT_EQ(want.source, got.source);
+        EXPECT_EQ(want.other_sources, got.other_sources);
+      }
+    }
+  }
+}
+
+// Lookups on several threads while the manifests change and the index is
+// read again: each lookup sees one whole snapshot, so "k" is always one of
+// the keys some manifest gave it, from the source that listed it.
+TEST(KeyDirectoryIndexTest, LookupsWhileTheIndexIsReplaced) {
+  CountingCache cache;
+  const int64_t start = 1000;
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", KeyDoc("k", kX), start, 3600);
+  KeyDirectoryIndex index(&cache, "wba", {"a.test"});
+  index.Reread(start);
+  std::atomic<bool> running{true};
+  std::atomic<int64_t> clock{start};
+  std::atomic<int> bad{0};
+  std::atomic<int> found{0};
+  const GoogleString key1 = Raw(kX);
+  const GoogleString key2 = Raw(kX2);
+  std::vector<std::thread> readers;
+  readers.reserve(4);
+  for (int t = 0; t < 4; ++t) {
+    readers.emplace_back([&] {
+      while (running.load()) {
+        const KeyLookupResult r = index.GetKey("", "k", clock.load());
+        if (r.status == KeyLookupResult::kFound) {
+          found.fetch_add(1);
+          if ((r.raw_key_32 != key1 && r.raw_key_32 != key2) ||
+              r.source != "a.test") {
+            bad.fetch_add(1);
+          }
+        } else {
+          bad.fetch_add(1);  // every manifest lists "k"
+        }
+      }
+    });
+  }
+  for (int i = 0; i < 400; ++i) {
+    const int64_t at = start + i;
+    WarmKeyDirectoryCache(&cache, "wba", "a.test",
+                          KeyDoc("k", i % 2 == 0 ? kX2 : kX), at, 3600);
+    clock.store(at);
+    if (i % 7 == 0) index.Reread(at);
+    std::this_thread::yield();
+  }
+  running.store(false);
+  for (auto& reader : readers) reader.join();
+  EXPECT_EQ(0, bad.load());
+  EXPECT_GT(found.load(), 0);
 }
 
 }  // namespace

@@ -127,9 +127,12 @@ int64_t KeyDirectoryWarmer::RefreshIntervalMs() const {
 
 GoogleString KeyDirectoryWarmer::LeaseName() const {
   // The realm is a short fixed word; host and URL are hashed so the name
-  // stays short whatever their length.
+  // stays short whatever their length. "warm2": processes of a version that
+  // writes no directory manifest hold the earlier name, so while both
+  // versions run on one cache path (an upgrade), each elects its own
+  // refresher and the new processes get a manifest at once.
   MD5Hasher hasher(22);  // all 128 bits, base64-encoded
-  return StrCat("webbotauth-warm/", config_.realm, "/",
+  return StrCat("webbotauth-warm2/", config_.realm, "/",
                 hasher.Hash(StrCat(config_.host, "\n", config_.url)));
 }
 
@@ -252,7 +255,9 @@ int KeyDirectoryWarmer::RefreshOnce() {
   // Only when this refresh produced a non-empty directory: a transient empty or
   // garbage 200 then cannot wipe all keys (those still lapse on their own TTL,
   // preserving D4). Runs only on a successful fetch, so a failed refresh touches
-  // nothing.
+  // nothing. (A directory whose key set is explicitly empty does replace the
+  // manifest with an empty one, which the key index follows; see
+  // WarmKeyDirectoryCache.)
   if (written > 0) {
     for (const auto& last_kid : last_kids_) {
       if (current_kids.find(last_kid) == current_kids.end()) {

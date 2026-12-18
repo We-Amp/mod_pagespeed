@@ -479,9 +479,11 @@ void SystemRewriteOptions::AddProperties() {
       "\"key-not-ready\" instead. A single key without a key id in "
       "WebBotAuthKeyDirectoryFile answers every key id, so with one no "
       "signer is unknown. Unknown signers are counted whether this is on or "
-      "off; the counter document keeps up to 32 claimed hosts, and a new host "
-      "replaces the one with the lowest count, so hosts that keep sending can "
-      "hold every place. Requires WebBotAuth. Default off.",
+      "off; the counter document keeps up to 32 claimed hosts. A new host "
+      "then takes the place of the one with the lowest count and counts on "
+      "from it, so a count can include requests of hosts it replaced, and a "
+      "host that sends more than 1 in 32 of these requests keeps its place. "
+      "Requires WebBotAuth. Default off.",
       false);
   NotForSignature(system_properties_);
   // Experimental: opt-in verified-crawl counter mode. One of

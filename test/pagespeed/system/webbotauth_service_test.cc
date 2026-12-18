@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include "pagespeed/kernel/base/cache_interface.h"
 #include "pagespeed/kernel/base/null_message_handler.h"
+#include "pagespeed/kernel/base/shared_string.h"
 #include "pagespeed/kernel/base/statistics.h"
 #include "pagespeed/kernel/base/string_util.h"
 #include "pagespeed/kernel/base/timer.h"
@@ -384,6 +386,68 @@ TEST_F(WebBotAuthServiceFetchedTest, FirstListedDirectoryWinsAKeyid) {
             Classify(*service, signer_b_, signer_b_.Thumbprint()).verdict);
 }
 
+// Counts the reads of the cache it passes everything to.
+class ReadCountingCache : public CacheInterface {
+ public:
+  explicit ReadCountingCache(CacheInterface* cache) : cache_(cache) {}
+  void Get(const GoogleString& key, Callback* callback) override {
+    ++gets_;
+    cache_->Get(key, callback);
+  }
+  void Put(const GoogleString& key, const SharedString& value) override {
+    cache_->Put(key, value);
+  }
+  void Delete(const GoogleString& key) override { cache_->Delete(key); }
+  GoogleString Name() const override { return "ReadCountingCache"; }
+  bool IsBlocking() const override { return cache_->IsBlocking(); }
+  bool IsHealthy() const override { return true; }
+  void ShutDown() override {}
+  int gets() const { return gets_; }
+  void ResetGets() { gets_ = 0; }
+
+ private:
+  CacheInterface* cache_;
+  int gets_ = 0;
+};
+
+// A signed request reads no cache entry to find its key, whether a
+// directory has its keyid or not: the service reads each directory's
+// manifest once when it starts and again every KeyDirectoryIndex::kRereadSec.
+TEST_F(WebBotAuthServiceFetchedTest, ClassifyReadsNoCacheEntry) {
+  Warm();
+  ReadCountingCache counting(&cache_);
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("ka@a.test=BotA", &counting);
+  EXPECT_EQ(2, counting.gets());  // the two manifests
+  counting.ResetGets();
+  for (int i = 0; i < 20; ++i) {
+    WbaOutcome unknown =
+        Classify(*service, signer_b_, StrCat("kid-", IntegerToString(i)));
+    EXPECT_EQ(Verdict::kUnknown, unknown.verdict);
+    EXPECT_EQ("key-not-found", unknown.reason);
+  }
+  EXPECT_EQ(Verdict::kVerifiedBot, Classify(*service, signer_a_, "ka").verdict);
+  EXPECT_EQ(Verdict::kSignedAgent,
+            Classify(*service, signer_b_, signer_b_.Thumbprint()).verdict);
+  EXPECT_EQ(0, counting.gets());
+  timer_.AdvanceMs(webbotauth::KeyDirectoryIndex::kRereadSec *
+                   Timer::kSecondMs);
+  for (int i = 0; i < 5; ++i) Classify(*service, signer_b_, "nope");
+  EXPECT_EQ(2, counting.gets());
+}
+
+// A directory warmed after the service started is found once the service
+// reads the manifests again.
+TEST_F(WebBotAuthServiceFetchedTest, FindsKeysWarmedAfterStart) {
+  std::unique_ptr<WebBotAuthService> service =
+      NewService("ka@a.test=BotA", &cache_);
+  EXPECT_EQ(Verdict::kUnknown, Classify(*service, signer_a_, "ka").verdict);
+  Warm();
+  timer_.AdvanceMs(webbotauth::KeyDirectoryIndex::kRereadSec *
+                   Timer::kSecondMs);
+  EXPECT_EQ(Verdict::kVerifiedBot, Classify(*service, signer_a_, "ka").verdict);
+}
+
 TEST_F(WebBotAuthServiceFetchedTest, NothingWarmedOrNoCacheIsUnknown) {
   std::unique_ptr<WebBotAuthService> cold = NewService("ka@a.test=A", &cache_);
   EXPECT_EQ(Verdict::kUnknown, Classify(*cold, signer_a_, "ka").verdict);
@@ -528,7 +592,8 @@ class WebBotAuthServiceUnknownSignerTest : public testing::Test {
 
   // `verified_bots` names the stranger's keyid too: a name never applies to
   // a key no source holds.
-  std::unique_ptr<WebBotAuthService> NewService(bool accept) {
+  std::unique_ptr<WebBotAuthService> NewService(
+      bool accept, CacheInterface* cache = nullptr) {
     WebBotAuthServiceConfig config;
     config.telemetry = true;
     config.accept_unknown_signers = accept;
@@ -536,8 +601,9 @@ class WebBotAuthServiceUnknownSignerTest : public testing::Test {
     config.key_directory_file = kKeyFile;
     config.key_directory_url = "https://a.test/d";
     config.key_directory_allowlist = "https://a.test";
-    return std::make_unique<WebBotAuthService>(config, &file_system_, &timer_,
-                                               &handler_, &cache_, &stats_);
+    return std::make_unique<WebBotAuthService>(
+        config, &file_system_, &timer_, &handler_,
+        cache == nullptr ? &cache_ : cache, &stats_);
   }
 
   // A request signed by `signer` with `keyid`, `age` seconds ago. With an
@@ -637,6 +703,22 @@ TEST_F(WebBotAuthServiceUnknownSignerTest, UnknownKid) {
   EXPECT_TRUE(bare.unknown_signer);
   EXPECT_TRUE(bare.claimed_host.empty());
   EXPECT_TRUE(bare.claimed_host_ok);
+}
+
+// Nothing cached yet (a process that started before the first refresh): a
+// request whose Signature-Agent names our own directory is not ready, any
+// other is an unknown signer, as with keys that are not cached.
+TEST_F(WebBotAuthServiceUnknownSignerTest, ColdCache) {
+  LRUCache cold(1 << 16);
+  std::unique_ptr<WebBotAuthService> on = NewService(true, &cold);
+  WbaOutcome own = Classify(*on, dir_a_, "ka", kOwnDirectoryAgent);
+  EXPECT_EQ(Verdict::kKeyNotReady, own.verdict);
+  EXPECT_FALSE(own.unknown_signer);
+  WbaOutcome stranger = Classify(*on, stranger_, "stranger", kStrangerAgent);
+  EXPECT_EQ(Verdict::kUnknownSigner, stranger.verdict);
+  EXPECT_TRUE(stranger.unknown_signer);
+  // The local file needs no cache.
+  EXPECT_EQ(Verdict::kVerifiedBot, Classify(*on, known_, "known").verdict);
 }
 
 // Signature-Agent names one of the configured directories but the kid is not
