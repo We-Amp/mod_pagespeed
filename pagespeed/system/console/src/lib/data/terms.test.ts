@@ -33,7 +33,7 @@ import { optimizerAbsenceText, type OptimizerAbsence } from "$lib/utils/daemon";
 import { CURATED_CHARTS } from "$lib/utils/graphs-curated";
 import { DOCS, DOCS_BASE, DOCS_URL, WEBSITE } from "./product-facts-console";
 import { SPLIT_TEXT } from "./split-text";
-import { COLUMNS, TERMS, UNUSABLE_RESOURCES, capitalize } from "./terms";
+import { COLUMNS, DEFINITIONS, GLOSSARY, TERMS, UNUSABLE_RESOURCES, capitalize } from "./terms";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -406,6 +406,56 @@ describe("the console's vocabulary", () => {
     expect(TERMS.servedFromCache).toBe("Served from the cache");
     expect(uses(/in-place requests/i, counterText)).toEqual([]);
     expect(uses(/cacheable resource requests/i)).toEqual([]);
+  });
+
+  it("names the two stores by what owns them, and each feature's figure by its own base", () => {
+    expect(TERMS.optimizerCache).toBe("the optimizer's cache");
+    expect(TERMS.moduleCache).toBe("the module's cache");
+    expect(TERMS.theCache).toBe("the cache");
+    expect([TERMS.inPlaceOptimization, TERMS.rewriteCache]).toEqual(["In-place optimization", "Rewrite cache"]);
+    expect([TERMS.storedPage, TERMS.optimizedFiles, TERMS.rewriteResults, TERMS.rewrittenFiles]).toEqual([
+      "stored page",
+      "optimized files",
+      "rewrite results",
+      "rewritten files",
+    ]);
+    expect([TERMS.pagesServedFromCache, TERMS.filesServedFromCache, TERMS.rewriteResultsReused]).toEqual([
+      "Pages served from the cache",
+      "Files served from the cache",
+      "Rewrite results reused",
+    ]);
+    expect([TERMS.notEligible, TERMS.storedAfterFetch, TERMS.knownAiAgents]).toEqual([
+      "Not eligible",
+      "Stored after a fetch",
+      "Known AI agents (by User-Agent)",
+    ]);
+    // The HTML cache's whole has one noun and one definition.
+    expect(TERMS.htmlPagesAnswered).toBe("HTML pages answered");
+    expect(DEFINITIONS.htmlPagesAnswered).toBe("Complete HTML responses with status 200.");
+    // "The cache" names no store, so it never carries a rate.
+    expect(says(/the cache('s)? (hit )?rate/i)).toEqual([]);
+    // A store's cache file is named only where the file is the subject (the Storage view).
+    expect(says(/(optimizer|module)'s cache file/i)).toEqual([]);
+  });
+
+  it("says what the rewrite cache is in one glossary line", () => {
+    expect(GLOSSARY.rewriteCache).toBe(
+      "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
+        "they are kept in shared memory and in the cache file under `FileCachePath`.",
+    );
+    expect(GLOSSARY.rewriteCache.startsWith(`${TERMS.rewriteCache}: ${TERMS.moduleCache}.`)).toBe(true);
+  });
+
+  it("gives a table at most one share column", () => {
+    // A block holds one share column; a cell holds one percentage.
+    const share = /COLUMNS\.savedPercent|COLUMNS\.smallerBy|>Share</g;
+    const wide: string[] = [];
+    for (const file of FILES.filter((f) => f.name.endsWith(".svelte"))) {
+      for (const head of file.copy.match(/<thead>[\s\S]*?<\/thead>/g) ?? []) {
+        if ((head.match(share) ?? []).length > 1) wide.push(file.name);
+      }
+    }
+    expect(wide).toEqual([]);
   });
 
   it("writes every table of sizes with one column set", () => {

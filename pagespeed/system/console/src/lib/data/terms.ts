@@ -21,12 +21,40 @@ export const TERMS = {
   servedOptimized: "Served optimized",
   /** The share of HTML cache lookups that found a page to serve, and only that share. */
   htmlCacheHitRate: "HTML cache hit rate",
-  /** The count of HTML pages served from the HTML cache, and its share of all HTML page requests. */
+  /** The count of HTML pages served from the HTML cache, and its share of the HTML pages answered. */
   servedFromCache: "Served from the cache",
+  /** The HTML cache's whole: complete HTML responses with status 200 (see DEFINITIONS.htmlPagesAnswered). */
+  htmlPagesAnswered: "HTML pages answered",
   /** The whole-server console's control that narrows pages to one host (`lens=` in the address). */
   hostFilter: "Host filter",
-  /** Where the optimizer keeps its optimized copies. */
+  /**
+   * The two stores, each named for what owns it, in every sentence, heading
+   * and label. The optimizer's cache holds the HTML cache's stored pages and
+   * the in-place optimized files with their originals; the module's cache
+   * holds rewrite results and rewritten files.
+   */
   optimizerCache: "the optimizer's cache",
+  moduleCache: "the module's cache",
+  /** "From the cache" where the store is clear from the context; it never carries a rate. */
+  theCache: "the cache",
+  /** The three features, by the store that holds them. */
+  inPlaceOptimization: "In-place optimization",
+  rewriteCache: "Rewrite cache",
+  /** What each feature keeps. */
+  storedPage: "stored page",
+  optimizedFiles: "optimized files",
+  rewriteResults: "rewrite results",
+  rewrittenFiles: "rewritten files",
+  /** Each feature's figure, on its own base: pages and files are requests served, rewrite results are lookups. */
+  pagesServedFromCache: "Pages served from the cache",
+  filesServedFromCache: "Files served from the cache",
+  rewriteResultsReused: "Rewrite results reused",
+  /** A request the HTML cache does not look up for (cookie, authentication, method and the like). */
+  notEligible: "Not eligible",
+  /** A page stored after the origin answered it. */
+  storedAfterFetch: "Stored after a fetch",
+  /** The HTML pages of clients whose User-Agent names a known AI agent. */
+  knownAiAgents: "Known AI agents (by User-Agent)",
   /** The optimizer's list of the URLs it holds copies for. */
   urlIndex: "URL index",
   /** The state of a figure whose window is younger than WARMUP_MS. */
@@ -62,6 +90,17 @@ export const COLUMNS = {
 export const DEFINITIONS = {
   savedByModule: "Bytes not sent because the module rewrote the resource. Counted on every response.",
   savedByOptimizerCache: "Bytes not sent because the response came from the optimizer's cache. Counted on every response.",
+  htmlPagesAnswered: "Complete HTML responses with status 200.",
+} as const;
+
+/**
+ * Glossary lines, shown on About and as the tooltip of the term they define.
+ * Option names are between backticks (codeSegments sets them in mono).
+ */
+export const GLOSSARY = {
+  rewriteCache:
+    "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
+    "they are kept in shared memory and in the cache file under `FileCachePath`.",
 } as const;
 
 /**

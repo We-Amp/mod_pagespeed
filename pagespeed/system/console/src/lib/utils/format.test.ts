@@ -15,6 +15,7 @@ import {
   formatPercent,
   formatRelative,
   formatSpan,
+  formatShare,
   formatSig,
   formatSignedBytesRate,
   formatUnit,
@@ -37,6 +38,43 @@ describe("formatBytes", () => {
     expect(formatBytes(null)).toBe("—");
     expect(formatBytes(NaN)).toBe("—");
     expect(formatBytes(-5)).toBe("—");
+  });
+});
+
+describe("formatShare", () => {
+  it("rounds to whole percents, and never reads 100% unless it is", () => {
+    expect(formatShare(99.02)).toBe("99%");
+    expect(formatShare(99.49)).toBe("99%");
+    expect(formatShare(99.5)).toBe("over 99%");
+    expect(formatShare(99.65)).toBe("over 99%");
+    expect(formatShare(99.999)).toBe("over 99%");
+    expect(formatShare(100)).toBe("100%");
+    expect(formatShare(75.4)).toBe("75%");
+  });
+
+  it("never reads 0% unless it is", () => {
+    expect(formatShare(0)).toBe("0%");
+    expect(formatShare(0.004)).toBe("under 1%");
+    expect(formatShare(0.6)).toBe("under 1%");
+    expect(formatShare(1)).toBe("1%");
+  });
+
+  it("with one decimal, has its own floor and ceiling", () => {
+    expect(formatShare(0.04, 1)).toBe("under 0.1%");
+    expect(formatShare(0.1, 1)).toBe("0.1%");
+    expect(formatShare(12.34, 1)).toBe("12.3%");
+    expect(formatShare(99.94, 1)).toBe("99.9%");
+    expect(formatShare(99.96, 1)).toBe("over 99.9%");
+    expect(formatShare(0, 1)).toBe("0%");
+    expect(formatShare(100, 1)).toBe("100%");
+  });
+
+  it("clamps what is out of range, and has no value for what is not a number", () => {
+    expect(formatShare(120)).toBe("100%");
+    expect(formatShare(-3)).toBe("0%");
+    expect(formatShare(null)).toBe("—");
+    expect(formatShare(undefined)).toBe("—");
+    expect(formatShare(Number.NaN)).toBe("—");
   });
 });
 

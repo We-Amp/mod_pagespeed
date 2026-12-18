@@ -46,6 +46,17 @@ test.describe("About and Support", () => {
     );
   });
 
+  test("About: the rewrite cache in one glossary line, its option in mono", async ({ page }) => {
+    await mockAdmin(page, "pagespeed_admin", F.allReplies());
+    await openConsole(page, "pagespeed_admin", "#/about");
+    const line = page.getByTestId("about-glossary-rewrite-cache");
+    await expect(line).toHaveText(
+      "Rewrite cache: the module's cache. Its rewrite results are what the documentation calls the metadata cache; " +
+        "they are kept in shared memory and in the cache file under FileCachePath.",
+    );
+    await expect(line.locator("code")).toHaveText("FileCachePath");
+  });
+
   test("About: where the pages of the old console went", async ({ page }) => {
     await mockAdmin(page, "pagespeed_admin", F.allReplies());
     await openConsole(page, "pagespeed_admin", "#/about");

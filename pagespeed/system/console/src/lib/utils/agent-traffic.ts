@@ -16,6 +16,8 @@
  * null: the card is not shown.
  */
 
+import { TERMS } from "$lib/data/terms";
+
 export type AgentTrafficKey = "signed" | "known" | "other";
 
 export interface AgentTrafficRow {
@@ -39,7 +41,7 @@ export const AGENT_TRAFFIC_VARIABLES: Record<AgentTrafficKey, string> = {
 
 const LABELS: Record<AgentTrafficKey, string> = {
   signed: "Signed agents",
-  known: "Known AI agents",
+  known: TERMS.knownAiAgents,
   other: "Other (browsers and unknown)",
 };
 

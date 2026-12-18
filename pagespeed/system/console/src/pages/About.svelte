@@ -25,6 +25,8 @@
     optimizerVersionText,
     type OptimizerVersionsStatus,
   } from "$lib/utils/versions";
+  import { GLOSSARY } from "$lib/data/terms";
+  import { codeSegments } from "$lib/utils/format";
 
   // Where the pages of the earlier console went: its name, and the page that holds it now.
   const OLD_CONSOLE_PAGES: ReadonlyArray<{ old: string; now: string; href: string }> = [
@@ -83,6 +85,13 @@
       The module runs inside the web server and rewrites pages as they are served. The optimizer is a separate
       service that prepares smaller versions of images, CSS and JavaScript; the module serves them from the
       optimizer's cache.
+    </p>
+  </section>
+
+  <section class="about-section" aria-labelledby="about-glossary" data-testid="about-glossary">
+    <h2 class="section-title" id="about-glossary">Words used on these pages</h2>
+    <p data-testid="about-glossary-rewrite-cache">
+      {#each codeSegments(GLOSSARY.rewriteCache) as part, i (i)}{#if part.code}<code>{part.text}</code>{:else}{part.text}{/if}{/each}
     </p>
   </section>
 

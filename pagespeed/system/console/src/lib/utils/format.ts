@@ -60,6 +60,23 @@ export function formatPercent(percent: number | null | undefined, amount?: numbe
   return `${Math.round(clamped)}%`;
 }
 
+/**
+ * A share of a whole, the one form every share on the console takes. It
+ * never reads 0% or 100% unless it is exactly that: with whole percents a
+ * share from 99.5% up is "over 99%" and one below 1% is "under 1%"; with
+ * one decimal the floor and the ceiling are "under 0.1%" and "over 99.9%".
+ * Out-of-range values are clamped first; no value is "—".
+ */
+export function formatShare(value: number | null | undefined, decimals: 0 | 1 = 0): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const share = Math.min(100, Math.max(0, value));
+  if (share === 0 || share === 100) return `${share}%`;
+  const step = decimals === 1 ? 0.1 : 1;
+  if (share < step) return `under ${step.toFixed(decimals)}%`;
+  if (share >= 100 - step / 2) return `over ${(100 - step).toFixed(decimals)}%`;
+  return `${share.toFixed(decimals)}%`;
+}
+
 /** Grouped thousands: 1,234,567. */
 export function formatCount(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return "—";
