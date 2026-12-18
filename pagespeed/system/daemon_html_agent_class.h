@@ -7,7 +7,10 @@
 //      signature (signed-agent or verified-bot);
 //   2  reserved (published address ranges); never produced;
 //   3  the User-Agent carries a product token of the known-agent table
-//      (pagespeed/kernel/http/known_agent_table.h);
+//      (pagespeed/kernel/http/known_agent_table.h), or, with
+//      WebBotAuthAcceptUnknownSigners on, the request carries complete
+//      signature material from a signer no configured key source knows.
+//      Both are claims: class 3 never stands for a proven identity;
 //   0  anything else (unknown).
 //
 // A port computes the class once per client request and keeps it where an
@@ -61,6 +64,10 @@ enum class DaemonHtmlAgentSignature {
   kNotReady,  // verifier on, no verdict yet for this request
   kVerified,  // signed-agent or verified-bot
   kFailed,    // signature material present but not valid
+  // Complete signature material from a signer no configured key source
+  // knows, accepted by WebBotAuthAcceptUnknownSigners. Nothing was verified:
+  // the class is the claim-based 3, never 1.
+  kUnverified,
 };
 
 struct DaemonHtmlAgentClass {

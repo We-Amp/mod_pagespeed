@@ -34,7 +34,17 @@ class WbaTestSigner {
   void Sign(StringPiece authority, StringPiece keyid, int64_t created_unix_sec,
             GoogleString* signature_input, GoogleString* signature) const;
 
+  // As above, over ("@authority" "signature-agent"), for a request that
+  // sends `signature_agent` as its Signature-Agent field value.
+  void SignWithAgent(StringPiece authority, StringPiece signature_agent,
+                     StringPiece keyid, int64_t created_unix_sec,
+                     GoogleString* signature_input,
+                     GoogleString* signature) const;
+
  private:
+  void SignBase(StringPiece base, StringPiece params,
+                GoogleString* signature_input, GoogleString* signature) const;
+
   GoogleString public_key_;   // 32 bytes
   GoogleString private_key_;  // 64 bytes, the library's expanded form
 };

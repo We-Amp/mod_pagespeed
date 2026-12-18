@@ -8,6 +8,8 @@
 #ifndef PAGESPEED_KERNEL_WEBBOTAUTH_AUTHORITY_H_
 #define PAGESPEED_KERNEL_WEBBOTAUTH_AUTHORITY_H_
 
+#include <cstddef>
+
 #include "pagespeed/kernel/base/string.h"
 #include "pagespeed/kernel/base/string_util.h"
 
@@ -42,6 +44,21 @@ bool SplitRequestTarget(StringPiece target, StringPiece* authority,
 // absolute-form `target` (see SplitRequestTarget), else `host`, the Host
 // header as sent, port included. Points into `target` or `host`.
 StringPiece RawRequestAuthority(StringPiece target, StringPiece host);
+
+// The longest claimed host ClaimedSignatureAgentHost returns.
+constexpr size_t kMaxClaimedHostLength = 64;
+
+// The host a Signature-Agent field value names, for counting only: the
+// requester chooses it, so it proves nothing. `value` is the first field
+// line, as sent. The URL is the first sf-string in it (a bare string, or the
+// value of a dictionary member such as sig1="https://..."), else the value
+// itself; any "http://" or "https://" scheme, the port, the path and one
+// trailing dot are dropped and the host is lower-cased. Returns false, with
+// *host unspecified, when there is no host, when it names user information
+// or a bracketed IPv6 literal, when it holds a character other than a
+// letter, digit, '-' or '.', or when it is longer than kMaxClaimedHostLength.
+// A dotted IPv4 address is a host like any other.
+bool ClaimedSignatureAgentHost(StringPiece value, GoogleString* host);
 
 }  // namespace webbotauth
 }  // namespace net_instaweb

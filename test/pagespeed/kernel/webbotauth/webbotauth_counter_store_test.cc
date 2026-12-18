@@ -240,10 +240,111 @@ TEST_F(WebBotAuthCounterStoreTest, SlotClaimAndOverflow) {
   CloseWebBotAuthCounter(stats);
 }
 
+// The claimed-host table of unknown signers is fixed in size: kMaxClaimedHosts
+// hosts; a new host then takes the lowest-count slot and that count moves to
+// unknown_signer_other_hosts. No Signature-Agent and an uncountable one have
+// their own buckets.
+TEST_F(WebBotAuthCounterStoreTest, ClaimedHostTableCapAndOverflow) {
+  WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
+  ASSERT_NE(stats, nullptr);
+  const int kHosts = static_cast<int>(WebBotAuthCounterStats::kMaxClaimedHosts);
+  for (int rep = 0; rep < 2; ++rep) {
+    for (int i = 0; i < kHosts; ++i) {
+      RecordWebBotAuthUnknownSigner(
+          stats, "agent-" + std::to_string(i) + ".example", true);
+    }
+  }
+  int used = 0;
+  for (const auto& slot : stats->claimed_hosts) {
+    ASSERT_NE(slot.host_hash, 0u);
+    ++used;
+    EXPECT_EQ(slot.count, 2u);
+    const std::string host(slot.host, slot.host_len);
+    EXPECT_EQ(slot.host_hash, HashWebBotAuthKeyid(host));
+  }
+  EXPECT_EQ(used, kHosts);
+  EXPECT_EQ(std::string(stats->claimed_hosts[0].host,
+                        stats->claimed_hosts[0].host_len),
+            "agent-0.example");
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
+
+  // The table is full: one-more takes agent-0's slot (the first of the
+  // lowest, 2, which moves to the overflow); and-another then takes
+  // one-more's (1).
+  RecordWebBotAuthUnknownSigner(stats, "one-more.example", true);
+  RecordWebBotAuthUnknownSigner(stats, "and-another.example", true);
+  EXPECT_EQ(std::string(stats->claimed_hosts[0].host,
+                        stats->claimed_hosts[0].host_len),
+            "and-another.example");
+  EXPECT_EQ(stats->claimed_hosts[0].host_hash,
+            HashWebBotAuthKeyid("and-another.example"));
+  EXPECT_EQ(stats->claimed_hosts[0].count, 1u);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 3u);
+  // Counted where it was claimed, not in the overflow.
+  RecordWebBotAuthUnknownSigner(stats, "agent-3.example", true);
+  RecordWebBotAuthUnknownSigner(stats, "", true);
+  RecordWebBotAuthUnknownSigner(stats, "", false);
+  RecordWebBotAuthUnknownSigner(
+      stats, std::string(WebBotAuthCounterStats::kClaimedHostBytes + 1, 'a'),
+      true);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 5u);
+  EXPECT_EQ(stats->unknown_signer_no_claimed_host, 1u);
+  EXPECT_EQ(stats->claimed_hosts[3].count, 3u);
+  EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(2 * kHosts + 6));
+  // Every request is in exactly one bucket.
+  uint64_t in_slots = 0;
+  for (const auto& slot : stats->claimed_hosts) in_slots += slot.count;
+  EXPECT_EQ(in_slots + stats->unknown_signer_other_hosts +
+                stats->unknown_signer_no_claimed_host,
+            stats->unknown_signer_total);
+  // Nothing here is a verified count.
+  EXPECT_EQ(stats->verified_total, 0u);
+  EXPECT_EQ(stats->other_verified_bots, 0u);
+  for (const auto& slot : stats->signers) EXPECT_EQ(slot.kid_hash, 0u);
+  CloseWebBotAuthCounter(stats);
+}
+
+// Hosts sent once cannot keep the table from a host that keeps coming back:
+// with every slot taken at count 1, a returning host takes a slot, climbs
+// above 1, and later one-off hosts take the other lowest slots instead.
+TEST_F(WebBotAuthCounterStoreTest, ClaimedHostsSentOnceGiveWay) {
+  WebBotAuthCounterStats* stats = OpenOrCreateWebBotAuthCounter(path_);
+  ASSERT_NE(stats, nullptr);
+  const int kHosts = static_cast<int>(WebBotAuthCounterStats::kMaxClaimedHosts);
+  for (int i = 0; i < kHosts; ++i) {
+    RecordWebBotAuthUnknownSigner(stats, "once-" + std::to_string(i) + ".test",
+                                  true);
+  }
+  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
+  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
+  for (int i = 0; i < 3 * kHosts; ++i) {
+    RecordWebBotAuthUnknownSigner(stats, "later-" + std::to_string(i) + ".test",
+                                  true);
+  }
+  RecordWebBotAuthUnknownSigner(stats, "returning.example", true);
+  int found = 0;
+  uint64_t in_slots = 0;
+  for (const auto& slot : stats->claimed_hosts) {
+    const std::string host(slot.host, slot.host_len);
+    EXPECT_EQ(slot.host_hash, HashWebBotAuthKeyid(host));
+    in_slots += slot.count;
+    if (host == "returning.example") {
+      ++found;
+      EXPECT_EQ(slot.count, 3u);
+    }
+  }
+  EXPECT_EQ(found, 1);
+  EXPECT_EQ(stats->unknown_signer_total, static_cast<uint64_t>(4 * kHosts + 3));
+  EXPECT_EQ(in_slots + stats->unknown_signer_other_hosts,
+            stats->unknown_signer_total);
+  CloseWebBotAuthCounter(stats);
+}
+
 TEST_F(WebBotAuthCounterStoreTest, NullStatsNoCrash) {
   RecordWebBotAuthSigned(nullptr, true);
   RecordWebBotAuthOtherSignature(nullptr);
   RecordWebBotAuthVerifiedSigner(nullptr, "kid", 100);
+  RecordWebBotAuthUnknownSigner(nullptr, "agent.example", true);
   CloseWebBotAuthCounter(nullptr);
   SUCCEED();
 }

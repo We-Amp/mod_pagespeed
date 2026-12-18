@@ -45,6 +45,15 @@ enum class Verdict {
                  //   the key that verified it
   kUnknown,      // any failure: malformed, unsupported, bad sig, fetch/SSRF
                  //   refusal, expired, etc. NEVER throws.
+  // The two below are produced only by the server's service, and only with
+  // WebBotAuthAcceptUnknownSigners on; with it off those requests stay
+  // kUnknown. Neither is a valid signature: nothing that needs a proven
+  // identity may treat them as kSignedAgent or kVerifiedBot.
+  kUnknownSigner,  // well-formed, fresh signature material whose keyid names
+                   //   no key in any configured key source (nothing fetched)
+  kKeyNotReady,    // as kUnknownSigner, but Signature-Agent names one of the
+                   //   configured key directories: its keys are not (yet)
+                   //   cached
 };
 
 // Stable short token for logging / nginx variable surfacing.

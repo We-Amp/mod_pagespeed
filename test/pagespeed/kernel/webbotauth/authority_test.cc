@@ -4,6 +4,7 @@
 #include "pagespeed/kernel/webbotauth/authority.h"
 
 #include "pagespeed/kernel/base/string.h"
+#include "pagespeed/kernel/base/string_util.h"
 #include "test/pagespeed/kernel/base/gtest.h"
 
 namespace net_instaweb {
@@ -119,6 +120,43 @@ TEST(SplitRequestTargetTest, RawAuthorityAndWirePath) {
   EXPECT_EQ("h", RawRequestAuthority("/http://a/b", "h"));
   // No authority at all.
   EXPECT_EQ("", RawRequestAuthority("/x", StringPiece()));
+}
+
+GoogleString Claimed(StringPiece value) {
+  GoogleString host;
+  EXPECT_TRUE(ClaimedSignatureAgentHost(value, &host)) << value;
+  return host;
+}
+
+bool NoClaimedHost(StringPiece value) {
+  GoogleString host;
+  return !ClaimedSignatureAgentHost(value, &host);
+}
+
+TEST(ClaimedSignatureAgentHostTest, TheHostOfTheFirstString) {
+  EXPECT_EQ("agent.example", Claimed("\"https://Agent.Example/.well-known/"
+                                     "http-message-signatures-directory\""));
+  EXPECT_EQ("agent.example", Claimed("\"https://agent.example:8443/d\""));
+  EXPECT_EQ("agent.example", Claimed("\"http://agent.example.\""));
+  // A dictionary member's string.
+  EXPECT_EQ("agent.example", Claimed("sig1=\"https://agent.example/d\""));
+  // No quotes: the value itself, with or without a scheme.
+  EXPECT_EQ("agent.example", Claimed(" https://AGENT.example/d "));
+  EXPECT_EQ("agent.example", Claimed("agent.example"));
+}
+
+TEST(ClaimedSignatureAgentHostTest, NothingCountableIsNoHost) {
+  EXPECT_TRUE(NoClaimedHost(""));
+  EXPECT_TRUE(NoClaimedHost("\"\""));
+  EXPECT_TRUE(NoClaimedHost("\"https://agent.example"));  // unterminated
+  EXPECT_TRUE(NoClaimedHost("\"https://user@agent.example/\""));
+  EXPECT_TRUE(NoClaimedHost("\"https://[2001:db8::1]/\""));
+  EXPECT_TRUE(NoClaimedHost("\"https://agent_x.example/\""));
+  EXPECT_TRUE(NoClaimedHost("\"https://agent<b>.example/\""));
+  EXPECT_TRUE(NoClaimedHost(StrCat(
+      "\"https://", GoogleString(kMaxClaimedHostLength + 1, 'a'), "/\"")));
+  EXPECT_EQ(GoogleString(kMaxClaimedHostLength, 'a'),
+            Claimed(GoogleString(kMaxClaimedHostLength, 'a')));
 }
 
 }  // namespace

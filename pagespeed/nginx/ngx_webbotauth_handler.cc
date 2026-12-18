@@ -379,12 +379,13 @@ bool ps_webbotauth_signature_verified(ngx_http_request_t* r) {
     return false;
   }
   const StringPiece value(reinterpret_cast<const char*>(mv->data), mv->len);
-  // Positive verdicts only. kSignedAgent formats as its own token;
-  // kVerifiedBot formats as "<bot name>" + kVerifiedBotSuffix (Label).
-  // kHuman and kUnknown format as their own tokens and are not matched here.
-  const StringPiece signed_agent_token(
-      webbotauth::VerdictToken(webbotauth::Verdict::kSignedAgent));
-  return value == signed_agent_token || value.ends_with(kVerifiedBotSuffix);
+  // Verified signatures only (WebBotAuthService::SignatureVerified), read
+  // back from the label the way the agent class reads it: kSignedAgent's
+  // token or "<bot name>" + kVerifiedBotSuffix. An accepted unknown signer
+  // ("unverified") and every other token are not verified.
+  return NgxDaemonHtmlAgentSignature(/*enabled=*/true, &value,
+                                     kVerifiedBotSuffix) ==
+         DaemonHtmlAgentSignature::kVerified;
 }
 
 DaemonHtmlAgentSignature ps_webbotauth_agent_signature(ngx_http_request_t* r) {

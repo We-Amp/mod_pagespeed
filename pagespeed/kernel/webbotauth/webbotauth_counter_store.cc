@@ -292,5 +292,76 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
   RelaxedAdd(stats->other_verified_bots, 1);
 }
 
+void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
+                                   std::string_view claimed_host,
+                                   bool host_ok) {
+  if (stats == nullptr) return;
+  RelaxedAdd(stats->unknown_signer_total, 1);
+  if (host_ok && claimed_host.empty()) {
+    RelaxedAdd(stats->unknown_signer_no_claimed_host, 1);
+    return;
+  }
+  if (!host_ok ||
+      claimed_host.size() > WebBotAuthCounterStats::kClaimedHostBytes) {
+    RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+    return;
+  }
+  const uint64_t h = HashWebBotAuthKeyid(claimed_host);
+  for (auto& slot : stats->claimed_hosts) {
+    std::atomic_ref<uint64_t> hash(slot.host_hash);
+    uint64_t cur = hash.load(std::memory_order_relaxed);
+    if (cur == h) {
+      RelaxedAdd(slot.count, 1);
+      return;
+    }
+    if (cur == 0) {
+      uint64_t expected = 0;
+      if (hash.compare_exchange_strong(expected, h,
+                                       std::memory_order_relaxed)) {
+        // This writer owns the slot: copy the host, then publish its length.
+        std::memcpy(slot.host, claimed_host.data(), claimed_host.size());
+        std::atomic_ref<uint64_t>(slot.host_len)
+            .store(claimed_host.size(), std::memory_order_release);
+        RelaxedAdd(slot.count, 1);
+        return;
+      }
+      if (expected == h) {
+        RelaxedAdd(slot.count, 1);
+        return;
+      }
+    }
+  }
+  // Every slot holds another host: the new host takes the slot with the
+  // lowest count, whose count moves to unknown_signer_other_hosts, so hosts
+  // sent once cannot keep the table. Whoever wins the CAS on the hash owns
+  // the slot; a loser counts the request in the overflow. A writer that read
+  // the old hash just before the swap may add one request to the new host,
+  // and a reader skips a slot whose bytes do not match its hash.
+  WebBotAuthCounterStats::ClaimedHostSlot* victim = nullptr;
+  uint64_t lowest = 0;
+  for (auto& slot : stats->claimed_hosts) {
+    const uint64_t count =
+        std::atomic_ref<uint64_t>(slot.count).load(std::memory_order_relaxed);
+    if (victim == nullptr || count < lowest) {
+      victim = &slot;
+      lowest = count;
+    }
+  }
+  std::atomic_ref<uint64_t> hash(victim->host_hash);
+  uint64_t expected = hash.load(std::memory_order_relaxed);
+  if (expected == 0 || expected == h ||
+      !hash.compare_exchange_strong(expected, h, std::memory_order_acq_rel)) {
+    RelaxedAdd(stats->unknown_signer_other_hosts, 1);
+    return;
+  }
+  std::atomic_ref<uint64_t> host_len(victim->host_len);
+  host_len.store(0, std::memory_order_release);
+  std::memcpy(victim->host, claimed_host.data(), claimed_host.size());
+  host_len.store(claimed_host.size(), std::memory_order_release);
+  const uint64_t moved = std::atomic_ref<uint64_t>(victim->count)
+                             .exchange(1, std::memory_order_relaxed);
+  RelaxedAdd(stats->unknown_signer_other_hosts, moved);
+}
+
 }  // namespace webbotauth
 }  // namespace net_instaweb

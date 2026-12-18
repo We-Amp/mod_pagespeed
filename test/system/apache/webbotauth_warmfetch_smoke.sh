@@ -19,6 +19,9 @@
 #      startup line says why, and a signed request stays "unknown".
 #   5. ONE LINE PER DIRECTORY: the same two directories written as two
 #      WebBotAuthKeyDirectoryUrl lines verify the same, each fetched once.
+#   6. UNKNOWN SIGNERS: with WebBotAuthAcceptUnknownSigners on, a keyid no
+#      directory has reads "unverified" (scenario 1 shows "unknown" with it
+#      off), and the directories' own keys still verify.
 #
 # Key-directory fetches only go to public addresses and always verify the
 # certificate and host name, so the directories are HTTPS stubs on
@@ -178,7 +181,7 @@ start_stub() {  # $1 = address, $2 = JWKS file, $3 = request log
 # The directory list as one comma-separated line, or with LIST_FORM=lines as
 # one directive per directory.
 LIST_FORM=comma
-render_conf() {  # $1 = FetchHttps value
+render_conf() {  # $1 = FetchHttps value, $2 = an extra directive (optional)
   local urls="ModPagespeedWebBotAuthKeyDirectoryUrl \"$STUB_ORIGIN$DIR_PATH, $STUB2_ORIGIN$DIR_PATH\""
   if [ "$LIST_FORM" = lines ]; then
     urls="ModPagespeedWebBotAuthKeyDirectoryUrl \"$STUB_ORIGIN$DIR_PATH\"
@@ -228,6 +231,7 @@ $urls
 ModPagespeedWebBotAuthKeyDirectoryAllowlist "$STUB_ORIGIN,$STUB2_ORIGIN"
 ModPagespeedWebBotAuthVerifiedBots "a-key@$STUB_ADDR=BotA,$TP_B=BotB"
 ModPagespeedWebBotAuthKeyDirectoryRefreshSec 600
+${2:-}
 
 Header always set X-Verified-Bot "%{X_VERIFIED_BOT}e" env=X_VERIFIED_BOT
 CONF
@@ -351,6 +355,14 @@ sleep "${SHARED_WAIT_S:-35}"
 expect_fetches "one line per directory" 1
 stop_httpd
 LIST_FORM=comma
+
+echo "=== Scenario 6: UNKNOWN SIGNERS ACCEPTED ==="
+render_conf enable "ModPagespeedWebBotAuthAcceptUnknownSigners on"
+start_httpd
+wait_warm || true
+expect_verdict "directory A's key, unchanged" a_key "BotA, ed25519-verified"
+expect_verdict "a keyid no directory has" b_kid "unverified"
+stop_httpd
 
 [ "$fail" -eq 0 ] && echo "WEBBOTAUTH APACHE WARM-FETCH SMOKE: PASS"
 exit "$fail"

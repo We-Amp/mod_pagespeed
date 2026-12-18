@@ -674,6 +674,7 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsParse) {
       {"WebBotAuth", "on"},
       {"WebBotAuthTelemetry", "on"},
       {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthAcceptUnknownSigners", "on"},
       {"WebBotAuthPublicCounter", "public"},
       {"WebBotAuthDirectoryHost", "keys.example.com"},
       {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
@@ -693,6 +694,7 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsParse) {
   }
   EXPECT_TRUE(config_.AnyWebBotAuthOptionSet());
   EXPECT_TRUE(config_.web_bot_auth());
+  EXPECT_TRUE(config_.web_bot_auth_accept_unknown_signers());
   EXPECT_EQ("https://keys.example.com/jwks",
             config_.web_bot_auth_key_directory_url());
 }
@@ -712,6 +714,7 @@ TEST_F(ApacheConfigTest, WebBotAuthOptionsDoNotRenameTheConfiguration) {
   const char* const kObserveOnlyOptions[][2] = {
       {"WebBotAuth", "on"},
       {"WebBotAuthTelemetry", "on"},
+      {"WebBotAuthAcceptUnknownSigners", "on"},
       {"WebBotAuthPublicCounter", "public"},
       {"WebBotAuthDirectoryHost", "keys.example.com"},
       {"WebBotAuthVerifiedBots", "k1=ExampleBot"},

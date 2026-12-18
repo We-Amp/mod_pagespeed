@@ -534,6 +534,7 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
       {"WebBotAuth", "on"},
       {"WebBotAuthTelemetry", "on"},
       {"WebBotAuthBotDetection", "on"},
+      {"WebBotAuthAcceptUnknownSigners", "on"},
       {"WebBotAuthPublicCounter", "public"},
       {"WebBotAuthDirectoryHost", "keys.example.com"},
       {"WebBotAuthVerifiedBots", "k1=ExampleBot"},
@@ -546,6 +547,7 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
   EXPECT_FALSE(options_.web_bot_auth());
   EXPECT_FALSE(options_.web_bot_auth_telemetry());
   EXPECT_FALSE(options_.web_bot_auth_bot_detection());
+  EXPECT_FALSE(options_.web_bot_auth_accept_unknown_signers());
   EXPECT_EQ("", options_.web_bot_auth_public_counter());
   EXPECT_EQ("", options_.web_bot_auth_directory_host());
   EXPECT_EQ("", options_.web_bot_auth_verified_bots());
@@ -579,6 +581,7 @@ TEST_F(SystemRewriteOptionsTest, WebBotAuthOptionsDefaultsParseAndScope) {
   EXPECT_TRUE(options_.web_bot_auth());
   EXPECT_TRUE(options_.web_bot_auth_telemetry());
   EXPECT_TRUE(options_.web_bot_auth_bot_detection());
+  EXPECT_TRUE(options_.web_bot_auth_accept_unknown_signers());
   EXPECT_EQ("public", options_.web_bot_auth_public_counter());
   EXPECT_EQ("keys.example.com", options_.web_bot_auth_directory_host());
   EXPECT_EQ("k1=ExampleBot", options_.web_bot_auth_verified_bots());

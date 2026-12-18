@@ -22,6 +22,10 @@ const char* VerdictToken(Verdict v) {
       return "verified-bot";
     case Verdict::kUnknown:
       return "unknown";
+    case Verdict::kUnknownSigner:
+      return "unverified";
+    case Verdict::kKeyNotReady:
+      return "key-not-ready";
   }
   return "unknown";
 }

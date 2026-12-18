@@ -200,8 +200,9 @@ bool DaemonHtmlClientCertificateIsCredential(StringPiece client_verify);
 // WebBotAuth is on for the server.  `verdict`: the $x_verified_bot value the
 // verifier stored for the client request, null when it stored none yet.
 // "signed-agent" and a value ending in `verified_bot_suffix` are verified;
-// "unknown" (signature material that did not verify) failed; "human" (no
-// web-bot-auth signature) is none.
+// "unknown" (signature material that did not verify) failed; "unverified"
+// (an unknown signer WebBotAuthAcceptUnknownSigners accepts) unverified;
+// "key-not-ready" not ready; "human" (no web-bot-auth signature) is none.
 DaemonHtmlAgentSignature NgxDaemonHtmlAgentSignature(
     bool enabled, const StringPiece* verdict, StringPiece verified_bot_suffix);
 

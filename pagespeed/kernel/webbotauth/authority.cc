@@ -150,5 +150,60 @@ StringPiece RawRequestAuthority(StringPiece target, StringPiece host) {
   return host;
 }
 
+bool ClaimedSignatureAgentHost(StringPiece value, GoogleString* host) {
+  // The first sf-string, unescaped; else the whole value, trimmed.
+  StringPiece url = value;
+  GoogleString unquoted;
+  const size_t quote = value.find('"');
+  if (quote != StringPiece::npos) {
+    size_t i = quote + 1;
+    bool closed = false;
+    for (; i < value.size(); ++i) {
+      const char c = value[i];
+      if (c == '\\' && i + 1 < value.size()) {
+        unquoted.push_back(value[++i]);
+      } else if (c == '"') {
+        closed = true;
+        break;
+      } else {
+        unquoted.push_back(c);
+      }
+    }
+    if (!closed) return false;
+    url = unquoted;
+  }
+  while (!url.empty() && (url[0] == ' ' || url[0] == '\t')) {
+    url.remove_prefix(1);
+  }
+  while (!url.empty() &&
+         (url[url.size() - 1] == ' ' || url[url.size() - 1] == '\t')) {
+    url.remove_suffix(1);
+  }
+  static const char* const kSchemes[] = {"https://", "http://"};
+  for (const char* scheme : kSchemes) {
+    const size_t n = strlen(scheme);
+    if (url.size() >= n && StringCaseEqual(url.substr(0, n), scheme)) {
+      url.remove_prefix(n);
+      break;
+    }
+  }
+  const size_t end = url.find_first_of("/?#");
+  if (end != StringPiece::npos) url = url.substr(0, end);
+  if (url.find('@') != StringPiece::npos ||
+      url.find('[') != StringPiece::npos) {
+    return false;
+  }
+  const size_t colon = url.find(':');
+  if (colon != StringPiece::npos) url = url.substr(0, colon);
+  if (!url.empty() && url[url.size() - 1] == '.') url.remove_suffix(1);
+  if (url.empty() || url.size() > kMaxClaimedHostLength) return false;
+  host->clear();
+  for (char c : url) {
+    if (!IsAlpha(c) && !IsDigit(c) && c != '-' && c != '.') return false;
+    host->push_back(LowerChar(c));
+  }
+  return true;
+}
+
 }  // namespace webbotauth
 }  // namespace net_instaweb

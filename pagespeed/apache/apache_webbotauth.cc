@@ -179,8 +179,7 @@ void ApacheApplyWebBotAuthVerdict(const request_rec* r,
   }
   const webbotauth::WbaOutcome* outcome = ApacheWebBotAuthOutcome(r);
   if (outcome != nullptr &&
-      (outcome->verdict == webbotauth::Verdict::kSignedAgent ||
-       outcome->verdict == webbotauth::Verdict::kVerifiedBot)) {
+      WebBotAuthService::SignatureVerified(outcome->verdict)) {
     driver->SetWebBotAuthVerdict(true);
   }
 }

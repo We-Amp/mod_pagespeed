@@ -126,11 +126,24 @@ VerifyResult VerifyAndClassify(const RequestView& req,
   }
   KeyLookupResult key =
       provider->GetKey(req.directory_host, sig.keyid, now_unix_sec);
+  BaseRequestView brv;
+  brv.method = req.method;
+  brv.authority = req.authority;
+  brv.path = req.path;
+  brv.fields = req.fields;
+  GoogleString base;
   if (key.status != KeyLookupResult::kFound) {
     VerifyResult r =
         Unknown(key.status == KeyLookupResult::kNotFound ? "key-not-found"
                                                          : "key-lookup-error");
     r.keyid = sig.keyid;
+    // Whether the material is complete apart from the key: the same base
+    // and length checks a held key would get below. The reason stays
+    // "key-not-found" either way.
+    r.key_not_held =
+        key.status == KeyLookupResult::kNotFound &&
+        sig.signature_bytes.size() == 64 &&
+        BuildSignatureBase(brv, sig.covered, sig.signature_params_value, &base);
     return r;
   }
   if (key.raw_key_32.size() != 32) {
@@ -141,12 +154,6 @@ VerifyResult VerifyAndClassify(const RequestView& req,
 
   // 5. Rebuild the canonical signature base and verify with the reused
   //    @ed25519 primitive (same dep as proofwire).
-  BaseRequestView brv;
-  brv.method = req.method;
-  brv.authority = req.authority;
-  brv.path = req.path;
-  brv.fields = req.fields;
-  GoogleString base;
   if (!BuildSignatureBase(brv, sig.covered, sig.signature_params_value,
                           &base)) {
     // A covered field component is absent from the request (or an unknown

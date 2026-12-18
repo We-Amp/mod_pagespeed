@@ -290,6 +290,12 @@ class SystemRewriteOptions : public RewriteOptions {
   bool web_bot_auth_bot_detection() const {
     return web_bot_auth_bot_detection_.value();
   }
+  // Default off: with it on, a request signed by a key no configured source
+  // holds is served as a known agent (agent class 3). It grants nothing that
+  // needs a proven identity (see WebBotAuthService).
+  bool web_bot_auth_accept_unknown_signers() const {
+    return web_bot_auth_accept_unknown_signers_.value();
+  }
   // Opt-in counter mode (experimental): "off" (default/empty) |
   // "private" | "public". Gates the /.well-known/webbotauth-counter endpoint.
   const GoogleString& web_bot_auth_public_counter() const {
@@ -619,6 +625,7 @@ class SystemRewriteOptions : public RewriteOptions {
   Option<bool> web_bot_auth_;
   Option<bool> web_bot_auth_telemetry_;
   Option<bool> web_bot_auth_bot_detection_;
+  Option<bool> web_bot_auth_accept_unknown_signers_;
   Option<GoogleString> web_bot_auth_public_counter_;
   Option<GoogleString> web_bot_auth_directory_host_;
   Option<GoogleString> web_bot_auth_verified_bots_;

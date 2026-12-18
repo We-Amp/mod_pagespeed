@@ -2983,13 +2983,14 @@ exit "$EXIT"
 #: unplugged UrlSigningKey UrlValuedAttribute UseAnalyticsJs
 #: UseBlankImageForInlinePreview UseExperimentalJsMinifier
 #: UseFallbackPropertyCacheValues UseImageScanlineApi UseNativeFetcher
-#: UsePerVHostStatistics WebBotAuth WebBotAuthBotDetection
-#: WebBotAuthDirectoryHost WebBotAuthKeyDirectoryAllowlist
-#: WebBotAuthKeyDirectoryFile WebBotAuthKeyDirectoryRefreshSec
-#: WebBotAuthKeyDirectoryUrl WebBotAuthPublicCounter WebBotAuthTelemetry
-#: WebBotAuthVerifiedBots WebpAnimatedRecompressionQuality
-#: WebpQualityForSaveData WebpRecompressionQuality
-#: WebpRecompressionQualityForSmallScreens WebpTimeoutMs XHeaderValue
+#: UsePerVHostStatistics WebBotAuth WebBotAuthAcceptUnknownSigners
+#: WebBotAuthBotDetection WebBotAuthDirectoryHost
+#: WebBotAuthKeyDirectoryAllowlist WebBotAuthKeyDirectoryFile
+#: WebBotAuthKeyDirectoryRefreshSec WebBotAuthKeyDirectoryUrl
+#: WebBotAuthPublicCounter WebBotAuthTelemetry WebBotAuthVerifiedBots
+#: WebpAnimatedRecompressionQuality WebpQualityForSaveData
+#: WebpRecompressionQuality WebpRecompressionQualityForSmallScreens
+#: WebpTimeoutMs XHeaderValue
 # END doctor-option-names
 # BEGIN doctor-removed-options
 #: CollectRefererStatistics DisableForBots DistributedRewriteKey
@@ -3045,11 +3046,11 @@ exit "$EXIT"
 #: StatisticsLogging StatisticsLoggingChartsCSS StatisticsLoggingChartsJS
 #: StatisticsLoggingIntervalMs StatisticsLoggingMaxFileSizeKb StatisticsPath
 #: TestProxy TestProxySlurp TrackOriginalContentLength UrlSigningKey
-#: UseFallbackPropertyCacheValues WebBotAuth WebBotAuthBotDetection
-#: WebBotAuthDirectoryHost WebBotAuthKeyDirectoryAllowlist
-#: WebBotAuthKeyDirectoryFile WebBotAuthKeyDirectoryRefreshSec
-#: WebBotAuthKeyDirectoryUrl WebBotAuthPublicCounter WebBotAuthTelemetry
-#: WebBotAuthVerifiedBots
+#: UseFallbackPropertyCacheValues WebBotAuth WebBotAuthAcceptUnknownSigners
+#: WebBotAuthBotDetection WebBotAuthDirectoryHost
+#: WebBotAuthKeyDirectoryAllowlist WebBotAuthKeyDirectoryFile
+#: WebBotAuthKeyDirectoryRefreshSec WebBotAuthKeyDirectoryUrl
+#: WebBotAuthPublicCounter WebBotAuthTelemetry WebBotAuthVerifiedBots
 # END doctor-server-scope-options
 # BEGIN doctor-deprecated-filters
 #: defer_iframe div_structure experiment_http2 explicit_close_tags
