@@ -9,7 +9,9 @@
 // Every assertion is about what is painted: the colours in a screenshot of
 // the element. Computed styles are not used, because forced colours are
 // applied at paint time and a computed colour can report the author value
-// whether or not it is what the user sees.
+// whether or not it is what the user sees. The one exception is the pattern
+// of a bar's parts: a mark that sets forced-color-adjust: none keeps its
+// author background, so its computed background-image is what is painted.
 //
 // A change that adds a mark carried by colour alone adds its row here.
 // Self-contained (support/mock-admin.ts); run after build.sh.
@@ -176,25 +178,35 @@ for (const scheme of ["light", "dark"] as const) {
       expect(await fillOf(page, toggle)).not.toBe(on);
     });
 
-    test("savings bar: every share is painted, and a gap keeps two shares apart", async ({ page }) => {
+    test("savings bar: every share is painted, each in its own pattern, and its swatch matches it", async ({ page }) => {
       await open(page, scheme, "#/savings", twoShareReplies());
       const split = page.getByTestId("savings-split-css");
       const bar = split.locator(".split-bar");
       const shares = bar.locator(".bar-fill");
       await expect(shares).toHaveCount(2);
+      // The patterns are author backgrounds the palette leaves alone (forced-color-adjust: none on the marks).
+      const patterns = await shares.evaluateAll((els) =>
+        els.map((el) => ({ image: getComputedStyle(el).backgroundImage, adjust: getComputedStyle(el).forcedColorAdjust })),
+      );
+      for (const p of patterns) expect(p.adjust).toBe("none");
+      expect(new Set(patterns.map((p) => p.image)).size).toBe(patterns.length);
+      // Each legend swatch has the pattern of the share it names.
+      const classes = await shares.evaluateAll((els) => els.map((el) => [...el.classList].find((c) => c.startsWith("part-")) ?? ""));
+      for (const [i, part] of classes.entries()) {
+        const swatch = split.locator(`.split-swatch.${part}`);
+        await expect(swatch).toHaveCount(1);
+        expect(await swatch.evaluate((el) => getComputedStyle(el).backgroundImage), part).toBe(patterns[i].image);
+      }
       const frame = await box(bar);
       const [first, second] = [await box(shares.nth(0)), await box(shares.nth(1))];
       const middle = frame.height / 2;
       const { at } = await painted(page, await bar.screenshot({ animations: "disabled" }), [
         [(first.left + first.right) / 2 - frame.left, middle],
         [(first.right + second.left) / 2 - frame.left, middle],
-        [(second.left + second.right) / 2 - frame.left, middle],
       ]);
-      const [firstFill, gap, secondFill] = at;
-      // The palette paints both shares in one colour: only the gap tells them apart.
-      expect(secondFill).toBe(firstFill);
+      const [firstFill, gap] = at;
+      // A gap still keeps two shares apart, and a share is not the colour of the card it lies on.
       expect(gap).not.toBe(firstFill);
-      // And a share is not the colour of the card it lies on.
       expect(firstFill).not.toBe(await fillOf(page, split));
     });
 

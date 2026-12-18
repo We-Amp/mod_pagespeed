@@ -67,6 +67,7 @@
     optimizedCopyHitRate,
     savingsSplit,
     servedOptimizedText,
+    SPLIT_PART,
     splitSummaryText,
   } from "$lib/utils/savings";
   import { COLUMNS, REWRITE_TIME_NOTE, TERMS, capitalize } from "$lib/data/terms";
@@ -755,7 +756,7 @@
                     >
                       {#each s.segments as seg (seg.key)}
                         {#if seg.count > 0}
-                          <span class="bar-fill split-{seg.key}" style:flex-grow={seg.count}></span>
+                          <span class="bar-fill {SPLIT_PART[seg.key]}" style:flex-grow={seg.count}></span>
                         {/if}
                       {/each}
                     </div>
@@ -766,7 +767,7 @@
                     {/if}
                     <dl class="split-figures">
                       <div>
-                        <dt><span class="split-swatch split-{s.segments[0].key}" aria-hidden="true"></span>{s.segments[0].label}</dt>
+                        <dt><span class="split-swatch {SPLIT_PART[s.segments[0].key]}" aria-hidden="true"></span>{s.segments[0].label}</dt>
                         <dd class="num">
                           <span class="split-count">{formatCountOf(s.segments[0].count, "request", "requests")}</span>{#if s.verdict}{" · "}{formatCount(
                               s.verdict.count,
@@ -775,13 +776,13 @@
                         </dd>
                       </div>
                       <div>
-                        <dt><span class="split-swatch split-{s.segments[1].key}" aria-hidden="true"></span>{s.segments[1].label}</dt>
+                        <dt><span class="split-swatch {SPLIT_PART[s.segments[1].key]}" aria-hidden="true"></span>{s.segments[1].label}</dt>
                         <dd class="num">
                           <span class="split-count">{formatCountOf(s.segments[1].count, "request", "requests")}</span>
                         </dd>
                       </div>
                       <div>
-                        <dt><span class="split-swatch split-{s.segments[2].key}" aria-hidden="true"></span>{s.segments[2].label}</dt>
+                        <dt><span class="split-swatch {SPLIT_PART[s.segments[2].key]}" aria-hidden="true"></span>{s.segments[2].label}</dt>
                         <dd class="num">
                           <span class="split-count">{formatCountOf(s.segments[2].count, "request", "requests")}</span>{#if s.segments[2].bytes > 0}{" · "}{formatBytes(
                               s.segments[2].bytes,
@@ -1073,15 +1074,6 @@
     overflow: hidden;
     background: var(--ps-surface);
     margin: 0 0 var(--ps-space-xs);
-  }
-  .split-already-optimal {
-    background: var(--ps-split-optimal);
-  }
-  .split-optimized-served {
-    background: var(--ps-primary);
-  }
-  .split-served-encoded {
-    background: var(--ps-split-encoded);
   }
   .split-swatch {
     display: inline-block;

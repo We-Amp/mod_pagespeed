@@ -238,18 +238,19 @@ test("keys every split figure to its bar colour with a swatch", async ({ page })
   await mockAdmin(page, "pagespeed_global_admin", goldenReplies());
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const split = page.getByTestId("savings-split-css");
-  const keys = ["already-optimal", "optimized-served", "served-encoded"];
+  // Each share's part class (theme.css): the bar segment and its swatch take the same one.
+  const keys = ["part-neutral", "part-1", "part-compression"];
   const labels = ["Already optimal", "Optimized", "Served compressed"];
   const terms = split.locator(".split-figures dt");
   await expect(terms).toHaveCount(3);
   for (const [i, key] of keys.entries()) {
     await expect(terms.nth(i)).toHaveText(labels[i]);
-    const swatch = terms.nth(i).locator(`.split-swatch.split-${key}`);
+    const swatch = terms.nth(i).locator(`.split-swatch.${key}`);
     await expect(swatch).toHaveCount(1);
     await expect(swatch).toHaveAttribute("aria-hidden", "true");
     // The swatch paints the same fill as its bar segment.
     const fill = await swatch.evaluate((el) => getComputedStyle(el).backgroundColor);
-    const seg = split.locator(`.split-bar .split-${key}`);
+    const seg = split.locator(`.split-bar .${key}`);
     if ((await seg.count()) > 0) {
       expect(await seg.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe(fill);
     }
@@ -425,8 +426,8 @@ test("a bar draws each share as a fill of its own, a gap apart", async ({ page }
   await openConsole(page, "pagespeed_global_admin", "#/savings");
   const shares = page.getByTestId("savings-split-css").locator(".split-bar > .bar-fill");
   await expect(shares).toHaveCount(2);
-  await expect(shares.nth(0)).toHaveClass(/split-optimized-served/);
-  await expect(shares.nth(1)).toHaveClass(/split-served-encoded/);
+  await expect(shares.nth(0)).toHaveClass(/\bpart-1\b/);
+  await expect(shares.nth(1)).toHaveClass(/\bpart-compression\b/);
   const [served, encoded] = await shares.evaluateAll((els) =>
     els.map((el) => {
       const r = el.getBoundingClientRect();

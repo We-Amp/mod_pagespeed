@@ -76,14 +76,26 @@
   --ps-split-optimal: #78716c;
   --ps-split-encoded: #15803d;
 
-  /* Chart series, in drawing order. None is a status colour: a line that
-     is red or amber would read as a verdict. Each clears 3:1 on the card
-     and on the muted card, and every pair stays apart for red-green
-     colour-blind readers too (pinned in theme-contrast.test.ts). */
+  /* Chart series, in drawing order, with the same hue in both schemes:
+     blue, orange-brown, teal, violet. None is a status colour: a line that
+     is red or amber would read as a verdict, and a miss is not a state.
+     Each clears 3:1 on the card and on the muted card, and every pair stays
+     apart for red-green colour-blind readers too (pinned in
+     theme-contrast.test.ts). A chart draws at most four series, each line
+     with its dash pattern; a form whose parts touch (a segmented bar) uses
+     slots 1 to 3 only. */
   --ps-chart-1: #1d4ed8;
   --ps-chart-2: #92400e;
   --ps-chart-3: #0891b2;
-  --ps-chart-4: #44403c;
+  --ps-chart-4: #7c3aed;
+  /* Context marks: what was sent, kept on purpose, a baseline row. */
+  --ps-chart-neutral: #78716c;
+  /* The least important part of a whole. Below 3:1 on purpose: legal only
+     as a fill with a surface gap, a label or legend, and a table beside it,
+     never as the only mark in a chart. */
+  --ps-chart-neutral-2: #a8a29e;
+  /* Reference lines: a mean, a limit, a restart mark. */
+  --ps-chart-ref: #6b6560;
   /* Grid lines: lighter than the data. */
   --ps-chart-grid: #e7e5e4;
 
@@ -208,10 +220,13 @@
     --ps-split-optimal: #948e89;
     --ps-split-encoded: #22a352;
 
-    --ps-chart-1: #93c5fd;
-    --ps-chart-2: #5eead4;
-    --ps-chart-3: #fdba74;
-    --ps-chart-4: #facc15;
+    --ps-chart-1: #5b9cf5;
+    --ps-chart-2: #e07b39;
+    --ps-chart-3: #12b5a5;
+    --ps-chart-4: #a07fe8;
+    --ps-chart-neutral: #948e89;
+    --ps-chart-neutral-2: #6b6560;
+    --ps-chart-ref: #bdb7b1;
     --ps-chart-grid: #34302d;
 
     /* On-image labels (the diff view's Original/Optimized chips): a fixed
@@ -671,6 +686,55 @@ p.note {
   display: block;
   min-width: 2px;
   background: var(--ps-primary);
+}
+
+/* The parts of one whole (a segmented bar) and their legend swatches: one
+ * class per part, the same on the part and on its swatch. Parts that touch
+ * use the first three series slots; a fourth, less important part is a
+ * neutral. "Saved by compression" is the only green. Forced colours give
+ * each part its own pattern (below). */
+.part-1 {
+  background: var(--ps-chart-1);
+}
+
+.part-2 {
+  background: var(--ps-chart-2);
+}
+
+.part-3 {
+  background: var(--ps-chart-3);
+}
+
+.part-4 {
+  background: var(--ps-chart-neutral-2);
+}
+
+.part-neutral {
+  background: var(--ps-chart-neutral);
+}
+
+.part-compression {
+  background: var(--ps-split-encoded);
+}
+
+/* Speed bands, fast to slow: two steps of the first series for "within
+ * 10 ms" and "10-100 ms", two of the second for "100 ms to 1 s" and "over
+ * 1 s". The hue changes at 100 ms, the limit that matters; the gap and the
+ * row label carry it too. */
+.band-fast {
+  background: var(--ps-chart-1);
+}
+
+.band-ok {
+  background: color-mix(in srgb, var(--ps-chart-1) 42%, var(--ps-surface));
+}
+
+.band-slow {
+  background: color-mix(in srgb, var(--ps-chart-2) 48%, var(--ps-surface));
+}
+
+.band-vslow {
+  background: var(--ps-chart-2);
 }
 
 /* A framed surface that holds one subject: a table with its heading, a
@@ -1260,6 +1324,41 @@ table.data-raw th {
   .status-dot {
     forced-color-adjust: none;
     background: CanvasText !important;
+  }
+
+  /* The parts of one whole keep apart by pattern, since no hue survives:
+   * part 1 solid, part 2 a 45-degree hatch, part 3 a fine 135-degree
+   * hatch, part 4 an outline; the speed bands follow the same four. A
+   * swatch carries its part's class, so it shows the same pattern. Each
+   * rule names the element and the class, so it outranks the general
+   * "every mark is CanvasText" rule above. */
+  span.part-1,
+  span.band-fast {
+    forced-color-adjust: none;
+    background: CanvasText !important;
+  }
+
+  span.part-2,
+  span.part-compression,
+  span.band-ok {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(45deg, CanvasText 0 2px, Canvas 2px 6px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  span.part-3,
+  span.band-vslow {
+    forced-color-adjust: none;
+    background: repeating-linear-gradient(135deg, CanvasText 0 1px, Canvas 1px 4px) !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
+  }
+
+  span.part-4,
+  span.part-neutral,
+  span.band-slow {
+    forced-color-adjust: none;
+    background: Canvas !important;
+    box-shadow: inset 0 0 0 1px CanvasText;
   }
 
   .status-dot-bar-warning {

@@ -310,6 +310,17 @@ function bytesBasis(encodedServes: number): BytesBasis {
     : "measured in optimized bytes";
 }
 
+/**
+ * The part class of each share of a split bar (theme.css): optimized is
+ * series 1, compression the one green, already optimal a neutral. The part
+ * and its legend swatch take the same class.
+ */
+export const SPLIT_PART: Record<SavingsSegment["key"], string> = {
+  "optimized-served": "part-1",
+  "served-encoded": "part-compression",
+  "already-optimal": "part-neutral",
+};
+
 export const SPLIT_TYPES: ReadonlyArray<{ key: string; label: string }> = [
   { key: "css", label: "CSS" },
   { key: "js", label: "JavaScript" },

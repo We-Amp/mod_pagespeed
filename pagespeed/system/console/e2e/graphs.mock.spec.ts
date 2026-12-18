@@ -142,8 +142,8 @@ test("a gauge that goes down is drawn raw: no delta, no gap", async ({ page }) =
  * `colour` ("#rrggbb" or "rgb(r, g, b)"): the line's ink in that colour. The
  * light fill under a line is translucent and never counts.
  */
-async function inkOf(chart: Locator, colour: string): Promise<number> {
-  return chart.locator("canvas").first().evaluate((canvas: HTMLCanvasElement, colour: string) => {
+async function inkOf(chart: Locator, colour: string, tolerance = 24): Promise<number> {
+  return chart.locator("canvas").first().evaluate((canvas: HTMLCanvasElement, [colour, tolerance]: [string, number]) => {
     const hex = /^#([0-9a-f]{6})$/i.exec(colour.trim());
     const target = hex
       ? [0, 8, 16].map((shift) => (parseInt(hex[1], 16) >> (16 - shift)) & 255)
@@ -152,11 +152,14 @@ async function inkOf(chart: Locator, colour: string): Promise<number> {
     let count = 0;
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < 200) continue;
-      if (Math.max(...[0, 1, 2].map((c) => Math.abs(data[i + c] - target[c]))) <= 24) count++;
+      if (Math.max(...[0, 1, 2].map((c) => Math.abs(data[i + c] - target[c]))) <= tolerance) count++;
     }
     return count;
-  }, colour);
+  }, [colour, tolerance] as [string, number]);
 }
+
+/** How close a pixel must be to a colour to count as the core of a line in it. */
+const LEFT_OVER = 8;
 
 /** A token's value on the page, as the chart reads it. */
 async function token(page: Page, name: string): Promise<string> {
@@ -193,8 +196,11 @@ test("a chart is drawn again in the new colours when the scheme or forced colour
   await page.emulateMedia({ colorScheme: "dark", forcedColors: "none" });
   const dark = await token(page, "--ps-chart-1");
   expect(dark).not.toBe(light);
-  await expect.poll(() => inkOf(chart, dark)).toBeGreaterThan(0);
-  expect(await inkOf(chart, light), "no line is left in the light scheme's colour").toBe(0);
+  // A series keeps its hue in both schemes, a lighter or darker step of it, so
+  // the soft edge of one scheme's line can come near the other's colour: a
+  // line is looked for by its core, at a tight tolerance.
+  await expect.poll(() => inkOf(chart, dark, LEFT_OVER)).toBeGreaterThan(0);
+  await expect.poll(() => inkOf(chart, light, LEFT_OVER), { message: "no line is left in the light scheme's colour" }).toBe(0);
 
   // Forced colours: the line takes the palette's highlight colour.
   await page.emulateMedia({ colorScheme: "dark", forcedColors: "active" });
@@ -202,8 +208,8 @@ test("a chart is drawn again in the new colours when the scheme or forced colour
   await expect.poll(() => inkOf(chart, highlight)).toBeGreaterThan(0);
 
   await page.emulateMedia({ colorScheme: "light", forcedColors: "none" });
-  await expect.poll(() => inkOf(chart, light)).toBeGreaterThan(0);
-  expect(await inkOf(chart, dark), "no line is left in the dark scheme's colour").toBe(0);
+  await expect.poll(() => inkOf(chart, light, LEFT_OVER)).toBeGreaterThan(0);
+  await expect.poll(() => inkOf(chart, dark, LEFT_OVER), { message: "no line is left in the dark scheme's colour" }).toBe(0);
 });
 
 test("a chart card shows its latest value as a figure in its head", async ({ page }) => {
