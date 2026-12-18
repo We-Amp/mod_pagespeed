@@ -872,7 +872,7 @@ test.describe("Overview since your last visit", () => {
 // pasted URL and Enter reach the reasons.
 test.describe("Inspect a URL", () => {
   const CONSOLES: Array<[string, Admin, Partial<Record<Leaf, Responder>>]> = [
-    ["whole-server console", "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX }],
+    ["whole-server console", "pagespeed_global_admin", { ...F.allReplies(), config: F.CONFIG_GLOBAL, "v1/daemon/cache/urls": F.URLS_UNSITED, "v1/daemon/cache/alternates": F.ALTERNATES_NOT_IN_INDEX }],
     ["per-vhost console", "pagespeed_admin", F.allReplies()],
     [
       "module-only server",

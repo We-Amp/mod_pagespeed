@@ -369,6 +369,31 @@ export const URLS_TWO_PAGES: Responder = (_call, request) => {
       });
 };
 
+/**
+ * One host's rows of the URL index, as the leaf answers for `hostname=`:
+ * only the rows of the asked host. A row without `site` is an index whose
+ * cache is not partitioned by site.
+ */
+export const urlsByHost =
+  (rows: ReadonlyArray<Record<string, unknown>>): ((call: number, request: MockRequest) => Reply) =>
+  (_call, request) => {
+    const host = request.url.searchParams.get("hostname");
+    const limit = Number(request.url.searchParams.get("limit") ?? "50");
+    const matching = rows.filter((r) => host === null || r.hostname === host).slice(0, limit);
+    return ok({ urls: matching, offset: 0, limit, next_offset: matching.length, has_more: false, total: matching.length });
+  };
+
+/** An index whose www.example.test rows carry no site: a cache not partitioned by site. */
+export const URLS_UNSITED = urlsByHost([
+  { url: "/", hostname: "www.example.test", scheme: "https", alternate_count: 3, cache_key: "https://www.example.test/" },
+]);
+
+/** An index whose www.example.test rows carry HERO_SITE: a cache partitioned by site. */
+export const URLS_HERO_SITED = urlsByHost([
+  { url: "/", hostname: "www.example.test", scheme: "https", site: HERO_SITE, alternate_count: 3, cache_key: "https://www.example.test/" },
+  { url: "/hero.png", hostname: "www.example.test", scheme: "https", site: HERO_SITE, alternate_count: 2, cache_key: "https://www.example.test/hero.png" },
+]);
+
 export const URLS_EMPTY = ok({ urls: [], offset: 0, limit: 50, next_offset: 0, has_more: false, total: 0 });
 
 /** A urls reply with garbage where numbers and rows belong: the page must not show NaN. */

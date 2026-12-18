@@ -123,7 +123,9 @@ describe("the optimizer's half", () => {
 
   it("says a cooldown with what it knows, and nothing it does not", () => {
     expect(cooldownText(COOLDOWNS[2])).toBe("In cooldown (Processing), 42 s remaining.");
-    expect(cooldownText({ reason: "made_up", remaining_seconds: Number.NaN })).toBe("In cooldown.");
+    // A code the console has no words for is printed as it is; anything else is left out.
+    expect(cooldownText({ reason: "made_up", remaining_seconds: Number.NaN })).toBe("In cooldown (made_up).");
+    expect(cooldownText({ reason: "Not a code!" })).toBe("In cooldown.");
     expect(cooldownText({ remaining_seconds: -3 })).toBe("In cooldown, 0 s remaining.");
   });
 
@@ -160,11 +162,27 @@ describe("the reasons", () => {
     expect(new Set(reasons.map((r) => r.doc.href)).size).toBe(reasons.length);
   });
 
-  it("a cooldown is evidence the URL was tried: that reason comes first and says so", () => {
-    const reasons = urlReasons({ reason: "processing", remaining_seconds: 42 });
-    expect(reasons[0]).toMatchObject({ id: "original-kept", evidence: "In cooldown (Processing), 42 s remaining." });
+  const rowsOf = (alternates: Record<string, unknown>[]) => toVariantRows({ alternates });
+  const NONE_SMALLER = rowsOf([
+    { is_sentinel: false, format: "original", content_type: "image", size: 45210, original_size: 45210 },
+    { is_sentinel: false, format: "webp", content_type: "image", size: 46000, original_size: 45210 },
+  ]);
+
+  it("variants none of which is smaller are evidence the URL was tried and kept: that reason comes first", () => {
+    const reasons = urlReasons({ reason: "made_up", remaining_seconds: 42 }, NONE_SMALLER);
+    expect(reasons[0]).toMatchObject({ id: "original-kept", evidence: "In cooldown (made_up), 42 s remaining." });
     expect(reasons).toHaveLength(4);
     expect(reasons.slice(1).every((r) => r.evidence === null)).toBe(true);
+    expect(urlReasons(null, NONE_SMALLER)[0]).toMatchObject({
+      id: "original-kept",
+      evidence: "No stored variant is smaller than the original.",
+    });
+  });
+
+  it("a cooldown alone is no evidence of a try: the optimizer may be working on the URL now", () => {
+    expect(urlReasons({ reason: "processing", remaining_seconds: 42 }).every((r) => r.evidence === null)).toBe(true);
+    const smaller = rowsOf([{ is_sentinel: false, format: "webp", content_type: "image", size: 30000, original_size: 45210 }]);
+    expect(urlReasons({ reason: "write_failure" }, smaller).every((r) => r.evidence === null)).toBe(true);
   });
 });
 
@@ -183,7 +201,17 @@ describe("the verdict", () => {
   });
   const line = (over: Parameters<typeof input>[0]) => {
     const v = urlVerdict(input(over));
-    const kind = { "Optimized.": "optimized", "Not optimized yet.": "not-yet", "Not optimized.": "kept", "Unknown.": "unknown" }[v.word];
+    const kind = {
+      "Optimized.": "optimized",
+      "Not optimized yet.": "not-yet",
+      "Not optimized.": "kept",
+      "Being optimized now.": "processing",
+      "On hold.": "on-hold",
+      "Being rechecked.": "rechecking",
+      "No record returned.": "no-record-returned",
+      "No record found.": "no-record-found",
+      "Unknown.": "unknown",
+    }[v.word];
     return [kind, v.word + v.text];
   };
   const dump = (partitions: string) =>
@@ -275,11 +303,57 @@ describe("the verdict", () => {
     ]);
   });
 
-  it("a cooldown says why the URL waits, in the console's time words", () => {
-    expect(line({ notInIndex: true, cooldown: { reason: "processing", remaining_seconds: 125 } })).toEqual([
-      "not-yet",
-      "Not optimized yet. In cooldown (Processing), 2 min remaining.",
+  it("a hold is said by its reason, in the console's time words", () => {
+    expect(line({ notInIndex: true, cooldown: { reason: "processing", remaining_seconds: 42 } })).toEqual([
+      "processing",
+      "Being optimized now. Check again in 42 s.",
     ]);
+    expect(line({ notInIndex: true, cooldown: { reason: "processing", remaining_seconds: 125 } })[1]).toBe(
+      "Being optimized now. Check again in 2 min.",
+    );
+    expect(line({ notInIndex: true, cooldown: { reason: "write_failure", remaining_seconds: 42 } })).toEqual([
+      "on-hold",
+      "On hold. The optimizer could not store the result. It tries again in 42 s.",
+    ]);
+    expect(line({ notInIndex: true, cooldown: { reason: "revalidation" } })).toEqual([
+      "rechecking",
+      "Being rechecked. The optimizer is checking the stored copy against the origin.",
+    ]);
+    // No time to give: the sentence that needs one is left out.
+    expect(line({ cooldown: { reason: "processing" } })[1]).toBe("Being optimized now.");
+    expect(line({ cooldown: { reason: "write_failure" } })[1]).toBe("On hold. The optimizer could not store the result.");
+    // Any other reason: the plain cooldown, its code printed.
+    expect(line({ cooldown: { reason: "made_up", remaining_seconds: 60 } })[1]).toBe(
+      "Not optimized yet. In cooldown (made_up), 1 min remaining.",
+    );
+  });
+
+  it("only a stored result that failed links to the optimizer log; work in progress lists no reasons", () => {
+    const v = (reason: string) => urlVerdict(input({ cooldown: { reason, remaining_seconds: 5 } }));
+    expect(v("write_failure")).toMatchObject({ logLink: true, reasons: true, level: "info" });
+    expect(v("processing")).toMatchObject({ logLink: false, reasons: false, level: "info" });
+    expect(v("revalidation")).toMatchObject({ logLink: false, reasons: false });
+  });
+
+  it("a listed URL whose record is gone is not 'not optimized yet', and lists no reasons", () => {
+    const v = urlVerdict(input({ notInIndex: true, listed: true }));
+    expect([v.word, v.level, v.reasons]).toEqual(["No record returned.", "neutral", false]);
+    expect(v.word + v.text).toBe(
+      "No record returned. The URL index lists this URL, but its stored record has been removed. The next request for the URL stores it again.",
+    );
+  });
+
+  it("a pasted address the console could not complete never reads as 'not optimized yet'", () => {
+    expect(line({ notInIndex: true, siteCheck: "unresolved" })).toEqual([
+      "no-record-found",
+      "No record found. A pasted address can miss a stored URL on this server. Open it from URLs to be sure.",
+    ]);
+    expect(line({ notInIndex: true, siteCheck: "could-not-check" })).toEqual([
+      "unknown",
+      "Unknown. Could not check the URL index. Try again.",
+    ]);
+    // A complete key that misses: the optimizer really has no record.
+    expect(line({ notInIndex: true })[1]).toBe("Not optimized yet. The optimizer has no record of it.");
   });
 
 

@@ -70,6 +70,7 @@
     wholeServerLine,
   } from "$lib/utils/url-inspect";
   import type { CacheEntryResponse } from "$lib/api/types";
+  import { markResolved, resolveSite, stashUrlBack, takeUrlBack, wasResolved, withSite } from "$lib/utils/site-resolve";
   import {
     DEFAULT_VARIANT_SORT,
     nextVariantSortState,
@@ -88,7 +89,10 @@
   const shown = key === null ? "" : displayUrl(key);
   // Where the reader came from, as it was when this page opened; kept in
   // this history entry, so returning here with Back keeps the same way back.
-  const cameFrom: string = history.state?.urlBack ?? router.previous;
+  // A page that just added the site to its own address (below) handed the
+  // way back over in session storage: that rewrite started a fresh state.
+  const handedBack = takeUrlBack();
+  const cameFrom: string = history.state?.urlBack ?? handedBack ?? router.previous;
   history.replaceState({ ...history.state, urlBack: cameFrom }, "");
   let back = $derived(wayBack(cameFrom, scope.isGlobal));
   // Every content-leaf image on this page (previews and the diff) loads
@@ -110,6 +114,39 @@
   //   last one, and an answer that cannot change (an original URL, another
   //   host's URL, which is a refusal) is not asked for again.
   let optimizerRefusal: Error | null = null;
+  // A pasted address without a site that the optimizer does not hold may
+  // be stored under the host's site (a cache partitioned by site). One row
+  // of the URL index for the host names that site: with it, the page
+  // rewrites its own address and mounts again with the sited key. Only an
+  // unsited key on the whole-server console asks, so this cannot loop. A
+  // busy index (one read at a time on the server) is asked again at the
+  // next poll, three times at most, and is never read as "no record".
+  const SITE_TRIES = 3;
+  let siteTries = 0;
+  let siteCheck = $state<"checking" | "unresolved" | "could-not-check" | "complete" | null>(null);
+  // The key came from the URL index's own row for this URL (a list link),
+  // not from an address the console completed from the host.
+  const listed = key !== null && key.site !== undefined && !wasResolved(detailHref(key));
+
+  async function checkSite(sitelessKey: NonNullable<typeof key>): Promise<void> {
+    if (siteCheck === "unresolved" || siteCheck === "could-not-check" || siteCheck === "complete") return;
+    const resolution = await resolveSite(sitelessKey, (host) => api.daemonCacheUrls(0, 1, host));
+    if (resolution.kind === "site") {
+      const sited = detailHref(withSite(sitelessKey, resolution));
+      markResolved(sited);
+      stashUrlBack(cameFrom);
+      siteCheck = "checking";
+      location.replace(`${location.pathname}${location.search}${sited}`);
+      return;
+    }
+    if (resolution.kind === "busy") {
+      siteTries += 1;
+      siteCheck = siteTries >= SITE_TRIES ? "could-not-check" : "checking";
+      return;
+    }
+    // The host's rows carry no site: the cache is not partitioned, the key was complete.
+    siteCheck = resolution.kind === "unpartitioned" ? "complete" : "unresolved";
+  }
   let lastLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
   let finalLookup: PromiseSettledResult<CacheEntryResponse> | undefined;
 
@@ -143,7 +180,16 @@
         if (!busy) lastLookup = lookup;
         if (lookupIsFinal(moduleLookup(lookup).kind)) finalLookup = lookup;
         updatedAt = Date.now();
-        return { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup };
+        const data = { health: results[0], alternates, cooldowns: results[2], lookup: lastLookup ?? lookup };
+        if (
+          key.site === undefined &&
+          scope.isGlobal &&
+          alternates.status === "rejected" &&
+          errorCode(alternates.reason) === "not_in_index"
+        ) {
+          return checkSite(key).then(() => data);
+        }
+        return data;
       });
     },
     10000,
@@ -202,7 +248,7 @@
       ? cooldownFor(normalizeCooldowns(poll.data.cooldowns.value), key)
       : null,
   );
-  let reasons = $derived(urlReasons(cooldown ?? listedCooldown));
+  let reasons = $derived(urlReasons(cooldown ?? listedCooldown, rows));
   let perVhost = $derived(errorCode(altError) === "whole_server_console_only");
   // A server without an optimizer: an ordinary state, on either console.
   let noOptimizer = $derived(
@@ -231,10 +277,12 @@
                 : "unreadable",
       cooldown: cooldown ?? listedCooldown,
       lookup,
+      listed,
+      siteCheck: siteCheck === "unresolved" || siteCheck === "could-not-check" ? siteCheck : null,
     }),
   );
-  // The reasons follow whenever the verdict is not "Optimized".
-  let reasonsShown = $derived(verdict.word !== "Optimized.");
+  // The reasons follow when the verdict leaves the question open.
+  let reasonsShown = $derived(verdict.reasons);
   // This URL's page on the whole-server console (null when the admin path is renamed).
   let globalHref = $derived(key === null ? null : openHref(globalConsoleHref(api.basePath, detailHref(key)), wholeServerReach.state));
 
@@ -293,20 +341,20 @@
       </p>
     </div>
     <InspectUrlForm />
-  {:else if poll.loading}
+  {:else if poll.loading || siteCheck === "checking"}
     <p class="loading">Looking up this URL...</p>
   {:else if poll.data}
     <p class="detail-url" data-testid="url-detail-url"><code>{shown}</code></p>
     <!-- The answer first, in words; the evidence follows. -->
     <p
       class="health-strip"
-      class:health-strip-ok={verdict.word === "Optimized."}
-      class:health-strip-info={verdict.word === "Not optimized yet."}
+      class:health-strip-ok={verdict.level === "ok"}
+      class:health-strip-info={verdict.level === "info"}
       data-testid="url-verdict"
-    ><strong>{verdict.word}</strong>{verdict.text}</p>
+    ><strong>{verdict.word}</strong>{verdict.text}{#if verdict.logLink}{" "}<a href={logsHrefFor(key, "optimizer")} data-testid="url-verdict-log">Optimizer log</a>{/if}</p>
     {#if altData}
       {@render optimizerRecord()}
-    {:else if altError && !perVhost && !noOptimizer}
+    {:else if altError && !perVhost && !noOptimizer && !verdict.word.startsWith("No record")}
       {@render optimizerNote(altError)}
     {/if}
     {#if optimizerLogShown}
@@ -417,7 +465,8 @@
       </div>
     </div>
 
-    {#if cooldown && verdict.word !== "Not optimized yet."}
+    <!-- The verdict already says a hold when the hold decided it. -->
+    {#if cooldown && !["Not optimized yet.", "Being optimized now.", "On hold.", "Being rechecked."].includes(verdict.word)}
       <p class="notice notice-warning cooldown-banner" data-testid="url-detail-cooldown">{cooldownText(cooldown)}</p>
     {/if}
 

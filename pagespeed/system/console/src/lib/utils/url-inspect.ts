@@ -148,9 +148,14 @@ export function cooldownFor(cooldowns: readonly DaemonCooldownEntry[], key: Cach
   return null;
 }
 
+/** A reason code the console has no words for is printed as it is (a short code, never free text). */
+const REASON_CODE = /^[a-z][a-z0-9_]{0,40}$/;
+
 /** "In cooldown (Processing), 2 min remaining." A missing reason or time is left out, never guessed. */
 export function cooldownText(entry: DaemonCooldownEntry): string {
-  const reason = cooldownReasonLabel(entry.reason);
+  const reason =
+    cooldownReasonLabel(entry.reason) ??
+    (typeof entry.reason === "string" && REASON_CODE.test(entry.reason) ? entry.reason : null);
   const remaining =
     typeof entry.remaining_seconds === "number" && Number.isFinite(entry.remaining_seconds)
       ? `, ${formatSpan(Math.round(entry.remaining_seconds))} remaining`
@@ -161,12 +166,29 @@ export function cooldownText(entry: DaemonCooldownEntry): string {
 // ── The verdict ──────────────────────────────────────────────────────
 
 /** The verdict in a word or two; the page styles and tests by it. */
-export type UrlVerdictWord = "Optimized." | "Not optimized yet." | "Not optimized." | "Unknown.";
+export type UrlVerdictWord =
+  | "Optimized."
+  | "Not optimized yet."
+  | "Not optimized."
+  | "Being optimized now."
+  | "On hold."
+  | "Being rechecked."
+  | "No record returned."
+  | "No record found."
+  | "Unknown.";
+
+/** How the verdict strip is marked: green, informational, or neutral. */
+export type UrlVerdictLevel = "ok" | "info" | "neutral";
 
 export interface UrlVerdict {
   word: UrlVerdictWord;
   /** The sentence that backs the word. */
   text: string;
+  level: UrlVerdictLevel;
+  /** Whether the usual reasons a URL is not optimized follow the verdict. */
+  reasons: boolean;
+  /** Whether the verdict links to the optimizer log entries that name the URL. */
+  logLink: boolean;
 }
 
 /**
@@ -184,6 +206,17 @@ export interface UrlVerdictInput {
   access: RecordAccess;
   cooldown: DaemonCooldownEntry | null;
   lookup: ModuleLookup;
+  /**
+   * The key came from the URL index itself (a list row's link): the index
+   * lists this URL under this site. False for a pasted or typed address.
+   */
+  listed?: boolean;
+  /**
+   * A pasted address without a site that missed: "unresolved" when the URL
+   * index named no site for the host, "could-not-check" when the index
+   * stayed busy. Null or absent when no such check was made.
+   */
+  siteCheck?: "unresolved" | "could-not-check" | null;
 }
 
 /** " Browsers that accept WebP get 30.3 KB instead of 44.2 KB (-31.5%). Visual score 92.5, good quality." */
@@ -205,6 +238,45 @@ function servedText(rows: readonly VariantRow[]): string {
 
 const UNREADABLE = "The optimizer's record could not be read.";
 
+/** A URL the index lists whose stored record was removed (the index learns of additions only). */
+export const NO_RECORD_RETURNED =
+  "The URL index lists this URL, but its stored record has been removed. The next request for the URL stores it again.";
+
+/** A pasted address whose site the console could not resolve: the lookup may miss a stored URL. */
+export const NO_RECORD_FOUND = "A pasted address can miss a stored URL on this server. Open it from URLs to be sure.";
+
+/** " in 42 s" for a cooldown that says how long it has left; "" when it does not. */
+function remainingIn(entry: DaemonCooldownEntry): string {
+  const s = entry.remaining_seconds;
+  return typeof s === "number" && Number.isFinite(s) && s > 0 ? ` in ${formatSpan(Math.round(s))}` : "";
+}
+
+/**
+ * A URL the optimizer is holding back, said by its reason: working on it
+ * now, failed to store the result, or checking the stored copy. Null for
+ * any other reason (the caller says the plain cooldown).
+ */
+function holdVerdict(
+  entry: DaemonCooldownEntry,
+  say: (word: UrlVerdictWord, text: string, over?: Partial<UrlVerdict>) => UrlVerdict,
+): UrlVerdict | null {
+  const when = remainingIn(entry);
+  switch (entry.reason) {
+    case "processing":
+      return say("Being optimized now.", when === "" ? "" : `Check again${when}.`, { reasons: false });
+    case "write_failure":
+      return say(
+        "On hold.",
+        `The optimizer could not store the result.${when === "" ? "" : ` It tries again${when}.`}`,
+        { logLink: true },
+      );
+    case "revalidation":
+      return say("Being rechecked.", "The optimizer is checking the stored copy against the origin.", { reasons: false });
+    default:
+      return null;
+  }
+}
+
 /**
  * Whether this URL is optimized, in one plain line, from what the page
  * already read: the optimizer's record, its cooldown list and the
@@ -216,18 +288,37 @@ const UNREADABLE = "The optimizer's record could not be read.";
 export function urlVerdict(input: UrlVerdictInput): UrlVerdict {
   const { record, cooldown, lookup, access } = input;
   const status = record?.status ?? null;
-  const say = (word: UrlVerdictWord, text: string): UrlVerdict => ({ word, text: ` ${text}` });
+  const say = (word: UrlVerdictWord, text: string, over: Partial<UrlVerdict> = {}): UrlVerdict => ({
+    word,
+    text: text === "" ? "" : ` ${text}`,
+    level: word === "Optimized." ? "ok" : word === "Unknown." || word.startsWith("No record") ? "neutral" : "info",
+    reasons: word !== "Optimized.",
+    logLink: false,
+    ...over,
+  });
   if (status === "complete" || status === "partial" || status === "revalidating")
-    return { word: "Optimized.", text: servedText(record!.rows) };
+    return say("Optimized.", servedText(record!.rows).trimStart());
   if (lookup.outcome === "optimized") return say("Optimized.", "The module rewrote it.");
-  if (cooldown !== null) return say("Not optimized yet.", cooldownText(cooldown));
+  if (cooldown !== null) {
+    const hold = holdVerdict(cooldown, say);
+    if (hold !== null) return hold;
+    return say("Not optimized yet.", cooldownText(cooldown));
+  }
   if (lookup.outcome === "kept") return say("Not optimized.", "The module tried it and kept the original.");
   // A variant without its content class is one whose metadata could not be read: no evidence either way.
   if (record !== null)
     return record.rows.some((r) => !r.isSentinel && r.typeClass === "")
       ? say("Unknown.", UNREADABLE)
       : say("Not optimized yet.", "The optimizer holds no optimized variant of it.");
-  if (input.notInIndex) return say("Not optimized yet.", "The optimizer has no record of it.");
+  if (input.notInIndex) {
+    // The index lists the URL under this very key, yet the record is gone:
+    // the index keeps rows whose stored record was removed.
+    if (input.listed === true)
+      return say("No record returned.", NO_RECORD_RETURNED, { reasons: false });
+    if (input.siteCheck === "could-not-check") return say("Unknown.", "Could not check the URL index. Try again.");
+    if (input.siteCheck === "unresolved") return say("No record found.", NO_RECORD_FOUND);
+    return say("Not optimized yet.", "The optimizer has no record of it.");
+  }
   if (access === "none" && lookup.kind === "not-current") return say("Not optimized yet.", LOOKUP_TEXT["not-current"]);
   return say(
     "Unknown.",
@@ -300,10 +391,18 @@ const REASONS: ReadonlyArray<Omit<UrlReason, "evidence">> = [
  * A reason this console has evidence for comes first and carries it: a
  * cooldown means the URL was tried.
  */
-export function urlReasons(cooldown: DaemonCooldownEntry | null): UrlReason[] {
+export function urlReasons(cooldown: DaemonCooldownEntry | null, rows: readonly VariantRow[] = []): UrlReason[] {
+  // Tried and kept: the record holds variants and none is smaller than the
+  // original. A cooldown alone is no such evidence (the optimizer may be
+  // working on the URL right now).
+  const variants = rows.filter((r) => !r.isSentinel);
+  const kept =
+    variants.length > 0 &&
+    !variants.some((r) => r.size !== null && r.originalSize !== null && r.size < r.originalSize);
+  const evidence = kept ? (cooldown !== null ? cooldownText(cooldown) : "No stored variant is smaller than the original.") : null;
   const reasons = REASONS.map((reason): UrlReason => ({
     ...reason,
-    evidence: reason.id === "original-kept" && cooldown !== null ? cooldownText(cooldown) : null,
+    evidence: reason.id === "original-kept" ? evidence : null,
   }));
   return [...reasons.filter((r) => r.evidence !== null), ...reasons.filter((r) => r.evidence === null)];
 }

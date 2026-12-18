@@ -5,25 +5,47 @@
 
 <script lang="ts">
   // "Inspect a URL": paste a full URL, press Enter, land on that URL's page
-  // (the same on every console). Nothing is sent from here: the text is
-  // parsed in the browser and becomes a route. Text that is not a full URL
-  // stays in the box with one line saying what is expected.
+  // (the same on every console). The text is parsed in the browser and
+  // becomes a route. On the whole-server console one row of the URL index
+  // for the host is read first (once per host per session), so the route
+  // carries the optimizer's site key: a cache partitioned by site answers
+  // only for a sited key. Any failure navigates with the key as pasted.
+  // Text that is not a full URL stays in the box with one line saying what
+  // is expected.
+  import { useConsole } from "$lib/api/context";
   import { router } from "$lib/router.svelte";
   import { inspectTarget } from "$lib/utils/url-inspect";
+  import { markResolved, resolveSite, withSite } from "$lib/utils/site-resolve";
+  import { detailHref } from "$lib/utils/urls-api";
+
+  const { api, scope } = useConsole();
 
   let text = $state("");
   let problem = $state("");
+  let resolving = $state(false);
 
-  function submit(event: SubmitEvent) {
+  async function submit(event: SubmitEvent) {
     event.preventDefault();
-    if (text.trim() === "") return;
+    if (text.trim() === "" || resolving) return;
     const target = inspectTarget(text);
     if (!target.ok) {
       problem = target.message;
       return;
     }
     problem = "";
-    router.navigate(target.href);
+    if (!scope.isGlobal) {
+      router.navigate(target.href);
+      return;
+    }
+    resolving = true;
+    try {
+      const resolution = await resolveSite(target.key, (host) => api.daemonCacheUrls(0, 1, host));
+      const href = detailHref(withSite(target.key, resolution));
+      if (resolution.kind === "site") markResolved(href);
+      router.navigate(href);
+    } finally {
+      resolving = false;
+    }
   }
 </script>
 
@@ -45,7 +67,7 @@
       bind:value={text}
       oninput={() => (problem = "")}
     />
-    <button class="btn btn-secondary" type="submit">Inspect</button>
+    <button class="btn btn-secondary" type="submit" aria-disabled={resolving}>Inspect</button>
   </form>
   <!-- Always in the page, so a screen reader hears the line when it appears. -->
   <p class="note inspect-problem" id="inspect-url-problem" role="status" data-testid="inspect-url-problem">{problem}</p>
