@@ -229,7 +229,7 @@ test("a row opens the entry's detail view, carrying its site to the lookups", as
     (_call, request) => {
       const site = request.url.searchParams.get("site");
       sites.push(site);
-      return site === F.HERO_SITE ? reply : { status: 404, body: { error: "not_in_index" } };
+      return site === F.HERO_SITE ? reply : { status: 404, body: { error: "no_record_returned" } };
     };
   await mockAdmin(page, "pagespeed_global_admin", {
     ...globalReplies(F.URLS_TWO_PAGES),

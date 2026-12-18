@@ -489,7 +489,7 @@ export const ALTERNATES_SENTINEL_ORIGINAL = ok({
 });
 
 /** The module's answer for an entry the optimizer holds nothing for. */
-export const ALTERNATES_NOT_IN_INDEX: Reply = { status: 404, body: { error: "not_in_index" } };
+export const ALTERNATES_NOT_IN_INDEX: Reply = { status: 404, body: { error: "no_record_returned" } };
 
 /** Alternates garbage: a non-array list. */
 export const ALTERNATES_MALFORMED = ok({ url: "/hero.png", alternates: "no", count: "many" });

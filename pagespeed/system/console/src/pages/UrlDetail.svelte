@@ -198,7 +198,7 @@
           key.site === undefined &&
           scope.isGlobal &&
           alternates.status === "rejected" &&
-          errorCode(alternates.reason) === "not_in_index"
+          errorCode(alternates.reason) === "no_record_returned"
         ) {
           return checkSite(key).then(() => data);
         }
@@ -275,7 +275,7 @@
     altData !== null || (altError !== null && !perVhost && !noOptimizer && !isUnavailable(altError)),
   );
   let wholeServer = $derived(wholeServerLine(noOptimizer));
-  let notInIndex = $derived(errorCode(altError) === "not_in_index");
+  let notInIndex = $derived(errorCode(altError) === "no_record_returned");
   let verdict = $derived(
     urlVerdict({
       record: altData === null ? null : { rows, status },
@@ -440,7 +440,7 @@
         </p>
       </div>
     {:else if altError instanceof ApiError && altError.status === 404}
-      {#if errorCode(altError) === "not_in_index"}
+      {#if errorCode(altError) === "no_record_returned"}
         <div class="empty-state" data-testid="url-detail-not-found">
           <p class="empty-title">Not in the optimizer's index</p>
           <p class="empty-detail">
