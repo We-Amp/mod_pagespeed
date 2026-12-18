@@ -66,10 +66,10 @@ export function wildcardConfirmText(text: string): string {
   return `"${text.trim()}" ends in *, which purges the entire cache, not only matching URLs. Continue?`;
 }
 
-/** The line after a successful purge. */
+/** The line after a successful purge. Any text ending in "*" purged the entire cache, and says so. */
 export function purgedText(text: string, atMs: number): string {
   const t = text.trim();
-  return t === "*"
-    ? `Purged the entire cache at ${formatClock(atMs)}.`
-    : `Purged ${t} at ${formatClock(atMs)}. It is fetched again on the next request.`;
+  if (t === "*") return `Purged the entire cache at ${formatClock(atMs)}.`;
+  if (purgesEntireCache(t)) return `Purged the entire cache at ${formatClock(atMs)} ("${t}" ends in *).`;
+  return `Purged ${t} at ${formatClock(atMs)}. It is fetched again on the next request.`;
 }

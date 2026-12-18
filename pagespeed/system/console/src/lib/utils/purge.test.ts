@@ -53,5 +53,7 @@ describe("purge wording", () => {
     const at = new Date(2026, 11, 15, 14, 2, 10).getTime();
     expect(purgedText("https://x/a.css", at)).toBe("Purged https://x/a.css at 14:02:10. It is fetched again on the next request.");
     expect(purgedText("*", at)).toBe("Purged the entire cache at 14:02:10.");
+    // A typed URL ending in * purged everything, as the confirmation said: never "Purged https://x/*".
+    expect(purgedText(" https://x/* ", at)).toBe('Purged the entire cache at 14:02:10 ("https://x/*" ends in *).');
   });
 });

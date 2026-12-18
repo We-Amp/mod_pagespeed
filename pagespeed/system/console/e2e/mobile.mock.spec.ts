@@ -63,6 +63,27 @@ test.describe("the phone shell", () => {
   });
 });
 
+test("the Purge tab fits a phone: its hints wrap instead of scrolling sideways", async ({ page }) => {
+  await page.setViewportSize(PHONE);
+  await mockAdmin(page, "pagespeed_admin", { ...F.allReplies(), cache: F.CACHE_STRUCTURE_PURGE_ON });
+  await openConsole(page, "pagespeed_admin", "#/caches");
+  await page.getByRole("tab", { name: "Purge" }).click();
+  const hint = page.getByTestId("purge-url-hint");
+  await expect(hint).toBeVisible();
+  await expect(page.getByTestId("purge-all-hint")).toBeVisible();
+  // Both hints are longer than one phone line, so they are on more than one.
+  const lineHeight = await hint.evaluate((el) => {
+    const style = getComputedStyle(el);
+    return Number.parseFloat(style.lineHeight) || Number.parseFloat(style.fontSize) * 1.2;
+  });
+  expect(await hint.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(lineHeight * 1.5);
+  expect(
+    await page.evaluate(
+      () => document.scrollingElement!.scrollWidth <= document.scrollingElement!.clientWidth + 1,
+    ),
+  ).toBe(true);
+});
+
 // The drawer layout applies to a phone and to a desktop window at 200% zoom
 // and more (640 px is a 1280 px window at 200%).
 for (const width of [390, 320, 640]) {

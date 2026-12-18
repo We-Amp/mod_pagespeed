@@ -148,6 +148,17 @@ test.describe("Caches: purge", () => {
     });
   }
 
+  test("a confirmed URL ending in * reports the entire cache purged, as the question said", async ({ page }) => {
+    const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
+    page.on("dialog", (d) => void d.accept());
+    await page.getByLabel("URL to purge", { exact: true }).fill("https://example.test/*");
+    await page.getByRole("button", { name: "Purge URL" }).click();
+    await expect(page.getByTestId("purge-result")).toHaveText(
+      /^Purged the entire cache at \d\d:\d\d:\d\d \("https:\/\/example\.test\/\*" ends in \*\)\.$/,
+    );
+    expect(purged).toEqual(["https://example.test/*"]);
+  });
+
   test("Purge entire cache asks first and sends nothing on cancel", async ({ page }) => {
     const { purged } = await openPurge(page, () => ({ status: 200, body: { success: true } }));
     const dialogs: string[] = [];

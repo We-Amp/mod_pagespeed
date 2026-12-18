@@ -413,7 +413,7 @@
           <button class="btn btn-danger" onclick={doPurgeAll} disabled={purgeLoading}>
             Purge entire cache
           </button>
-          <span class="hint field-text">{PURGE_ALL_HINT}</span>
+          <span class="hint field-text" data-testid="purge-all-hint">{PURGE_ALL_HINT}</span>
         </div>
 
         {#if purgeError}
@@ -536,8 +536,10 @@
     border-top: 1px solid var(--ps-border-light);
   }
 
+  /* A sentence or two beside a control: unlike a short .field-text, it wraps on a narrow screen. */
   .hint {
     font-size: var(--ps-font-size-xs);
+    white-space: normal;
   }
 
   .lookup-url-display {
