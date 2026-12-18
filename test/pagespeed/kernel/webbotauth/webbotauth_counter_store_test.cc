@@ -391,10 +391,14 @@ TEST_F(WebBotAuthCounterStoreTest, BusySlotDoesNotBlockNewHosts) {
   uint64_t in_slots = 0;
   for (const auto& host : read) in_slots += host.second;
   EXPECT_EQ(in_slots, static_cast<uint64_t>(kHosts));
-  RecordWebBotAuthUnknownSigner(stats, "new-31.test", true);
+  // A host not seen before still gets a non-busy slot.
+  RecordWebBotAuthUnknownSigner(stats, "fresh.test", true);
+  EXPECT_EQ(stats->unknown_signer_other_hosts, 0u);
+  EXPECT_EQ(stats->claimed_hosts[0].host_hash,
+            WebBotAuthCounterStats::kClaimedHostBusy);
   bool found = false;
   for (const auto& host : ReadClaimedHosts(stats)) {
-    found = found || host.first == "new-31.test";
+    found = found || host.first == "fresh.test";
   }
   EXPECT_TRUE(found);
   CloseWebBotAuthCounter(stats);

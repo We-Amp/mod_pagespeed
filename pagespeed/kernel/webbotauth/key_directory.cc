@@ -77,9 +77,20 @@ class SyncCollector : public CacheInterface::Callback {
 // {"keys":[]} give or take whitespace: a directory that publishes no keys.
 // Anything else without keys (a document that does not parse) is not.
 bool IsEmptyKeySet(StringPiece jwks_body) {
+  // JSON whitespace counts only outside strings: "ke ys" is not "keys".
   GoogleString compact;
+  bool in_string = false;
+  bool escaped = false;
   for (const char c : jwks_body) {
-    if (c != ' ' && c != '\t' && c != '\r' && c != '\n') compact.push_back(c);
+    if (in_string) {
+      in_string = escaped || c != '"';
+      escaped = !escaped && c == '\\';
+    } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      continue;
+    } else {
+      in_string = c == '"';
+    }
+    compact.push_back(c);
   }
   return compact == "{\"keys\":[]}";
 }

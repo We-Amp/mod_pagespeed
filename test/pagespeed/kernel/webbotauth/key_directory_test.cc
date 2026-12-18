@@ -705,6 +705,10 @@ TEST(KeyDirectoryManifestTest, RoundTripsAndRejectsDamage) {
                                      3600));
   index.Reread(1001);
   EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1001).status);
+  // Whitespace inside a string is part of it: this names no "keys" member.
+  WarmKeyDirectoryCache(&cache, "wba", "a.test", "{\"ke ys\":[]}", 1001, 3600);
+  index.Reread(1001);
+  EXPECT_EQ(KeyLookupResult::kFound, index.GetKey("", "k1", 1001).status);
   EXPECT_EQ(0, WarmKeyDirectoryCache(&cache, "wba", "a.test",
                                      " { \"keys\" : [ ] }\n", 1002, 3600));
   index.Reread(1002);

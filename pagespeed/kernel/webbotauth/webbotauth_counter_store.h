@@ -110,7 +110,8 @@ struct WebBotAuthCounterStats {
   // this table can hold
   // (see ClaimedSignatureAgentHost). At rest, unknown_signer_total equals
   // unknown_signer_no_claimed_host + unknown_signer_other_hosts + the sum
-  // of the claimed-host counts.
+  // of the claimed-host counts, unless a slot was left busy (its count is
+  // then not listed).
   uint64_t unknown_signer_other_hosts;
   // One per claimed host: the FNV-1a-64 of the host (see
   // HashWebBotAuthKeyid; a host that would hash to kClaimedHostBusy is
@@ -214,8 +215,9 @@ void RecordWebBotAuthVerifiedSigner(WebBotAuthCounterStats* stats,
 // more than 1/kMaxClaimedHosts of these requests keeps its slot. With
 // !host_ok, or when another writer takes the chosen slot first, counts
 // unknown_signer_other_hosts; two writers of one new host may then also
-// end up in two slots, which ReadClaimedHosts lists as one. Each request adds one to exactly one count; a
-// request racing a takeover may be counted under the new host.
+// end up in two slots, which ReadClaimedHosts lists as one. Each request
+// adds one to exactly one count; a request racing a takeover may be counted
+// under the new host.
 // stats == nullptr is a no-op. Callers also count the request as invalid
 // (RecordWebBotAuthSigned(stats, false)).
 void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,

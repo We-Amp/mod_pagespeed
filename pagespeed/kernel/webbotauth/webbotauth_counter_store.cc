@@ -355,7 +355,8 @@ void RecordWebBotAuthUnknownSigner(WebBotAuthCounterStats* stats,
   // Busy slots are never candidates below: a slot another writer is
   // filling, or one a process left busy when it died, is passed over. A
   // writer filling a slot for this same host may give it a second slot;
-  // ReadClaimedHosts lists the two as one. A free slot. The writer whose CAS sets the hash to busy owns the slot
+  // ReadClaimedHosts lists the two as one.
+  // A free slot. The writer whose CAS sets the hash to busy owns the slot
   // until it publishes; a writer that loses the CAS counts in the overflow.
   for (auto& slot : stats->claimed_hosts) {
     std::atomic_ref<uint64_t> hash(slot.host_hash);
